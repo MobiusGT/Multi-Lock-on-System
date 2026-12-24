@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
-
 import contextlib
 import hashlib
 import inspect
@@ -23,7 +21,11 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .provider_http import gemini_client, post
+from .run_manifest import checkpointed
+from .gemini import canonical_model
+from .diagnostics import capture
+from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
+from .provider_http import gemini_client, post, safe_close
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, mlx_memory_policy, reclaim_mlx_memory, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import (
@@ -1506,6 +1508,7 @@ def _call_gemini_stt_chunk(
 ) -> Any:
     from google.genai import types
 
+    model = canonical_model(model)
     client = gemini_client(api_key)
     audio_path = Path(spec.path)
     uploaded = None
@@ -1551,18 +1554,20 @@ def _call_gemini_stt_chunk(
             warn("stt_vocabulary_incompatible", "Gemini rejected vocabulary with timing or speakers. Retrying without vocabulary.")
             del options["custom_vocabulary"]
             return generate()
+    except Exception as exc:
+        capture(exc, "api_error", model=model)
+        raise
     finally:
         if uploaded is not None:
             try:
                 client.files.delete(name=uploaded.name)
-            except Exception:
-                warn("stt_file_cleanup_failed", "Gemini could not confirm deletion of the uploaded audio.")
-        close = getattr(client, "close", None)
-        if close:
-            try:
-                close()
-            except Exception:
-                logging.warning("Could not close the Gemini STT client.")
+            except Exception as exc:
+                capture(exc, "cleanup_error")
+                try:
+                    warn("stt_file_cleanup_failed", "Gemini could not confirm deletion of the uploaded audio.")
+                except Exception as warning_error:
+                    capture(warning_error, "cleanup_error")
+        safe_close(client)
 
 
 def _call_openai_compatible_stt(
@@ -1671,7 +1676,7 @@ def _invoke_tie_breaker_llm(
     if (model or "").lower().startswith("gemini") or not model:
         raw = _call_gemini_text(
             prompt,
-            model=model or "gemini-4-hydrogen",
+            model=model or "gemini-helium",
             role="TIE_BREAKER", base_url=base_url,
             temperature=0.0,
         )
@@ -1752,6 +1757,7 @@ def _stitch_and_merge_chunks(
     return merged, report_payload, centroids
 
 
+@checkpointed("stage15_stt")
 def run_stage15_stt(
     payload: dict[str, Any],
     *,
@@ -1789,7 +1795,7 @@ def _run_stage15_stt(
     mode = str(payload.get("geminiTranscribeMode") or "verbatim").upper()
     diarization = mode == "VERBATIM" and payload.get("geminiTranscribeEnableDiarization", True)
     word_timestamp = mode == "VERBATIM" and payload.get("geminiTranscribeEnableWordTimestamps", True)
-    model = resolve_stt_model(engine, str(payload.get("model") or ""), source_language)
+    model = canonical_model(resolve_stt_model(engine, str(payload.get("model") or ""), source_language))
     audio_wav_path = str(payload.get("audioWavPath") or "")
     output_dir = output_directory(payload.get("outputDir"), "stage15")
     base_url = optional_base_url(payload.get("baseURL"))
@@ -1802,7 +1808,7 @@ def _run_stage15_stt(
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 900.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
-    fallback_model = payload.get("fallbackModel")
+    fallback_model = canonical_model(str(payload.get("fallbackModel") or ""))
     fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockChunkResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None
@@ -1812,7 +1818,7 @@ def _run_stage15_stt(
     moss_base_url = optional_base_url(payload.get("mossBaseURL"))
     moss_reconciliation_mode = str(payload.get("mossReconciliationMode") or "auto_heuristics")
     tie_breaker_engine = str(payload.get("tieBreakerEngine") or "cloudLLM")
-    tie_breaker_model = str(payload.get("tieBreakerModel") or "gemini-4-hydrogen")
+    tie_breaker_model = canonical_model(str(payload.get("tieBreakerModel") or "gemini-helium"))
     tie_breaker_base_url = optional_base_url(payload.get("tieBreakerBaseURL"))
     mock_moss_responses: list[str] | None = payload.get("mockMossChunkResponses")
     mock_tie_breaker_response: str | None = payload.get("mockTieBreakerResponse")

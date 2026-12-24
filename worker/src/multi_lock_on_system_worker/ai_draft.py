@@ -7,6 +7,7 @@ import time
 import unicodedata
 from typing import Any, Callable
 
+from .gemini import canonical_model
 from multi_lock_on_system_worker.credentials import optional_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import (
@@ -244,7 +245,7 @@ def run_generate_ai_draft(
         raise AIDraftError("Provide at least one source cue before generating an AI draft.")
 
     engine = str(payload.get("engine") or "geminiAPI")
-    model = str(payload.get("model") or "gemini-4-hydrogen")
+    model = canonical_model(str(payload.get("model") or "gemini-helium"))
     base_url = optional_base_url(payload.get("baseURL"))
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.25)
     temperature = translation_temperature(model, temperature)

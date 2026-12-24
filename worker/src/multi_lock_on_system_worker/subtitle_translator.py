@@ -6,11 +6,14 @@ Strictly additive, backward-compatible worker handler using existing provider tr
 
 from __future__ import annotations
 
+from pathlib import Path
 import json
 import re
 import time
 from typing import Any, Callable
 
+from .run_manifest import checkpointed
+from .gemini import canonical_model
 from multi_lock_on_system_worker.credentials import optional_base_url
 from multi_lock_on_system_worker.line_polish import (
     LOCAL_MEMORY_HEAVY_POLISH_ENGINES,
@@ -24,11 +27,12 @@ from multi_lock_on_system_worker.mlx_lm_session import (
     translation_temperature,
 )
 from multi_lock_on_system_worker.rate_limit import (
+    BatchCheckpointStore,
     RateLimitError,
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
-from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import bounded_json, fingerprint_for, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage25_enrich import build_text_batches
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator
 
@@ -282,6 +286,7 @@ def parse_translate_subtitles_batch(
     return by_id
 
 
+@checkpointed("translate_subtitles")
 def run_translate_subtitles(
     payload: dict[str, Any],
     *,
@@ -320,7 +325,7 @@ def run_translate_subtitles(
         raise SubtitleTranslateError("Provide at least one subtitle cue to translate.")
 
     engine = str(payload.get("engine") or "geminiAPI")
-    model = str(payload.get("model") or "gemini-4-hydrogen")
+    model = canonical_model(str(payload.get("model") or "gemini-helium"))
     base_url = optional_base_url(payload.get("baseURL"))
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.25)
     temperature = translation_temperature(model, temperature)
@@ -347,6 +352,8 @@ def run_translate_subtitles(
         max_lines=min(batch_limits, default=None),
     )
     total_batches = max(1, len(batches))
+    store = BatchCheckpointStore(Path(payload["outputDir"]) / "translation", stage="translate_subtitles",
+                                 fingerprint=fingerprint_for(payload), total_batches=total_batches)
     usage = TokenUsageAccumulator()
     local_models: dict[str, Any] = {}
     memory_released = False
@@ -376,7 +383,7 @@ def run_translate_subtitles(
                 error_cls=SubtitleTranslateError,
                 max_tokens=translation_answer_tokens(),
             ),
-            completed_batches=completed_idx,
+            checkpoint=store, completed_batches=completed_idx,
             total_batches=total_batches,
             max_total_wait_seconds=max_wait_s,
             on_rate_limited=on_rate_limited,
@@ -385,6 +392,10 @@ def run_translate_subtitles(
 
     try:
         for batch_idx, batch in enumerate(batches):
+            cached = store.load_batch(batch_idx)
+            if cached and [r["id"] for r in cached] == [cue["id"] for cue in batch]:
+                outputs.extend(cached)
+                continue
             if on_progress:
                 on_progress(
                     len(outputs) / len(cues),
@@ -418,6 +429,8 @@ def run_translate_subtitles(
                         "divergenceFlags": matched.get("divergenceFlags") or [],
                     }
                 )
+            store.save_batch(batch_idx, outputs[-len(batch):])
+        store.write_manifest(status="completed")
     except RateLimitError as exc:
         raise SubtitleTranslateError(f"Rate limited while translating subtitles: {exc}") from exc
     finally:

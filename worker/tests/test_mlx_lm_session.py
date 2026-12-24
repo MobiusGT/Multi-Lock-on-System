@@ -230,7 +230,7 @@ def test_translators_are_recognized_by_repository_and_folder_name(repo: str) -> 
         assert reads_one_cue_per_image("mlxVLM", name)
 
 
-@pytest.mark.parametrize("model", ["mlx-community/Qwen3.8-27B-4bit", "mlx-community/gemma-4-31b-it-4bit", "gemini-4-hydrogen", ""])
+@pytest.mark.parametrize("model", ["mlx-community/Qwen3.8-27B-4bit", "mlx-community/gemma-4-31b-it-4bit", "gemini-helium", ""])
 def test_other_models_keep_the_requested_temperature(model: str) -> None:
     assert translation_temperature(model, 0.1) == 0.1
 
@@ -469,7 +469,7 @@ def test_long_replies_repeat_the_progress_message_with_a_token_count(monkeypatch
 def test_only_local_batches_are_capped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     lines = [{"id": str(i), "text": "行くぞ"} for i in range(100)]
     assert [len(b) for b in build_text_batches(lines, engine="localLLM", model=QWEN_6, max_lines=40)] == [40, 40, 20]
-    assert [len(b) for b in build_text_batches(lines, engine="geminiAPI", model="gemini-4-hydrogen")] == [100]
+    assert [len(b) for b in build_text_batches(lines, engine="geminiAPI", model="gemini-helium")] == [100]
 
     def qa(engine: str, model: str) -> int:
         cues = [{"id": f"c{i}", "ocrText": "Go!", "sttOriginal": "行くぞ"} for i in range(100)]
@@ -478,7 +478,7 @@ def test_only_local_batches_are_capped(monkeypatch: pytest.MonkeyPatch, tmp_path
             llm_call=lambda *_: '{"suggestions": []}',
         )["batchesProcessed"]
 
-    assert (qa("localLLM", QWEN_6), qa("geminiAPI", "gemini-4-hydrogen")) == (3, 1)
+    assert (qa("localLLM", QWEN_6), qa("geminiAPI", "gemini-helium")) == (3, 1)
 
     def judge(engine: str, model: str) -> list[int]:
         sizes: list[int] = []
@@ -499,7 +499,7 @@ def test_only_local_batches_are_capped(monkeypatch: pytest.MonkeyPatch, tmp_path
         return sizes
 
     assert judge("localLLM", QWEN_6) == [40, 40, 20]
-    assert judge("geminiAPI", "gemini-4-hydrogen") == [80, 20]
+    assert judge("geminiAPI", "gemini-helium") == [80, 20]
 
 
 @pytest.mark.parametrize("repo", TRANSLATORS)

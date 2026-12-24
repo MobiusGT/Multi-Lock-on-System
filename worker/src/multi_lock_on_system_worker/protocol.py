@@ -6,6 +6,8 @@ from .safety import MAX_BODY, bounded_json, redact
 
 import json
 import math
+import time
+from .diagnostics import capture
 import sys
 from typing import Any, TextIO
 
@@ -200,6 +202,20 @@ def _string_list(value: Any, *, non_empty: bool = False) -> bool:
 _latest_progress: dict[str, Any] | None = None
 
 
+_running_since = {}
+
+
+def progress_phase(message, fraction):
+    text = (message or "").lower()
+    if text.startswith(("loading", "preparing", "initializing", "downloading", "warming")):
+        return "loading"
+    if text.startswith(("scanning", "building contact sheet", "checking", "isolating")):
+        return "scanning"
+    if fraction == 1 or text.startswith(("finalizing", "reconciling", "stitching")):
+        return "finalizing"
+    return "running"
+
+
 def repeat_progress(detail: str) -> None:
     """Sends the latest progress event again with more detail, so one long local model reply does not look frozen."""
     global _latest_progress
@@ -214,6 +230,7 @@ def emit_event(
     command: str,
     kind: str,
     stream: TextIO | None = None,
+    phase: str | None = None,
     fraction: float | None = None,
     current: int | None = None,
     total: int | None = None,
@@ -251,7 +268,7 @@ def emit_event(
     if kind == "progress" and message:
         _latest_progress = {
             "request_id": request_id, "command": command, "kind": kind, "stream": stream,
-            "fraction": fraction, "current": current, "total": total, "message": message,
+            "phase": phase, "fraction": fraction, "current": current, "total": total, "message": message,
         }
     elif kind in ("result", "error"):
         _latest_progress = None
@@ -265,6 +282,30 @@ def emit_event(
         "command": command,
         "kind": kind,
     }
+    if kind == "progress":
+        phase = phase or progress_phase(message, fraction)
+        percent = eta = None
+        if phase == "running" and total and total > 0 and current is not None:
+            percent = min(100.0, max(0.0, 100 * current / total))
+            now = time.monotonic()
+            start, first, size = _running_since.setdefault(request_id, (now, current, total))
+            if size == total and first < current < total:
+                eta = (now - start) * (total - current) / (current - first)
+        elif phase in ("loading", "finalizing"):
+            _running_since.pop(request_id, None)
+        payload.update(stage=command, phase=phase, current=current, total=total,
+                       percent=percent, eta_seconds=eta, message="")
+    elif kind in ("error", "result"):
+        _running_since.pop(request_id, None)
+    if kind == "error":
+        exc = sys.exception() or RuntimeError(message or error_code or "Worker error")
+        details = capture(exc, stage=command)
+        payload.update(details)
+        if details.get("http_status"):
+            status = details["http_status"]
+            message = f"HTTP {status} · {details.get('error_body') or details['root_cause']}"
+            if error_code == "internal_error":
+                error_code = "provider_error"
     if fraction is not None:
         payload["fraction"] = max(0.0, min(1.0, float(fraction)))
     if current is not None:
@@ -278,7 +319,7 @@ def emit_event(
     if message is not None:
         payload["message"] = redact(message)
     if error_code is not None:
-        payload["errorCode"] = str(error_code)
+        payload["errorCode"] = redact(error_code)
     if memory_action is not None:
         payload["memoryAction"] = str(memory_action)
     if retry_after_seconds is not None:

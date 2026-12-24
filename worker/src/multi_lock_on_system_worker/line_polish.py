@@ -6,14 +6,14 @@ per-role credential routing, and backward compatibility with S-034 callers.
 
 from __future__ import annotations
 
-from .safety import bounded_json, prompt_field, strip_json_fences
-
 import json
 import re
 import time
 import unicodedata
 from typing import Any, Callable
 
+from .gemini import canonical_model
+from .safety import bounded_json, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
@@ -97,11 +97,12 @@ def dispatch_structured_llm(
     max_tokens: int = 8192,
 ) -> str:
     """Shared multi-provider structured-JSON LLM dispatcher respecting per-role credential routing."""
-    lowered_model = (model or "").strip().lower()
+    model = canonical_model(model or "")
+    lowered_model = model.strip().lower()
     if engine == "geminiAPI" or (engine == "cloudLLM" and (lowered_model.startswith("gemini") or not lowered_model)):
         return _call_gemini_text(
             prompt,
-            model=model or "gemini-4-hydrogen",
+            model=model or "gemini-helium",
             role="PRIMARY",
             base_url=base_url,
             temperature=temperature,
@@ -408,7 +409,7 @@ def run_polish_line(
 ) -> dict[str, Any]:
     """Generates 3–4 structured English subtitle rewrites with English + Romanization-only enforcement."""
     engine = str(payload.get("engine") or "geminiAPI")
-    model = str(payload.get("model") or "gemini-4-hydrogen")
+    model = canonical_model(str(payload.get("model") or "gemini-helium"))
     base_url = optional_base_url(payload.get("baseURL"))
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.35)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 60.0)

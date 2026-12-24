@@ -104,13 +104,5 @@ def resolve_api_key(engine: str, base_url: str | None, role: str) -> str:
 
 
 def gemini_client(api_key: str):
-    from google import genai
-
-    return genai.Client(
-        api_key=api_key,
-        vertexai=False,
-        http_options={
-            "base_url": _VENDOR_BASES["gemini"][0],
-            "client_args": {"follow_redirects": False, "trust_env": False},
-        },
-    )
+    from .provider_http import gemini_client as create
+    return create(api_key)

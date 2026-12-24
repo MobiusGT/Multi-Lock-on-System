@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from .safety import bounded_json, strip_json_fences, output_directory, fingerprint_for
-
 import base64
 import math
 import json
@@ -13,7 +11,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
-from .provider_http import gemini_client, post, client_args
+from .run_manifest import checkpointed
+from .gemini import canonical_model, output_options
+from .safety import bounded_json, strip_json_fences, output_directory, fingerprint_for
+from .provider_http import gemini_client, post, client_args, provider_session, safe_close
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.contact_sheet import (
     ContactSheetArtifact,
@@ -269,8 +270,10 @@ def qualifies_for_bitmap_fast_path(cue: CueSpec) -> bool:
 
 
 def normalize_gemini_thinking_level(level: str, model: str) -> str:
-    """Clamps Gemini 4 thinking_level cleanly (never MINIMAL; gemini-4-carbon caps at HIGH)."""
+    """Allow minimal on Helium and cap Carbon at high."""
     cleaned = level.strip().lower()
+    if cleaned == "minimal" and canonical_model(model) == "gemini-helium":
+        return cleaned
     if cleaned not in {"low", "medium", "high", "xhigh"}:
         cleaned = "low"
     if "carbon" in model.lower() and cleaned == "xhigh":
@@ -306,6 +309,7 @@ def build_gemini_request_spec(
 
     clamped_thinking = normalize_gemini_thinking_level(config.thinking_level, config.model)
     thinking_enum_map = {
+        "minimal": types.ThinkingLevel.MINIMAL,
         "low": types.ThinkingLevel.LOW,
         "medium": types.ThinkingLevel.MEDIUM,
         "high": types.ThinkingLevel.HIGH,
@@ -353,6 +357,7 @@ def build_gemini_request_spec(
         contents.append(variable_prompt)
 
     gen_config_kwargs: dict[str, Any] = {
+        **output_options(config.model),
         "system_instruction": STAGE2_SYSTEM_INSTRUCTION,
         "temperature": float(config.temperature),
         "response_mime_type": "application/json",
@@ -390,15 +395,12 @@ class GeminiVisionProvider:
         else:
             client = gemini_client(api_key)
 
-        try:
+        with provider_session(client, canonical_model(config.model), owned=self._client_factory is None):
             response = client.models.generate_content(
-                model=config.model,
+                model=canonical_model(config.model),
                 contents=contents,
                 config=gen_config,
             )
-        finally:
-            if self._client_factory is None:
-                client.close()
         self.last_usage = extract_gemini_usage(response)
         text = getattr(response, "text", None)
         if not isinstance(text, str) or not text.strip():
@@ -494,8 +496,8 @@ class OpenAICustomVisionProvider:
         user_content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{sheet_b64}", "detail": detail}})
         user_content.append({"type": "text", "text": variable_prompt})
 
-        with OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1",
-                        http_client=httpx.Client(timeout=120.0, **client_args()), timeout=120.0, max_retries=0) as client:
+        with provider_session(OpenAI(api_key=api_key, base_url=base_url or "https://api.openai.com/v1",
+                        http_client=httpx.Client(timeout=120.0, **client_args()), timeout=120.0, max_retries=0), config.model) as client:
             completion = client.chat.completions.create(
                 model=config.model,
                 temperature=float(config.temperature),
@@ -815,6 +817,7 @@ DEFAULT_PROVIDER_REGISTRY = Stage2ProviderRegistry()
 # MARK: - Stage 2 Orchestrator
 
 
+@checkpointed("stage2_ocr")
 def run_stage2_ocr(
     payload: dict[str, Any],
     *,
@@ -832,7 +835,7 @@ def run_stage2_ocr(
     import time as _time
 
     engine = str(payload.get("engine", "geminiAPI"))
-    model = str(payload.get("model", "gemini-4-hydrogen"))
+    model = canonical_model(str(payload.get("model", "gemini-helium")))
     media_resolution = str(payload.get("mediaResolution", "HIGH"))
     thinking_level = str(payload.get("thinkingLevel", "low"))
     batch_size = int(payload.get("batchSize", 24))
@@ -844,7 +847,7 @@ def run_stage2_ocr(
     max_wait_seconds = float(payload.get("maxRateLimitWaitSeconds", 120.0))
     daily_quota_action = str(payload.get("dailyQuotaAction") or "pause_and_resume")
     fallback_engine = str(payload.get("fallbackEngine") or "")
-    fallback_model = str(payload.get("fallbackModel") or "")
+    fallback_model = canonical_model(str(payload.get("fallbackModel") or ""))
     fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     is_bitmap_input = bool(payload.get("isBitmapInput", False))
     skip_vlm_on_clean_bitmap = bool(payload.get("skipVLMOnHighConfidenceBitmap", False))
@@ -1245,10 +1248,10 @@ def run_stage2_ocr(
         if not paused_rate_limited:
             checkpoint.write_manifest(status="completed")
     finally:
-        for used in (provider, active_provider):
+        for used in ((provider,) if provider is active_provider else (provider, active_provider)):
             close = getattr(used, "close", None)
             if callable(close):
-                close()
+                safe_close(used)
         report = release_accelerator_memory(f"stage2_{active_config.engine}")
         if on_memory is not None:
             on_memory(report)

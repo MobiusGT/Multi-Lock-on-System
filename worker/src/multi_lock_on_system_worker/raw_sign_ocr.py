@@ -18,10 +18,11 @@ from typing import Any, Callable, Protocol, Sequence
 
 from PIL import Image
 
+from .gemini import canonical_model, output_options
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, is_paddleocr_vl
-from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post
+from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post, provider_session, safe_close
 from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
 from multi_lock_on_system_worker.telemetry import (
@@ -422,6 +423,7 @@ class GeminiRawSignProvider:
         part_res = res_map.get(config.media_resolution.upper(), types.PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH)
         clamped_thinking = normalize_gemini_thinking_level(config.thinking_level, config.model)
         thinking_map = {
+            "minimal": types.ThinkingLevel.MINIMAL,
             "low": types.ThinkingLevel.LOW,
             "medium": types.ThinkingLevel.MEDIUM,
             "high": types.ThinkingLevel.HIGH,
@@ -441,6 +443,7 @@ class GeminiRawSignProvider:
         contents.append(prompt)
 
         gen_config = types.GenerateContentConfig(
+            **output_options(config.model),
             system_instruction=RAW_SIGN_SYSTEM_INSTRUCTION,
             temperature=float(config.temperature),
             response_mime_type="application/json",
@@ -448,14 +451,12 @@ class GeminiRawSignProvider:
             thinking_config=types.ThinkingConfig(thinking_level=thinking_map[clamped_thinking]),
         )
         client = gemini_client(api_key)
-        try:
+        with provider_session(client, canonical_model(config.model)):
             response = client.models.generate_content(
-                model=config.model,
+                model=canonical_model(config.model),
                 contents=contents,
                 config=gen_config,
             )
-        finally:
-            client.close()
         self.last_usage = extract_gemini_usage(response)
         text = getattr(response, "text", None)
         if not isinstance(text, str) or not text.strip():
@@ -534,13 +535,13 @@ class OpenAICustomRawSignProvider:
             user_content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}", "detail": detail}})
         user_content.append({"type": "text", "text": prompt})
 
-        with OpenAI(
+        with provider_session(OpenAI(
             api_key=api_key,
             base_url=base_url or "https://api.openai.com/v1",
             http_client=httpx.Client(timeout=120.0, **client_args()),
             timeout=120.0,
             max_retries=0,
-        ) as client:
+        ), config.model) as client:
             completion = client.chat.completions.create(
                 model=config.model,
                 temperature=float(config.temperature),
@@ -596,7 +597,7 @@ class MLXVLMRawSignProvider:
         except MLXVLMNotInstalledError as exc:
             raise RawSignOCRError(str(exc)) from exc
         finally:
-            session.close()
+            safe_close(session)
             release_accelerator_memory("raw_sign_ocr_mlx_vlm")
 
 
@@ -836,7 +837,7 @@ def run_raw_sign_ocr(
 
     job_id = str(payload.get("jobID") or "").strip()
     engine = str(payload.get("engine") or "geminiAPI").strip()
-    model = str(payload.get("model") or "gemini-4-hydrogen").strip()
+    model = canonical_model(str(payload.get("model") or "gemini-helium").strip())
     target_language = str(payload.get("targetLanguage") or "English").strip() or "English"
     source_language = str(payload.get("sourceLanguage") or "jpn").strip() or "jpn"
     media_resolution = str(payload.get("mediaResolution") or "HIGH").strip()

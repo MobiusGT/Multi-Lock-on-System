@@ -43,7 +43,7 @@ def test_transcript_grounded_relay_prompt_and_structured_json() -> None:
     result = run_translate_subtitles(
         {
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "mode": "transcript_grounded_relay",
             "timingAnchor": "keep_foreign_sub_timing",
             "sourceLanguage": "spa",
@@ -98,7 +98,7 @@ def test_protocol_ndjson_round_trip_and_validation() -> None:
             "command": "translate_subtitles",
             "translateSubtitles": {
                 "engine": "geminiAPI",
-                "model": "gemini-4-hydrogen",
+                "model": "gemini-helium",
                 "mode": "original_cc",
                 "targetLanguageCode": "spa",
                 "targetLanguageName": "Spanish",

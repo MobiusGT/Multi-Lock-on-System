@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, prompt_field
-
 import json
 import os
 import re
@@ -11,7 +9,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from .provider_http import gemini_client, post
+from .run_manifest import checkpointed
+from .gemini import MODELS, canonical_model, output_options
+from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, prompt_field
+from .provider_http import gemini_client, post, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn, romanize_japanese
 from multi_lock_on_system_worker.honorifics import annotate_segments, parse_honorifics_options
@@ -77,6 +78,8 @@ def supports_large_context(
         return False
     if context_window_tokens is not None:
         return int(context_window_tokens) >= 32_768
+    if spec := MODELS.get(canonical_model(model or "")):
+        return spec.context_tokens >= 32_768
     if engine in LARGE_CONTEXT_CLOUD_ENGINES:
         return True
     lowered = (model or "").strip().lower()
@@ -283,14 +286,13 @@ def _call_gemini_text(
     from google.genai import types
 
     config = types.GenerateContentConfig(
+        **output_options(model),
         response_mime_type="application/json",
         temperature=float(temperature),
     )
     client = gemini_client(api_key)
-    try:
-        resp = client.models.generate_content(model=model, contents=prompt, config=config)
-    finally:
-        client.close()
+    with provider_session(client, canonical_model(model)):
+        resp = client.models.generate_content(model=canonical_model(model), contents=prompt, config=config)
     if usage is not None:
         in_tok, cached_tok, out_tok = extract_gemini_usage(resp)
         usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
@@ -436,6 +438,7 @@ def _call_deepl_batch(
     return mapped
 
 
+@checkpointed("stage25_enrich")
 def run_stage25_enrich(
     payload: dict[str, Any],
     *,
@@ -451,7 +454,7 @@ def run_stage25_enrich(
     canon_lang = canonical_iso639_2(source_language)
     romanizer_engine = str(payload.get("romanizerEngine") or "deterministic")
     translator_engine = str(payload.get("translatorEngine") or "cloudLLM")
-    translator_model = str(payload.get("translatorModel") or "gemini-4-hydrogen")
+    translator_model = canonical_model(str(payload.get("translatorModel") or "gemini-helium"))
     base_url = optional_base_url(payload.get("baseURL"))
     raw_batch_size = payload.get("batchSize")
     requested_batch_size = int(raw_batch_size) if raw_batch_size is not None else None
@@ -466,7 +469,7 @@ def run_stage25_enrich(
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
-    fallback_model = payload.get("fallbackModel")
+    fallback_model = canonical_model(str(payload.get("fallbackModel") or ""))
     fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None

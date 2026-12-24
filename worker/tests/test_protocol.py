@@ -38,7 +38,7 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
 @pytest.mark.parametrize(
     "command,payload_key,payload",
     [
-        ("test_engine", "testEngine", {"stage": "stage2VisionOCR", "engine": "geminiAPI", "model": "gemini-4-hydrogen", "apiKeyPresent": True}),
+        ("test_engine", "testEngine", {"stage": "stage2VisionOCR", "engine": "geminiAPI", "model": "gemini-helium", "apiKeyPresent": True}),
         ("stage1", "stage1", {"jobID": "j1", "videoPath": "/tmp/v.mkv", "engine": "paddleOCR", "outputDir": "/tmp"}),
         (
             "stage15_stt",
@@ -61,7 +61,7 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
             {
                 "jobID": "j1",
                 "engine": "geminiAPI",
-                "model": "gemini-4-hydrogen",
+                "model": "gemini-helium",
                 "cues": [{"id": "c1", "index": 1, "startMs": 500, "endMs": 2000, "cropPath": "/tmp/c1.png", "stage1Text": "Hello"}],
                 "outputDir": "/tmp/mlos-pytest-protocol-s2",
                 "mockBatchResponses": [
@@ -93,7 +93,7 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
                 "sourceLanguage": "jpn",
                 "romanizerEngine": "deterministic",
                 "translatorEngine": "cloudLLM",
-                "translatorModel": "gemini-4-hydrogen",
+                "translatorModel": "gemini-helium",
                 "segments": [{"id": "s1", "startMs": 500, "endMs": 2000, "language": "jpn", "text": "テスト"}],
                 "outputDir": "/tmp/mlos-pytest-protocol-s25",
                 "mockBatchResponses": [
@@ -175,7 +175,7 @@ def test_stdio_subprocess_exits_cleanly_on_sigterm() -> None:
         "testEngine": {
             "stage": "stage2VisionOCR",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "apiKeyPresent": True,
             "simulateDelaySeconds": 10.0,
         },

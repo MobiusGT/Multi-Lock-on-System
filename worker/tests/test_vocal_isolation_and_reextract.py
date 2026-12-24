@@ -218,7 +218,7 @@ def test_selective_reextract_operations_and_path_traversal_rejection(tmp_path: P
             "jobID": "22222222-2222-2222-2222-222222222222",
             "operation": "re_ocr",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "outputDir": str(out_dir),
             "cues": [
                 {
@@ -313,7 +313,7 @@ def test_selective_reextract_operations_and_path_traversal_rejection(tmp_path: P
             "jobID": "22222222-2222-2222-2222-222222222222",
             "operation": "re_run_qa_slice",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "outputDir": str(out_dir),
             "qaCues": [
                 {
@@ -360,7 +360,7 @@ def test_protocol_and_main_dispatch_selective_reextract(tmp_path: Path) -> None:
                 "jobID": "33333333-3333-3333-3333-333333333333",
                 "operation": "re_ocr",
                 "engine": "geminiAPI",
-                "model": "gemini-4-hydrogen",
+                "model": "gemini-helium",
                 "outputDir": str(out_dir),
                 "cues": [
                     {

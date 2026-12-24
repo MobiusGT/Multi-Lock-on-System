@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from .diagnostics import capture
+from .run_manifest import active_run, digest
+
 from .safety import read_json, atomic_write_json, redact
 
 import math
@@ -181,7 +184,14 @@ class BatchCheckpointStore:
         self.total_batches = total_batches
 
         self._completed: set[int] = set()
-        self._ensure_compatible_manifest()
+        self._digests: dict[str, str] = {}
+        self.run = active_run.get()
+        if self.run and self.run.restart:
+            self.clear()
+        else:
+            self._ensure_compatible_manifest()
+        if self.run:
+            self.run.checkpoint(self)
 
     def _ensure_compatible_manifest(self) -> None:
         if not self.manifest_path.is_file():
@@ -210,10 +220,22 @@ class BatchCheckpointStore:
                 or len(indices) != len(set(indices))):
             self.clear()
             return
-        self._completed.update(indices)
+        checks = existing.get("batch_sha256")
+        if checks is not None and not isinstance(checks, dict):
+            self.clear()
+            return
+        for index in indices:
+            try:
+                checksum = digest(self.batch_path(index), self.stage_dir)
+            except (OSError, ValueError, OverflowError):
+                continue
+            if checks is None or checks.get(str(index)) == checksum:
+                self._completed.add(index)
+                self._digests[str(index)] = checksum
 
     def clear(self) -> None:
         self._completed.clear()
+        self._digests.clear()
         if self.batches_dir.is_dir():
             for child in self.batches_dir.glob("batch_*.json"):
                 try:
@@ -253,6 +275,9 @@ class BatchCheckpointStore:
                         if not all(isinstance(row.get(k), str) for k in (
                                 "originalEnglish", "alignedSourceSTT", "suggestedRevision", "rationale")):
                             return None
+                    elif self.stage == "translate_subtitles":
+                        if not isinstance(row.get("translatedText"), str) or not isinstance(row.get("divergenceFlags"), list):
+                            return None
                     elif not isinstance(row.get("text"), str):
                         return None
                     elif self.stage == "stage15_stt":
@@ -286,6 +311,7 @@ class BatchCheckpointStore:
     def save_batch(self, batch_index: int, payload: Any) -> Path:
         p = self.batch_path(batch_index)
         atomic_write_json(p, payload)
+        self._digests[str(batch_index)] = digest(p, self.stage_dir)
         self._completed.add(batch_index)
         completed = self.completed_batch_indices()
         self.write_manifest(status="in_progress", completed_batches=completed)
@@ -308,12 +334,15 @@ class BatchCheckpointStore:
             "fingerprint": self.fingerprint,
             "total_batches": self.total_batches,
             "completed_batches": completed,
+            "batch_sha256": self._digests,
             "status": status,
             "quota_scope": quota_scope,
             "retry_after_seconds": _retry_seconds(retry_after_seconds) or 0.0,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         atomic_write_json(self.manifest_path, manifest)
+        if self.run:
+            self.run.checkpoint(self)
         return manifest
 
 
@@ -337,6 +366,8 @@ def execute_with_rate_limit_guard(
         try:
             return fn()
         except Exception as exc:
+            if not hasattr(exc, "_worker_error"):
+                capture(exc, "api_error")
             info = classify_rate_limit_error(exc)
             if not info.is_rate_limit:
                 raise

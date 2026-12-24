@@ -313,7 +313,7 @@ def test_qwen4_loads_without_repository_code_and_gets_its_chat_format(monkeypatc
 
 
 @pytest.mark.parametrize(("engine", "model", "calls"), [
-    ("remoteLAN", "gemma4:31b", 5), ("ollamaLlamaCpp", "gemma4:12b", 5), ("remoteLAN", "qwen3.8:27b", 1), ("geminiAPI", "gemini-4-hydrogen", 1),
+    ("remoteLAN", "gemma4:31b", 5), ("ollamaLlamaCpp", "gemma4:12b", 5), ("remoteLAN", "qwen3.8:27b", 1), ("geminiAPI", "gemini-helium", 1),
 ])
 def test_servers_get_single_crops_only_for_models_that_need_them(tmp_path: Path, engine: str, model: str, calls: int) -> None:
     reply = json.dumps({"cues": [{"id": f"#{i + 1:03d}", "text": f"Line {i}", "confidence": 0.9} for i in range(5)]})
@@ -338,7 +338,7 @@ def test_quota_fallback_to_gemma4_also_reads_one_cue_per_call(monkeypatch: pytes
             )
 
     payload = _payload(
-        tmp_path, 5, "gemini-4-hydrogen",
+        tmp_path, 5, "gemini-helium",
         dailyQuotaAction="fallback_local_or_lan", fallbackEngine="mlxVLM", fallbackModel=GEMMA,
     )
     payload["engine"] = "geminiAPI"

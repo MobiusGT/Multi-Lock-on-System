@@ -85,7 +85,7 @@ def test_429_per_minute_recovers_with_retry_after_and_backoff(tmp_path: Path) ->
         {
             "jobID": "rl-rpm",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "batchSize": 1,
             "outputDir": str(tmp_path / "stage2"),
             "checkpointFingerprint": "fp-rpm",
@@ -126,7 +126,7 @@ def test_daily_quota_pauses_cleanly_and_resumes_from_checkpoint_without_duplicat
         {
             "jobID": "rl-rpd",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "batchSize": 1,
             "outputDir": str(stage2_dir),
             "checkpointFingerprint": "fp-rpd",
@@ -160,7 +160,7 @@ def test_daily_quota_pauses_cleanly_and_resumes_from_checkpoint_without_duplicat
         {
             "jobID": "rl-rpd",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "batchSize": 1,
             "outputDir": str(stage2_dir),
             "checkpointFingerprint": "fp-rpd",
@@ -194,7 +194,7 @@ def test_daily_quota_fallback_to_local_or_lan_completes_remaining_batches(tmp_pa
         {
             "jobID": "rl-fb",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "batchSize": 1,
             "outputDir": str(tmp_path / "stage2"),
             "checkpointFingerprint": "fp-fb",

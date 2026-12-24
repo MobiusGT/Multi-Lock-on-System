@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any, Callable
 
+from .gemini import canonical_model, output_options
 from multi_lock_on_system_worker.credentials import resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.line_polish import validate_english_romaji_only
@@ -16,7 +17,7 @@ from multi_lock_on_system_worker.mlx_lm_session import (
     translation_answer_tokens,
     translation_batch_lines,
 )
-from multi_lock_on_system_worker.provider_http import gemini_client, post
+from multi_lock_on_system_worker.provider_http import gemini_client, post, provider_session
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent, execute_with_rate_limit_guard
 from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
 
@@ -115,13 +116,11 @@ def _generate(prompt: str, engine: str, model: str, base: str | None, models: di
             raise ValueError("Missing Gemini API key.")
         # provider_http's Gemini client enforces 300 s, no redirects and the 8 MiB cap.
         client = gemini_client(key)
-        try:
+        with provider_session(client, model):
             response = client.models.generate_content(
-                model=model, contents=prompt, config={"response_mime_type": "application/json", "temperature": 0.0}
+                model=canonical_model(model), contents=prompt, config={**output_options(model), "response_mime_type": "application/json", "temperature": 0.0}
             )
             return "text", response.text or ""
-        finally:
-            client.close()
 
     if engine == "localLLM" and not base:
         try:
@@ -199,7 +198,7 @@ def run_judge_conflicts(
     glossary = [{key: _field(term, key, 160) for key in ("term", "reading", "category")}
                 for term in payload.get("glossary", []) if isinstance(term, dict) and _field(term, "term")]
     engine = payload.get("engine") or "geminiAPI"
-    model = payload.get("model") or "gemini-4-hydrogen"
+    model = canonical_model(payload.get("model") or "gemini-helium")
     base = validate_base_url(payload["baseURL"]) if payload.get("baseURL") else None
     mocks = iter(payload["mockResponses"]) if isinstance(payload.get("mockResponses"), list) else None
     size = translation_batch_lines(engine) or _BATCH

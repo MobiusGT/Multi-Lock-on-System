@@ -13,6 +13,8 @@ import time
 from typing import Any, TextIO
 
 from multi_lock_on_system_worker import __version__
+from multi_lock_on_system_worker.diagnostics import capture, request_context
+from multi_lock_on_system_worker.gemini import canonical_model
 from multi_lock_on_system_worker.ai_draft import AIDraftError, run_generate_ai_draft
 from multi_lock_on_system_worker.chapter_generator import ChapterGenerationError, run_generate_chapters
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
@@ -94,7 +96,25 @@ def _sleep_cancelable(seconds: float) -> bool:
     return _CANCEL_EVENT.is_set()
 
 
-def handle_request(
+def handle_request(request: dict[str, Any], *, out_stream: TextIO | None = None) -> dict[str, Any]:
+    stage = request["command"]
+    payload = next((v for k, v in request.items() if k != "memoryPolicy" and isinstance(v, dict)), {})
+    model = payload.get("model") or payload.get("translatorModel") or ""
+    if not model and stage in {"stage2_ocr", "stage25_enrich", "stage35_qa", "polish_line",
+                                "judge_conflicts", "generate_ai_draft", "extract_glossary",
+                                "generate_chapters", "raw_sign_ocr", "translate_subtitles"}:
+        model = "gemini-helium"
+    token = request_context.set((stage, canonical_model(str(model))))
+    try:
+        return _dispatch(request, out_stream=out_stream)
+    except Exception as exc:
+        capture(exc)
+        raise
+    finally:
+        request_context.reset(token)
+
+
+def _dispatch(
     request: dict[str, Any],
     *,
     out_stream: TextIO | None = None,
@@ -107,6 +127,9 @@ def handle_request(
         experimental_ram=memory.get("experimentalRAM") is True, tight_budget=memory.get("tightBudget") is True
     )
 
+    if command in {"stage15_stt", "stage2_ocr", "stage25_enrich", "stage35_qa"}:
+        emit_event(request_id=request_id, command=command, kind="progress", phase="loading",
+                   message="Loading stage inputs…", stream=out_stream)
     if command == "test_engine":
         return _handle_test_engine(request_id, request.get("testEngine") or {}, out_stream=out_stream)
     if command == "stage1":
@@ -191,7 +214,7 @@ def _handle_test_engine(
     start = time.monotonic()
     stage = str(payload.get("stage", "stage2VisionOCR"))
     engine = str(payload.get("engine", "geminiAPI"))
-    model = str(payload.get("model", ""))
+    model = canonical_model(str(payload.get("model", "")))
     api_key_present = bool(payload.get("apiKeyPresent", False))
     simulate_delay = payload.get("simulateDelaySeconds")
 
@@ -946,7 +969,8 @@ def _handle_translate_subtitles(
         result = run_translate_subtitles(
             payload,
             on_progress=lambda fraction, current, total, message: emit(
-                "progress", fraction=fraction, current=current, total=total, message=message
+                "progress", fraction=fraction, current=current, total=total, message=message,
+                phase="loading" if current == 0 and payload.get("engine") == "localLLM" else None,
             ),
             on_memory=lambda report: emit(
                 "memory",
@@ -1088,7 +1112,10 @@ def run_stdio_loop(
         try:
             handle_request(request, out_stream=writer)
         except Exception as exc:  # pragma: no cover - safety net for unexpected worker crashes
-            release_accelerator_memory("internal_error")
+            try:
+                release_accelerator_memory("internal_error")
+            except Exception as cleanup:
+                capture(cleanup, "cleanup_error")
             emit_event(
                 request_id=str(request.get("requestID", "unknown")),
                 command=str(request.get("command", "test_engine")),
@@ -1132,6 +1159,7 @@ def cli(argv: list[str] | None = None) -> int:
     if "--stdio" in args:
         _install_signal_handlers()
         logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpx2").setLevel(logging.WARNING)
         threading.Thread(target=_watch_parent, args=(os.getppid(),), daemon=True).start()
         return run_stdio_loop()
     print(json.dumps({"ok": True, "ready": True, "version": __version__}))

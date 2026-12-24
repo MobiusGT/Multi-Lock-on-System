@@ -28,7 +28,7 @@ def test_disallowed_script_detector_catches_kana_kanji_hangul_and_allows_english
 def test_polish_line_accepts_clean_english_and_romaji_response() -> None:
     payload = {
         "engine": "geminiAPI",
-        "model": "gemini-4-hydrogen",
+        "model": "gemini-helium",
         "sourceLanguage": "jpn",
         "currentMasterText": "It is not like I wanted to save you or anything.",
         "candidateLines": [
@@ -109,7 +109,7 @@ def test_polish_line_rejects_cjk_leak_and_succeeds_after_automatic_corrective_re
     result = run_polish_line(
         {
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "currentMasterText": "Let us go quickly.",
             "originalCC": "早く行こう！",
             "romaji": "Hayaku ikou!",
@@ -142,7 +142,7 @@ def test_polish_line_fails_cleanly_if_retry_still_contains_cjk() -> None:
         run_polish_line(
             {
                 "engine": "geminiAPI",
-                "model": "gemini-4-hydrogen",
+                "model": "gemini-helium",
                 "currentMasterText": "We must win.",
                 "mockResponses": [bad_json, bad_json],
             }
@@ -156,7 +156,7 @@ def test_stdio_polish_line_round_trip() -> None:
         "command": "polish_line",
         "polishLine": {
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "currentMasterText": "All units, fire!",
             "romaji": "Zentai, ute!",
             "mockResponses": [

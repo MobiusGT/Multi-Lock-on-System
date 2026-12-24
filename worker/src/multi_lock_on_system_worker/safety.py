@@ -65,15 +65,19 @@ def prompt_field(value: Any, limit: int = 512) -> str:
                             for c in text).split())[:limit]
 
 
-def redact(value: Any) -> str:
-    text = str(value)[:8192]
+def scrub(value: Any) -> str:
+    text = str(value)
     for name, secret in os.environ.items():
         if name.endswith(("_API_KEY", "_TOKEN", "_SECRET")) and secret:
             text = text.replace(secret, "[redacted]")
     text = re.sub(r"(?i)https?://\S+|(?:sk-|AIza)[\w-]+", "[redacted]", text)
-    text = re.sub(r"""(?i)(?:bearer|authorization|(?:x-goog-)?api[-_]?key|token|secret|key)["'\s:=]+(?:bearer\s+)?[^\s,;]+""",
+    text = re.sub(r"""(?i)(?:bearer|authorization|(?:x-goog-)?api[-_]?key|token|secret|key)["'\s:=]+(?:(?:bearer|basic)\s+)?[^\s,;]+""",
                   "[redacted]", text)
-    return text[:1024]
+    return text
+
+
+def redact(value: Any) -> str:
+    return scrub(value)[:1024]
 
 
 _LOCAL_ENV = frozenset({
@@ -185,6 +189,8 @@ def atomic_write_json(path: Path, data: Any) -> None:
         for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True).iterencode(data):
             file.write(chunk.encode())
         file.write(b"\n")
+        file.flush()
+        os.fsync(file.fileno())
 
 
 def fingerprint_for(payload: dict[str, Any]) -> str:

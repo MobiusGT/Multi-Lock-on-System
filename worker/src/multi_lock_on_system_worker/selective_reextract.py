@@ -24,6 +24,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 from PIL import Image
 
+from .gemini import canonical_model
 from multi_lock_on_system_worker.contact_sheet import safe_image_bytes
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
@@ -254,7 +255,7 @@ def run_selective_reextract(
             stage2_payload: dict[str, Any] = {
                 "jobID": job_id,
                 "engine": str(payload.get("engine") or "geminiAPI"),
-                "model": str(payload.get("model") or "gemini-4-hydrogen"),
+                "model": canonical_model(str(payload.get("model") or "gemini-helium")),
                 "mediaResolution": str(payload.get("mediaResolution") or "HIGH"),
                 "thinkingLevel": str(payload.get("thinkingLevel") or "low"),
                 "batchSize": int(payload.get("batchSize") or min(12, max(1, len(validated_cues)))),
@@ -348,13 +349,13 @@ def run_selective_reextract(
             ocr_results: list[dict[str, Any]] = []
             usage = None
             provider_name = str(payload.get("engine") or "none")
-            model_name = str(payload.get("model") or "")
+            model_name = canonical_model(str(payload.get("model") or ""))
 
             if run_ocr:
                 stage2_payload = {
                     "jobID": job_id,
                     "engine": provider_name,
-                    "model": model_name or "gemini-4-hydrogen",
+                    "model": model_name or "gemini-helium",
                     "mediaResolution": str(payload.get("mediaResolution") or "HIGH"),
                     "thinkingLevel": str(payload.get("thinkingLevel") or "low"),
                     "batchSize": int(payload.get("batchSize") or min(12, max(1, len(ocr_cues_input)))),
@@ -503,7 +504,7 @@ def run_selective_reextract(
             "jobID": job_id,
             "sourceLanguage": str(payload.get("sourceLanguage") or "jpn"),
             "engine": str(payload.get("engine") or "geminiAPI"),
-            "model": str(payload.get("model") or "gemini-4-hydrogen"),
+            "model": canonical_model(str(payload.get("model") or "gemini-helium")),
             "thinkingLevel": str(payload.get("thinkingLevel") or "medium"),
             "temperature": float(payload.get("temperature") if payload.get("temperature") is not None else 0.1),
             "baseURL": payload.get("baseURL"),

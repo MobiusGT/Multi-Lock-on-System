@@ -252,7 +252,7 @@ def test_ndjson_dispatch_round_trip_and_schema_retry(tmp_path: Path) -> None:
         "rawSignOCR": {
             "jobID": "JOB-3",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "outputDir": str(out_dir),
             "frameWidth": 1920,
             "frameHeight": 1080,

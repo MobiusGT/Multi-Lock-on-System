@@ -175,7 +175,7 @@ def test_malformed_batch_retries_cleanly_and_separates_dual_speaker_and_noise(tm
         {
             "jobID": "job-retry",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "mediaResolution": "HIGH",
             "thinkingLevel": "low",
             "batchSize": 18,
@@ -243,7 +243,7 @@ def test_gemini_provider_wires_media_resolution_thinking_level_and_prompt_rules(
 
     cfg = Stage2ProviderConfig(
         engine="geminiAPI",
-        model="gemini-4-hydrogen",
+        model="gemini-helium",
         media_resolution=resolution,
         thinking_level="low",
         temperature=0.0,
@@ -265,8 +265,8 @@ def test_gemini_provider_wires_media_resolution_thinking_level_and_prompt_rules(
         expected_cfg_res = getattr(genai_types.MediaResolution, f"MEDIA_RESOLUTION_{resolution}")
         assert gen_config.media_resolution == expected_cfg_res
 
-    # Verify Gemini 4 thinking_level never sends MINIMAL and clamps xhigh on gemini-4-carbon
-    assert normalize_gemini_thinking_level("minimal", "gemini-4-hydrogen") == "low"
+    # Helium accepts minimal, while Carbon caps xhigh at high.
+    assert normalize_gemini_thinking_level("minimal", "gemini-helium") == "minimal"
     assert normalize_gemini_thinking_level("xhigh", "gemini-4-carbon") == "high"
     assert normalize_gemini_thinking_level("xhigh", "gemini-4-neon") == "xhigh"
 
@@ -284,7 +284,7 @@ def test_gemini_provider_wires_media_resolution_thinking_level_and_prompt_rules(
     provider = GeminiVisionProvider(client_factory=lambda _key: fake_client)
     raw = provider.transcribe_sheet(artifact, prompt, cfg)
     assert raw == '{"cues":[]}'
-    assert captured["model"] == "gemini-4-hydrogen"
+    assert captured["model"] == "gemini-helium"
 
 
 def test_local_mlx_and_pytorch_stages_invoke_explicit_memory_handoff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

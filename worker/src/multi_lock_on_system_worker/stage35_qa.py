@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for
-
 import json
 import os
 import re
@@ -11,7 +9,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .provider_http import gemini_client
+from .run_manifest import checkpointed
+from .gemini import canonical_model, output_options
+from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for
+from .provider_http import gemini_client, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_lm_session import translation_answer_tokens, translation_batch_lines
@@ -37,8 +38,10 @@ class Stage35ProviderError(RuntimeError):
 
 
 def clamped_gemini_thinking_level(thinking_level: str, model: str) -> str:
-    """Normalizes Gemini 4 thinking_level; never sends 'minimal' and clamps gemini-4-carbon to 'high'."""
+    """Allow minimal on Helium and cap Carbon at high."""
     raw = (thinking_level or "medium").strip().lower()
+    if raw == "minimal" and canonical_model(model or "") == "gemini-helium":
+        return raw
     if raw not in {"low", "medium", "high", "xhigh"}:
         raw = "medium"
     if "carbon" in (model or "").lower() and raw == "xhigh":
@@ -166,21 +169,21 @@ def _call_gemini_qa(
     thinking_enum = getattr(types.ThinkingLevel, level_name, types.ThinkingLevel.MEDIUM)
 
     config = types.GenerateContentConfig(
+        **output_options(model),
         response_mime_type="application/json",
         temperature=float(temperature),
         thinking_config=types.ThinkingConfig(thinking_level=thinking_enum),
     )
     client = gemini_client(api_key)
-    try:
-        resp = client.models.generate_content(model=model, contents=prompt, config=config)
-    finally:
-        client.close()
+    with provider_session(client, canonical_model(model)):
+        resp = client.models.generate_content(model=canonical_model(model), contents=prompt, config=config)
     if usage is not None:
         in_tok, cached_tok, out_tok = extract_gemini_usage(resp)
         usage.record_request(input_tokens=in_tok, cached_tokens=cached_tok, output_tokens=out_tok, requests=1)
     return resp.text or ""
 
 
+@checkpointed("stage35_qa")
 def run_stage35_qa(
     payload: dict[str, Any],
     *,
@@ -193,7 +196,7 @@ def run_stage35_qa(
     """Executes optional advisory-only Stage 3.5 Translation / Idiom QA with whole-episode single-shot
     for >= 32K context models, sparse issue-only output, and per-batch checkpointing."""
     engine = str(payload.get("engine") or "disabled")
-    model = str(payload.get("model") or "gemini-4-hydrogen")
+    model = canonical_model(str(payload.get("model") or "gemini-helium"))
     source_language = str(payload.get("sourceLanguage") or "jpn")
     thinking_level = clamped_gemini_thinking_level(str(payload.get("thinkingLevel") or "medium"), model)
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
@@ -211,7 +214,7 @@ def run_stage35_qa(
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()
     fallback_engine = payload.get("fallbackEngine")
-    fallback_model = payload.get("fallbackModel")
+    fallback_model = canonical_model(str(payload.get("fallbackModel") or ""))
     fallback_base_url = optional_base_url(payload.get("fallbackBaseURL"))
     mock_responses: list[str] | None = payload.get("mockBatchResponses")
     mock_iter = iter(mock_responses) if isinstance(mock_responses, list) else None

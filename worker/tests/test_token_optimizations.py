@@ -66,7 +66,7 @@ def test_stage25_whole_episode_single_shot_and_unified_romaji_en(tmp_path: Path)
             "sourceLanguage": "jpn",
             "romanizerEngine": "llm",
             "translatorEngine": "cloudLLM",
-            "translatorModel": "gemini-4-hydrogen",
+            "translatorModel": "gemini-helium",
             "batchSize": 25,
             "segments": segments,
             "outputDir": str(tmp_path / "stage25"),
@@ -84,7 +84,7 @@ def test_stage25_whole_episode_single_shot_and_unified_romaji_en(tmp_path: Path)
     movie_batches = build_text_batches(
         [{"id": f"m{i}", "text": "短いセリフ"} for i in range(620)],
         engine="cloudLLM",
-        model="gemini-4-hydrogen",
+        model="gemini-helium",
         requested_batch_size=25,
     )
     assert [len(b) for b in movie_batches] == [500, 120]
@@ -182,7 +182,7 @@ def test_stage2_sparse_json_schema_and_prefix_cache_ordering(tmp_path: Path) -> 
     contents, _cfg = build_gemini_request_spec(
         artifact,
         prompt,
-        Stage2ProviderConfig(engine="geminiAPI", model="gemini-4-hydrogen", media_resolution="HIGH"),
+        Stage2ProviderConfig(engine="geminiAPI", model="gemini-helium", media_resolution="HIGH"),
     )
 
     sample_idx = next(i for i, c in enumerate(contents) if isinstance(c, str) and "Target Style Sample" in c)
@@ -237,7 +237,7 @@ def test_tight_contact_sheet_dark_trim_two_column_packing_and_crop_dedup(tmp_pat
         {
             "jobID": "job-dedup",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "outputDir": str(dedup_dir),
             "cues": [
                 {"id": "c1", "index": 1, "startMs": 1000, "endMs": 3000, "zone": "top", "cropPath": op_crop},
@@ -277,7 +277,7 @@ def test_bitmap_smart_media_resolution_escalation_and_optional_fast_path(tmp_pat
         {
             "jobID": "job-bitmap-opt",
             "engine": "geminiAPI",
-            "model": "gemini-4-hydrogen",
+            "model": "gemini-helium",
             "mediaResolution": "HIGH",
             "isBitmapInput": True,
             "skipVLMOnHighConfidenceBitmap": True,
