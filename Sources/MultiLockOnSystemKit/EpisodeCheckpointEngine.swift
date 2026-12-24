@@ -44,6 +44,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     public var signComment: String?
     /// 18d: the opening, ending or karaoke tag. Nil without one.
     public var song: SongTag?
+    /// 18o: the mark of times set on frames. Nil without one.
+    public var frameTiming: FrameTiming?
 
     public init(
         id: UUID = UUID(),
@@ -64,7 +66,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         timingModified: Bool = false,
         isSign: Bool = false,
         signComment: String? = nil,
-        song: SongTag? = nil
+        song: SongTag? = nil,
+        frameTiming: FrameTiming? = nil
     ) {
         self.id = id
         self.index = index
@@ -85,11 +88,12 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         self.isSign = isSign
         self.signComment = Self.nonEmpty(signComment)
         self.song = song?.isEmpty == false ? song : nil
+        self.frameTiming = frameTiming
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, index, startMs, endMs, text, secondaryText, isItalic, zone, isTypeset, isNoise, isVerified
-        case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment, song
+        case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment, song, frameTiming
     }
 
     /// Tolerates checkpoints written by newer builds: unknown zones read as `.bottom`, missing flags as off.
@@ -114,7 +118,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
             timingModified: try c.decodeIfPresent(Bool.self, forKey: .timingModified) ?? false,
             isSign: try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false,
             signComment: try c.decodeIfPresent(String.self, forKey: .signComment),
-            song: try? c.decodeIfPresent(SongTag.self, forKey: .song)
+            song: try? c.decodeIfPresent(SongTag.self, forKey: .song),
+            frameTiming: try? c.decodeIfPresent(FrameTiming.self, forKey: .frameTiming)
         )
     }
 
@@ -134,10 +139,12 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         abs(startMs - other.startMs) <= toleranceMs && abs(endMs - other.endMs) <= toleranceMs
     }
 
-    /// Every field except `index`, which is renumbered whenever cues are added or removed.
+    /// Every field except `index`, which is renumbered whenever cues are added or removed, and the mark of frame times, which
+    /// changes nothing a person can see.
     public func hasSameState(as other: Self) -> Bool {
         var aligned = other
         aligned.index = index
+        aligned.frameTiming = frameTiming
         return aligned == self
     }
 
@@ -178,6 +185,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         var copy = self
         copy.startMs = baseline.startMs
         copy.endMs = baseline.endMs
+        copy.frameTiming = baseline.frameTiming
         copy.timingApproved = baseline.timingApproved
         copy.timingModified = baseline.timingModified
         return copy
@@ -193,6 +201,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isSign = false
         copy.signComment = nil
         copy.song = nil
+        copy.frameTiming = nil
         copy.isNoise = false
         return copy
     }

@@ -13,6 +13,7 @@
 #                                                      sheets of Show Presets, the model lists with the GPU memory limit, and the
 #                                                      local model pickers with installed, deleted and no models and the API keys
 #        APP_SNAPSHOT_PAGES=stt-classic tools/snap.sh  the mode picker of STT Compare, and Classic with 16:9 and 4:3 video
+#        APP_SNAPSHOT_PAGES=stt-frames tools/snap.sh   every view of STT Compare with frame numbers, and with times to compare
 #        APP_SNAPSHOT_PAGES=stt-scroll tools/snap.sh   how long the frames of STT Compare take while a list of 460 lines scrolls
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark

@@ -493,6 +493,8 @@ nonisolated final class SubtitleCue {
     /// 12-21b persisted `CueLockFlags` bitmask (default `0` for transparent SwiftData migration;
     /// toggling locks never invalidates Stage 1–3.5 caches or `MasteringFingerprint`).
     var cueLocksRawValue: Int = 0
+    /// 18o: `FrameTiming`, empty for a line whose times were never set on frames.
+    var frameTimingRaw: String = ""
 
     var cueLocks: CueLockFlags {
         get { CueLockFlags(intRawValue: cueLocksRawValue) }
@@ -509,6 +511,12 @@ nonisolated final class SubtitleCue {
             songSectionRaw = newValue.section == .none ? "" : newValue.section.rawValue
             isKaraoke = newValue.isKaraoke
         }
+    }
+
+    /// 18o: the mark of times set on frames. Each edge drops out of it as soon as something else moves that edge.
+    var frameTiming: FrameTiming? {
+        get { FrameTiming(rawValue: frameTimingRaw) }
+        set { frameTimingRaw = newValue?.rawValue ?? "" }
     }
 
     /// 18e: a lyric that a person corrected, or that came from the season. OCR of the same place never replaces it again.

@@ -119,10 +119,12 @@ struct CueFrameSheetTests {
     @Test("The gallery cuts nothing off in both window sizes, whether the transcripts are under the video or in the editor", arguments: [
         GalleryCase(testDescription: "880×560, 16:9", size: CGSize(width: 660, height: 508), shape: "16:9"),
         GalleryCase(testDescription: "880×560, 4:3", size: CGSize(width: 660, height: 508), shape: "4:3"),
-        GalleryCase(testDescription: "1160×760, 16:9", size: CGSize(width: 940, height: 708), shape: "16:9", isUnderVideo: true),
+        GalleryCase(testDescription: "1160×760, 16:9", size: CGSize(width: 940, height: 708), shape: "16:9"),
+        // 18o: since **Time | Frames** the controls need two rows here, so the room under the video starts a little higher up.
+        GalleryCase(testDescription: "1160×800, 16:9", size: CGSize(width: 940, height: 748), shape: "16:9", isUnderVideo: true),
         GalleryCase(testDescription: "1160×760, 4:3", size: CGSize(width: 940, height: 708), shape: "4:3"),
         GalleryCase(
-            testDescription: "1160×760, 16:9 with two rows of English", size: CGSize(width: 940, height: 708), shape: "16:9",
+            testDescription: "1160×800, 16:9 with two rows of English", size: CGSize(width: 940, height: 748), shape: "16:9",
             english: "Akari, wait for me before the gate closes, because the others have already gone home and I cannot carry it!", isUnderVideo: true
         ),
     ])
@@ -130,7 +132,7 @@ struct CueFrameSheetTests {
         let page = try page(english: gallery.english), size = gallery.size
         defer { page.close() }
         page.model.fetchJob(uid: page.cues[0].jobUID)?.displayAspectRatio = gallery.shape
-        // One more button above the gallery, which gives it a second row there.
+        // One more button above the gallery.
         if !gallery.isUnderVideo { page.cues[2].editedText = "Two  spaces"; page.model.dismissHygiene(uid: page.cues[2].uid) }
         page.model.sttCompareViewMode = .gallery
         page.window.setContentSize(size)

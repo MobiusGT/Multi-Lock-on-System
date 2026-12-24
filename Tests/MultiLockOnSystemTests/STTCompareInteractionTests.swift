@@ -453,7 +453,7 @@ final class Page {
     }
 
     enum Key: CaseIterable {
-        case left, right, j, k, space, comma, period, escape, up, down, x, t, b
+        case left, right, j, k, space, comma, period, leftBracket, rightBracket, escape, up, down, x, t, b
 
         var code: UInt16 {
             switch self {
@@ -464,6 +464,8 @@ final class Page {
             case .space: 49
             case .comma: 43
             case .period: 47
+            case .leftBracket: 33
+            case .rightBracket: 30
             case .escape: 53
             case .up: 126
             case .down: 125
@@ -481,6 +483,8 @@ final class Page {
             case .space: " "
             case .comma: ","
             case .period: "."
+            case .leftBracket: "["
+            case .rightBracket: "]"
             case .escape: "\u{1B}"
             case .up: "\u{F700}"
             case .down: "\u{F701}"

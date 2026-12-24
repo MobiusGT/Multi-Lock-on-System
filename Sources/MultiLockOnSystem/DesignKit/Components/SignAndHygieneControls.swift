@@ -193,6 +193,8 @@ struct HygieneFixControls: View {
 struct HygieneFixStatus: View {
     let report: SubtitleHygieneReport
     @Binding var result: HygieneFixResult?
+    /// 18o: one short part at a time, for a small page.
+    var isCompact = false
     let restore: @MainActor () -> Void
 
     var body: some View {
@@ -204,8 +206,9 @@ struct HygieneFixStatus: View {
                     .fixedSize()
                     .transition(.opacity)
             }
-            if report.dismissedCount > 0 {
-                Button("Restore \(report.dismissedCount) Dismissed", systemImage: "arrow.uturn.backward", action: restore)
+            if report.dismissedCount > 0, !isCompact || result == nil {
+                Button("Restore \(report.dismissedCount)\(isCompact ? "" : " Dismissed")", systemImage: "arrow.uturn.backward", action: restore)
+                    .accessibilityLabel("Restore \(report.dismissedCount) Dismissed")
                     .buttonStyle(.borderless)
                     .fixedSize()
                     .help("Show the dismissed punctuation and spacing warnings of this episode again")

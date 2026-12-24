@@ -432,6 +432,20 @@ final class AppModel {
             sttCompareViewMode.save(to: sttCompareDefaults)
         }
     }
+    /// 18o: whether STT Compare shows times or frame numbers (persisted).
+    var sttCompareTimingDisplay = STTCompareTimingDisplay.time {
+        didSet {
+            guard sttCompareTimingDisplay != oldValue else { return }
+            flushPendingCueEdits()
+            sttCompareTimingDisplay.save(to: sttCompareDefaults)
+        }
+    }
+    /// 18o: the frames of each episode that was looked at (`AppModel+FrameTiming.swift`).
+    var frameTimelines: [UUID: EpisodeFrames] = [:]
+    /// Counted frames of the others, so that a list with every episode looks each of them up once.
+    @ObservationIgnored var estimatedFrames: [UUID: EpisodeFrames] = [:]
+    @ObservationIgnored let frameTimelineLoader = VideoFrameTimelineLoader()
+    var frameTimingNote: FrameTimingNote?
     /// 18m: where the dividers of **Classic** are. Saved when a drag ends.
     var classicSplits = ClassicWorkspaceLayoutSolver.Splits()
     /// Nil keeps previews and automated runs away from the user's choices.
@@ -1178,6 +1192,7 @@ final class AppModel {
         let sttCompareDefaults: UserDefaults? = isEphemeralTestStore ? nil : .standard
         self.sttCompareDefaults = sttCompareDefaults
         sttCompareViewMode = STTCompareViewMode.load(from: sttCompareDefaults)
+        sttCompareTimingDisplay = STTCompareTimingDisplay.load(from: sttCompareDefaults)
         classicSplits = ClassicWorkspaceLayoutSolver.Splits.load(from: sttCompareDefaults)
         timingFixerWaveformPreferences = SubCompareWaveformPreferences.load(
             from: waveformDefaults, prefix: SubCompareWaveformPreferences.timingFixerKeyPrefix

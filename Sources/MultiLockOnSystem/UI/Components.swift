@@ -169,6 +169,8 @@ nonisolated struct WrappingRow: Layout {
     struct Trailing: LayoutValueKey { static let defaultValue = false }
     /// 18m: goes below the other views as soon as one line is not enough for all of them.
     struct Below: LayoutValueKey { static let defaultValue = false }
+    /// 18o: counts with its smallest size, and gets the room that the others leave in its line.
+    struct Filling: LayoutValueKey { static let defaultValue = false }
 
     /// 18d: the lines for one width. SwiftUI asks for the same width several times, and a row can hold another one.
     struct Cache {
@@ -227,7 +229,7 @@ nonisolated struct WrappingRow: Layout {
 
     private func lines(for subviews: Subviews, width: CGFloat, cache: inout Cache) -> [Line] {
         if let known = cache.lines[width] { return known }
-        let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits(.unspecified) }
+        let ideal = cache.ideal ?? subviews.map { $0.sizeThatFits($0[Filling.self] ? .zero : .unspecified) }
         cache.ideal = ideal
         var lines: [Line] = []
         let shown = subviews.indices.filter { ideal[$0] != .zero }
@@ -245,6 +247,13 @@ nonisolated struct WrappingRow: Layout {
             lines[lines.count - 1].items.append((index, size))
             lines[lines.count - 1].height = max(lines[lines.count - 1].height, size.height)
         }
+        for (place, line) in lines.enumerated() where width.isFinite {
+            guard let item = line.items.firstIndex(where: { subviews[$0.index][Filling.self] }) else { continue }
+            let old = line.items[item].size
+            let size = subviews[line.items[item].index].sizeThatFits(.init(width: old.width + max(0, width - line.width), height: nil))
+            lines[place].items[item].size = size
+            lines[place].width += size.width - old.width
+        }
         cache.lines[width] = lines
         return lines
     }
@@ -255,6 +264,9 @@ extension View {
 
     /// 18m: starts a new line of a `WrappingRow` that is too narrow for one line, together with the other views marked so.
     func rowBelow() -> some View { layoutValue(key: WrappingRow.Below.self, value: true) }
+
+    /// 18o: takes the room that is left in its line of a `WrappingRow`, for a view that can show more or less.
+    func rowFilling() -> some View { layoutValue(key: WrappingRow.Filling.self, value: true) }
 }
 
 /// A workspace's Clear button. It always asks first, so the alert must say what goes and what stays.

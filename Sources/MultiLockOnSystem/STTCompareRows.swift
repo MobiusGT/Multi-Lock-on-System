@@ -313,6 +313,10 @@ final class LineActions {
         perform { $2.nudgeCueTiming(uid: $0.uid, deltaStartMs: isEnd ? 0 : ms, deltaEndMs: isEnd ? ms : 0, undoManager: undoManager) }
     }
 
+    func nudgeFrame(_ edge: CueEdge, by delta: Int) {
+        perform { $2.nudgeFrame(by: delta, edge, of: $0.uid, undoManager: undoManager) }
+    }
+
     func edit(_ text: String, _ rationale: String) {
         perform { $2.updateCueText(uid: $0.uid, newText: text, logReleaseNoteIfTracked: true, rationale: rationale, undoManager: undoManager) }
     }
@@ -383,7 +387,8 @@ extension CompareLine {
             speakerHelp: cue.sttReconciliationTooltip, isNearDuplicate: list.index.nearDuplicateIDs.contains(cue.uid),
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, locks: cue.cueLocks,
             isDrawing: model.isCueVectorDrawing(cue), width: list.widths.report(for: cue), warning: list.hygiene.warning(for: cue),
-            review: KitCueReviewControls.Values(reviewing: cue)
+            review: KitCueReviewControls.Values(reviewing: cue),
+            labels: model.sttCompareTimingDisplay == .frames ? Times(model.frameRange(of: cue)) : Times(startMs: cue.startMs, endMs: cue.endMs)
         )
     }
 }
@@ -493,6 +498,28 @@ private struct TableRow: View {
         }
     }
 
+    /// The start of a line as a time, or as much of its frames as there is room for. Its row never gets taller for them.
+    private struct PlaceTimes: View {
+        let times: CompareLine.Times
+
+        var body: some View {
+            Group {
+                if let spoken = times.spoken {
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(times.places, id: \.self) { Text(verbatim: $0).fixedSize() }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: spoken))
+                    .help(Text(verbatim: times.places[0]))
+                } else {
+                    Text(verbatim: times.start)
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
     /// Two rows: the number with the time and the marks of signs and songs, and the buttons for sound, **Verify** and AI with the
     /// badges of the line.
     private struct Place: View {
@@ -508,9 +535,8 @@ private struct TableRow: View {
                     SteadyPart(line.isBookmarked, actions) { isMarked, actions in
                         ReviewBookmarkButton(marked: isMarked) { actions.toggleBookmark() }
                     }
-                    Text(verbatim: SubtitleCue.formatMs(line.startMs))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    PlaceTimes(times: line.times)
+                        .rowFilling()
                     // Symbols only: the lit buttons below the text say the same in words.
                     KeptPart(line.isSign ? line.signComment : nil, actions) { comment, _ in SignBadge(comment: comment) }
                         .labelStyle(.iconOnly)
@@ -756,6 +782,10 @@ private struct RowMenu: View {
         LineTagMenuItems(cue: cue, targets: model.lineTargets(uid)) { tag, targets in
             list.tagNote = model.toggleTag(tag, on: targets, undoManager: undoManager).message
         }
+        Button(count > 1 ? "Snap \(count) Lines to Frames" : "Snap to Frames", systemImage: "rectangle.split.3x1") {
+            list.tagNote = model.snapToFrames(model.lineTargets(uid), undoManager: undoManager).message
+        }
+        .disabled(count == 1 && !cue.cueLocks.canMutateStart && !cue.cueLocks.canMutateEnd)
         if !cue.dismissedHygieneRaw.isEmpty {
             Button("Restore Dismissed Warnings", systemImage: "arrow.uturn.backward") {
                 model.restoreDismissedHygiene(for: cue.jobUID, uid: uid, undoManager: undoManager)

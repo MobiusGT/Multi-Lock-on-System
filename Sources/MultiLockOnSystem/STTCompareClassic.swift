@@ -97,7 +97,7 @@ struct STTCompareClassic<Memory: View>: View {
             // It stays when the line changes, and with it the sound that it read already.
             CueWaveformPanel(
                 cue: cue, neighbors: list.index.neighbors[cue.uid] ?? [], stripHeight: Self.waveformHeight(in: height), showsPreview: false,
-                player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil
+                showsFrames: true, player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil
             )
             .gridProbe("classic-waveform", area: "", edge: "=classic-waveform")
             ClassicLineEditor(
@@ -182,25 +182,35 @@ private struct ClassicTimingBar: View {
     var body: some View {
         let length = max(0, cue.endMs - cue.startMs)
         let speed = DialogueContextClipper.charactersPerSecond(text: cue.editedText, durationMs: length)
-        let isFast = !cue.isSign && speed > SubtitleQCLinter.warningCPSThreshold
+        let isFast = !cue.isSign && speed > SubtitleQCLinter.warningCPSThreshold, showsFrames = model.sttCompareTimingDisplay == .frames
         HStack(spacing: Space.xs) {
             Text(cue.numberLabel)
                 .font(.callout.weight(.semibold))
                 .monospacedDigit()
                 .fixedSize()
-            field(isEnd: false)
-            Image(systemName: "arrow.right")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            field(isEnd: true)
+            if showsFrames {
+                ViewThatFits(in: .horizontal) {
+                    FrameRangeEditor(cue: cue)
+                    FrameRangeEditor(cue: cue, size: .compact)
+                }
+            } else {
+                field(isEnd: false)
+                Image(systemName: "arrow.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                field(isEnd: true)
+            }
             Spacer(minLength: 0)
             HStack(spacing: Space.sm) {
-                Text(verbatim: String(format: "%.2f s", Double(length) / 1_000))
-                    .foregroundStyle(.secondary)
-                    .help("How long the line shows")
-                    .accessibilityLabel("Duration")
-                    .accessibilityValue(Text(verbatim: String(format: "%.2f seconds", Double(length) / 1_000)))
+                // Frames have their count beside them.
+                if !showsFrames {
+                    Text(verbatim: String(format: "%.2f s", Double(length) / 1_000))
+                        .foregroundStyle(.secondary)
+                        .help("How long the line shows")
+                        .accessibilityLabel("Duration")
+                        .accessibilityValue(Text(verbatim: String(format: "%.2f seconds", Double(length) / 1_000)))
+                }
                 Text(verbatim: String(format: "%.0f CPS", speed))
                     .foregroundStyle(isFast ? Surface.warning : .secondary)
                     .help(isFast ? "Characters per second. More than \(Int(SubtitleQCLinter.warningCPSThreshold)) is hard to read in time" : "Characters per second")
@@ -210,6 +220,7 @@ private struct ClassicTimingBar: View {
             .fixedSize()
         }
         .controlSize(.small)
+        .modifier(FrameTimingNoteOverlay(cueUID: cue.uid))
     }
 
     private func field(isEnd: Bool) -> some View {
@@ -222,47 +233,27 @@ private struct ClassicTimingBar: View {
     }
 }
 
-/// One time of a line. Return, Tab and a click somewhere else take what was typed, and anything that is no time goes back.
+/// One time of a line, which can be typed or moved by 50 ms.
 struct ClassicTimeField: View {
     let title: String
     let ms: Int
     let isLocked: Bool
     let move: @MainActor (Int) -> Void
-    @State private var draft: String?
-    @FocusState private var isEditing: Bool
 
     var body: some View {
         HStack(spacing: 2) {
-            // A text box also reports the text that it was given.
-            TextField(title, text: Binding { draft ?? Self.text(ms) } set: { if $0 != draft ?? Self.text(ms) { draft = $0 } })
-                .textFieldStyle(.roundedBorder)
-                .font(.caption)
-                .monospacedDigit()
-                .multilineTextAlignment(.center)
-                .focused($isEditing)
-                .frame(width: LayoutMetric.classicTimeFieldWidth)
-                .accessibilityLabel(title)
-                .help(isLocked ? "Unlock the timing to change it" : "\(title) of the line, as minutes:seconds.milliseconds (undo with ⌘Z)")
+            TimingTextField(
+                title: title, text: Self.text(ms), width: LayoutMetric.classicTimeFieldWidth,
+                help: isLocked ? "Unlock the timing to change it" : "\(title) of the line, as minutes:seconds.milliseconds (undo with ⌘Z)"
+            ) {
+                if let time = SubtitleFileParser.parseTimestampMs($0), time != ms { move(time - ms) }
+            }
             Stepper(title) { move(50) } onDecrement: { move(-50) }
                 .labelsHidden()
                 .help(isLocked ? "Unlock the timing to change it" : "Move the \(title.lowercased()) by 50 ms (undo with ⌘Z)")
         }
         .disabled(isLocked)
         .fixedSize()
-        .onSubmit {
-            commit()
-            isEditing = false
-        }
-        .onChange(of: isEditing) { if !isEditing { commit() } }
-        // Another line can become active while someone types.
-        .onDisappear(perform: commit)
-        .onChange(of: ms) { draft = nil }
-    }
-
-    private func commit() {
-        guard let draft else { return }
-        self.draft = nil
-        if let time = SubtitleFileParser.parseTimestampMs(draft.trimmingCharacters(in: .whitespaces)), time != ms { move(time - ms) }
     }
 
     /// Without hours that are zero, so both times fit next to each other.
@@ -405,9 +396,9 @@ struct ClassicRow: View {
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
         } start: {
-            time(line.startMs)
+            time(line.times.start)
         } end: {
-            time(line.endMs)
+            time(line.times.end)
         } tags: {
             ClassicTags(line: line)
         } line: {
@@ -423,8 +414,8 @@ struct ClassicRow: View {
         .accessibilityAction(named: "Open Frame & Subtitle") { [actions] in actions.openFrame() }
     }
 
-    private func time(_ ms: Int) -> some View {
-        Text(verbatim: SubtitleCue.formatMs(ms))
+    private func time(_ text: String) -> some View {
+        Text(verbatim: text)
             .font(.caption)
             .monospacedDigit()
             .foregroundStyle(.secondary)

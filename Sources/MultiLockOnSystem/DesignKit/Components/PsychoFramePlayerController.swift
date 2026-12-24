@@ -394,6 +394,11 @@ final class PsychoFramePlayerController: AudioTransport {
 
     @ObservationIgnored private var loadTask: Task<Void, Never>? = nil
     @ObservationIgnored private var transportTask: Task<Void, Never>? = nil
+    /// 18o: whether that is a frame step, and the one that has not started yet.
+    @ObservationIgnored private var isStepping = false
+    @ObservationIgnored private var waitingStep: WaitingStep? = nil
+    @ObservationIgnored private var transportCount = 0
+    @ObservationIgnored private(set) var isTransporting = false
     @ObservationIgnored private var subtitleTasks: [LiveASSSlot: Task<Void, Never>] = [:]
     @ObservationIgnored private var fontTask: Task<Void, Never>? = nil
     @ObservationIgnored private var packetIndexTask: Task<Void, Never>? = nil
@@ -872,14 +877,24 @@ final class PsychoFramePlayerController: AudioTransport {
         }
     }
 
+    /// Quick presses add up: a step never ends the one before, and those that come while it is under way are one step together.
     func stepFrame(by delta: Int) {
         guard !isPreviewMode, isFileLoaded, delta != 0 else { return }
         engine.cancelActiveRange()
         abLoopEnabled = false
-        runTransport { [engine] in
+        if let waitingStep, transportTask?.isCancelled == false { return waitingStep.delta += delta }
+        let step = WaitingStep(delta)
+        runTransport(isStep: true) { [weak self, engine] in
+            if self?.waitingStep === step { self?.waitingStep = nil }
             await engine.pause()
-            _ = try await engine.stepFrame(by: delta)
+            _ = try await engine.stepFrame(by: step.delta)
         }
+        waitingStep = step
+    }
+
+    private final class WaitingStep {
+        var delta: Int
+        init(_ delta: Int) { self.delta = delta }
     }
 
     func seekToKeyframe(direction: KeyframeSearchDirection) {
@@ -1352,12 +1367,25 @@ final class PsychoFramePlayerController: AudioTransport {
         }
     }
 
-    private func runTransport(_ action: @escaping @MainActor () async throws -> Void) {
+    /// Waits until a frame step or a pause has happened. Only then does the clock know about it.
+    func settle() async {
+        // A step that comes after this is one of its own.
+        waitingStep = nil
+        await transportTask?.value
+    }
+
+    private func runTransport(isStep: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
         let previous = transportTask
-        previous?.cancel()
-        transportTask = Task { [weak self] in
+        if !isStep || !isStepping { previous?.cancel() }
+        isStepping = isStep
+        waitingStep = nil
+        transportCount += 1
+        isTransporting = true
+        transportTask = Task { [weak self, count = transportCount] in
             await previous?.value
-            guard let self, !Task.isCancelled else { return }
+            guard let self else { return }
+            defer { if transportCount == count { isTransporting = false } }
+            guard !Task.isCancelled else { return }
             do {
                 try await action()
             } catch is CancellationError {

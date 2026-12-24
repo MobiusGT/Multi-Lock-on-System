@@ -13,8 +13,12 @@ extension Snapshot {
               let sample = await openScrollSample(model: model) else { return print("SNAPSHOT missing stt-scroll") }
         print("SNAPSHOT scroll \(sample.cues.count) lines, \(Int(window.frame.width))×\(Int(window.frame.height)), "
             + "\(screen.maximumFramesPerSecond) Hz")
-        for (layout, name) in [(STTCompareViewMode.detailed, "cards"), (.compact, "table"), (.classic, "classic")] {
-            model.sttCompareViewMode = layout
+        // 18o: with frame numbers too, for the two lists that show the most lines.
+        for (layout, name, timing) in [
+            (.detailed, "cards", .time), (.compact, "table", .time), (.classic, "classic", .time),
+            (.compact, "table frames", .frames), (.classic, "classic frames", .frames),
+        ] as [(STTCompareViewMode, String, STTCompareTimingDisplay)] {
+            (model.sttCompareViewMode, model.sttCompareTimingDisplay) = (layout, timing)
             try? await Task.sleep(for: .seconds(1))
             let list = views(RowHandle.HandleView.self, in: window.contentView).lazy.compactMap(\.enclosingScrollView).first
             guard let list else { return print("SNAPSHOT missing stt-scroll-\(name)") }
@@ -25,7 +29,7 @@ extension Snapshot {
                 try? await Task.sleep(for: .milliseconds(400))
             }
         }
-        model.sttCompareViewMode = .detailed
+        (model.sttCompareViewMode, model.sttCompareTimingDisplay) = (.detailed, .time)
         await model.waitForCacheWrites()
         sample.remove(from: context)
         model.selectedJobUID = previous

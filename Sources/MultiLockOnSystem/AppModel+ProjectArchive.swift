@@ -510,7 +510,8 @@ extension ArchivedSubtitleCue {
             signComment: cue.signComment,
             listOrder: cue.listOrder,
             dismissedHygieneRaw: cue.dismissedHygieneRaw,
-            song: cue.song
+            song: cue.song,
+            frameTiming: cue.frameTiming
         )
     }
 }
@@ -578,6 +579,7 @@ extension SubtitleCue {
         listOrder = cue.listOrder ?? 0
         dismissedHygieneRaw = cue.dismissedHygieneRaw ?? ""
         song = cue.song ?? SongTag()
+        frameTiming = cue.frameTiming
     }
 }
 

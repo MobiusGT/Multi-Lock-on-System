@@ -39,6 +39,8 @@ struct AudioWaveformStripView: View {
     let onCommitTiming: (Int, Int) -> Void
 
     var playbackController: PsychoFramePlayerController? = nil
+    /// 18o: the handles stop only between two frames of the video, and the readout counts frames.
+    var frames: VideoFrameTimeline? = nil
     var suggestedRangeMs: ClosedRange<Int>? = nil
     var onPreviewWindow: ((ClosedRange<Int>, Bool) -> Void)? = nil
     /// Puts the preview buttons on the mode picker's line in Compact mode, saving a row of height.
@@ -294,11 +296,14 @@ struct AudioWaveformStripView: View {
     private var dragReadoutPill: some View {
         let durSec = Double(max(0, displayedEndMs - displayedStartMs)) / 1000.0
         return HStack(spacing: Space.xs) {
-            Text("\(SubtitleCue.formatMs(displayedStartMs)) → \(SubtitleCue.formatMs(displayedEndMs))")
+            Text(frames?.snapRange(startMs: displayedStartMs, endMs: displayedEndMs).label
+                ?? "\(SubtitleCue.formatMs(displayedStartMs)) → \(SubtitleCue.formatMs(displayedEndMs))")
                 .font(.caption2.weight(.semibold).monospacedDigit())
-            Text(String(format: "(%.2fs)", durSec))
-                .font(.caption2.monospacedDigit())
-                .opacity(0.85)
+            if frames == nil {
+                Text(String(format: "(%.2fs)", durSec))
+                    .font(.caption2.monospacedDigit())
+                    .opacity(0.85)
+            }
             if snappedCutMs != nil {
                 Label("Shot Cut", systemImage: "scissors")
                     .font(.caption2.weight(.semibold))
@@ -314,6 +319,7 @@ struct AudioWaveformStripView: View {
     private var accessibilitySummary: String {
         let cutCount = visibleSceneCuts(in: window).count
         let cutsText = cutCount > 0 ? ", \(cutCount) shot cuts visible" : ""
+        if let range = frames?.snapRange(startMs: displayedStartMs, endMs: displayedEndMs) { return "Active cue \(range.spokenLabel)\(cutsText)" }
         return "Active cue \(SubtitleCue.formatMs(displayedStartMs)) to \(SubtitleCue.formatMs(displayedEndMs))\(cutsText)"
     }
 
@@ -502,8 +508,14 @@ struct AudioWaveformStripView: View {
         switch dragMode {
         case .start:
             let (candidate, snapped) = applyShotCutSnap(rawMs, bypass: bypassSnap, frame: frame)
-            let maxStart = (draftEndMs ?? activeEndMs) - Self.minCueDurationMs
             let minStart = max(frame.startMs, previousNeighborEndMs ?? 0)
+            if let frames {
+                guard let start = frames.draggedStart(toMs: candidate, floorMs: minStart, endMs: draftEndMs ?? activeEndMs) else { return }
+                draftStartMs = start
+                snappedCutMs = snapped == start ? snapped : nil
+                return
+            }
+            let maxStart = (draftEndMs ?? activeEndMs) - Self.minCueDurationMs
             guard minStart <= maxStart else { return }
             let clamped = min(max(minStart, candidate), maxStart)
             draftStartMs = clamped
@@ -511,8 +523,14 @@ struct AudioWaveformStripView: View {
 
         case .end:
             let (candidate, snapped) = applyShotCutSnap(rawMs, bypass: bypassSnap, frame: frame)
-            let minEnd = (draftStartMs ?? activeStartMs) + Self.minCueDurationMs
             let maxEnd = min(frame.endMs, nextNeighborStartMs ?? frame.endMs)
+            if let frames {
+                guard let end = frames.draggedEnd(toMs: candidate, startMs: draftStartMs ?? activeStartMs, ceilingMs: maxEnd) else { return }
+                draftEndMs = end
+                snappedCutMs = snapped == end ? snapped : nil
+                return
+            }
+            let minEnd = (draftStartMs ?? activeStartMs) + Self.minCueDurationMs
             guard minEnd <= maxEnd else { return }
             let clamped = max(minEnd, min(candidate, maxEnd))
             draftEndMs = clamped
@@ -1046,6 +1064,8 @@ struct CueWaveformPanel: View {
     let neighbors: [WaveformNeighborSpan]
     var stripHeight: CGFloat = 64
     var showsPreview = true
+    /// 18o: follows **Time | Frames** of STT Compare. Other pages have only times.
+    var showsFrames = false
     /// The video that the strip belongs to. Nil plays the audio of the line instead.
     var player: PsychoFramePlayerController? = nil
     var seek: (@MainActor (Int) -> Void)? = nil
@@ -1062,6 +1082,7 @@ struct CueWaveformPanel: View {
     var body: some View {
         let start = cue.startMs
         let end = max(start + 1, cue.endMs)
+        let frames = showsFrames && model.sttCompareTimingDisplay == .frames ? model.episodeFrames(of: cue.jobUID).timeline : nil
         AudioWaveformStripView(
             window: window, activeStartMs: start, activeEndMs: end, playheadMs: -1,
             sceneCutMs: [], neighborSpans: neighbors, isLoading: window == nil && failure == nil,
@@ -1071,11 +1092,16 @@ struct CueWaveformPanel: View {
             },
             onCommitTiming: { newStart, newEnd in
                 guard start == cue.startMs, end == cue.endMs else { return }
+                if frames != nil {
+                    let edge = newStart != start ? CueEdge.start : .end
+                    return model.dropFrameEdge(edge, atMs: edge == .start ? newStart : newEnd, of: cue.uid, undoManager: undoManager)
+                }
                 model.nudgeCueTiming(
                     uid: cue.uid, deltaStartMs: newStart - start, deltaEndMs: newEnd - end, undoManager: undoManager
                 )
             },
             playbackController: player,
+            frames: frames,
             onPreviewWindow: showsPreview ? { range, _ in model.toggleAudioClip(for: cue, window: range) } : nil,
             stripHeight: stripHeight
         )

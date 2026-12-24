@@ -1054,6 +1054,8 @@ struct TheaterQCScrubber: View {
     let isEnabled: Bool
     var showsTotal = true
     var help = "Drag to scrub. Marks show logged QC notes."
+    /// 18o: shows the frame of the video instead of the time.
+    var frames: VideoFrameTimeline? = nil
     var onTick: (Int, Bool) -> Void = { _, _ in }
     let onScrub: (Int) -> Void
     let onCommit: (Int) -> Void
@@ -1067,7 +1069,13 @@ struct TheaterQCScrubber: View {
         let progress = total > 0 ? min(1, max(0, Double(shown) / Double(total))) : 0
 
         HStack(spacing: Space.sm) {
-            Text(SubtitleCue.formatMs(shown))
+            Group {
+                if let frames {
+                    FrameReadout(frame: frames.frameIndex(atPlayerMs: shown), count: frames.frameCount, showsCount: showsTotal)
+                } else {
+                    Text(SubtitleCue.formatMs(shown))
+                }
+            }
                 .font(.caption.monospacedDigit().weight(.medium))
                 .lineLimit(1)
                 // The track gives way first, so the time is never cut short.
@@ -1128,10 +1136,10 @@ struct TheaterQCScrubber: View {
             .frame(height: Space.lg)
             .accessibilityElement()
             .accessibilityLabel("Playback position")
-            .accessibilityValue(SubtitleCue.formatMs(shown))
+            .accessibilityValue(frames.map { "Frame \($0.frameIndex(atPlayerMs: shown))" } ?? SubtitleCue.formatMs(shown))
             .help(help)
 
-            if showsTotal {
+            if showsTotal, frames == nil {
                 Text(SubtitleCue.formatMs(total))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)

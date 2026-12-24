@@ -215,6 +215,10 @@ enum Snapshot {
                     resize()
                     await captureSTTClassic(model: model, dir: dir, mode: mode)
                 }
+                if only?.contains("stt-frames") == true {
+                    resize()
+                    await captureSTTFrames(model: model, dir: dir, mode: mode)
+                }
                 if only?.contains("stt-editing") == true {
                     resize()
                     await captureSTTEditing(model: model, dir: dir, mode: mode)

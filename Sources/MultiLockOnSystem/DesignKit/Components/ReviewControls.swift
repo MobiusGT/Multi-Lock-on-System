@@ -11,11 +11,13 @@ enum ReviewKey {
     case arrow(Int)
     /// Comma and period: one video frame back or forward in the gallery.
     case frame(Int)
+    /// 18o: [ and ]: start or end the line at the frame that the video shows.
+    case frameEdge(CueEdge)
     /// Escape, which ends a selection of several lines in STT Compare.
     case clearSelection
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
-    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line. In Classic: ↓/↑ next or previous line · double-click a line for Frame & Subtitle. In both: Space play or pause the video · ,/. one frame back or forward. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line. In Classic: ↓/↑ next or previous line · double-click a line for Frame & Subtitle. In both: Space play or pause the video · ,/. one frame back or forward · [/] start or end the line at the frame of the video. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -45,6 +47,8 @@ enum ReviewKey {
         case "b": self = .bookmark
         case ",": self = .frame(-1)
         case ".": self = .frame(1)
+        case "[": self = .frameEdge(.start)
+        case "]": self = .frameEdge(.end)
         case "\r", "\u{3}": self = .edit
         default: return nil
         }

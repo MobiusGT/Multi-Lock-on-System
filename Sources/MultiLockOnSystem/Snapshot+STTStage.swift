@@ -101,7 +101,7 @@ extension Snapshot {
 
     /// Esc closes the sheet. Without the keyboard, as behind a locked screen, that check fails and a click on Done closes it,
     /// so that the sheet does not cover the pages after it.
-    private static func closeFullFrame(_ sheet: NSWindow, of window: NSWindow, name: String) async {
+    static func closeFullFrame(_ sheet: NSWindow, of window: NSWindow, name: String) async {
         let hasKeys = await makeKey(sheet)
         press("\u{1B}", 53, in: sheet)
         let isClosed = await wait { window.attachedSheet == nil }
@@ -118,7 +118,7 @@ extension Snapshot {
     }
 
     /// 18h: nothing in a window or sheet has to be scrolled down to see all of it.
-    private static func checkOverflow(_ window: NSWindow, name: String) {
+    static func checkOverflow(_ window: NSWindow, name: String) {
         func all(in view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
         let wrong = (window.contentView.map(all) ?? []).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 0.5 }
             // The sidebar and other lists that are longer than the window.

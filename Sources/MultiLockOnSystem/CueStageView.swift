@@ -271,41 +271,52 @@ struct CueSpeechPanel: View {
 /// Which line this is, with the buttons to the lines around it. One row at every width: a narrow one has smaller times and leaves
 /// the count to the tooltip of the buttons.
 private struct CueLineHeading: View {
+    @Environment(AppModel.self) private var model
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let step: @MainActor (Int) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            row(isCompact: false)
-            row(isCompact: true)
+            row(.regular)
+            row(.compact)
+            if model.sttCompareTimingDisplay == .frames { row(.tight) }
         }
     }
 
-    private func row(isCompact: Bool) -> some View {
-        HStack(spacing: Space.sm) {
-            CueLineTimes(cue: cue, isCompact: isCompact)
+    private func row(_ size: FrameRangeEditor.Size) -> some View {
+        HStack(spacing: size == .tight ? Space.xs : Space.sm) {
+            CueLineTimes(cue: cue, size: size)
             Spacer(minLength: 0)
-            CueLineSteps(cue: cue, rows: rows, isCompact: isCompact, step: step)
+            CueLineSteps(cue: cue, rows: rows, isCompact: size != .regular, step: step)
         }
     }
 }
 
+/// The number of a line with its times. As frames, they can be changed here.
 struct CueLineTimes: View {
+    @Environment(AppModel.self) private var model
     let cue: SubtitleCue
-    var isCompact = false
+    var size = FrameRangeEditor.Size.regular
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+        let showsFrames = model.sttCompareTimingDisplay == .frames
+        HStack(alignment: showsFrames ? .center : .firstTextBaseline, spacing: size == .regular ? Space.sm : Space.xs) {
             Text(cue.numberLabel)
-                .font(.headline)
+                .font(size == .regular || !showsFrames ? .headline : .callout.weight(.semibold))
                 .monospacedDigit()
-            Text("\(SubtitleCue.formatMs(cue.startMs)) → \(SubtitleCue.formatMs(cue.endMs))")
-                .font((isCompact ? Font.caption : .callout).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+                .fixedSize()
+            if showsFrames {
+                FrameRangeEditor(cue: cue, size: size)
+            } else {
+                Text("\(SubtitleCue.formatMs(cue.startMs)) → \(SubtitleCue.formatMs(cue.endMs))")
+                    .font((size == .regular ? Font.callout : .caption).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         }
         .lineLimit(1)
+        .modifier(FrameTimingNoteOverlay(cueUID: cue.uid))
     }
 }
 

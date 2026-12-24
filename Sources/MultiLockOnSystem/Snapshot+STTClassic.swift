@@ -67,7 +67,7 @@ extension Snapshot {
     }
 
     /// Every part of the two upper panes is inside of its pane, and none is on top of another.
-    private static func checkPanes(_ window: NSWindow, name: String) {
+    static func checkPanes(_ window: NSWindow, name: String) {
         window.contentView?.layoutSubtreeIfNeeded()
         var wrong: [String] = []
         for (pane, parts) in [
@@ -104,7 +104,7 @@ extension Snapshot {
         _ = await wait { GridProbes.shared.probes["probe:near-duplicates"] == nil }
     }
 
-    private static func captureSelection(model: AppModel, path: String, mode: String) async {
+    static func captureSelection(model: AppModel, path: String, mode: String) async {
         let rows = model.sttCompareRows
         for (line, keys) in [(1, []), (4, .shift), (6, .command)] as [(Int, NSEvent.ModifierFlags)] {
             model.clickCue(rows[line], in: rows, modifiers: keys)
@@ -181,12 +181,12 @@ extension Snapshot {
         )
     }
 
-    private static func probeFrame(_ name: String) -> CGRect? {
+    static func probeFrame(_ name: String) -> CGRect? {
         GridProbes.shared.probes["probe:\(name)"].map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
     }
 
     /// Presses the mouse at a point measured from the top left corner of the window, moves it and lets go.
-    private static func drag(from start: CGPoint, by distance: CGSize, clicks: Int = 1, in window: NSWindow) async {
+    static func drag(from start: CGPoint, by distance: CGSize, clicks: Int = 1, in window: NSWindow) async {
         guard let height = window.contentView?.bounds.height else { return }
         let steps = distance == .zero ? [] : (1...8).map { CGFloat($0) / 8 }
         for (type, part) in [(.leftMouseDown, 0)] + steps.map({ (.leftMouseDragged, $0) }) + [(.leftMouseUp, 1)] as [(NSEvent.EventType, CGFloat)] {

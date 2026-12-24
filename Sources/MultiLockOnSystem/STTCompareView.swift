@@ -144,6 +144,7 @@ private struct STTCompareWorkspace: View {
     }
 
     @State private var windowSize = CGSize.zero
+    @State private var headerWidth: CGFloat = 0
 
     private var index: CueReviewIndex { list.index }
     private var alignedCues: [SubtitleCue] { index.visible }
@@ -252,7 +253,7 @@ private struct STTCompareWorkspace: View {
                 .overlay { if !picked.isEmpty { selectionBar(picked) } }
                 .padding(.top, Space.xs)
                 if showWaveform, mode != .classic, let cue = selectedCue {
-                    CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [])
+                    CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [], showsFrames: true)
                         .padding(.horizontal, Space.margin)
                         .padding(.vertical, Space.sm)
                 }
@@ -486,6 +487,12 @@ private struct STTCompareWorkspace: View {
             if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
             refresh()
         }
+        // The keys that set a frame work with times on screen too, so an open video is reason enough to read its frames.
+        .task(id: FrameSource(model, jobUID: rewrapJobUID, isShown: model.sttCompareTimingDisplay == .frames || model.galleryVideo != nil)) {
+            if let jobUID = rewrapJobUID, model.sttCompareTimingDisplay == .frames || model.galleryVideo != nil {
+                await model.readFrames(of: jobUID)
+            }
+        }
         .modifier(NameConflictFinder(jobUID: rewrapJobUID, lines: activeJobCues.count, conflicts: $list.nameConflicts))
         .onChange(of: rewrapJobUID) { list.nameConflicts = [] }
         .sheet(isPresented: $list.showsFrame) {
@@ -502,6 +509,23 @@ private struct STTCompareWorkspace: View {
         }
     }
 
+    /// What the frames of the episode are read from. When a missing video is back, they are read again. Another view of the same
+    /// episode never starts over.
+    private struct FrameSource: Equatable {
+        let jobUID: UUID?
+        var path: String?
+        var ffprobe: String?
+        var isMissing = false
+
+        init(_ model: AppModel, jobUID: UUID?, isShown: Bool) {
+            guard isShown, let jobUID else { self.jobUID = nil; return }
+            self.jobUID = jobUID
+            path = model.frameSource(of: jobUID)
+            ffprobe = model.dependencies.probes[.ffprobe]?.executablePath
+            isMissing = model.galleryVideo?.state == .missing
+        }
+    }
+
     private struct QCFixCountKey: Equatable {
         let jobUID: UUID?
         let revision: UInt64
@@ -510,7 +534,8 @@ private struct STTCompareWorkspace: View {
     // MARK: - Header (View, STT Layers, Hygiene and Clear All)
 
     private var controlsHeaderBar: some View {
-        WrappingRow(spacing: Space.sm) {
+        let isMoved = episodeCues.contains { $0.listOrder > 0 }, isNarrow = headerWidth < LayoutMetric.sttHeaderRoomyWidth
+        return WrappingRow(spacing: Space.sm) {
             AdaptiveOptionPicker(
                 "View", options: STTCompareViewMode.allCases, selection: Bindable(model).sttCompareViewMode,
                 help: STTCompareViewMode.allCases.map { "\($0.title): \($0.help)" }.joined(separator: "\n")
@@ -527,10 +552,16 @@ private struct STTCompareWorkspace: View {
             }
             .rowBelow()
 
-            if let jobUID = rewrapJobUID, episodeCues.contains(where: { $0.listOrder > 0 }) {
+            TimingDisplayPicker(jobUID: rewrapJobUID, showsRate: !isNarrow)
+                .gridProbe("stt-timing-display", area: "", edge: "=stt-timing-display")
+                .rowBelow()
+
+            if let jobUID = rewrapJobUID, isMoved {
                 Button("Sort by Time", systemImage: "arrow.up.arrow.down") {
                     model.sortCuesByTime(for: jobUID, undoManager: undoManager)
                 }
+                .labelStyle(SortLabelStyle(showsTitle: !isNarrow))
+                .accessibilityLabel("Sort by Time")
                 .controlSize(.small)
                 .fixedSize()
                 .help("Some lines were moved by hand. Put every line back in the order of the times (undo with ⌘Z)")
@@ -539,7 +570,7 @@ private struct STTCompareWorkspace: View {
 
             if let jobUID = rewrapJobUID, !activeJobCues.isEmpty {
                 let report = list.hygiene.report(for: jobUID)
-                HygieneFixStatus(report: report, result: $hygieneResult) {
+                HygieneFixStatus(report: report, result: $hygieneResult, isCompact: isNarrow) {
                     model.restoreDismissedHygiene(for: jobUID, undoManager: undoManager)
                 }
                 .rowTrailing()
@@ -555,6 +586,7 @@ private struct STTCompareWorkspace: View {
                 .rowTrailing()
         }
         .gridProbe("stt-controls", area: "page")
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
         .padding(.horizontal, Space.margin)
         // In the smallest window, a video and its editor need every point.
         .padding(.vertical, mode.showsVideo ? Space.sm : Space.md)
@@ -583,7 +615,7 @@ private struct STTCompareWorkspace: View {
 
     /// Actions on every selected line.
     private func selectionBar(_ picked: Set<UUID>) -> some View {
-        let open = alignedCues.filter { picked.contains($0.uid) && $0.cueLocks.canMutateText }
+        let lines = alignedCues.filter { picked.contains($0.uid) }, open = lines.filter(\.cueLocks.canMutateText)
         return LineSelectionBar(
             count: picked.count,
             tags: LineTagButtons(
@@ -594,7 +626,9 @@ private struct STTCompareWorkspace: View {
             },
             combineIssue: model.combineIssue(in: episodeCues), note: list.tagNote,
             deletable: activeJobCues.count { picked.contains($0.uid) && $0.cueLocks.permits(structural: true) },
+            isTimingLocked: lines.allSatisfy { !$0.cueLocks.canMutateStart && !$0.cueLocks.canMutateEnd },
             combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
+            snapToFrames: { list.tagNote = model.snapToFrames(picked, undoManager: undoManager).message },
             delete: { list.tagNote = model.deleteCues(picked, undoManager: undoManager).message },
             clear: { model.lineSelection = LineSelection() }
         )
@@ -697,9 +731,11 @@ private struct STTCompareWorkspace: View {
         case .conflict(let delta): model.goToMismatch(by: delta)
         case .play where showsLineVideo:
             model.toggleGalleryPlayback()
+        // Without a video these four do nothing, and that is no reason for an alert sound.
         case .frame(let delta):
-            guard showsLineVideo else { return false }
-            model.stepGalleryFrame(by: delta)
+            if showsLineVideo { model.stepGalleryFrame(by: delta) }
+        case .frameEdge(let edge):
+            if showsLineVideo { model.setEdgeToVideoFrame(edge, of: cue.uid, undoManager: undoManager) }
         case .play:
             let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
             model.toggleAudioClip(for: cue, window: window.startMs...window.endMs)
@@ -720,4 +756,17 @@ private struct STTCompareWorkspace: View {
         mode.showsVideo && model.galleryVideo != nil && model.galleryVideo?.state != .missing
     }
 
+}
+
+/// 18o: the title makes way for **Time | Frames** on a small page.
+private struct SortLabelStyle: LabelStyle {
+    let showsTitle: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if showsTitle {
+            Label { configuration.title } icon: { configuration.icon }
+        } else {
+            configuration.icon
+        }
+    }
 }

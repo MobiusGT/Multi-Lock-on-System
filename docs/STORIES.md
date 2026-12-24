@@ -1392,6 +1392,19 @@ Acceptance:
 - [snap] `theme-lyrics` shows the expanded preset, Gallery sheet and Gallery notice on song and dialogue in both appearances at 880×560 and 1160×760.
 Status: done
 
+### S-111 Time and edit lines in exact video frames in STT Compare
+As a timer, I switch STT Compare from Time to Frames and set the first and the last frame of a line, so it never shows on a neighboring frame.
+Checkpoint: `18o`
+Screens: stt-compare
+Depends: S-025, S-097, S-098, S-104, S-109
+Acceptance:
+- [unit] `VideoFrameTimelineTests`: frames follow the packet times of a video with a variable frame rate, or an exact constant rate while they are read or when the file is offline. `F 100 → 100` lasts from frame 100 to the start of frame 101. A start snaps up, an end snaps down, and a line keeps at least one frame.
+- [unit] `VideoFrameTimelineTests`: 500 lines of one frame each show in `.ass` on their own frame and on no other, at constant and variable rates. Lines that were not timed in frames export byte for byte as before.
+- [unit] `STTCompareFramesTests`: one saved **Time | Frames** switch changes Detailed, Compact, Gallery, Classic and **Frame & Subtitle**. No row gets taller, also with six-digit frames, and no control is cut off at 880×560 or 1160×760.
+- [unit] `STTCompareFramesTests`: typed frames, `±1f`, `[`, `]`, **Snap to Frames** for one or several lines and dragged waveform handles are one `⌘Z` step each, also after **Frame & Subtitle** closes. Locked times stay and say so. No key beeps or takes a letter from a text box.
+- [snap] `stt-frames` in Light and Dark at 880×560 and 1160×760. `stt-scroll` keeps the 95th percentile of a frame in Classic and Compact below 8.33 ms in **Frames**.
+Status: done
+
 ---
 
 ## Seed Data

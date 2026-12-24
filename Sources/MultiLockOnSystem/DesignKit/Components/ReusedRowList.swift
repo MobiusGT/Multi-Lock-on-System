@@ -793,7 +793,8 @@ final class ReusedRows: NSView {
 
     // MARK: Checks
 
-    private func updateProbe() {
+    /// Where the list is right now. Scrolling alone does not report it.
+    func updateProbe() {
         guard let probe, let window, let height = window.contentView?.bounds.height else { return }
         let area = convert(CGRect(x: Space.margin, y: topMargin, width: rowWidth, height: max(0, stack.end - topMargin)), to: nil)
         GridProbes.shared.update(

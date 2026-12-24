@@ -159,6 +159,8 @@ struct CueFrameSheet: View {
         case .step(let delta), .side(let delta): step(delta)
         case .play: model.toggleGalleryPlayback()
         case .frame(let delta): model.stepGalleryFrame(by: delta)
+        case .frameEdge(let edge):
+            if let cue = shownCue { model.setEdgeToVideoFrame(edge, of: cue.uid, undoManager: undoManager) }
         case .edit: focus = shownCue?.uid
         // Escape closes the sheet.
         case .clearSelection: return false

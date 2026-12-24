@@ -40,6 +40,31 @@ struct CompareLine: Equatable {
     var warning: CueHygieneIndex.Warning? = nil
     var review: KitCueReviewControls.Values? = nil
 
+    /// 18o: the times as the rows show them. Made once for a line, so a row that scrolls into sight formats nothing.
+    var labels: Times? = nil
+
+    struct Times: Equatable {
+        let start: String
+        let end: String
+        /// What the **Compact** table shows in its narrow column, the longest first. As a time, it has room only for the start.
+        let places: [String]
+        /// `64f`. Nil while times are shown.
+        var count: String? = nil
+        var spoken: String? = nil
+
+        init(startMs: Int, endMs: Int) {
+            (start, end) = (SubtitleCue.formatMs(startMs), SubtitleCue.formatMs(endMs))
+            places = [start]
+        }
+
+        init(_ range: FrameRange) {
+            (start, end, places) = (FrameRange.label(range.start), FrameRange.label(range.end), range.labels)
+            (count, spoken) = (range.countLabel, range.spokenLabel)
+        }
+    }
+
+    var times: Times { labels ?? Times(startMs: startMs, endMs: endMs) }
+
     /// The Sign badge says it already.
     fileprivate var shownReasons: [String] { isSign ? reasons.filter { $0 != CueFlagReason.typeset.rawValue } : reasons }
 }
@@ -185,15 +210,22 @@ struct STTCompareCard: View {
         }
 
         private var timing: some View {
-            HStack(spacing: Space.xs) {
+            let times = line.times
+            return HStack(spacing: Space.xs) {
                 Text(verbatim: "#\(String(format: "%03d", line.index))")
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
-                NudgeGroup(ms: line.startMs, isEnd: false, actions: actions)
+                NudgeGroup(text: times.start, edge: .start, frameLock: times.count == nil ? nil : CueEdge.start.isLocked(line.locks), actions: actions)
                 Text(verbatim: "→")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                NudgeGroup(ms: line.endMs, isEnd: true, actions: actions)
+                NudgeGroup(text: times.end, edge: .end, frameLock: times.count == nil ? nil : CueEdge.end.isLocked(line.locks), actions: actions)
+                if let count = times.count {
+                    Text(verbatim: count)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(verbatim: times.spoken ?? count))
+                }
             }
             .lineLimit(1)
             .fixedSize()
@@ -227,18 +259,20 @@ struct STTCompareCard: View {
     }
 
     private struct NudgeGroup: View {
-        let ms: Int
-        let isEnd: Bool
+        let text: String
+        let edge: CueEdge
+        /// Whether this end is locked, while the card shows frames. Nil for times.
+        let frameLock: Bool?
         let actions: LineActions
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
             HStack(spacing: 2) {
-                button(Nudge(isEnd: isEnd, ms: -50))
-                Text(verbatim: SubtitleCue.formatMs(ms))
+                button(Nudge(edge: edge, step: -1, frameLock: frameLock))
+                Text(verbatim: text)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.primary)
-                button(Nudge(isEnd: isEnd, ms: 50))
+                button(Nudge(edge: edge, step: 1, frameLock: frameLock))
             }
             .padding(.horizontal, Space.xs)
             .padding(.vertical, 2)
@@ -247,17 +281,34 @@ struct STTCompareCard: View {
         }
 
         private struct Nudge: Equatable {
-            let isEnd: Bool
-            let ms: Int
+            let edge: CueEdge
+            let step: Int
+            let frameLock: Bool?
+
+            var title: String { frameLock == nil ? (step < 0 ? "-50" : "+50") : FrameStep.title(step) }
+            var help: String {
+                switch frameLock {
+                case nil: "Nudge cue \(edge.title.lowercased()) 50ms \(step < 0 ? "earlier" : "later")"
+                case true?: "Unlock the timing to change it"
+                case false?: "\(FrameStep.help(step, edge)) (undo with ⌘Z)"
+                }
+            }
         }
 
         private func button(_ nudge: Nudge) -> some View {
             SteadyPart(nudge, actions) { nudge, actions in
-                Button(nudge.ms < 0 ? "-50" : "+50") { actions.nudge(isEnd: nudge.isEnd, by: nudge.ms) }
-                    .buttonStyle(.borderless)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .help("Nudge cue \(nudge.isEnd ? "end" : "start") 50ms \(nudge.ms < 0 ? "earlier" : "later")")
+                Button(nudge.title) {
+                    if nudge.frameLock == nil {
+                        actions.nudge(isEnd: nudge.edge == .end, by: nudge.step * 50)
+                    } else {
+                        actions.nudgeFrame(nudge.edge, by: nudge.step)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .disabled(nudge.frameLock == true)
+                .help(nudge.help)
             }
         }
     }

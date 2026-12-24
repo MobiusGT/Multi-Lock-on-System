@@ -207,6 +207,8 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
     public var signComment: String?
     /// 18d: nil unless the cue has an opening, ending or karaoke tag.
     public var song: SongTag?
+    /// 18o: nil unless the times of the cue were set on frames.
+    public var frameTiming: FrameTiming?
 
     public init(
         id: UUID = UUID(),
@@ -229,7 +231,8 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         userApprovedTiming: Bool = false,
         isSign: Bool = false,
         signComment: String = "",
-        song: SongTag = SongTag()
+        song: SongTag = SongTag(),
+        frameTiming: FrameTiming? = nil
     ) {
         self.id = id
         self.index = index
@@ -252,6 +255,7 @@ public struct ZGMFXCue: Identifiable, Codable, Hashable, Sendable {
         self.isSign = isSign ? true : nil
         self.signComment = isSign && !signComment.isEmpty ? signComment : nil
         self.song = song.isEmpty ? nil : song
+        self.frameTiming = frameTiming
     }
 }
 

@@ -52,6 +52,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Compact | The STT Compare view with every cue as a table row of two lines | Compact Split Table, split view, List |
 | Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
 | Classic | The STT Compare view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged | Aegisub mode, workspace, 3-pane view |
+| Time / Frames | The two ways STT Compare shows and edits when a line is on screen, chosen once for all of its views | Timecode mode, SMPTE |
+| F 2001 → 2064 · 64f | The first and the last frame that show a line, and how many frames that is. Frames count from 0 | end frame excluded, duration in ms |
+| 23.976 CFR / 23.976 VFR | The frame rate of the video: the same for every frame, or an average because it varies | fps mode |
 | Frame & Subtitle | The sheet behind the picture of a line in STT Compare: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
@@ -102,6 +105,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
 | Import from AniList / MAL… | Add an anime's characters to the Character Sheet and Show Glossary from a link or title | Scrape, Sync Cast |
+| Set Start / Set End | Start the line at the frame that the video shows, or end it with that frame. `[` and `]` | Mark In, Mark Out |
+| Snap to Frames | Move the start and the end of a line inward to whole frames, so it never shows on a neighboring one. With several lines selected it is one `⌘Z` step | Quantize, Align |
 | Delete this line | The red trash button in Theater QC's open line editor, the Gallery and **Frame & Subtitle**, which go on with the next line. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |

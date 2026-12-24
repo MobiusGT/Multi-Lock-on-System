@@ -15,13 +15,16 @@ struct GalleryVideo: Equatable {
     /// The view that shows it. When another one takes over, the one that leaves must not close its video.
     let owner: UUID
     let source: MediaSource?
+    let jobUID: UUID
     var state: State
-    /// The start of the line in view.
+    /// Where it waits, which is the start of the line in view until someone moves the video.
     var cueMs: Int
     /// 18k: the player shows that line. Until then the still frame of the line covers the picture of the last one.
     var isAtLine = false
     /// Play was pressed on the way to the line.
     var playsAtLine = false
+    /// 18o: and so many frame steps.
+    var stepsAtLine = 0
 }
 
 /// 18c: the real video in the gallery, and since 18k in the frame sheet. It always waits at the start of the line in view, so one press of Play plays that line.
@@ -39,16 +42,19 @@ extension AppModel {
 
     /// Opens the video of a line, or pauses the open one at the line's start.
     func showGalleryVideo(for cue: SubtitleCue, owner: UUID) {
-        let source = theaterQCMediaSource(for: .job(cue.jobUID)), ms = cue.startMs
+        let source = theaterQCMediaSource(for: .job(cue.jobUID)), ms = galleryRange(of: cue).lowerBound
         if galleryVideo?.owner == owner, galleryVideo?.source == source {
             galleryVideo?.cueMs = ms
             galleryVideo?.isAtLine = false
             galleryVideo?.playsAtLine = false
+            galleryVideo?.stepsAtLine = 0
             // The drive can be back by the next line.
             if galleryVideo?.state == .missing, let source { openGalleryVideo(source, owner: owner) } else { holdGalleryVideo() }
             return
         }
-        galleryVideo = GalleryVideo(owner: owner, source: source, state: source == nil ? .missing : .opening, cueMs: ms)
+        galleryVideo = GalleryVideo(
+            owner: owner, source: source, jobUID: cue.jobUID, state: source == nil ? .missing : .opening, cueMs: ms
+        )
         // The video of the last episode must not play on behind a still frame.
         if galleryPlayer.loadedSource != nil { teardownGalleryPlayer() }
         galleryOpenTask?.cancel()
@@ -66,7 +72,7 @@ extension AppModel {
             await closing?.value
             guard !Task.isCancelled, let self, let video = galleryVideo, video.owner == owner, video.source == source else { return }
             galleryVideo?.state = exists ? .opened : .missing
-            if exists { galleryPlayer.openVideo(source: source, initialSeekMs: video.cueMs) }
+            if exists { galleryPlayer.openVideo(source: source, initialSeekMs: playerMs(for: video)) }
         }
     }
 
@@ -77,24 +83,24 @@ extension AppModel {
     /// starts no seek for the lines that only pass by.
     func holdGalleryVideo() {
         guard isGalleryVideoReady, let video = galleryVideo else { return }
-        let isRushed = galleryHoldTask != nil, player = galleryPlayer
+        let isRushed = galleryHoldTask != nil, player = galleryPlayer, start = playerMs(for: video)
         galleryHoldTask?.cancel()
-        if !isRushed { player.hold(atMs: video.cueMs) }
+        if !isRushed { player.hold(atMs: start) }
         galleryHoldTask = Task { [weak self] in
             if isRushed {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                player.hold(atMs: video.cueMs)
+                player.hold(atMs: start)
             }
             // The clock moves when the seek lands. A line after the end of the video never gets there.
-            let target = player.durationMs > 0 ? min(video.cueMs, player.durationMs) : video.cueMs
+            let target = player.durationMs > 0 ? min(start, player.durationMs) : start
             let deadline = ContinuousClock.now + .seconds(1.5)
             while player.isPlaying || abs(player.currentPlayheadMs() - target) > 2, ContinuousClock.now < deadline {
                 do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
             }
             guard !Task.isCancelled, let self else { return }
-            let plays = galleryVideo?.playsAtLine == true
+            let plays = galleryVideo?.playsAtLine == true, steps = galleryVideo?.stepsAtLine ?? 0
             endGalleryHold()
-            if plays { toggleGalleryPlayback() }
+            if plays { toggleGalleryPlayback() } else if steps != 0 { player.stepFrame(by: steps) }
         }
     }
 
@@ -104,6 +110,7 @@ extension AppModel {
         galleryHoldTask = nil
         galleryVideo?.isAtLine = true
         galleryVideo?.playsAtLine = false
+        galleryVideo?.stepsAtLine = 0
     }
 
     func toggleGalleryPlayback() {
@@ -120,11 +127,47 @@ extension AppModel {
         guard isGalleryVideoReady else { return }
         endGalleryHold()
         pauseOtherPlaybackControllers(except: galleryPlayer)
-        galleryPlayer.playRange(startMs: cue.startMs, endMs: cue.endMs, preRollMs: 0)
+        let timeline = episodeFrames(of: cue.jobUID).timeline, range = galleryRange(of: cue)
+        galleryPlayer.playRange(startMs: timeline.playerMs(forMs: range.lowerBound), endMs: timeline.playerMs(forMs: range.upperBound), preRollMs: 0)
     }
 
+    /// 18o: with frames on screen, a line starts at its first whole frame, so the video shows the number that the line has. A time
+    /// between two frames would show the one before.
+    private func galleryRange(of cue: SubtitleCue) -> ClosedRange<Int> {
+        guard sttCompareTimingDisplay == .frames else { return cue.startMs...max(cue.startMs, cue.endMs) }
+        let timeline = episodeFrames(of: cue.jobUID).timeline, range = frameRange(of: cue)
+        return timeline.startMs(ofFrame: range.start)...timeline.endMs(ofFrame: range.end)
+    }
+
+    /// 18o: the exact times of the frames came after the video was paused at its line. It goes to the exact place, unless it is
+    /// playing or someone moved it.
+    func correctGalleryVideo(from old: VideoFrameTimeline) {
+        guard let video = galleryVideo else { return }
+        let place = old.playerMs(forMs: video.cueMs)
+        let waits = galleryHoldTask != nil || !galleryPlayer.isPlaying && abs(galleryPlayer.currentPlayheadMs() - place) <= 2
+        if sttCompareTimingDisplay == .frames, let cue = selectedCueUID.flatMap(fetchCue), cue.jobUID == video.jobUID,
+           video.cueMs == old.startMs(ofFrame: old.snapRange(startMs: cue.startMs, endMs: cue.endMs).start) {
+            galleryVideo?.cueMs = galleryRange(of: cue).lowerBound
+        }
+        if waits, let moved = galleryVideo, playerMs(for: moved) != place { holdGalleryVideo() }
+    }
+
+    /// 18o: the player counts from the first picture, and lines from the start of the file. Both are the same in most files.
+    private func playerMs(for video: GalleryVideo) -> Int { episodeFrames(of: video.jobUID).timeline.playerMs(forMs: video.cueMs) }
+
+    /// 18o: pauses at a frame that was just given to a line.
+    func showGalleryFrame(_ frame: Int, of jobUID: UUID) {
+        guard isGalleryVideoReady, galleryVideo?.jobUID == jobUID else { return }
+        galleryVideo?.cueMs = episodeFrames(of: jobUID).timeline.startMs(ofFrame: frame)
+        galleryVideo?.playsAtLine = false
+        galleryVideo?.stepsAtLine = 0
+        holdGalleryVideo()
+    }
+
+    /// A step on the way to a line counts from there.
     func stepGalleryFrame(by delta: Int) {
         guard isGalleryVideoReady else { return }
+        if galleryHoldTask != nil { galleryVideo?.stepsAtLine += delta; return }
         endGalleryHold()
         galleryPlayer.stepFrame(by: delta)
     }

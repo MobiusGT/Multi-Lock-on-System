@@ -390,6 +390,14 @@ public enum KeyboardShortcutsCatalog {
             id: "sttcompare.forward-one-frame", title: "Forward One Video Frame", detail: "Step the paused video in Gallery or Classic one frame forward.",
             keyCaps: ["."], category: .playbackAndWaveform, scopes: [.sttCompare]
         ),
+        ShortcutEntry(
+            id: "sttcompare.start-at-frame", title: "Set Start to Video Frame", detail: "Start the line at the frame that the video in Gallery, Classic or the full frame shows.",
+            keyCaps: ["["], category: .playbackAndWaveform, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
+            id: "sttcompare.end-at-frame", title: "Set End to Video Frame", detail: "End the line with the frame that the video in Gallery, Classic or the full frame shows.",
+            keyCaps: ["]"], category: .playbackAndWaveform, scopes: [.sttCompare]
+        ),
     ]
 
     // MARK: Playback & Waveform (`ReviewKey` play keys, Cue menu, Timing Fixer A/B)

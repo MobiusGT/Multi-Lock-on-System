@@ -120,7 +120,10 @@ struct LineSelectionBar: View {
     let note: String?
     /// How many of the lines can be deleted, because they have no lock.
     let deletable: Int
+    /// Whether every line has locked times.
+    var isTimingLocked = false
     let combine: @MainActor () -> Void
+    var snapToFrames: @MainActor () -> Void = {}
     let delete: @MainActor () -> Void
     let clear: @MainActor () -> Void
 
@@ -136,12 +139,17 @@ struct LineSelectionBar: View {
                 LineTagButton(tag: .sign, tags: tags)
             }
             if let note {
-                Label(note, systemImage: "lock.fill")
+                Label(note, systemImage: note.contains("locked") ? "lock.fill" : "checkmark")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
             HStack(spacing: Space.sm) {
+                Button("Snap Selected to Frames", systemImage: "rectangle.split.3x1", action: snapToFrames)
+                    .labelStyle(.iconOnly)
+                    .disabled(isTimingLocked)
+                    .help(isTimingLocked ? "Unlock the timing of these lines to change it"
+                        : "Snap to Frames: put the starts and ends of \(count) lines on whole frames, so none of them shows on the scene before or after (undo with ⌘Z)")
                 Button("Combine Selected", systemImage: "arrow.triangle.merge", action: combine)
                     .disabled(combineIssue != nil)
                     .help(CombineLinesCopy.help(selected: count, issue: combineIssue, next: ""))

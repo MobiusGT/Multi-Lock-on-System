@@ -31,6 +31,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var signComment: String
     /// 18d: an opening, ending or karaoke line. In `.ass` it gets a style with the name of its tag.
     public var song: SongTag
+    /// 18o: set on frames in STT Compare, so `.ass` shows the line on exactly these frames. Nil rounds the times as always.
+    public var frameTiming: FrameTiming?
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -65,7 +67,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         speakerName: String? = nil,
         isSign: Bool = false,
         signComment: String = "",
-        song: SongTag = SongTag()
+        song: SongTag = SongTag(),
+        frameTiming: FrameTiming? = nil
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -93,6 +96,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.isSign = isSign
         self.signComment = signComment
         self.song = song
+        self.frameTiming = frameTiming
     }
 }
 
@@ -660,8 +664,10 @@ public enum ASSExporter: Sendable {
 
         let timingOffset = styleCfg.globalTimingOffsetMs
         for (cueOffset, cue) in valid.enumerated() {
-            let shiftedStart = min(SubtitleTime.limit - 10, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffset)))
-            let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffset))
+            let startMs = cue.frameTiming?.assStartMs(at: cue.startMs) ?? cue.startMs
+            let endMs = cue.frameTiming?.assEndMs(at: cue.endMs) ?? cue.endMs
+            let shiftedStart = min(SubtitleTime.limit - 10, max(0, SubtitleTime.clamp(startMs) + SubtitleTime.clamp(timingOffset)))
+            let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(endMs) + SubtitleTime.clamp(timingOffset))
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 

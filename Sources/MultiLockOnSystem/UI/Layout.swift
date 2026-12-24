@@ -50,6 +50,11 @@ enum LayoutMetric {
     nonisolated static let compareNarrowPlaceWidth: CGFloat = 156
     nonisolated static let compareNarrowEditorWidth: CGFloat = 236
 
+    /// 18o: from here on, everything above the list of STT Compare has its full title.
+    static let sttHeaderRoomyWidth: CGFloat = 800
+    /// 18o: from here on, the controls below a video have room for `F 2001 / 34512`.
+    static let frameCountWidth: CGFloat = 312
+
     /// 18m: one line in the list of **Classic**, and its columns.
     static let classicRowHeight: CGFloat = 28
     static let classicNumberWidth: CGFloat = 36
@@ -61,6 +66,8 @@ enum LayoutMetric {
     static let classicWaveformMinHeight: CGFloat = 44
     static let classicWaveformMaxHeight: CGFloat = 120
     static let classicTimeFieldWidth: CGFloat = 72
+    /// 18o: six digits, enough for a film at 60 frames per second.
+    static let frameFieldWidth: CGFloat = 52
 
     /// STT Compare's gallery and frame sheet: the editor beside or below the frame, and the pictures of the filmstrip.
     static let stageEditorMinWidth: CGFloat = 264

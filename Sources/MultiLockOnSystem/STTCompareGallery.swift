@@ -174,25 +174,36 @@ private struct LineVideoTransport: View {
     let width: CGFloat
     /// Below this, the frame steps are left to the comma and period keys.
     private var showsFrameSteps: Bool { width >= LayoutMetric.sheetRegular }
-    /// Below this, the volume is only its button, and the length of the video would cut the times short.
-    private var showsTotal: Bool { width >= LayoutMetric.sheetWide }
+    /// Below this, the length of the video would cut the times short. The count of its frames is much shorter.
+    private var showsTotal: Bool { width >= (frames == nil ? LayoutMetric.sheetWide : LayoutMetric.frameCountWidth) }
+    /// 18o: the frames of the video, while STT Compare shows frames.
+    private var frames: VideoFrameTimeline? {
+        model.sttCompareTimingDisplay == .frames ? model.episodeFrames(of: cue.jobUID).timeline : nil
+    }
 
     var body: some View {
+        // With frames on screen, **Set Start** and **Set End** always have a place. In a narrow pane it is that of the jumps.
+        let frames = frames, showsJumps = frames == nil || showsFrameSteps
         HStack(spacing: Space.sm) {
             HStack(spacing: Space.xs) {
                 TheaterPlayPauseButton(player: player) { model.toggleGalleryPlayback() }
                 Button("Replay Line", systemImage: "arrow.counterclockwise") { model.replayGalleryLine(cue) }
                     .help("Play this line once from its start")
-                Button("Back 5 Seconds", systemImage: "gobackward.5") { model.jumpGalleryVideo(byMs: -AppModel.theaterQCJumpMs) }
-                    .help("Go back 5 seconds")
+                if showsJumps {
+                    Button("Back 5 Seconds", systemImage: "gobackward.5") { model.jumpGalleryVideo(byMs: -AppModel.theaterQCJumpMs) }
+                        .help("Go back 5 seconds")
+                }
                 if showsFrameSteps {
                     Button("Previous Frame", systemImage: "backward.frame") { model.stepGalleryFrame(by: -1) }
                         .help("Go back one frame (,)")
                     Button("Next Frame", systemImage: "forward.frame") { model.stepGalleryFrame(by: 1) }
                         .help("Go forward one frame (.)")
                 }
-                Button("Forward 5 Seconds", systemImage: "goforward.5") { model.jumpGalleryVideo(byMs: AppModel.theaterQCJumpMs) }
-                    .help("Go forward 5 seconds")
+                if showsJumps {
+                    Button("Forward 5 Seconds", systemImage: "goforward.5") { model.jumpGalleryVideo(byMs: AppModel.theaterQCJumpMs) }
+                        .help("Go forward 5 seconds")
+                }
+                if frames != nil || showsFrameSteps { SetFrameEdgeButtons(cue: cue, isEnabled: isEnabled) }
             }
             .labelStyle(.iconOnly)
             .theaterQCBarButtons()
@@ -202,10 +213,11 @@ private struct LineVideoTransport: View {
                 clock: player.clock, durationMs: player.durationMs, tickMs: [],
                 highlightedRanges: [TheaterPlaybackRange(startMs: cue.startMs, endMs: cue.endMs)],
                 isPlaying: false, isEnabled: isEnabled, showsTotal: showsTotal, help: "Drag to scrub. The bar marks this line",
+                frames: frames,
                 onScrub: { model.scrubGalleryVideo(toMs: $0, isFinal: false) },
                 onCommit: { model.scrubGalleryVideo(toMs: $0, isFinal: true) }
             )
-            PsychoFrameVolumeControl(controller: player, isDisabled: !isEnabled, showsSlider: showsTotal)
+            PsychoFrameVolumeControl(controller: player, isDisabled: !isEnabled, showsSlider: width >= LayoutMetric.sheetWide)
         }
     }
 }
