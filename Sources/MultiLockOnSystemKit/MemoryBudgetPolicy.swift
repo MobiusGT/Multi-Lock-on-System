@@ -157,6 +157,9 @@ public enum MemoryBudgetPolicy: Sendable {
         return budgetGB < 18.0 ? "mlx-community/Qwen3.5-4B-MLX-8bit" : "mlx-community/Qwen3.8-27B-4bit"
     }
 
+    /// A model this close to its ceiling is a tight fit (e.g., 25 GB of weights on a 26 GB Experimental budget).
+    static let tightMarginGB = 1.5
+
     /// Computes live fit rating for any built-in or user-added model against the active RAM budget.
     public static func fitRating(for spec: LocalModelSpec, budgetGB: Double) -> ModelFitRating {
         if spec.kind == .visionLLM && spec.repoID == recommendedVisionModelID(forBudgetGB: budgetGB) {
@@ -171,8 +174,7 @@ public enum MemoryBudgetPolicy: Sendable {
         if spec.peakRAMGB > budgetGB + 0.05 {
             return .exceedsBudget
         }
-        // Within 1.5 GB of the configured ceiling (e.g., 25 GB of weights on a 26 GB Experimental budget).
-        if budgetGB - spec.peakRAMGB <= 1.5 {
+        if budgetGB - spec.peakRAMGB <= tightMarginGB {
             return .tightFit
         }
         return .fitsBudget

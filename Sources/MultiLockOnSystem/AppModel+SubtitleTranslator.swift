@@ -77,7 +77,7 @@ private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTransla
 
         let payload = WorkerTranslateSubtitlesPayload(
             engine: effectiveEngine,
-            model: target.model,
+            model: try target.workerModel,
             baseURL: target.baseURL,
             temperature: 0.25,
             mode: request.mode.rawValue,

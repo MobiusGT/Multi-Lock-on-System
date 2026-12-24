@@ -6,6 +6,8 @@ MLX cards of Gemma 4, Qwen 3.5, Qwen 3.8 and PaddleOCR-VL all show `--temperatur
 Written against the locked `mlx-vlm` 0.8.x API:
 - `generate()` reads `temperature`. A `temp` keyword is ignored, and the checkpoint default (1.0 for Gemma 4) wins.
 - `generate()` drops `max_soft_tokens`, so the Gemma 4 vision budget has to be set on the image processor.
+- With an image, Gemma 4 always takes the whole prompt in one pass, whatever `prefill_step_size` says. Its image tokens look
+  at each other in both directions, so a prompt cut inside the image would read differently.
 - A processor without a chat template gets the bare text, and `enable_thinking` then does nothing.
 """
 
@@ -16,6 +18,8 @@ import math
 import re
 from pathlib import Path
 from typing import Any, Callable, Sequence
+
+from multi_lock_on_system_worker.memory import prefill_options
 
 # Gemma 4 defaults to 280 soft tokens per image (about 645k px). 1120 is the highest budget it supports.
 GEMMA4_OCR_SOFT_TOKENS = 1120
@@ -149,7 +153,8 @@ class MLXVLMSession:
 
         def read(**sampling: Any) -> Any:
             return mlx_vlm.generate(
-                self._model, self._processor, formatted, image=list(images), max_tokens=max_tokens, **sampling
+                self._model, self._processor, formatted, image=list(images), max_tokens=max_tokens,
+                **prefill_options("mlx_vlm"), **sampling,
             )
 
         output = read(temperature=float(temperature))
@@ -165,7 +170,8 @@ class MLXVLMSession:
         text = ""
         scores: list[float] = []
         for step in mlx_vlm.stream_generate(
-            self._model, self._processor, formatted, image=[image], temperature=0.0, max_tokens=PADDLEOCR_VL_MAX_TOKENS
+            self._model, self._processor, formatted, image=[image], temperature=0.0, max_tokens=PADDLEOCR_VL_MAX_TOKENS,
+            **prefill_options("mlx_vlm"),
         ):
             text += step.text
             if step.logprobs is not None:

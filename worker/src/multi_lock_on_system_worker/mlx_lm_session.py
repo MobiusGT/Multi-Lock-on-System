@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from multi_lock_on_system_worker.memory import mlx_memory_policy, prefill_options, reclaim_mlx_memory
 from multi_lock_on_system_worker.mlx_vlm_session import is_gemma4, linked_model_type, strip_reasoning
 from multi_lock_on_system_worker.protocol import repeat_progress
 from multi_lock_on_system_worker.safety import bounded_json, strip_json_fences
@@ -33,6 +34,11 @@ LOCAL_THINKING_TOKENS = 16_384
 LOCAL_MAX_TOKENS = 16_384
 # A local model reasons about every line, so a batch has to stay small enough for the thought to cover all of it.
 LOCAL_TRANSLATION_BATCH_LINES = 40
+
+# The parts of an image-text model that only look at images.
+VISION_MODULES = (
+    "vision_tower", "vision_model", "visual", "vision_embedder", "multi_modal_projector", "mm_projector", "embed_vision"
+)
 
 
 @dataclass(frozen=True)
@@ -80,7 +86,20 @@ def thinking_sampling(model: str) -> Sampling | None:
 
 def translation_batch_lines(engine: str) -> int | None:
     """Longest batch for models that run in this process, or `None` when the provider has no such limit."""
-    return LOCAL_TRANSLATION_BATCH_LINES if engine == "localLLM" else None
+    if engine != "localLLM":
+        return None
+    return min(LOCAL_TRANSLATION_BATCH_LINES, mlx_memory_policy().batch_lines or LOCAL_TRANSLATION_BATCH_LINES)
+
+
+def translation_answer_tokens() -> int:
+    """Room for the answer to one batch of lines. A shorter batch needs less of it."""
+    return mlx_memory_policy().answer_tokens or LOCAL_MAX_TOKENS
+
+
+def model_label(model: str) -> str:
+    """The model's name for messages. The app passes an installed model as its folder, `owner--name`."""
+    path = Path(model)
+    return path.name.replace("--", "/", 1) if path.is_absolute() else model
 
 
 def model_config_overrides(config: dict[str, Any]) -> dict[str, Any]:
@@ -126,11 +145,29 @@ def _read_config(name: str) -> dict[str, Any]:
 
 
 def load_text_model(name: str) -> tuple[Any, Any]:
-    """Loads a local text model. The vision weights of an image-text conversion are skipped by `mlx-lm`."""
+    """Loads a local model for text only.
+
+    `mlx-lm` already skips the vision weights of Gemma 4 and Qwen 3.5 to 3.8, so they never take memory. A model class that
+    keeps its vision part loses it here. OCR loads its models through `MLXVLMSession`, which never calls this.
+    """
     from mlx_lm import load
 
     overrides = model_config_overrides(_read_config(name))
-    return load(name, model_config=overrides) if overrides else load(name)
+    model, tokenizer = load(name, model_config=overrides) if overrides else load(name)
+    if drop_vision_modules(model):
+        reclaim_mlx_memory()
+    return model, tokenizer
+
+
+def drop_vision_modules(model: Any) -> list[str]:
+    """Removes the vision part of a loaded model and returns the names of what it removed."""
+    dropped = []
+    for owner in (model, getattr(model, "model", None)):
+        for name in VISION_MODULES:
+            if getattr(owner, name, None) is not None:
+                setattr(owner, name, None)
+                dropped.append(name)
+    return dropped
 
 
 def _generated_only(processor: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
@@ -146,13 +183,13 @@ def _generated_only(processor: Callable[[Any, Any], Any]) -> Callable[[Any, Any]
     return wrapped
 
 
-def _end_long_thought(tokenizer: Any, opened: str) -> Callable[[Any, Any], Any]:
+def _end_long_thought(tokenizer: Any, opened: str, budget: int) -> Callable[[Any, Any], Any]:
     """Closes a thought that has used its whole budget, so it cannot take the tokens meant for the answer."""
     closing: list[int] = []
 
     def processor(generated: Any, logits: Any) -> Any:
         # Reading the tokens waits for the GPU, so it happens at this one step only.
-        if generated.size == LOCAL_THINKING_TOKENS and _OPEN_THOUGHT.search(
+        if generated.size == budget and _OPEN_THOUGHT.search(
             strip_reasoning(opened + tokenizer.decode(generated.tolist()))
         ):
             closing.extend([*tokenizer.encode("\n", add_special_tokens=False), *tokenizer.think_end_tokens])
@@ -164,6 +201,10 @@ def _end_long_thought(tokenizer: Any, opened: str) -> Callable[[Any, Any], Any]:
     return processor
 
 
+def _thinking_tokens() -> int:
+    return min(LOCAL_THINKING_TOKENS, mlx_memory_policy().thinking_tokens or LOCAL_THINKING_TOKENS)
+
+
 def _logits_processors(tokenizer: Any, sampling: Sampling, opened: str, max_tokens: int) -> list[Callable[[Any, Any], Any]]:
     from mlx_lm.sample_utils import make_logits_processors
 
@@ -172,7 +213,7 @@ def _logits_processors(tokenizer: Any, sampling: Sampling, opened: str, max_toke
         presence_penalty=sampling.presence_penalty or None, presence_context_size=max_tokens
     )
     if getattr(tokenizer, "think_end_tokens", None):
-        processors.append(_end_long_thought(tokenizer, opened))
+        processors.append(_end_long_thought(tokenizer, opened, _thinking_tokens()))
     return [_generated_only(processor) for processor in processors]
 
 
@@ -223,7 +264,7 @@ def generate_text(
     # Qwen templates open the thought in the prompt, so the reply itself holds only the closing tag.
     opened = "<think>" if prompt.rstrip().endswith("<think>") else ""
     if card is not None:
-        max_tokens += LOCAL_THINKING_TOKENS
+        max_tokens += _thinking_tokens()
     sampler = make_sampler(temp=sampling.temperature, top_p=sampling.top_p, min_p=sampling.min_p, top_k=sampling.top_k)
 
     answer, finished = "", False
@@ -232,12 +273,14 @@ def generate_text(
         text = opened
         processors = _logits_processors(tokenizer, sampling, opened, max_tokens) if card is not None else None
         for step in stream_generate(
-            model, tokenizer, prompt, max_tokens=max_tokens, sampler=sampler, logits_processors=processors
+            model, tokenizer, prompt, max_tokens=max_tokens, sampler=sampler, logits_processors=processors,
+            **prefill_options("mlx_lm"),
         ):
             text += step.text
             finished = step.finish_reason == "stop"
             if step.generation_tokens % 50 == 0:
                 repeat_progress(f"{step.generation_tokens:,} tokens written.")
+        reclaim_mlx_memory()
         answer = _answer(text)
         if accept(answer):
             return answer

@@ -83,6 +83,9 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             f"Unsupported command {command!r}. Valid commands: {sorted(VALID_COMMANDS)}",
         )
 
+    if not isinstance(obj.get("memoryPolicy") or {}, dict):
+        raise ProtocolError("invalid_memory_policy", "Expected memoryPolicy to be an object.")
+
     if command == "judge_conflicts":
         payload = obj.get("judgeConflicts")
         if (not isinstance(payload, dict) or not isinstance(payload.get("rows"), list)

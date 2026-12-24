@@ -7,10 +7,23 @@ nonisolated struct LinePolishProviderTarget: Equatable, Sendable {
                             model: "SystemLanguageModel", baseURL: nil, remoteServer: nil, apiKeyAccount: nil)
 
     let engine: String
+    /// The ID that Settings shows, also for a model on this Mac.
     let model: String
     let baseURL: String?
     let remoteServer: RemoteServerProfile?
     let apiKeyAccount: APIKeyAccount?
+    /// 18j: where an installed local model is. The worker loads exactly this folder and never asks Hugging Face.
+    var modelFolder: String? = nil
+
+    /// What the worker gets as its model. A local model without its folder never reaches a worker, because the loader would
+    /// take the ID for something to download.
+    var workerModel: String {
+        get throws {
+            guard LocalLLMSupport.loadsPerRequest(engine: engine, baseURL: baseURL) else { return model }
+            guard let modelFolder else { throw LinePolishRunnerError.localModelNotInstalled(model) }
+            return modelFolder
+        }
+    }
 }
 
 struct LinePolishRunRequest: Sendable {
@@ -92,6 +105,8 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
     case missingPolishResult
     case unsupportedProvider
     case emptyLine
+    case noLocalModel
+    case localModelNotInstalled(String)
 
     var errorDescription: String? {
         switch self {
@@ -107,6 +122,10 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
             "Select a text LLM for QA or translation to use AI Line Polish."
         case .emptyLine:
             "Select a row with subtitle text or reference dialogue before asking AI to polish."
+        case .noLocalModel:
+            "Choose an installed local model in Settings → Engines & Pipelines."
+        case .localModelNotInstalled(let name):
+            "\(name) is not installed — install it in Settings → Dependencies"
         }
     }
 }
@@ -115,9 +134,12 @@ enum LinePolishRunnerError: Error, LocalizedError, Sendable {
 enum LinePolishRunner {
     /// Picks the best configured text LLM from `EngineConfiguration` (preferring Stage 3.5 QA when enabled,
     /// else Stage 2.5 Translator when LLM-backed).
+    /// - Parameter installedModel: Returns the folder of an installed local model and throws for any other. Only a caller that
+    ///   shows the target and never runs it leaves this out.
     nonisolated static func resolveTarget(
         engines: EngineConfiguration,
-        remoteServers: [RemoteServerProfile]
+        remoteServers: [RemoteServerProfile],
+        installedModel: (String) throws -> String? = { _ in nil }
     ) throws -> LinePolishProviderTarget {
         switch engines.stage35Engine {
         case .appleFoundationModels: return .apple
@@ -143,7 +165,8 @@ enum LinePolishRunner {
                 model: engines.stage35Model,
                 baseURL: nil,
                 remoteServer: nil,
-                apiKeyAccount: nil
+                apiKeyAccount: nil,
+                modelFolder: try installedModel(engines.stage35Model)
             )
         case .remoteLAN:
             guard let server = remoteServers.first(where: {
@@ -179,7 +202,8 @@ enum LinePolishRunner {
                 model: engines.translatorModel,
                 baseURL: nil,
                 remoteServer: nil,
-                apiKeyAccount: nil
+                apiKeyAccount: nil,
+                modelFolder: try installedModel(engines.translatorModel)
             )
         case .remoteLAN:
             guard let server = remoteServers.first(where: {
@@ -237,6 +261,7 @@ enum LinePolishRunner {
     nonisolated static func run(
         request: LinePolishRunRequest,
         processBox: WorkerProcessBox,
+        wiredLimit: MetalWiredLimitLeaseManager = .shared,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> LinePolishRunOutcome {
         let hasText = !request.currentMasterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -261,7 +286,7 @@ enum LinePolishRunner {
         guard let launch = request.launchConfiguration else { throw LinePolishRunnerError.workerEnvironmentUnavailable }
         let payload = WorkerPolishLinePayload(
             engine: effectiveEngine,
-            model: request.target.model,
+            model: try request.target.workerModel,
             baseURL: request.target.baseURL,
             temperature: 0.35,
             sourceLanguage: request.sourceLanguage,
@@ -286,7 +311,8 @@ enum LinePolishRunner {
         let execution = try await WorkerProcessClient.execute(
             request: .polishLine(payload),
             launch: launch.scoped(to: .primary),
-            processBox: processBox
+            processBox: processBox,
+            wiredLimit: wiredLimit
         ) { event in
             if let message = event.message, !message.isEmpty {
                 onProgress(message)
@@ -328,7 +354,7 @@ enum LinePolishRunner {
         guard let launch = request.launchConfiguration else { throw LinePolishRunnerError.workerEnvironmentUnavailable }
         let payload = WorkerGenerateChaptersPayload(
             engine: effectiveEngine,
-            model: request.target.model,
+            model: try request.target.workerModel,
             baseURL: request.target.baseURL,
             temperature: 0.25,
             mode: request.mode.rawValue,
@@ -464,7 +490,10 @@ extension AppModel {
     /// Resolve the text role before any worker setup or access to credentials.
     func textEngineLaunch(override: WorkerLaunchConfiguration?, mocked: Bool) throws
         -> (LinePolishProviderTarget, WorkerLaunchConfiguration?) {
-        let target = try LinePolishRunner.resolveTarget(engines: engines.configuration, remoteServers: engines.remoteServers)
+        let target = try LinePolishRunner.resolveTarget(
+            engines: engines.configuration, remoteServers: engines.remoteServers,
+            installedModel: { mocked ? $0 : try modelCache.installedModelFolder($0) }
+        )
         if target == .apple { return (target, nil) }
         guard var launch = stageWorkerLaunch(native: false, override: override) else {
             throw LinePolishRunnerError.workerEnvironmentUnavailable

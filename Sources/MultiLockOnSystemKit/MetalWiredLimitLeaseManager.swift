@@ -41,6 +41,15 @@ public struct MetalWiredLimitPolicy: Equatable, Sendable {
             physicalMB: physicalMB, defaultLimitMB: defaultLimitMB, currentLimitMB: currentLimitMB
         )
     }
+
+    /// 18j: Experimental Mode counts for every local model, and a tight budget for a model close to the safe budget or over it.
+    func memoryPolicy(for models: [String]) -> WorkerMemoryPolicy? {
+        let policy = WorkerMemoryPolicy(
+            experimentalRAM: mode == .experimental,
+            tightBudget: models.compactMap { modelRAMGB[$0] }.max().map { safeBudgetGB - $0 <= MemoryBudgetPolicy.tightMarginGB } ?? false
+        )
+        return policy == WorkerMemoryPolicy() ? nil : policy
+    }
 }
 
 extension WorkerRequest {
@@ -136,6 +145,14 @@ public actor MetalWiredLimitLeaseManager {
     public func setPolicy(_ policy: (@Sendable () async -> MetalWiredLimitPolicy?)?) { self.policy = policy }
 
     // MARK: Worker
+
+    /// 18j: how carefully the worker of this request has to use memory. The batches of a cloud model with a local fallback
+    /// are cut for the cloud, so such a request keeps the normal values.
+    func memoryPolicy(for request: WorkerRequest) async -> WorkerMemoryPolicy? {
+        let models = request.localMLXModels
+        guard !models.isEmpty || request.loadsLocalSpeechModel else { return nil }
+        return await policy?()?.memoryPolicy(for: models)
+    }
 
     /// Call before the worker process starts. Returns nil when the job needs nothing. Give a token back with `release`
     /// once the process and its children have ended.

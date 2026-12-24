@@ -17,6 +17,7 @@ from typing import Any, Callable
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import model_label
 from multi_lock_on_system_worker.provider_http import post
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
@@ -451,7 +452,7 @@ def run_polish_line(
         )
 
     if on_progress:
-        on_progress(0.25, 0, 1, f"Asking {model} for dialogue polish options…")
+        on_progress(0.25, 0, 1, f"Asking {model_label(model)} for dialogue polish options…")
 
     retried_for_script = False
     memory_released = False
@@ -517,7 +518,7 @@ def run_polish_line(
     return {
         "suggestions": suggestions,
         "provider": engine,
-        "model": model,
+        "model": model_label(model),
         "retriedForScript": retried_for_script,
         "memoryReleased": memory_released,
         "usage": usage.to_dict(),

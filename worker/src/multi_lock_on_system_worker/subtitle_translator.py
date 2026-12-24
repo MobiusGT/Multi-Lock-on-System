@@ -17,7 +17,12 @@ from multi_lock_on_system_worker.line_polish import (
     dispatch_structured_llm,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_lm_session import translation_batch_lines, translation_temperature
+from multi_lock_on_system_worker.mlx_lm_session import (
+    model_label,
+    translation_answer_tokens,
+    translation_batch_lines,
+    translation_temperature,
+)
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
     RateLimitEvent,
@@ -369,7 +374,7 @@ def run_translate_subtitles(
                 usage=usage,
                 local_models=local_models,
                 error_cls=SubtitleTranslateError,
-                max_tokens=16384,
+                max_tokens=translation_answer_tokens(),
             ),
             completed_batches=completed_idx,
             total_batches=total_batches,
@@ -385,9 +390,9 @@ def run_translate_subtitles(
                     len(outputs) / len(cues),
                     batch_idx,
                     total_batches,
-                    f"Translating {len(batch)} cues with {model}…"
+                    f"Translating {len(batch)} cues with {model_label(model)}…"
                     if total_batches == 1
-                    else f"Translating batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model}…",
+                    else f"Translating batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model_label(model)}…",
                 )
             prompt = build_translate_subtitles_prompt(
                 batch,
@@ -430,7 +435,7 @@ def run_translate_subtitles(
     return {
         "cues": outputs,
         "provider": engine,
-        "model": model,
+        "model": model_label(model),
         "batchesProcessed": total_batches,
         "memoryReleased": memory_released,
         "usage": usage.to_dict(),

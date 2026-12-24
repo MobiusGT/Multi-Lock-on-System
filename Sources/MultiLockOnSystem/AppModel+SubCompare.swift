@@ -2172,7 +2172,9 @@ extension AppModel {
         let cfg = engines.configuration
         let target: LinePolishProviderTarget
         do {
-            target = try ConflictJudgeRunner.target(engines: cfg, servers: engines.remoteServers)
+            target = try ConflictJudgeRunner.target(
+                engines: cfg, servers: engines.remoteServers, installedModel: modelCache.installedModelFolder
+            )
         } catch {
             subCompareErrorMessage = error.localizedDescription
             return

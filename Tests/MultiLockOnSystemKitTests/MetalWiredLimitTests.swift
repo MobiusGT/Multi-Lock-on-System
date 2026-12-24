@@ -95,7 +95,7 @@ struct MetalWiredLimitPlannerTests {
 
 /// A kernel setting in a file, and an administrator who runs the real script as the current user. No test uses `sudo`,
 /// `osascript` or the real setting.
-private final class FakeMac: Sendable {
+final class FakeMac: Sendable {
     enum Answer { case yes, no, never }
 
     let folder: URL
@@ -119,6 +119,7 @@ private final class FakeMac: Sendable {
 
     var limitFile: URL { folder.appending(path: "limit") }
     var logFile: URL { folder.appending(path: "log") }
+    var requestFile: URL { folder.appending(path: "requests") }
     var sysctl: URL { folder.appending(path: "sysctl") }
     var limit: Int { (try? String(contentsOf: limitFile, encoding: .utf8)).flatMap { Int($0) } ?? -1 }
     var log: [String] { ((try? String(contentsOf: logFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
@@ -171,14 +172,19 @@ private final class FakeMac: Sendable {
         #expect(limit == value)
     }
 
-    /// A worker that writes down the limit it finds at its start, and when it ends.
-    func launch(answers: Bool = true, seconds: Double = 0.2) -> WorkerLaunchConfiguration {
-        let event = #"{"protocolVersion":1,"requestID":"r","command":"stage35_qa","kind":"result"}"#
+    /// A worker that writes down the limit it finds at its start, its request, and when it ends.
+    /// - Parameter child: Shell commands that go on after the worker itself has ended.
+    func launch(
+        _ command: WorkerCommand = .stage35QA, answers: Bool = true, seconds: Double = 0.2, child: String? = nil
+    ) -> WorkerLaunchConfiguration {
+        let event = #"{"protocolVersion":1,"requestID":"r","command":"\#(command.rawValue)","kind":"result"}"#
         return WorkerLaunchConfiguration(
             executablePath: "/bin/sh",
             arguments: ["-c", """
             echo "worker starts at $(cat '\(limitFile.path)')" >> '\(logFile.path)'
             read -r request
+            printf '%s\\n' "$request" >> '\(requestFile.path)'
+            \(child.map { "( \($0) ) >/dev/null 2>&1 </dev/null &" } ?? "")
             sleep \(seconds)
             \(answers ? "echo '\(event)'" : "exit 7")
             echo "worker ends at $(cat '\(limitFile.path)')" >> '\(logFile.path)'
@@ -198,7 +204,7 @@ struct MetalWiredLimitLeaseTests {
     func order() async throws {
         let mac = try FakeMac(), manager = await mac.manager()
         defer { mac.remove() }
-        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: manager)
+        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: manager, localModels: LocalModelGate())
         #expect(mac.leases.isEmpty)
         try await mac.waitForLimit(0)
         #expect(mac.log == ["limit 27648", "worker starts at 27648", "worker ends at 27648", "limit 0"])
@@ -210,10 +216,10 @@ struct MetalWiredLimitLeaseTests {
     func notNeeded() async throws {
         let mac = try FakeMac()
         defer { mac.remove() }
-        _ = try await WorkerProcessClient.execute(request: request("org/small"), launch: mac.launch(), wiredLimit: mac.manager())
-        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: mac.manager(mode: .safeAuto))
+        _ = try await WorkerProcessClient.execute(request: request("org/small"), launch: mac.launch(), wiredLimit: mac.manager(), localModels: LocalModelGate())
+        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: mac.manager(mode: .safeAuto), localModels: LocalModelGate())
         let plain = MetalWiredLimitLeaseManager(system: mac.system())
-        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: plain)
+        _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: plain, localModels: LocalModelGate())
         #expect(mac.promptCount == 0 && mac.limit == 0)
     }
 
@@ -223,7 +229,7 @@ struct MetalWiredLimitLeaseTests {
         defer { mac.remove() }
         try await MetalWiredLimitLeaseManager.keepingLimit(in: manager) {
             for _ in 1...3 {
-                _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 0), wiredLimit: manager)
+                _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 0), wiredLimit: manager, localModels: LocalModelGate())
                 try await Task.sleep(for: .milliseconds(400))
                 #expect(mac.limit == 27_648)
             }
@@ -236,13 +242,21 @@ struct MetalWiredLimitLeaseTests {
 
     @Test("Two jobs at the same time share one prompt, and the last one ends the lease")
     func shared() async throws {
-        let mac = try FakeMac(), manager = await mac.manager()
+        let mac = try FakeMac(), manager = await mac.manager(), gate = LocalModelGate()
         defer { mac.remove() }
-        async let short = WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 0.1), wiredLimit: manager)
-        async let long = WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 1.6), wiredLimit: manager)
-        _ = try await short
-        #expect(await manager.active != nil)
-        _ = try await long
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 1...2 {
+                group.addTask {
+                    _ = try await WorkerProcessClient.execute(
+                        request: request(), launch: mac.launch(seconds: 1), wiredLimit: manager, localModels: gate
+                    )
+                }
+            }
+            // 18j: one runs after the other, and the one that waits keeps the limit up.
+            try await group.next()
+            #expect(await manager.active != nil)
+            try await group.waitForAll()
+        }
         #expect(mac.log.filter { $0.hasPrefix("worker ends") } == ["worker ends at 27648", "worker ends at 27648"])
         try await mac.waitForLimit(0)
         #expect(mac.promptCount == 1)
@@ -253,7 +267,7 @@ struct MetalWiredLimitLeaseTests {
         let mac = try FakeMac(), manager = await mac.manager()
         defer { mac.remove() }
         for _ in 1...2 {
-            _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 1.3), wiredLimit: manager)
+            _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 1.3), wiredLimit: manager, localModels: LocalModelGate())
         }
         try await mac.waitForLimit(0)
         #expect(mac.promptCount == 2)
@@ -265,16 +279,16 @@ struct MetalWiredLimitLeaseTests {
     func manualLimit() async throws {
         let high = try FakeMac(limit: 28_672), low = try FakeMac(limit: 20_000)
         defer { high.remove(); low.remove() }
-        _ = try await WorkerProcessClient.execute(request: request(), launch: high.launch(), wiredLimit: high.manager())
+        _ = try await WorkerProcessClient.execute(request: request(), launch: high.launch(), wiredLimit: high.manager(), localModels: LocalModelGate())
         #expect(high.promptCount == 0 && high.limit == 28_672)
-        _ = try await WorkerProcessClient.execute(request: request(), launch: low.launch(), wiredLimit: low.manager())
+        _ = try await WorkerProcessClient.execute(request: request(), launch: low.launch(), wiredLimit: low.manager(), localModels: LocalModelGate())
         try await low.waitForLimit(20_000)
         #expect(low.log.first == "limit 27648" && low.log.last == "limit 20000")
 
         // Set while the job ran: the watcher leaves it alone.
         let changed = try FakeMac(), manager = await changed.manager()
         defer { changed.remove() }
-        let job = Task { try await WorkerProcessClient.execute(request: request(), launch: changed.launch(seconds: 0.6), wiredLimit: manager) }
+        let job = Task { try await WorkerProcessClient.execute(request: request(), launch: changed.launch(seconds: 0.6), wiredLimit: manager, localModels: LocalModelGate()) }
         while await manager.active == nil { try await Task.sleep(for: .milliseconds(5)) }
         try "26000".write(to: changed.limitFile, atomically: true, encoding: .utf8)
         _ = try await job.value
@@ -286,7 +300,7 @@ struct MetalWiredLimitLeaseTests {
     func declined() async throws {
         let mac = try FakeMac(answer: .no), manager = await mac.manager()
         defer { mac.remove() }
-        func run() async throws { _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: manager) }
+        func run() async throws { _ = try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), wiredLimit: manager, localModels: LocalModelGate()) }
         await #expect(throws: MetalWiredLimitError.declined(limitMB: 27_648)) { try await run() }
         #expect(mac.promptCount == 1)
         await MetalWiredLimitLeaseManager.keepingLimit(in: manager) {
@@ -306,7 +320,7 @@ struct MetalWiredLimitLeaseTests {
         defer { mac.remove() }
         for stopsBox in [false, true] {
             let box = WorkerProcessBox()
-            let job = Task { try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), processBox: box, wiredLimit: manager) }
+            let job = Task { try await WorkerProcessClient.execute(request: request(), launch: mac.launch(), processBox: box, wiredLimit: manager, localModels: LocalModelGate()) }
             while mac.leases.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
             let start = ContinuousClock.now
             if stopsBox { box.terminateTreeAndClear() } else { job.cancel() }
@@ -323,12 +337,12 @@ struct MetalWiredLimitLeaseTests {
         let mac = try FakeMac(), manager = await mac.manager()
         defer { mac.remove() }
         await #expect(throws: (any Error).self) {
-            try await WorkerProcessClient.execute(request: request(), launch: mac.launch(answers: false), wiredLimit: manager)
+            try await WorkerProcessClient.execute(request: request(), launch: mac.launch(answers: false), wiredLimit: manager, localModels: LocalModelGate())
         }
         try await mac.waitForLimit(0)
 
         let box = WorkerProcessBox()
-        let job = Task { try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 30), processBox: box, wiredLimit: manager) }
+        let job = Task { try await WorkerProcessClient.execute(request: request(), launch: mac.launch(seconds: 30), processBox: box, wiredLimit: manager, localModels: LocalModelGate()) }
         while box.activePID == nil { try await Task.sleep(for: .milliseconds(5)) }
         let pid = try #require(box.activePID)
         // Stop it as soon as it has a child, before the client counts the children again.

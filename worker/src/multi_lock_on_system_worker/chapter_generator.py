@@ -16,6 +16,7 @@ from multi_lock_on_system_worker.line_polish import (
     dispatch_structured_llm,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import model_label
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
     RateLimitEvent,
@@ -448,7 +449,7 @@ def run_generate_chapters(
 
     if on_progress:
         verb = "Renaming chapters" if mode == "rename" else "Generating spoiler-free chapters"
-        on_progress(0.25, 0, 1, f"{verb} with {model}…")
+        on_progress(0.25, 0, 1, f"{verb} with {model_label(model)}…")
 
     try:
         raw = _invoke(prompt)
@@ -491,7 +492,7 @@ def run_generate_chapters(
         "chapters": chapters,
         "mode": mode,
         "provider": engine,
-        "model": model,
+        "model": model_label(model),
         "memoryReleased": memory_released,
         "usage": usage.to_dict(),
     }

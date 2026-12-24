@@ -2165,6 +2165,18 @@ public struct WorkerSelectiveReextractResult: Equatable, Codable, Sendable {
 
 // MARK: - Request Envelope
 
+/// 18j: how carefully the worker uses memory for this request. It changes the size of the batches and of the steps, never
+/// the KV cache, the weights or the sampling.
+public struct WorkerMemoryPolicy: Equatable, Codable, Sendable {
+    public var experimentalRAM: Bool
+    public var tightBudget: Bool
+
+    public init(experimentalRAM: Bool = false, tightBudget: Bool = false) {
+        self.experimentalRAM = experimentalRAM
+        self.tightBudget = tightBudget
+    }
+}
+
 public struct WorkerRequest: Equatable, Codable, Sendable {
     public static let currentProtocolVersion = 1
 
@@ -2191,6 +2203,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var rawSignOCR: WorkerRawSignOCRPayload?
     public var translateSubtitles: WorkerTranslateSubtitlesPayload?
     public var selectiveReextract: WorkerSelectiveReextractPayload?
+    /// `WorkerProcessClient.execute` sets it for local models.
+    public var memoryPolicy: WorkerMemoryPolicy?
 
     /// The wire format is a tagged union. Never infer a command from a second, unrelated payload.
     var hasSinglePayload: Bool {

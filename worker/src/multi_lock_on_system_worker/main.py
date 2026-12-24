@@ -32,7 +32,7 @@ from multi_lock_on_system_worker.pgs_bitmap import (
 )
 from multi_lock_on_system_worker.line_polish import LinePolishError, run_polish_line
 from multi_lock_on_system_worker.safety import MAX_BODY, redact
-from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, configure_mlx_memory_policy, release_accelerator_memory
 from multi_lock_on_system_worker.protocol import ProtocolError, emit_event, parse_request_line
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
@@ -102,6 +102,10 @@ def handle_request(
     """Dispatches one validated NDJSON WorkerRequest and returns the terminal event payload."""
     request_id: str = request["requestID"]
     command: str = request["command"]
+    memory = request.get("memoryPolicy") or {}
+    configure_mlx_memory_policy(
+        experimental_ram=memory.get("experimentalRAM") is True, tight_budget=memory.get("tightBudget") is True
+    )
 
     if command == "test_engine":
         return _handle_test_engine(request_id, request.get("testEngine") or {}, out_stream=out_stream)

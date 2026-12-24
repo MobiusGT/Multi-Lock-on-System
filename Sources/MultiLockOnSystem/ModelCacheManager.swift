@@ -286,6 +286,18 @@ final class ModelCacheManager {
         return status.directoryURL.path
     }
 
+    /// 18j: the folder of a local model that a job is about to load. It looks at the disk now, because the last scan can be
+    /// older than a deletion in Finder, and throws instead of letting the worker download the model.
+    func installedModelFolder(_ id: String) throws -> String {
+        guard !id.isEmpty else { throw LinePolishRunnerError.noLocalModel }
+        guard let spec = spec(forRepoID: id) else { throw LinePolishRunnerError.localModelNotInstalled(id) }
+        let status = ModelCacheScanner.scan(spec: spec, rootDirectory: rootDirectory)
+        guard status.presence == .verified, spec.id != downloadingModelID else {
+            throw LinePolishRunnerError.localModelNotInstalled(spec.displayName)
+        }
+        return status.directoryURL.path
+    }
+
     func executionConfiguration(_ config: EngineConfiguration, language: String) -> EngineConfiguration {
         var copy = config
         if config.stage15Engine == .mlxWhisper || config.stage15Engine == .fasterWhisper {

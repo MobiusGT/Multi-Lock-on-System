@@ -339,6 +339,6 @@ def test_local_mlx_and_pytorch_stages_invoke_explicit_memory_handoff(monkeypatch
         provider_override=MockSequenceProvider([good], uses_local_accelerator=True),
         on_memory=lambda r: seen_reports.append(r),
     )
-    assert calls == ["mx.metal.clear_cache", "torch.mps.empty_cache"]
+    assert calls == ["mx.metal.clear_cache", "mx.metal.clear_cache", "torch.mps.empty_cache"], "after the batch, then at the end"
     assert len(seen_reports) == 1
     assert seen_reports[0].mlx_cache_cleared is True

@@ -3,9 +3,11 @@ import MultiLockOnSystemKit
 
 /// Keep credential selection, request construction and decoding outside the view hierarchy.
 enum ConflictJudgeRunner {
-    static func target(engines: EngineConfiguration, servers: [RemoteServerProfile]) throws -> LinePolishProviderTarget {
+    static func target(
+        engines: EngineConfiguration, servers: [RemoteServerProfile], installedModel: (String) throws -> String? = { _ in nil }
+    ) throws -> LinePolishProviderTarget {
         do {
-            return try LinePolishRunner.resolveTarget(engines: engines, remoteServers: servers)
+            return try LinePolishRunner.resolveTarget(engines: engines, remoteServers: servers, installedModel: installedModel)
         } catch LinePolishRunnerError.unsupportedProvider {
             return LinePolishProviderTarget(engine: "geminiAPI", model: GeminiModelCatalog.defaultQAModelID,
                                             baseURL: nil, remoteServer: nil, apiKeyAccount: .gemini)
@@ -27,6 +29,7 @@ enum ConflictJudgeRunner {
             if Set(input.candidates.map(\.text)).count > 1 { conflicts.append(input) }
         }
         guard !conflicts.isEmpty else { return [] }
+        let model = try target.workerModel
 
         var scoped = launch
         scoped.clearEndpointCredentials()
@@ -66,7 +69,7 @@ enum ConflictJudgeRunner {
             var request: WorkerRequest
             while true {
                 let payload = WorkerJudgeConflictsPayload(
-                    engine: engine, model: target.model, baseURL: target.baseURL,
+                    engine: engine, model: model, baseURL: target.baseURL,
                     rows: Array(conflicts[start..<(start + count)]), glossary: glossary, maxRateLimitWaitSeconds: maxWait
                 )
                 request = .judgeConflicts(payload)

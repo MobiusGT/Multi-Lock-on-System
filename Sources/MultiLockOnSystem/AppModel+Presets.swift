@@ -1732,8 +1732,10 @@ extension AppModel {
 
         let target: LinePolishProviderTarget
         let launch: WorkerLaunchConfiguration?
+        let workerModel: String
         do {
             (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
+            workerModel = try target.workerModel
         } catch {
             glossaryExtractErrorMessage = error.localizedDescription
             return
@@ -1755,7 +1757,7 @@ extension AppModel {
 
         let payload = WorkerExtractGlossaryPayload(
             engine: effectiveEngine,
-            model: target.model,
+            model: workerModel,
             baseURL: target.baseURL,
             temperature: 0.15,
             sourceLanguage: preset.sourceLanguage,

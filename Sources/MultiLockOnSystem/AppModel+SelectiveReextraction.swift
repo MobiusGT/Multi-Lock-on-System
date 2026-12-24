@@ -177,8 +177,8 @@ extension AppModel {
                 )
                 try launch?.setEndpointEnvironment(secrets, for: .primary)
             }
-            if ocrEngine == .mlxVLM {
-                resolvedModel = modelCache.localReference(resolvedModel)
+            if ocrEngine == .mlxVLM, !useMock {
+                resolvedModel = try modelCache.installedModelFolder(resolvedModel)
             }
 
         case .reTranscribeSlice:
@@ -226,8 +226,8 @@ extension AppModel {
                 )
                 try launch?.setEndpointEnvironment(secrets, for: .primary)
             }
-            if effectiveQAEngine == .localLLM {
-                resolvedModel = modelCache.localReference(resolvedModel)
+            if effectiveQAEngine == .localLLM, !useMock {
+                resolvedModel = try modelCache.installedModelFolder(resolvedModel)
             }
         }
 

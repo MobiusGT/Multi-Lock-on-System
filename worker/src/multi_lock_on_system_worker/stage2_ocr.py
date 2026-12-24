@@ -28,7 +28,7 @@ from multi_lock_on_system_worker.contact_sheet import (
     deduplicate_cues_by_crop,
     split_into_batches,
 )
-from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.memory import MemoryReleaseReport, reclaim_mlx_memory, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_vlm_session import (
     MLXVLMNotInstalledError,
     MLXVLMSession,
@@ -1239,6 +1239,8 @@ def run_stage2_ocr(
 
             checkpoint.save_batch(batch_idx, batch_outputs)
             completed_batches += 1
+            if active_provider.uses_local_accelerator:
+                reclaim_mlx_memory()
 
         if not paused_rate_limited:
             checkpoint.write_manifest(status="completed")

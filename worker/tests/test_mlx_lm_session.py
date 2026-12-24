@@ -96,6 +96,7 @@ class FakeLM:
         self.samplers: list[dict[str, Any]] = []
         self.penalties: list[dict[str, Any]] = []
         self.budgets: list[int] = []
+        self.prefills: list[int] = []
         self.prompts: list[str] = []
         self.vocab = ["<eos>"]
         self.reply = reply
@@ -128,10 +129,12 @@ class FakeLM:
             return [processor]
 
         def stream_generate(
-            _model: Any, tokenizer: Any, prompt: str, max_tokens: int = 256, *, sampler: Any = None, logits_processors: Any = None
+            _model: Any, tokenizer: Any, prompt: str, max_tokens: int = 256, *, sampler: Any = None, logits_processors: Any = None,
+            prefill_step_size: int = 2048,
         ) -> Any:
             assert sampler is not None, "mlx-lm decodes greedily without a sampler"
             self.budgets.append(max_tokens)
+            self.prefills.append(prefill_step_size)
             self.prompts.append(prompt)
             reply = self.reply(prompt)
             answer = [*tokenizer.encode(reply), 0]

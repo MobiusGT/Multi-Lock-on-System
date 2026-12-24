@@ -384,6 +384,7 @@ public enum WorkerProcessClient: Sendable {
         processBox: WorkerProcessBox = WorkerProcessBox(),
         deadline: DispatchTime? = nil,
         wiredLimit: MetalWiredLimitLeaseManager = .shared,
+        localModels: LocalModelGate = .shared,
         onEvent: (@Sendable (WorkerEvent) -> Void)? = nil
     ) async throws -> WorkerExecutionResponse {
         _ = ignoreBrokenPipe
@@ -392,22 +393,41 @@ public enum WorkerProcessClient: Sendable {
         let id = try processBox.begin()
         defer { processBox.finish(id) }
         return try await withTaskCancellationHandler {
+            var prepared = request
+            if prepared.memoryPolicy == nil { prepared.memoryPolicy = await wiredLimit.memoryPolicy(for: request) }
+            let request = prepared
             // 18g: MLX reads the GPU memory limit once when its process starts, so a model over the safe budget raises it
             // before the launch and gives it back after the process and its children have ended.
             let lease = try await wiredLimit.acquire(for: request) { processBox.isCancelled }
-            let result: Result<WorkerExecutionResponse, any Error> = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: Result {
-                        guard !processBox.isCancelled else { throw CancellationError() }
-                        return try withStagedInputs(for: request) { preparedRequest in
+            var result: Result<WorkerExecutionResponse, any Error>
+            do {
+                // 18j: the next model loads only after `runBlocking` saw the last process of this one end.
+                let started = ContinuousClock.now
+                let turn = try await request.loadsLocalModel ? localModels.enter { processBox.isCancelled } onWait: {
+                    onEvent?(WorkerEvent(
+                        requestID: request.requestID, command: request.command, kind: .progress,
+                        message: "Waiting until the local model of another job is unloaded…"
+                    ))
+                } : nil
+                // The time limit is for the job itself, not for the wait.
+                let deadline = deadline.map { $0 + (ContinuousClock.now - started) / .seconds(1) }
+                result = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        continuation.resume(returning: Result {
                             guard !processBox.isCancelled else { throw CancellationError() }
-                            let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
-                            return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
-                                                   processBox: processBox, deadline: deadline, waitsForChildren: lease != nil,
-                                                   onEvent: onEvent)
-                        }
-                    })
+                            return try withStagedInputs(for: request) { preparedRequest in
+                                guard !processBox.isCancelled else { throw CancellationError() }
+                                let requestData = try WorkerProtocol.encodeNDJSONLine(preparedRequest)
+                                return try runBlocking(requestData: requestData, request: preparedRequest, launch: launch, id: id,
+                                                       processBox: processBox, deadline: deadline,
+                                                       waitsForChildren: lease != nil || turn != nil, onEvent: onEvent)
+                            }
+                        })
+                    }
                 }
+                if let turn { await localModels.leave(turn) }
+            } catch {
+                result = .failure(error)
             }
             await wiredLimit.release(lease)
             let response = try result.get()
@@ -916,7 +936,7 @@ public enum WorkerProcessClient: Sendable {
             }
             // `uv` can end before Python does, and Python holds the model.
             if waitsForChildren { births.merge(processBox.stopped) { first, _ in first } }
-            let limit = DispatchTime.now() + .seconds(3)
+            let limit = DispatchTime.now() + .seconds(10)
             while births.contains(where: { birthTime($0.key) == $0.value }), DispatchTime.now() < limit { usleep(20_000) }
         }
 

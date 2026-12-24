@@ -1329,6 +1329,17 @@ Acceptance:
 - [unit] `test_mlx_speech_models.py`: Anime Whisper runs in `mlx-whisper` and MOSS in `mlx-audio` from a folder on this Mac, without a download and without code from the repository. A tiny model with the real names loads with no weight missing and none left over.
 Status: done
 
+### S-106 Local models with less memory, one at a time and offline
+As the user, I translate with a large local model without the Mac running out of memory, and Line Polish, AI Draft and the other text jobs use exactly the model that is installed, also without a network.
+Checkpoint: `18j`
+Screens: none
+Depends: S-097, S-103
+Acceptance:
+- [unit] `test_mlx_memory_policy.py`: Experimental Mode keeps at most 256 MB of freed GPU memory, reads the prompt in steps of 256 tokens and translates 15 lines at a time with a token limit. A model close to the safe budget gets 512 MB and 512 tokens. Every batch of a translation or of OCR gives its memory back. `kv_bits` and `max_kv_size` are never used. A text job keeps no vision weights, and OCR always keeps them.
+- [unit] `LocalModelGateTests`: the worker of a local model starts only after the last process of the one before has ended, across stages and jobs. A waiting job says so and can be stopped. Cloud models and servers never wait.
+- [unit] `LocalModelTargetTests`: AI Line Polish, Conflict Judge, AI Draft, Subtitle Translator and Chapters pass the folder of the installed model. A missing model shows **is not installed — install it in Settings → Dependencies**, and no worker starts. Cloud models, APIs and servers stay as they were. A model over the budget raises the GPU memory limit in Experimental Mode only while it runs.
+Status: done
+
 ---
 
 ## Seed Data

@@ -21,6 +21,7 @@ from multi_lock_on_system_worker.mlx_lm_session import (
     generate_text,
     is_json,
     load_text_model,
+    translation_answer_tokens,
     translation_batch_lines,
     translation_temperature,
 )
@@ -124,7 +125,7 @@ def build_text_batches(
         return batches
 
     fallback_size = int(requested_batch_size or (50 if engine == "deepl" else 25))
-    clamped = max(1, min(100, fallback_size))
+    clamped = max(1, min(100, fallback_size, max_lines or 100))
     return [ordered[i : i + clamped] for i in range(0, len(ordered), clamped)]
 
 
@@ -670,6 +671,7 @@ def run_stage25_enrich(
                 base_url=cur_base_url,
                 temperature=batch_temperature,
                 usage=usage,
+                max_tokens=translation_answer_tokens(),
                 accept=lambda answer: covers(answer, batch),
             )
             return raw

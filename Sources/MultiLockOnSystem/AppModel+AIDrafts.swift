@@ -248,8 +248,10 @@ extension AppModel {
 
         let target: LinePolishProviderTarget
         let launch: WorkerLaunchConfiguration?
+        let workerModel: String
         do {
             (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
+            workerModel = try target.workerModel
         } catch {
             aiDraftsErrorMessage = error.localizedDescription
             return
@@ -270,7 +272,7 @@ extension AppModel {
         }
         let payload = WorkerGenerateAIDraftPayload(
             engine: effectiveEngine,
-            model: target.model,
+            model: workerModel,
             baseURL: target.baseURL,
             temperature: 0.25,
             sourceLanguage: preset?.sourceLanguage ?? "jpn",

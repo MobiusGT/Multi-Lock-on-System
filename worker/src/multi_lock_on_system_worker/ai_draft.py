@@ -17,7 +17,12 @@ from multi_lock_on_system_worker.line_polish import (
     validate_english_romaji_only,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
-from multi_lock_on_system_worker.mlx_lm_session import translation_batch_lines, translation_temperature
+from multi_lock_on_system_worker.mlx_lm_session import (
+    model_label,
+    translation_answer_tokens,
+    translation_batch_lines,
+    translation_temperature,
+)
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
     RateLimitEvent,
@@ -286,7 +291,7 @@ def run_generate_ai_draft(
                 usage=usage,
                 local_models=local_models,
                 error_cls=AIDraftError,
-                max_tokens=16384,
+                max_tokens=translation_answer_tokens(),
             ),
             completed_batches=completed_idx,
             total_batches=total_batches,
@@ -303,7 +308,7 @@ def run_generate_ai_draft(
                     batch_idx / total_batches,
                     batch_idx,
                     total_batches,
-                    f"Generating AI Draft batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model}…",
+                    f"Generating AI Draft batch {batch_idx + 1} of {total_batches} ({len(batch)} cues) with {model_label(model)}…",
                 )
             prev_ctx = cues[max(0, cursor - 3) : cursor]
             next_start = cursor + len(batch)
@@ -369,7 +374,7 @@ def run_generate_ai_draft(
     return {
         "cues": outputs,
         "provider": engine,
-        "model": model,
+        "model": model_label(model),
         "batchesProcessed": total_batches,
         "retriedForScript": retried_for_script,
         "memoryReleased": memory_released,

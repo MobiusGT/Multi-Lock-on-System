@@ -276,7 +276,8 @@ extension AppModel {
             jobID: scopeID.uuidString,
             engine: cfg.stage2Engine.rawValue,
             // The worker does not find an installed MLX model by its ID and would download it again.
-            model: cfg.stage2Engine == .mlxVLM ? modelCache.localReference(cfg.stage2Model) : cfg.stage2Model,
+            model: cfg.stage2Engine == .mlxVLM && mockResponses == nil
+                ? try modelCache.installedModelFolder(cfg.stage2Model) : cfg.stage2Model,
             targetLanguage: targetLanguage,
             sourceLanguage: preset?.sourceLanguage ?? "jpn",
             mediaResolution: cfg.stage2MediaResolution.rawValue,

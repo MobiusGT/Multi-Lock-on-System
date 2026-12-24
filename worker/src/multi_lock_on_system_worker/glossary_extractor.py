@@ -15,6 +15,7 @@ from multi_lock_on_system_worker.line_polish import (
     dispatch_structured_llm,
 )
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
+from multi_lock_on_system_worker.mlx_lm_session import model_label
 from multi_lock_on_system_worker.rate_limit import (
     RateLimitError,
     RateLimitEvent,
@@ -268,7 +269,7 @@ def run_extract_glossary(
         )
 
     if on_progress:
-        on_progress(0.25, 0, 1, f"Extracting Show Glossary candidates with {model}…")
+        on_progress(0.25, 0, 1, f"Extracting Show Glossary candidates with {model_label(model)}…")
 
     try:
         raw = _invoke(prompt)
@@ -299,7 +300,7 @@ def run_extract_glossary(
     return {
         "candidates": candidates,
         "provider": engine,
-        "model": model,
+        "model": model_label(model),
         "memoryReleased": memory_released,
         "usage": usage.to_dict(),
     }
