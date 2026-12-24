@@ -40,6 +40,7 @@ extension Snapshot {
             try? await Task.sleep(for: .seconds(0.8))
             capture(to: "\(dir)/stt-stage-gallery-\(shape)-full-\(mode).png")
             checkOverflow(window, name: "stt-gallery-whole-\(shape)-\(mode)")
+            await captureNotices(model: model, sample: sample, window: window, path: "\(dir)/stt-stage-gallery-\(shape)", mode: mode)
 
             model.sttCompareMode = .list
             model.goToCue(uids[1])
@@ -59,7 +60,23 @@ extension Snapshot {
                 let behind = window.contentView?.bounds.size ?? .zero, size = CueFrameSheet.size(in: behind, aspectRatio: aspect)
                 report("stt-lightbox-size-\(shape)-\(mode)", abs(sheet.frame.width - size.width) < 1 && abs(sheet.frame.height - size.height) < 1,
                        "\(sheet.frame.size) instead of \(size)")
+                let isLive = await wait { model.galleryVideo?.isAtLine == true && !player.isPlaying }
+                report("stt-lightbox-video-\(shape)-\(mode)", isLive && abs(player.currentPlayheadMs() - start) <= 2,
+                       "live \(isLive), at \(player.currentPlayheadMs()) for \(start)")
+                // Trash is red once the line has no lock.
+                sample.cues[1].cueLocks = []
+                try? await Task.sleep(for: .seconds(0.4))
+                capture(to: "\(dir)/stt-stage-lightbox-\(shape)-unlocked-\(mode).png", window: sheet, area: "frame-sheet")
+                // Undo puts back a new object for the line, so this comes after everything that uses the sample.
+                if shape == "4x3" { await clickTrash(model: model, sample: sample, sheet: sheet, mode: mode) }
                 await closeFullFrame(sheet, of: window, name: "\(shape)-\(mode)")
+                if shape == "4x3" {
+                    // The window goes on with the history of the sheet.
+                    let knows = await wait { window.undoManager?.undoActionName == "Delete Cue" }
+                    if knows { window.undoManager?.undo() }
+                    let isBack = await wait { model.fetchCue(uid: uids[1]) != nil && model.selectedCueUID == uids[1] }
+                    report("stt-lightbox-undo-\(mode)", knows && isBack, "⌘Z after the sheet: step \(knows), line back \(isBack)")
+                }
             } else {
                 print("SNAPSHOT missing stt-stage-lightbox-\(shape)-\(mode)")
             }
@@ -69,6 +86,17 @@ extension Snapshot {
             model.selectedJobUID = previous
             try? await Task.sleep(for: .seconds(0.4))
         }
+    }
+
+    /// 18k: a click on Trash deletes the line and goes on with the next one, where the video waits too.
+    private static func clickTrash(model: AppModel, sample: ClipSample, sheet: NSWindow, mode: String) async {
+        let uid = sample.cues[1].uid, player = model.galleryPlayer
+        // The last button of the last row.
+        await click(at: NSPoint(x: sheet.frame.width - Space.xl - Space.md, y: Space.xl + Space.md), in: sheet)
+        let isDeleted = await wait { model.fetchCue(uid: uid) == nil && model.galleryVideo?.isAtLine == true }
+        let next = model.selectedCueUID.flatMap { model.fetchCue(uid: $0) }
+        report("stt-lightbox-trash-\(mode)", isDeleted && next.map { abs(player.currentPlayheadMs() - $0.startMs) <= 2 } == true,
+               "deleted \(isDeleted), at \(player.currentPlayheadMs()) for \(next?.startMs ?? -1)")
     }
 
     /// Esc closes the sheet. Without the keyboard, as behind a locked screen, that check fails and a click on Done closes it,
@@ -96,6 +124,55 @@ extension Snapshot {
             // The sidebar and other lists that are longer than the window.
             .filter { $0.frame.width > LayoutMetric.stageEditorMinWidth - Space.sm }
         report(name, wrong.isEmpty, wrong.map { "\($0.documentView?.frame.size ?? .zero) in \($0.contentView.bounds.size)" }.joined(separator: ", "))
+    }
+
+    /// 18k: the notice in the editor of a line with everything a line can have and of a karaoke line without transcripts, two
+    /// notices closed, and several lines picked in the filmstrip. Lines 11 and 12 say the same here.
+    private static func captureNotices(model: AppModel, sample: ClipSample, window: NSWindow, path: String, mode: String) async {
+        let job = sample.job.uid, song = sample.cues[8], twins = Array(sample.cues[10...]), before = sample.cues.map(CueEditState.init)
+        let name = (path as NSString).lastPathComponent
+        for cue in twins {
+            (cue.editedText, cue.sttOriginal, cue.sttRomanized, cue.sttEnglish) = ("They already know it.", "もう知ってる。", "Mou shitteru.", "They already know.")
+        }
+        song.editedText = "Hoshi o tsukamu yume no naka e"
+        song.song = SongTag(section: .op, isKaraoke: true)
+        // Starts the search for near-duplicates, as an edit does.
+        model.invalidateExportContext()
+        let hasNotice = await wait { GridProbes.shared.probes["probe:near-duplicates"] != nil }
+        try? await Task.sleep(for: .seconds(0.6))
+        let stage = GridProbes.shared.probes["probe:stt-picture"], notice = GridProbes.shared.probes["probe:near-duplicates"]
+        report("\(name)-notice-\(mode)", hasNotice && (notice?.x ?? 0) > (stage.map { $0.x + $0.width } ?? .infinity), "notice at \(notice.debugDescription)")
+        capture(to: "\(path)-notice-full-\(mode).png")
+        checkOverflow(window, name: "\(name)-notice-whole-\(mode)")
+
+        model.seasonThemeNotices[job] = SeasonThemeNotice(
+            songs: [.init(label: "OP1", source: "Ep 1", startMs: 7_100)], skippedLocked: 0, before: [:], after: [:]
+        )
+        try? await Task.sleep(for: .seconds(0.6))
+        capture(to: "\(path)-notices-\(mode).png")
+        checkOverflow(window, name: "\(name)-notices-whole-\(mode)")
+        model.seasonThemeNotices[job] = nil
+
+        let rows = model.sttCompareRows
+        for (line, keys) in [(1, []), (4, .shift), (6, .command)] as [(Int, NSEvent.ModifierFlags)] {
+            model.clickCue(rows[line], in: rows, modifiers: keys)
+        }
+        try? await Task.sleep(for: .seconds(0.6))
+        report("\(name)-selection-\(mode)", model.lineSelection.ids.count == 5, "\(model.lineSelection.ids.count) lines")
+        capture(to: "\(path)-selection-\(mode).png")
+        checkOverflow(window, name: "\(name)-selection-whole-\(mode)")
+        model.clickCue(rows[0], in: rows, modifiers: [])
+
+        // A list shows lines without transcripts only when no line has any.
+        for cue in sample.cues { (cue.sttOriginal, cue.sttRomanized, cue.sttEnglish) = ("", "", "") }
+        model.goToCue(song.uid)
+        try? await Task.sleep(for: .seconds(1))
+        capture(to: "\(path)-notice-karaoke-\(mode).png")
+        checkOverflow(window, name: "\(name)-notice-karaoke-whole-\(mode)")
+        for (cue, state) in zip(sample.cues, before) { state.install(on: cue) }
+        model.invalidateExportContext()
+        model.goToCue(sample.cues[1].uid)
+        try? await Task.sleep(for: .seconds(0.8))
     }
 
     /// 18h: a romanized song without red underlines, between lines that keep theirs. The tag takes them off and brings them back

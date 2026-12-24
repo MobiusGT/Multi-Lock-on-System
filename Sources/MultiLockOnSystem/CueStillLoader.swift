@@ -10,8 +10,8 @@ actor CueStillLoader {
     typealias Decoder = @Sendable (CueStillDescriptor, String?, LocalProcessBox) async -> CGImage?
 
     private let decode: Decoder
-    private let stills = NSCache<NSString, CGImage>()
-    /// Thread-safe by itself. A row that comes back into sight reads its picture without waiting for the actor.
+    private nonisolated(unsafe) let stills = NSCache<NSString, CGImage>()
+    /// Thread-safe by itself, like `stills`. A row that comes back into sight reads its picture without waiting for the actor.
     private nonisolated(unsafe) let crops = NSCache<NSString, CGImage>()
     private let maxRowDecodes = 2
     private var rowDecodes = 0
@@ -77,6 +77,11 @@ actor CueStillLoader {
     /// A picture that is ready to draw, at once.
     nonisolated func cached(_ part: Part, for descriptor: CueStillDescriptor) -> CGImage? {
         crops.object(forKey: part.key(for: descriptor))
+    }
+
+    /// The whole frame of a line that was read a moment ago, at once.
+    nonisolated func cachedStill(for descriptor: CueStillDescriptor) -> CGImage? {
+        stills.object(forKey: descriptor.cacheKey as NSString)
     }
 
     /// Keeps a picture from another source, such as the saved crop of a line whose video is away.

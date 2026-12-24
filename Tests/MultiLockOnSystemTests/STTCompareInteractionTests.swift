@@ -498,6 +498,19 @@ final class Page {
         }
     }
 
+    /// Where the element with this description is, measured like the buttons.
+    func frame(describedAs text: String) -> CGRect? {
+        isDescribed = true
+        func find(in node: NSObject) -> NSObject? {
+            _ = node.ask("accessibilityRole")
+            if ["accessibilityLabel", "accessibilityValue"].contains(where: { node.ask($0) as? String == text }) { return node }
+            return (node.ask("accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap(find).first
+        }
+        let frame: NSRect? = window.contentView.flatMap(find).flatMap { ($0 as AnyObject).accessibilityFrame?() }
+        guard let inWindow = frame.map(window.convertFromScreen) else { return nil }
+        return CGRect(x: inWindow.minX, y: window.contentLayoutRect.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
+    }
+
     /// The areas that someone would have to scroll down in.
     func overflows() -> [NSScrollView] {
         window.contentView?.layoutSubtreeIfNeeded()
@@ -612,16 +625,22 @@ final class Page {
         }
     }
 
-    /// The buttons and link buttons with this name, in the order of the page. They are found and pressed as VoiceOver does it.
+    /// The buttons and link buttons with this name or help, in the order of the page and then of the sheet over it. They are found and
+    /// pressed as VoiceOver does it.
     func buttons(_ name: String) -> [NSObject] {
         isDescribed = true
         // The role comes first. SwiftUI looks it up to answer for the name, and for some elements that never ends otherwise.
         func all(in node: NSObject) -> [NSObject] {
             let isMatch = [NSAccessibility.Role.button, .link].contains { node.ask("accessibilityRole") as? String == $0.rawValue }
-                && ["accessibilityLabel", "accessibilityTitle"].contains { node.ask($0) as? String == name }
+                && ["accessibilityLabel", "accessibilityTitle", "accessibilityHelp"].contains { node.ask($0) as? String == name }
             return (isMatch ? [node] : []) + (node.ask("accessibilityChildren") as? [NSObject] ?? []).flatMap(all)
         }
-        return window.contentView.map(all) ?? []
+        return [window, window.shownSheet].compactMap { $0?.contentView }.flatMap(all)
+    }
+
+    /// Whether the first button with this name can be pressed. Nil without such a button.
+    func isEnabled(_ name: String) -> Bool? {
+        buttons(name).first.map { ($0 as AnyObject).isAccessibilityEnabled?() ?? false }
     }
 
     /// Whether an element of the page has this description, or is a text with these words.

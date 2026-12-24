@@ -1,5 +1,6 @@
 import Foundation
 import MultiLockOnSystemKit
+import SwiftData
 
 /// 17c Clear buttons for cues, drafts and custom entries. Each one is a single `⌘Z` step. Clears that need
 /// a workspace's private state live beside that workspace's other mutations.
@@ -9,17 +10,34 @@ extension AppModel {
     /// Deletes an episode's cues. Locked cues stay and are counted in `lastBatchSkippedLockedCount`.
     @discardableResult
     func clearCues(for jobUID: UUID, name: String = "Clear Cues", undoManager: UndoManager?) -> Int {
-        guard extractionJobUID != jobUID, flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { return 0 }
+        guard extractionJobUID != jobUID, flushPendingCueEdits() else { return 0 }
         let cues = fetchCues(for: jobUID)
         let removable = cues.filter { $0.cueLocks.permits(structural: true) }
         lastBatchSkippedLockedCount = cues.count - removable.count
         guard !removable.isEmpty else { return 0 }
-        let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
+        let previous = cueBatch(for: jobUID, cues: cues)
         if let selected = selectedCueUID, removable.contains(where: { $0.uid == selected }) { selectedCueUID = nil }
         for cue in removable { container.mainContext.delete(cue) }
         guard finishCueBatch(previous, name: name, manager: undoManager) else { return 0 }
         audioClipPlayer.stop()
         return removable.count
+    }
+
+    // MARK: - Lines Without an Episode
+
+    /// The lines of an episode before a change. Lines can outlive their episode, because older versions deleted only the
+    /// episode. Those have no counts to keep, but clearing and deleting them works the same.
+    func cueBatch(for jobUID: UUID, cues: [SubtitleCue]) -> CueBatchState {
+        fetchJob(uid: jobUID).map { CueBatchState($0, cues: cues, selection: selectedCueUID) }
+            ?? CueBatchState(leftoversOf: jobUID, cues: cues, selection: selectedCueUID)
+    }
+
+    /// Every line whose episode is no longer in the Queue. Nothing but **Clear All** and Delete can reach them.
+    func leftoverCues() -> [SubtitleCue] {
+        let episodes = fetchJobs().map(\.uid)
+        return (try? container.mainContext.fetch(
+            FetchDescriptor<SubtitleCue>(predicate: #Predicate { !episodes.contains($0.jobUID) })
+        )) ?? []
     }
 
     // MARK: - Drafts

@@ -7,6 +7,9 @@ import CoreGraphics
 /// and leaves no gap at its sides. Room under a video that is as wide as it can be first takes the number and times of the
 /// line, which gives the editor more room too. The pictures of the filmstrip grow into the rest, and when there is more of
 /// it, a panel shows the transcripts of the line.
+///
+/// 18k: a notice about the episode stands in the editor. It takes its height from the filmstrip's growth first. A page too low
+/// for both has a wider editor instead, where the text wraps less, so nothing in it scrolls.
 public struct GalleryLayoutSolver: Equatable, Sendable {
     public struct Layout: Equatable, Sendable {
         public var placement: FrameLightboxLayoutSolver.Placement
@@ -25,6 +28,10 @@ public struct GalleryLayoutSolver: Equatable, Sendable {
     public var mediaAspectRatio: Double
     public var minEditorWidth: CGFloat
     public var minEditorHeight: CGFloat
+    /// The notice with the space around it. Zero without one.
+    public var noticeHeight: CGFloat
+    /// How wide the editor is at least when a notice leaves too little height for the line.
+    public var noticeEditorWidth: CGFloat
     /// The controls under the video with the space above them.
     public var transportHeight: CGFloat
     /// The number and times of the line with the space above them.
@@ -37,12 +44,14 @@ public struct GalleryLayoutSolver: Equatable, Sendable {
 
     public init(
         containerSize: CGSize, mediaAspectRatio: Double, minEditorWidth: CGFloat, minEditorHeight: CGFloat,
-        transportHeight: CGFloat, captionHeight: CGFloat, filmstripHeight: CGFloat, maxFilmstripGrowth: CGFloat, spacing: CGFloat
+        noticeHeight: CGFloat = 0, noticeEditorWidth: CGFloat? = nil, transportHeight: CGFloat, captionHeight: CGFloat, filmstripHeight: CGFloat, maxFilmstripGrowth: CGFloat, spacing: CGFloat
     ) {
         self.containerSize = containerSize
         self.mediaAspectRatio = FrameLightboxLayoutSolver.usable(mediaAspectRatio)
         self.minEditorWidth = minEditorWidth
         self.minEditorHeight = minEditorHeight
+        self.noticeHeight = noticeHeight
+        self.noticeEditorWidth = max(minEditorWidth, noticeEditorWidth ?? minEditorWidth)
         self.transportHeight = transportHeight
         self.captionHeight = captionHeight
         self.filmstripHeight = filmstripHeight
@@ -62,15 +71,19 @@ public struct GalleryLayoutSolver: Equatable, Sendable {
         return below
     }
 
+    /// What the editor needs at its smallest width.
+    private var neededHeight: CGFloat { minEditorHeight + noticeHeight }
+
     private var trailing: Layout {
+        let editorWidth = noticeHeight > 0 && stageHeight < neededHeight ? noticeEditorWidth : minEditorWidth
         let media = FrameLightboxLayoutSolver.fitted(mediaAspectRatio, in: CGSize(
-            width: containerSize.width - minEditorWidth - spacing, height: stageHeight - transportHeight
+            width: containerSize.width - editorWidth - spacing, height: stageHeight - transportHeight
         ))
         var free = max(0, stageHeight - transportHeight - media.height)
         let hasCaption = free >= captionHeight
         if hasCaption { free -= captionHeight }
         // The editor loses what the filmstrip gains, but never more than it can spare.
-        let spare = max(0, stageHeight - minEditorHeight + (hasCaption ? captionHeight : 0))
+        let spare = max(0, stageHeight - neededHeight + (hasCaption ? captionHeight : 0))
         let most = min(maxFilmstripGrowth, spare)
         var growth = FrameLightboxLayoutSolver.grid(min(free, most), .down), panel: CGFloat = 0
         // Two or three lines of transcripts need no more than this. The pictures take the rest.
@@ -90,8 +103,8 @@ public struct GalleryLayoutSolver: Equatable, Sendable {
     private var below: Layout? {
         let media = CGSize(width: containerSize.width, height: containerSize.width / mediaAspectRatio)
         let free = stageHeight - transportHeight - media.height - spacing
-        guard free >= minEditorHeight else { return nil }
-        let growth = FrameLightboxLayoutSolver.grid(min(maxFilmstripGrowth, (free - minEditorHeight) / 2), .down)
+        guard free >= neededHeight else { return nil }
+        let growth = FrameLightboxLayoutSolver.grid(min(maxFilmstripGrowth, (free - neededHeight) / 2), .down)
         return Layout(
             placement: .below, media: media, editor: CGSize(width: containerSize.width, height: free - growth),
             hasCaption: false, panelHeight: 0, filmstripGrowth: growth

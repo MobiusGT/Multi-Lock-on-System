@@ -48,56 +48,72 @@ struct STTComparePage: View {
 private struct ClearAllButton: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    /// The episode of the selected line. It can be one that is no longer in the Queue.
     let jobUID: UUID?
     /// The lines of that episode.
     let cues: [SubtitleCue]
+    @State private var scope = ClearAllScope()
     @State private var hasCache = false
+    @State private var hasFailed = false
 
     var body: some View {
-        let isBusy = jobUID != nil && model.extractionJobUID == jobUID
-        let hasSTT = hasCache || cues.contains(where: \.hasSTTResults)
+        let isBusy = model.isExtracting && scope.jobUID != nil && model.extractionJobUID == scope.jobUID
+        let hasTranscripts = cues.contains(where: \.hasSTTResults)
         ClearContentsButton(
-            title: "Clear All", isDisabled: jobUID == nil || (cues.isEmpty && !hasSTT),
+            title: "Clear All", isDisabled: scope.isEmpty && !hasCache,
             help: "Empty STT Compare for a new project, or clear only the audio transcription",
-            message: message(lines: cues.count, isBusy: isBusy)
+            message: message(isBusy: isBusy)
         ) {
-            if let jobUID, !isBusy {
+            if !isBusy {
                 Button("Clear Entire Workspace (New Project)", role: .destructive) {
-                    model.clearSTTCompareWorkspace(for: jobUID, undoManager: undoManager)
+                    hasFailed = !model.clearSTTCompareWorkspace(for: scope.jobUID, undoManager: undoManager)
                 }
-                if hasSTT, !cues.isEmpty {
+                if let job = scope.jobUID, job == jobUID, hasTranscripts {
                     Button("Clear STT Audio Results Only", role: .destructive) {
-                        model.clearSTTResults(for: jobUID, undoManager: undoManager)
+                        hasFailed = !model.clearSTTResults(for: job, undoManager: undoManager)
                     }
                 }
             }
         }
-        .task(id: CacheKey(jobUID: jobUID, revision: model.cacheRevision)) {
-            guard let jobUID else {
+        .alert("Nothing Was Cleared", isPresented: $hasFailed) {
+            Button("OK") {}
+        } message: {
+            Text(model.extractionErrorMessage ?? "The lines are still being changed by another step. Wait for it to finish, and then try again.")
+        }
+        .task(id: ScopeKey(
+            jobUID: jobUID, revision: model.cacheRevision, lines: cues.count, locked: cues.count { !$0.cueLocks.permits(structural: true) }
+        )) {
+            scope = model.clearAllScope(for: jobUID)
+            guard let job = scope.jobUID else {
                 hasCache = false
                 return
             }
             let cache = model.stageCache
-            let found = await BackgroundIO.run { cache.hasSTTResults(for: jobUID) }
+            let found = await BackgroundIO.run { cache.hasSTTResults(for: job) }
             if !Task.isCancelled { hasCache = found }
         }
     }
 
-    private func message(lines: Int, isBusy: Bool) -> String {
+    private func message(isBusy: Bool) -> String {
         guard !isBusy else { return "This episode is being extracted. Wait for that to finish, or stop it, and then clear it." }
-        let title = jobUID.flatMap { model.fetchJob(uid: $0) }?.title ?? "this episode"
-        return """
-        New Project removes \(lines == 1 ? "the line" : "all \(lines) lines") of “\(title)” here and in Flagged Review, locked ones too, with transcripts, sign tags and dismissed warnings. The episode stays in Capture & Queue.
-
-        STT Audio Results Only removes transcripts and mismatch flags. Every line stays as it is.
-
-        ⌘Z brings the lines back, but not the cached audio transcription.
-        """
+        var text = [
+            scope.isEmpty
+                ? "New Project removes the cached audio transcription of “\(scope.title)”."
+                : "New Project removes \(scope.summary), here and in Flagged Review. Transcripts, sign tags and dismissed warnings go with them."
+        ]
+        if scope.jobUID != nil { text[0] += " The episode stays in Capture & Queue." }
+        if scope.jobUID == jobUID, cues.contains(where: \.hasSTTResults) {
+            text.append("STT Audio Results Only removes transcripts and mismatch flags. Every line stays as it is.")
+        }
+        text.append("⌘Z brings the lines back, but not the cached audio transcription.")
+        return text.joined(separator: "\n\n")
     }
 
-    private struct CacheKey: Equatable {
+    private struct ScopeKey: Equatable {
         let jobUID: UUID?
         let revision: Int
+        let lines: Int
+        let locked: Int
     }
 }
 
@@ -163,6 +179,57 @@ private struct STTCompareWorkspace: View {
         if model.selectedCueUID != selectedCue?.uid { model.selectedCueUID = selectedCue?.uid }
     }
 
+    // MARK: - Notices
+
+    private var showsNoticesInGallery: Bool { model.sttCompareMode == .gallery && selectedCue != nil }
+
+    /// What the season did to the episode, and what it asks about it.
+    private func seriesNotices(for jobUID: UUID) -> [EpisodeNotice] {
+        var notices: [EpisodeNotice] = []
+        if let applied = model.seasonThemeNotices[jobUID] {
+            notices.append(.seasonThemes(applied) {
+                model.seasonThemeNotices[jobUID] = nil
+            } undo: {
+                // Works after other edits too, and ⌘Z then puts the song back.
+                model.removeAppliedSeasonThemes(from: jobUID, undoManager: undoManager)
+            })
+        }
+        if let conflict = list.nameConflicts.first, let presetUID = model.fetchJob(uid: jobUID).flatMap({ model.seriesPreset(for: $0) })?.uid {
+            notices.append(.nameSpelling(conflict) { decision in
+                model.settleName(conflict, as: decision, for: presetUID, undoManager: undoManager)
+                list.nameConflicts.removeAll { $0 == conflict }
+            })
+        }
+        return notices
+    }
+
+    /// The same for the gallery, with the near-duplicates of the episode first.
+    private var galleryNotices: [EpisodeNotice] {
+        guard let jobUID = rewrapJobUID else { return [] }
+        var notices = seriesNotices(for: jobUID)
+        if !index.nearDuplicates.isEmpty {
+            notices.insert(.nearDuplicates(
+                index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate, toggleLines: toggleNearDuplicates
+            ) { combineNearDuplicates(of: jobUID) }, at: 0)
+        }
+        return notices
+    }
+
+    private func toggleNearDuplicates() {
+        if chip == .nearDuplicate {
+            chip = nil
+        } else {
+            model.searchText = ""
+            chip = .nearDuplicate
+        }
+    }
+
+    private func combineNearDuplicates(of jobUID: UUID) {
+        model.combineNearDuplicateCues(for: jobUID, undoManager: undoManager)
+        index.setNearDuplicates([])
+        if chip == .nearDuplicate { chip = nil }
+    }
+
     private var subtitleText: String {
         if alignedCues.isEmpty { return "No transcript loaded" }
         let verified = index.verified
@@ -215,22 +282,13 @@ private struct STTCompareWorkspace: View {
                 }
             }
 
-            if let jobUID = rewrapJobUID {
-                SeriesNoticeBanners(jobUID: jobUID, cues: activeJobCues)
-            }
-
-            if let jobUID = rewrapJobUID, !index.nearDuplicates.isEmpty {
-                NearDuplicateBanner(found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate) {
-                    if chip == .nearDuplicate {
-                        chip = nil
-                    } else {
-                        model.searchText = ""
-                        chip = .nearDuplicate
-                    }
-                } combine: {
-                    model.combineNearDuplicateCues(for: jobUID, undoManager: undoManager)
-                    index.setNearDuplicates([])
-                    if chip == .nearDuplicate { chip = nil }
+            // The gallery has them in its editor, so they take no height from the video.
+            if let jobUID = rewrapJobUID, !showsNoticesInGallery {
+                SeriesNoticeBanners(notices: seriesNotices(for: jobUID))
+                if !index.nearDuplicates.isEmpty {
+                    NearDuplicateBanner(
+                        found: index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate, toggleLines: toggleNearDuplicates
+                    ) { combineNearDuplicates(of: jobUID) }
                 }
             }
 
@@ -436,13 +494,17 @@ private struct STTCompareWorkspace: View {
             if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
             refresh()
         }
+        .modifier(NameConflictFinder(jobUID: rewrapJobUID, lines: activeJobCues.count, conflicts: $list.nameConflicts))
+        .onChange(of: rewrapJobUID) { list.nameConflicts = [] }
         .sheet(isPresented: $list.showsFrame) {
             // The list follows only when the sheet went to another line.
             if model.selectedCueUID != list.frameCueUID { model.goToCue(model.selectedCueUID) }
+            undoManager?.takeSteps(ofClosed: list.frameUndo, name: "Edit in Frame & Subtitle")
+            list.frameUndo = nil
         } content: {
             CueFrameSheet(
                 index: index, hygiene: list.hygiene, spelling: list.spelling, layers: STTLayerVisibility(model), window: windowSize,
-                track: $track
+                track: $track, keepHistory: { list.frameUndo = $0 }
             )
             .sheetCanvas()
         }
@@ -543,7 +605,9 @@ private struct STTCompareWorkspace: View {
                 list.tagNote = model.toggleTag(tag, on: picked, undoManager: undoManager).message
             },
             combineIssue: model.combineIssue(in: episodeCues), note: list.tagNote,
+            deletable: activeJobCues.count { picked.contains($0.uid) && $0.cueLocks.permits(structural: true) },
             combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
+            delete: { list.tagNote = model.deleteCues(picked, undoManager: undoManager).message },
             clear: { model.lineSelection = LineSelection() }
         )
         .gridProbe("stt-selection", area: "", edge: "=stt-selection")
@@ -558,11 +622,8 @@ private struct STTCompareWorkspace: View {
             let picked = model.lineSelection.ids
             STTCompareGallery(
                 cue: cue, rows: alignedCues, layers: STTLayerVisibility(model), warning: list.hygiene.warning(for: cue), track: $track,
-                focus: $list.focusedCueUID, spelling: list.spelling,
-                select: { uid in
-                    list.focusedCueUID = nil
-                    model.selectedCueUID = uid
-                },
+                focus: $list.focusedCueUID, spelling: list.spelling, picked: picked, notices: galleryNotices,
+                click: { list.click($0, STTCompareGallery.heldKeys(), model) },
                 step: step,
                 lineActions: .init(
                     next: list.nextLine(after: cue), combineCount: max(1, picked.count),
@@ -614,7 +675,7 @@ private struct STTCompareWorkspace: View {
             model.toggleGalleryPlayback()
         case .frame(let delta):
             guard showsGalleryVideo else { return false }
-            if model.isGalleryVideoReady { model.galleryPlayer.stepFrame(by: delta) }
+            model.stepGalleryFrame(by: delta)
         case .play:
             let window = SubtitleTimingAuditEngine.previewWindow(rangeMs: cue.startMs...max(cue.startMs, cue.endMs))
             model.toggleAudioClip(for: cue, window: window.startMs...window.endMs)

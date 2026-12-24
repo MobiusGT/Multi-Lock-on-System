@@ -113,6 +113,42 @@ struct FrameLayoutSolverTests {
         }
     }
 
+    @Test("18k: the controls of the video take their height from the picture, so nothing scrolls and no bars show in both windows", arguments: [
+        small, regular,
+    ], [16.0 / 9, 4.0 / 3])
+    func controlsBelowPicture(size: CGSize, aspect: Double) {
+        let solver = Lightbox(
+            containerSize: size, mediaAspectRatio: aspect, minEditorWidth: 264, maxEditorWidth: 400, transportHeight: 32
+        )
+        let layout = solver.layout(editorHeight: Self.fullLine), still = lightbox(size.width, size.height, aspect).layout(editorHeight: Self.fullLine)
+        #expect(layout.placement == .trailing && layout.fits)
+        #expect(layout.editor.height >= Self.fullLine(.trailing, layout.editor.width))
+        #expect(layout.media.height + 32 <= layout.content.height && layout.content.height <= size.height && layout.content.width <= size.width)
+        #expect(abs(layout.media.width / aspect - layout.media.height) < 0.001, "The picture itself, with nothing added around it")
+        #expect(layout.media.width + 16 + layout.editor.width == layout.content.width)
+        // At most the controls' own height is lost.
+        #expect(layout.media.width <= still.media.width && layout.media.width >= still.media.width - (32 * aspect).rounded(.up) - 4)
+    }
+
+    @Test("18k: every size keeps its shape and scrolls nothing with the controls of the video below it")
+    func everyLightboxWithControls() {
+        for aspect in [4.0 / 3, 16.0 / 9, 2.39] {
+            for width in stride(from: 640.0, through: 1_600, by: 74) {
+                for height in stride(from: 380.0, through: 1_100, by: 41) {
+                    let layout = Lightbox(
+                        containerSize: CGSize(width: width, height: height), mediaAspectRatio: aspect, minEditorWidth: 264, maxEditorWidth: 400,
+                        transportHeight: 32
+                    ).layout(editorHeight: Self.fullLine)
+                    #expect(layout.fits && layout.editor.height >= Self.fullLine(layout.placement, layout.editor.width))
+                    #expect(abs(layout.media.width / aspect - layout.media.height) < 0.001)
+                    #expect(layout.content.width <= width && layout.content.height <= height)
+                    let below = layout.placement == .below ? 16 + layout.editor.height : 0
+                    #expect(layout.media.height + 32 + below <= layout.content.height + 0.001)
+                }
+            }
+        }
+    }
+
     @Test("A broken shape counts as 16:9", arguments: [0, -1, .nan, .infinity])
     func brokenShape(aspect: Double) {
         #expect(lightbox(1_000, 700, aspect).layout(editorHeight: Self.fullLine) == lightbox(1_000, 700, 16.0 / 9).layout(editorHeight: Self.fullLine))
@@ -177,5 +213,23 @@ struct FrameLayoutSolverTests {
                 }
             }
         }
+    }
+
+    @Test("18k: a notice never makes the video cover anything, and only the lowest page has a wider editor for it", arguments: [
+        CGSize(width: 628, height: 400), CGSize(width: 908, height: 600),
+    ], [16.0 / 9, 4.0 / 3])
+    func noticeInGallery(size: CGSize, aspect: Double) {
+        func solver(_ notice: CGFloat) -> GalleryLayoutSolver {
+            GalleryLayoutSolver(
+                containerSize: size, mediaAspectRatio: aspect, minEditorWidth: 264, minEditorHeight: 276, noticeHeight: notice, noticeEditorWidth: 312,
+                transportHeight: 32, captionHeight: 32, filmstripHeight: 80, maxFilmstripGrowth: 84, spacing: 12
+            )
+        }
+        let usual = solver(0).layout, layout = solver(52).layout, isLow = size.height == 400
+        #expect(layout.placement == .trailing && abs(layout.media.width / aspect - layout.media.height) < 0.001)
+        #expect(layout.media.width + 12 + layout.editor.width == size.width && layout.editor.width >= (isLow ? 312 : 264))
+        #expect(isLow || layout.media == usual.media, "With enough height the video keeps its size")
+        #expect(isLow || layout.editor.height >= 276 + 52)
+        #expect(layout.editor.height + layout.filmstripGrowth + 80 + 12 <= size.height)
     }
 }

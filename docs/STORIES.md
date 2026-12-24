@@ -1340,6 +1340,21 @@ Acceptance:
 - [unit] `LocalModelTargetTests`: AI Line Polish, Conflict Judge, AI Draft, Subtitle Translator and Chapters pass the folder of the installed model. A missing model shows **is not installed — install it in Settings → Dependencies**, and no worker starts. Cloud models, APIs and servers stay as they were. A model over the budget raises the GPU memory limit in Experimental Mode only while it runs.
 Status: done
 
+### S-107 Clear All that clears, one app in the Dock, live video in the full frame & a tidy Gallery
+As the user, I empty STT Compare with one button, never see a second app in the Dock, watch and delete lines in **Frame & Subtitle**, and pick several lines in the Gallery's filmstrip without a banner over the video.
+Checkpoint: `18k`
+Screens: stt-compare, capture-queue
+Depends: S-097, S-098, S-100, S-104
+Acceptance:
+- [unit] `STTCompareStudioTests`: **Clear All** says how many lines it removes and how many of them are locked, and also removes the lines of episodes that are no longer in the Queue. It is one `⌘Z` step, and a restart keeps the result. Deleting an episode deletes its lines in the same save.
+- [unit] `SingleInstancePolicyTests`: a second copy that somebody opens hands over to the first one and quits. Test runs, command line runs and App Intents never do.
+- [unit] `STTGalleryVideoTests`: the sheet opens with its video paused at the line and follows every step. A held arrow key seeks only to the line where it stops. The still frame covers the way there, and **Media Offline** leaves the line editable. The video closes with the sheet.
+- [unit] `STTGalleryVideoTests`: **Trash** in the sheet deletes the line, goes on with the next one or the one before the last, and closes the sheet after the only one. Locked lines stay, and `⌘Z` works after the sheet has closed too.
+- [unit] `FrameLayoutSolverTests`, `CueFrameSheetTests`: with the controls below the picture nothing scrolls and no bars show at 880×560 and 1160×760, for 16:9 and 4:3.
+- [unit] `GallerySelectionTests`: `⇧`-click and `⌘`-click in the filmstrip, `Esc` without a beep, and **OP**, **ED**, **Karaoke**, **Sign**, **Combine Selected** and **Trash** for all selected lines in one `⌘Z` step each. The notices about an episode are below the transcripts and above the buttons of a line, and a line with everything a line can have is not cut off.
+- [snap] `stt-stage` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
 ---
 
 ## Seed Data

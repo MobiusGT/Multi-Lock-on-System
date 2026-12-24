@@ -1043,7 +1043,9 @@ enum Snapshot {
         let folder: URL
 
         func remove(from context: ModelContext) {
-            cues.forEach(context.delete)
+            // Not `cues`: an undone deletion put new objects in the place of some.
+            let uid = job.uid
+            (try? context.fetch(FetchDescriptor<SubtitleCue>(predicate: #Predicate { $0.jobUID == uid })))?.forEach(context.delete)
             context.delete(job)
             try? context.save()
             try? FileManager.default.removeItem(at: folder)

@@ -3,13 +3,17 @@ import SwiftUI
 
 // MARK: - 18b Full frame
 
-/// The sheet behind a row's thumbnail: the full frame, its line to edit, and the lines before and after it.
+/// The sheet behind a row's thumbnail: the video at its line, the line to edit, and the lines before and after it.
+///
+/// 18k: the picture is the player of the gallery. It opens paused at the start of the line and follows every step to another one.
+/// Until it is there, and for a video that is away, the still frame of the line or **Media Offline** takes its place.
 ///
 /// 18h: the editor is a strip below the frame or a column beside it, wherever it shows all of the line without scrolling and
 /// the frame gets larger. The sheet is only as large as the two of them.
 struct CueFrameSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var undoManager
     let index: CueReviewIndex
     let hygiene: CueHygieneIndex
     let spelling: SpellcheckIndex
@@ -17,31 +21,33 @@ struct CueFrameSheet: View {
     /// The window behind the sheet, which stays visible around it.
     let window: CGSize
     @Binding var track: HonorificTrack
+    /// Hands over the undo history of the sheet, which would otherwise be gone with it.
+    let keepHistory: @MainActor (UndoManager?) -> Void
     @State private var focus: UUID?
     /// The shape of the loaded frame.
     @State private var stillAspect: Double?
 
     init(
         index: CueReviewIndex, hygiene: CueHygieneIndex, spelling: SpellcheckIndex, layers: STTLayerVisibility, window: CGSize,
-        track: Binding<HonorificTrack>, aspect: Double? = nil
+        track: Binding<HonorificTrack>, aspect: Double? = nil, keepHistory: @escaping @MainActor (UndoManager?) -> Void = { _ in }
     ) {
+        self.keepHistory = keepHistory
         (self.index, self.hygiene, self.spelling, self.layers, self.window) = (index, hygiene, spelling, layers, window)
         _track = track
         _stillAspect = State(initialValue: aspect)
     }
 
     var body: some View {
-        let cue = index.selected(model.selectedCueUID)
+        let cue = shownCue
         let probed = cue.flatMap { model.fetchJob(uid: $0.jobUID) }?.probedMediaInfo.displayAspectRatioValue
-        let solver = Self.solver(in: window, aspectRatio: stillAspect ?? probed ?? 16 / 9), isTight = solver.containerSize.height < Self.roomyHeight
+        let aspect = model.galleryAspectRatio ?? stillAspect ?? probed ?? 16 / 9
+        let solver = Self.solver(in: window, aspectRatio: aspect), isTight = solver.containerSize.height < Self.roomyHeight
         FrameStageLayout(solver: solver, gap: isTight ? Space.xs : Space.sm) {
             header(cue)
                 .gridProbe("frame-header", area: "frame-sheet")
                 .stagePart(.header)
             if let cue {
-                CueStillFrame(cue: cue, next: index.visible.element(after: cue)) { stillAspect = $0 }
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                    .gridProbe("frame-picture", area: "frame-sheet", edge: "=frame-picture")
+                LineVideoView(cue: cue, next: index.visible.element(after: cue), probe: "frame-picture", area: "frame-sheet") { stillAspect = $0 }
                     .stagePart(.picture)
                 // A new line starts with its own text. Nothing typed over the last one can reach it.
                 ForEach([cue], id: \.uid) { cue in
@@ -50,7 +56,7 @@ struct CueFrameSheet: View {
                     )
                     CueSpeechPanel(cue: cue, layers: layers)
                         .stagePart(CueSpeech.isEmpty(cue, layers) ? .noSpeech : .speech)
-                    CueStageTags(cue: cue)
+                    CueStageTags(cue: cue) { delete(cue) }
                         .stagePart(.tags)
                 }
             } else {
@@ -64,6 +70,8 @@ struct CueFrameSheet: View {
         .gridArea("frame-sheet")
         .noInitialFocus()
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: handle) }
+        .modifier(LineVideoOwner(cue: cue))
+        .onChange(of: undoManager.map(ObjectIdentifier.init), initial: true) { if let undoManager { keepHistory(undoManager) } }
         .onChange(of: focus) { if focus == nil { model.flushPendingCueEdits() } }
     }
 
@@ -76,7 +84,7 @@ struct CueFrameSheet: View {
             if let cue { CueLineTimes(cue: cue) }
             Spacer(minLength: 0)
             if let cue { CueLineSteps(cue: cue, rows: index.visible, step: step) }
-            Button("Done") { dismiss() }
+            Button("Done", action: close)
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.small)
                 .fixedSize()
@@ -94,7 +102,7 @@ struct CueFrameSheet: View {
         return FrameLightboxLayoutSolver(
             containerSize: CGSize(width: most.width - 2 * Space.xl, height: most.height - 2 * Space.xl - FrameStageLayout.headerHeight),
             mediaAspectRatio: aspectRatio, minEditorWidth: LayoutMetric.stageEditorMinWidth,
-            maxEditorWidth: LayoutMetric.stageEditorMaxWidth, spacing: Space.lg
+            maxEditorWidth: LayoutMetric.stageEditorMaxWidth, transportHeight: LayoutMetric.galleryTransportHeight, spacing: Space.lg
         )
     }
 
@@ -117,18 +125,41 @@ struct CueFrameSheet: View {
         return CGSize(width: side(window.width, 720...1680), height: side(window.height, 440...1080))
     }
 
-    // MARK: Keys
+    // MARK: Actions
+
+    /// The line in view. Right after the last one was deleted, the list still has it for a moment, but nothing may read it.
+    private var shownCue: SubtitleCue? {
+        index.selected(model.selectedCueUID).flatMap { $0.modelContext == nil || $0.isDeleted ? nil : $0 }
+    }
 
     private func step(_ delta: Int) {
         focus = nil
-        model.goToCue(index.step(from: index.selected(model.selectedCueUID)?.uid, by: delta))
+        model.goToCue(index.step(from: shownCue?.uid, by: delta))
     }
 
-    /// The sheet has no sound and no approvals, so it takes the other review keys without a use for them.
+    /// Goes on with the next line of the list, or the one before the last. Without any line left, the sheet closes.
+    private func delete(_ cue: SubtitleCue) {
+        focus = nil
+        let uid = cue.uid, next = index.visible.element(after: cue) ?? index.visible.element(before: cue)
+        model.deleteCue(uid: uid, undoManager: undoManager)
+        // It stays when it is locked or can't be saved.
+        guard model.fetchCue(uid: uid) == nil else { return }
+        if let next { model.goToCue(next.uid) } else { close() }
+    }
+
+    /// The sheet takes a moment to slide away, and its video must not be heard while it does.
+    private func close() {
+        model.galleryPlayer.pause()
+        dismiss()
+    }
+
+    /// The sheet has no approvals, so it takes the other review keys without a use for them.
     private func handle(_ key: ReviewKey) -> Bool {
         switch key {
         case .step(let delta), .side(let delta): step(delta)
-        case .edit: focus = index.selected(model.selectedCueUID)?.uid
+        case .play: model.toggleGalleryPlayback()
+        case .frame(let delta): model.stepGalleryFrame(by: delta)
+        case .edit: focus = shownCue?.uid
         // Escape closes the sheet.
         case .clearSelection: return false
         default: break
@@ -141,7 +172,9 @@ struct CueFrameSheet: View {
 
 /// A part of the sheet. A stack ignores it.
 nonisolated enum CueStagePart {
-    case header, picture
+    case header
+    /// The video with its controls below it.
+    case picture
     /// The tracks, locks and badges.
     case status
     case text, warning, speech
@@ -195,7 +228,8 @@ nonisolated struct FrameStageLayout: Layout {
         let top = Self.headerHeight
         // Without a line, there is only the note that says so.
         guard parts[.text] != nil else { return place(.picture, x: 0, y: top, width: layout.content.width, height: layout.content.height) }
-        place(.picture, x: 0, y: top, width: layout.media.width, height: layout.media.height)
+        let picture = layout.media.height + solver.transportHeight
+        place(.picture, x: 0, y: top, width: layout.media.width, height: picture)
 
         /// Text and warning from the top, and the tags at the bottom, in the same place for every line.
         func column(x: CGFloat, from start: CGFloat, width: CGFloat, to end: CGFloat, with middle: [CueStagePart]) {
@@ -217,7 +251,7 @@ nonisolated struct FrameStageLayout: Layout {
                 with: [.status, .text, .warning, .speech]
             )
         case .below:
-            let start = top + layout.media.height + solver.spacing, end = start + layout.editor.height
+            let start = top + picture + solver.spacing, end = start + layout.editor.height
             let status = parts.height(.status, layout.editor.width), width = columnWidth(layout.editor.width)
             place(.status, x: 0, y: start, width: layout.editor.width, height: status)
             column(x: 0, from: start + status + gap, width: width, to: end, with: [.text, .warning])

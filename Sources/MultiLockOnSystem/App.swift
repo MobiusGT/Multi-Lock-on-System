@@ -12,8 +12,9 @@ import SwiftUI
 //   MultiLockOnSystem --selftest           run in-app self-test against /tmp store and exit 0/1
 //   APP_ACCENT=<id> MultiLockOnSystem      override accent theme for visual comparison
 //   APP_GRID=1 MultiLockOnSystem           draw 8 pt layout grid and probe frames over window
+//   MLS_ISOLATED_INSTANCE=1                a test run (tools/isolated-app.zsh): never hands over to a copy that already runs
 
-@main
+/// `AppLaunch` starts it.
 struct MultiLockOnSystemApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel(container: Store.makeContainer())
@@ -589,6 +590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onTerminate?()
         // Always restore bundled dark green standby icon in Dock when quitting.
         AppIconController.shared.resetForTermination()
+        IsolatedRun.hideDockTile()
         if SelfTest.requested { exit(SelfTest.exitCode) }
     }
 }

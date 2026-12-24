@@ -27,5 +27,5 @@ store="$base/MultiLockOnSystem-test.store"
 shots="$base/MultiLockOnSystem-shots"
 rm -f "$store" "$store-shm" "$store-wal"
 rm -rf "$shots"
-HOME="$gate_home" CFFIXED_USER_HOME="$gate_home" APP_STORE="$store" APP_SEED=1 APP_SNAPSHOT="$shots" \
-  "$gate_app/Contents/MacOS/MultiLockOnSystem" "$@"
+export APP_STORE="$store" APP_SEED=1 APP_SNAPSHOT="$shots"
+run_isolated_app "$@"

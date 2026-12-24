@@ -49,6 +49,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Gallery | The STT Compare view with the video at one line, its text to edit and a filmstrip of every cue. **List** shows all cues as cards or a table | carousel, slideshow, viewer |
+| Frame & Subtitle | The sheet behind the picture of a line in STT Compare: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
 | Series | A season saved with its Show Preset: the show, its openings and endings, its episode files and the decisions about its names. Optional, and never needed for a single video | season wizard, collection, folder |
@@ -87,7 +88,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Add “…” to Glossary | Save an underlined word in the Show Glossary of the active Show Preset, so it is never underlined again | Learn Spelling, Ignore Word |
 | Replace All “…” (N lines) | Correct one misspelling in every unlocked line of the episode in one `⌘Z` step. Shown when it is in two or more lines | Fix Everywhere |
 | Next Mismatch | Jump to the next line whose speech means something else (`⌥⌘↓`) | Next Conflict, Next Error |
-| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In STT Compare the button above the list is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
+| Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In STT Compare the button above the list or the Gallery is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
+| Delete Selected Lines | The red trash button beside **Combine Selected**. Locked lines stay, and one `⌘Z` restores the others | Remove All, Bulk Delete |
 | Combine Near-Duplicates | Combine every group of Near-Duplicates in one `⌘Z` step | Deduplicate, Clean Up |
 | Mark Selected as OP / ED | Save the selected cues' range and text as the season's opening or ending | Tag Intro, Set Song |
 | Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |
@@ -97,12 +99,12 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
 | Import from AniList / MAL… | Add an anime's characters to the Character Sheet and Show Glossary from a link or title | Scrape, Sync Cast |
-| Delete this line | The trash button in Theater QC's open line editor. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
+| Delete this line | The red trash button in Theater QC's open line editor, the Gallery and **Frame & Subtitle**, which go on with the next line. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |
 | Insert Below | Append the STT Translation below the current OCR text | Append Translation |
 | Test Engine | Run a 1-second connectivity/load sanity check on one stage engine | Ping, Probe, Validate |
 | Install / Update | Install or upgrade a dependency (`uv`, `ffmpeg`, worker `.venv`, or local model) | Setup, Download Tool, Fetch |
 | Locate… | Choose a custom binary path for `uv` or `ffmpeg` | Browse, Pick Binary |
-| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in STT Compare offers two: the entire workspace for a new project, or the STT audio results only | Reset, Wipe, Empty |
+| Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in STT Compare offers two: the entire workspace for a new project, or the STT audio results only. It says how many lines go, how many of them are locked, and how many belong to episodes that are no longer in the Queue | Reset, Wipe, Empty |
 | Export… | Write `.srt`, styled `.ass`, and optional `_release_notes.md` beside the source video or chosen folder | Save As, Generate Subs |
 | Delete | Permanently remove a cue, preset, or cached model (undoable for cues/presets; confirmed for cached files) | Erase, Clear, Remove |

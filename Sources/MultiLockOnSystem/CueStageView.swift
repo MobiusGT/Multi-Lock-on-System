@@ -16,6 +16,7 @@ struct CueStageView<Picture: View>: View {
     let step: @MainActor (Int) -> Void
     /// The gallery also combines and deletes lines.
     var lineActions: CueLineActions? = nil
+    var notices: [EpisodeNotice] = []
     let size: CueStageSize
     @ViewBuilder let picture: Picture
 
@@ -41,7 +42,7 @@ struct CueStageView<Picture: View>: View {
             CueStageEditor(
                 cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, warning: warning, track: $track,
                 focus: $focus, spelling: spelling, step: step, hasHeading: !size.hasCaption,
-                isTight: size.editor.height < LayoutMetric.stageEditorRoomyHeight, lineActions: lineActions
+                isTight: size.editor.height < LayoutMetric.stageEditorRoomyHeight, lineActions: lineActions, notices: notices
             )
             // A new line starts with its own text. Nothing typed over the last one can reach it.
             .id(cue.uid)
@@ -122,6 +123,8 @@ struct CueStillFrame: View {
     @Environment(AppModel.self) private var model
     let cue: SubtitleCue
     let next: SubtitleCue?
+    /// 18k: a video is behind it. Then a frame that is still being read leaves the video in sight instead of a black box.
+    var isCover = false
     /// Width divided by height of the loaded frame. A file that was never probed has no other source for it.
     let onAspectRatio: @MainActor (Double) -> Void
     @State private var loaded: (request: ReviewFrameRequest, image: CGImage)?
@@ -131,10 +134,12 @@ struct CueStillFrame: View {
         let request = ReviewFrameRequest(cue)
         ZStack {
             // Another cue's frame never stands in for this one.
-            if let loaded, loaded.request == request {
-                Image(decorative: loaded.image, scale: 1)
+            if let image = image(for: request) {
+                Image(decorative: image, scale: 1)
                     .resizable()
                     .interpolation(.high)
+            } else if isCover {
+                Color.clear
             } else if let missing, missing.request == request {
                 MissingFramePanel(frame: missing.frame)
             } else {
@@ -161,12 +166,23 @@ struct CueStillFrame: View {
             if let next { _ = await model.loadFullFrame(for: next) }
         }
     }
+
+    /// A frame that was read before is there with the first draw.
+    private func image(for request: ReviewFrameRequest) -> CGImage? {
+        if let loaded, loaded.request == request { return loaded.image }
+        return missing?.request == request ? nil : model.cueStills.cachedStill(for: model.stillDescriptor(for: cue))
+    }
 }
 
 extension [SubtitleCue] {
     func element(after cue: SubtitleCue) -> SubtitleCue? {
         guard let index = firstIndex(where: { $0.uid == cue.uid }), index + 1 < count else { return nil }
         return self[index + 1]
+    }
+
+    func element(before cue: SubtitleCue) -> SubtitleCue? {
+        guard let index = firstIndex(where: { $0.uid == cue.uid }), index > 0 else { return nil }
+        return self[index - 1]
     }
 }
 
@@ -336,6 +352,7 @@ private struct CueStageEditor: View {
     /// A small window: the parts move closer together, so a line with a warning and transcripts still shows whole.
     let isTight: Bool
     let lineActions: CueLineActions?
+    let notices: [EpisodeNotice]
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -352,6 +369,10 @@ private struct CueStageEditor: View {
                 .padding(2)
             }
             .scrollBounceBehavior(.basedOnSize)
+            if !notices.isEmpty {
+                EpisodeNoticeCard(notices: notices)
+                    .padding(.horizontal, 2)
+            }
             // Always in sight, with the buttons in the same place for every line.
             CueStageTags(cue: cue, lineActions: lineActions)
                 .padding(2)
@@ -359,12 +380,14 @@ private struct CueStageEditor: View {
     }
 }
 
-/// What the line is: a sign, or part of a song. The gallery also has the buttons that change the list of lines here.
+/// What the line is: a sign, or part of a song. The buttons that change the list of lines are here too: the gallery combines and
+/// deletes lines, and the frame sheet only deletes them.
 struct CueStageTags: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     var lineActions: CueLineActions? = nil
+    var delete: (@MainActor () -> Void)? = nil
 
     var body: some View {
         let sign = SignTag(cue, model: model, undoManager: undoManager)
@@ -373,27 +396,41 @@ struct CueStageTags: View {
             WrappingRow(spacing: Space.xs) {
                 SignTagButton(tag: sign)
                 SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager))
-                if let lineActions { buttons(lineActions).rowTrailing() }
+                if let lineActions {
+                    HStack(spacing: Space.xs) {
+                        CombineLinesButton(
+                            selectedCount: lineActions.combineCount, issue: lineActions.combineIssue, next: lineActions.next,
+                            action: lineActions.combine
+                        )
+                        DeleteLineButton(cue: cue, delete: lineActions.delete)
+                    }
+                    .fixedSize()
+                    .rowTrailing()
+                } else if let delete {
+                    DeleteLineButton(cue: cue, delete: delete).rowTrailing()
+                }
             }
         }
     }
+}
 
-    private func buttons(_ actions: CueLineActions) -> some View {
-        HStack(spacing: Space.xs) {
-            CombineLinesButton(
-                selectedCount: actions.combineCount, issue: actions.combineIssue, next: actions.next, action: actions.combine
-            )
-            Button(role: .destructive, action: actions.delete) {
-                Image(systemName: "trash")
-                    .frame(width: Space.xxl, height: Space.xl)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .disabled(!cue.cueLocks.permits(structural: true))
-            .accessibilityLabel("Delete line \(cue.index)")
-            .help(cue.cueLocks.permits(structural: true) ? "Delete this line (⌘⌫, undo with ⌘Z)" : "Unlock this line to delete it")
+/// Deletes the line in view. A locked one has to be unlocked first.
+private struct DeleteLineButton: View {
+    let cue: SubtitleCue
+    let delete: @MainActor () -> Void
+
+    var body: some View {
+        let isLocked = !cue.cueLocks.permits(structural: true)
+        Button(role: .destructive, action: delete) {
+            Image(systemName: "trash")
+                .foregroundStyle(isLocked ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Surface.danger))
+                .frame(width: Space.xxl, height: Space.xl)
+                .contentShape(.rect)
         }
-        .fixedSize()
+        .buttonStyle(.borderless)
+        .disabled(isLocked)
+        .accessibilityLabel("Delete line \(cue.index)")
+        .help(isLocked ? "Unlock this line to delete it" : "Delete this line (⌘⌫, undo with ⌘Z)")
     }
 }
 

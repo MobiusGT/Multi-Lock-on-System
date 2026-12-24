@@ -106,30 +106,88 @@ enum LineTag: Hashable, CaseIterable {
     }
 }
 
+/// 18k: what **Clear All** deletes, in numbers for its confirmation.
+struct ClearAllScope: Equatable {
+    /// Nil when only lines without an episode go.
+    var jobUID: UUID?
+    var title = ""
+    var lines = 0
+    /// Locked lines go too, so the confirmation says how many.
+    var locked = 0
+    /// Lines of episodes that are no longer in the Queue.
+    var leftovers = 0
+
+    var isEmpty: Bool { lines + leftovers == 0 }
+
+    /// all 305 lines of “Episode 1” (2 locked) and 606 lines left over from episodes no longer in the Queue
+    var summary: String {
+        var parts: [String] = []
+        if lines > 0 {
+            parts.append("\(lines == 1 ? "the line" : "all \(lines) lines") of “\(title)”" + (locked > 0 ? " (\(locked) locked)" : ""))
+        }
+        if leftovers > 0 {
+            parts.append("\(leftovers) \(leftovers == 1 ? "line" : "lines") left over from episodes no longer in the Queue")
+        }
+        return parts.joined(separator: " and ")
+    }
+}
+
 /// 18b: starting over, jumps, sign tags, the order of the rows and hygiene warnings in STT Compare.
 extension AppModel {
     // MARK: - New Project
 
+    /// What **Clear All** would delete now. `listed` is the episode of the selected line.
+    ///
+    /// That episode can be gone. Then the only episode with lines counts, because the list shows its lines too. With several,
+    /// none is picked for you, and only the lines without an episode go.
+    func clearAllScope(for listed: UUID?) -> ClearAllScope {
+        let leftovers = leftoverCues().count
+        var job = listed.flatMap { fetchJob(uid: $0) }
+        if job == nil {
+            let others = fetchJobs().filter { hasCues(for: $0.uid) }
+            job = others.count == 1 ? others.first : nil
+        }
+        guard let job else { return ClearAllScope(leftovers: leftovers) }
+        let cues = fetchCues(for: job.uid)
+        return ClearAllScope(
+            jobUID: job.uid, title: job.title, lines: cues.count,
+            locked: cues.count { !$0.cueLocks.permits(structural: true) }, leftovers: leftovers
+        )
+    }
+
     /// Deletes every line of the episode, locked ones too, with its transcripts and cached transcription, so STT Compare is
-    /// blank for a new project. One `⌘Z` brings the lines back with their locks. The video and the episode stay.
+    /// blank for a new project. The lines without an episode go with them, because the list would show them again. One `⌘Z`
+    /// brings all lines back with their locks. The video and the episode stay. Without an episode, only leftovers go.
     @discardableResult
-    func clearSTTCompareWorkspace(for jobUID: UUID, undoManager: UndoManager? = nil) -> Bool {
-        guard extractionJobUID != jobUID, flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { return false }
-        let cues = fetchCues(for: jobUID)
-        let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
+    func clearSTTCompareWorkspace(for jobUID: UUID?, undoManager: UndoManager? = nil) -> Bool {
+        guard jobUID == nil || extractionJobUID != jobUID, flushPendingCueEdits() else { return false }
+        let job = jobUID.flatMap { fetchJob(uid: $0) }
+        let leftovers = leftoverCues(), gone = Set(leftovers.map(\.jobUID))
+        let cues = (job.map { fetchCues(for: $0.uid) } ?? []) + leftovers
+        let previous: CueBatchState
+        if let job {
+            previous = CueBatchState(job, cues: cues, selection: selectedCueUID, leftovers: gone)
+        } else if let first = gone.first {
+            previous = CueBatchState(leftoversOf: first, and: gone, cues: cues, selection: selectedCueUID)
+        } else {
+            return false
+        }
         selectedCueUID = nil
         for cue in cues { container.mainContext.delete(cue) }
-        forgetTranscription(of: job)
-        guard finishCueBatch(previous, name: "Clear STT Compare", manager: undoManager) else { return false }
-        clearCachedSTTResults(for: jobUID)
+        if let job { forgetTranscription(of: job) }
+        guard finishCueBatch(previous, name: "Clear STT Compare", manager: undoManager) else {
+            selectedCueUID = previous.selection
+            return false
+        }
+        if let job { clearCachedSTTResults(for: job.uid) }
 
         // Nothing on screen may still show the old project.
-        selectedJobUID = jobUID
+        selectedJobUID = job?.uid ?? selectedJobUID.flatMap { fetchJob(uid: $0)?.uid }
         lineSelection = LineSelection()
         cueToReveal = nil
         searchText = ""
         sttCompareRows = []
-        if pendingGlossaryApplyJobUID == jobUID { dismissPendingGlossaryApply() }
+        if jobUID != nil, pendingGlossaryApplyJobUID == jobUID { dismissPendingGlossaryApply() }
         audioClipPlayer.stop()
         voiceClipAudition.stop()
         syncPopOutVideoPlayer(toMs: 0, activeCueText: nil)

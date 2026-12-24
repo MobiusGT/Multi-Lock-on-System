@@ -15,5 +15,5 @@ trap 'remove_isolated_app tools/selftest.sh' EXIT
 isolate_app "$app" selftest
 store_dir="$gate_home/store"
 mkdir -p "$store_dir"
-HOME="$gate_home" CFFIXED_USER_HOME="$gate_home" TMPDIR="$store_dir/" MLS_SELFTEST_PYTHON="$python" APP_STORE="$store_dir/self.store" \
-  "$gate_app/Contents/MacOS/MultiLockOnSystem" --selftest
+export TMPDIR="$store_dir/" MLS_SELFTEST_PYTHON="$python" APP_STORE="$store_dir/self.store"
+run_isolated_app --selftest

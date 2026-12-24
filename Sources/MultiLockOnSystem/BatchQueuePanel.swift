@@ -123,7 +123,7 @@ struct BatchQueueSectionView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Remove completed or pending jobs from the Queue")
+                .help("Remove completed or pending jobs from the Queue, with their subtitle lines. Videos and exported files stay.")
             }
         }
     }

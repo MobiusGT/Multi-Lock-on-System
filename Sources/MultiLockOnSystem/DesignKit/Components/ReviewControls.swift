@@ -199,23 +199,12 @@ struct NearDuplicateBanner: View {
     /// `cue` in a job, `row` in Sub Compare.
     let noun: String
     let isShowingLines: Bool
-    let toggleLines: () -> Void
-    let combine: () -> Void
+    let toggleLines: @MainActor () -> Void
+    let combine: @MainActor () -> Void
 
     var body: some View {
-        let count = found.reduce(0) { $0 + $1.ids.count }
-        InlineBanner(
-            symbol: "square.on.square",
-            title: "\(count) near-duplicate \(noun)s",
-            detail: "Combining them leaves \(found.count) \(found.count == 1 ? noun : noun + "s") with the cleaner text and the full time.",
-            tone: .info,
-            actionTitle: "Combine Near-Duplicates",
-            actionHelp: "Combine each group of near-duplicates into one \(noun) (undo with ⌘Z). Locked \(noun)s and approved text stay as they are",
-            secondaryActionTitle: isShowingLines ? "Show All" : "Show \(noun.capitalized)s",
-            secondaryActionHelp: isShowingLines ? "Show every \(noun) again" : "List only the near-duplicate \(noun)s to check them first",
-            secondaryAction: toggleLines,
-            action: combine
-        )
+        let notice = EpisodeNotice.nearDuplicates(found, noun: noun, isShowingLines: isShowingLines, toggleLines: toggleLines, combine: combine)
+        InlineBanner(notice)
         .gridProbe("near-duplicates", area: "page")
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)

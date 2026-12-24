@@ -32,6 +32,8 @@ struct CueEditState: Equatable {
 
 struct CueBatchState {
     let jobID: UUID
+    /// Deleted episodes whose lines are part of the change. `jobID` can be one of them.
+    let leftovers: Set<UUID>
     var cues: [UUID: CueEditState]
     let chapters: String?
     let draft: Bool?
@@ -41,8 +43,9 @@ struct CueBatchState {
     let flagged: Int
 
     init(_ job: ExtractionJob, cues: [SubtitleCue], selection: UUID? = nil, chapters: Bool = false,
-         draft: Bool = false, inserted: Bool = false) {
+         draft: Bool = false, inserted: Bool = false, leftovers: Set<UUID> = []) {
         jobID = job.uid
+        self.leftovers = leftovers
         self.cues = Dictionary(cues.map { ($0.uid, CueEditState($0)) }, uniquingKeysWith: { first, _ in first })
         self.chapters = chapters ? job.probedChaptersJSON : nil
         self.draft = draft ? job.isAIDraft : nil
@@ -51,24 +54,65 @@ struct CueBatchState {
         count = job.cueCount
         flagged = job.flaggedCount
     }
+
+    /// Lines whose episode was deleted. `jobID` is the episode of one of them.
+    init(leftoversOf jobID: UUID, and others: Set<UUID> = [], cues: [SubtitleCue], selection: UUID? = nil) {
+        self.jobID = jobID
+        leftovers = others.union([jobID])
+        self.cues = Dictionary(cues.map { ($0.uid, CueEditState($0)) }, uniquingKeysWith: { first, _ in first })
+        self.selection = selection
+        (chapters, draft, insertedJob, count, flagged) = (nil, nil, nil, 0, 0)
+    }
+
+    var isWithoutJob: Bool { leftovers.contains(jobID) }
+    var episodes: Set<UUID> { leftovers.union([jobID]) }
+}
+
+extension UndoManager {
+    /// Takes the steps of a sheet that has closed, after the steps of its window. A sheet has a history of its own, and nothing
+    /// could reach it any more. Each step stays one step, and can be redone.
+    func takeSteps(ofClosed sheet: UndoManager?, name: String) {
+        guard let sheet, sheet !== self, sheet.canUndo else { return }
+        // AppKit closes the group of the last event only later.
+        let steps = sheet.undoCount + (sheet.groupingLevel > 0 ? 1 : 0), groups = groupsByEvent
+        groupsByEvent = false
+        defer { groupsByEvent = groups }
+        // Only the last step tells its name.
+        for step in 1...steps { register(sheet, undoes: true, name: step == steps ? sheet.undoActionName : name) }
+    }
+
+    private func register(_ sheet: UndoManager, undoes: Bool, name: String) {
+        beginUndoGrouping()
+        registerUndo(withTarget: self) { manager in
+            undoes ? sheet.undo() : sheet.redo()
+            manager.register(sheet, undoes: !undoes, name: name)
+        }
+        setActionName(name)
+        endUndoGrouping()
+    }
 }
 
 extension AppModel {
     /// Capture only the changed subset in history. Replaying it never regenerates inserted IDs.
     @discardableResult
     func finishCueBatch(_ previous: CueBatchState, name: String, manager: UndoManager?, created: Bool = false) -> Bool {
-        guard let job = fetchJob(uid: previous.jobID) else { return false }
-        let cues = fetchCues(for: job.uid)
-        job.cueCount = cues.count
-        job.flaggedCount = cues.count(where: \.isFlagged)
+        let job = fetchJob(uid: previous.jobID)
+        guard job != nil || previous.isWithoutJob else { return false }
+        let cues = previous.episodes.flatMap { fetchCues(for: $0) }
+        if let job {
+            job.cueCount = cues.count { $0.jobUID == job.uid }
+            job.flaggedCount = cues.count { $0.jobUID == job.uid && $0.isFlagged }
+        }
         do { try saveEditedModels() }
         catch {
             container.mainContext.rollback()
             extractionErrorMessage = error.localizedDescription
             return false
         }
-        var next = CueBatchState(job, cues: cues, selection: selectedCueUID, chapters: previous.chapters != nil,
-                                 draft: previous.draft != nil, inserted: created)
+        var next = job.map {
+            CueBatchState($0, cues: cues, selection: selectedCueUID, chapters: previous.chapters != nil,
+                          draft: previous.draft != nil, inserted: created, leftovers: previous.leftovers)
+        } ?? CueBatchState(leftoversOf: previous.jobID, and: previous.leftovers, cues: cues, selection: selectedCueUID)
         var before = previous
         for (id, state) in previous.cues where state == next.cues[id] {
             before.cues[id] = nil
@@ -86,14 +130,16 @@ extension AppModel {
         manager?.registerUndo(withTarget: self) { [weak manager] model in
             guard model.flushPendingCueEdits() else { return }
             let context = model.container.mainContext
-            let existing = model.fetchJob(uid: target.jobID)
-            let job: ExtractionJob
-            if let inserted = target.insertedJob, existing == nil {
-                job = ExtractionJob(archived: inserted)
-                context.insert(job)
-            } else if let existing { job = existing }
-            else { return }
-            let live = Dictionary(model.fetchCues(for: target.jobID).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+            var job = model.fetchJob(uid: target.jobID)
+            if let inserted = target.insertedJob, job == nil {
+                let restored = ExtractionJob(archived: inserted)
+                context.insert(restored)
+                job = restored
+            }
+            guard job != nil || target.isWithoutJob else { return }
+            let live = Dictionary(
+                target.episodes.flatMap { model.fetchCues(for: $0) }.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first }
+            )
             for id in inverse.cues.keys where target.cues[id] == nil {
                 if let cue = live[id] { context.delete(cue) }
             }
@@ -101,11 +147,13 @@ extension AppModel {
                 if let cue = live[id] { state.install(on: cue) }
                 else { context.insert(state.makeCue()) }
             }
-            if let chapters = target.chapters { job.probedChaptersJSON = chapters }
-            if let draft = target.draft { job.isAIDraft = draft }
-            job.cueCount = target.count
-            job.flaggedCount = target.flagged
-            if inverse.insertedJob != nil { context.delete(job) }
+            if let job {
+                if let chapters = target.chapters { job.probedChaptersJSON = chapters }
+                if let draft = target.draft { job.isAIDraft = draft }
+                job.cueCount = target.count
+                job.flaggedCount = target.flagged
+                if inverse.insertedJob != nil { context.delete(job) }
+            }
             do { try model.saveEditedModels() }
             catch {
                 context.rollback()

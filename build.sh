@@ -238,6 +238,12 @@ echo "installed $installed_app (signed: ${identity})"
 
 if [[ " $* " == *" --open "* ]]; then
   osascript -e "quit app \"$display_name\"" 2>/dev/null || true
-  sleep 0.5
-  open "$installed_app"
+  # A new copy hands over to one that still runs, so wait until the old one has saved and quit.
+  running() { pgrep -f "^$installed_app/Contents/MacOS/$target_name" >/dev/null; }
+  for _ in {1..100}; do running || break; sleep 0.1; done
+  if running; then
+    echo "$display_name is still open. Quit it, then open the new version."
+  else
+    open "$installed_app"
+  fi
 fi

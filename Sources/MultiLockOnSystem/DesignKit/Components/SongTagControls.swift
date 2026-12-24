@@ -116,9 +116,12 @@ struct LineSelectionBar: View {
     let count: Int
     let tags: LineTagButtons
     let combineIssue: CueCoalescingEngine.CombineIssue?
-    /// What the last tag left out.
+    /// What the last action left out.
     let note: String?
+    /// How many of the lines can be deleted, because they have no lock.
+    let deletable: Int
     let combine: @MainActor () -> Void
+    let delete: @MainActor () -> Void
     let clear: @MainActor () -> Void
 
     var body: some View {
@@ -142,6 +145,13 @@ struct LineSelectionBar: View {
                 Button("Combine Selected", systemImage: "arrow.triangle.merge", action: combine)
                     .disabled(combineIssue != nil)
                     .help(CombineLinesCopy.help(selected: count, issue: combineIssue, next: ""))
+                Button(role: .destructive, action: delete) {
+                    Image(systemName: "trash")
+                        .foregroundStyle(deletable == 0 ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Surface.danger))
+                }
+                .disabled(deletable == 0)
+                .accessibilityLabel("Delete Selected Lines")
+                .help(deleteHelp)
                 Button("Clear Selection", action: clear)
                     .help("Select only one line again (Esc)")
             }
@@ -156,5 +166,11 @@ struct LineSelectionBar: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).strokeBorder(Palette.accent, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Selected lines")
+    }
+
+    private var deleteHelp: String {
+        guard deletable > 0 else { return "Unlock these lines to delete them" }
+        let locked = count - deletable
+        return "Delete \(deletable == 1 ? "1 line" : "\(deletable) lines") (undo with ⌘Z)" + (locked > 0 ? ". \(locked) locked \(locked == 1 ? "line stays" : "lines stay")" : "")
     }
 }

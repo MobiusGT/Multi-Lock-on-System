@@ -1070,6 +1070,8 @@ struct TheaterQCScrubber: View {
             Text(SubtitleCue.formatMs(shown))
                 .font(.caption.monospacedDigit().weight(.medium))
                 .lineLimit(1)
+                // The track gives way first, so the time is never cut short.
+                .fixedSize()
 
             GeometryReader { geo in
                 let width = max(1, geo.size.width)

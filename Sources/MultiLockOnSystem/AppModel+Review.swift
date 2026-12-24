@@ -369,9 +369,8 @@ extension AppModel {
         guard flushPendingCueEdits() else { return }
         guard let cue = fetchCue(uid: uid) else { return }
         guard cue.cueLocks.permits(structural: true) else { lastBatchSkippedLockedCount = 1; return }
-        guard let job = fetchJob(uid: cue.jobUID) else { return }
         let siblings = fetchCues(for: cue.jobUID)
-        let previous = CueBatchState(job, cues: siblings, selection: selectedCueUID)
+        let previous = cueBatch(for: cue.jobUID, cues: siblings)
         // STT Compare can show the lines in an order of its own.
         let rows = sidebar == .sttCompare && sttCompareRows.contains(uid) ? sttCompareRows : siblings.map(\.uid)
         let place = rows.firstIndex(of: uid) ?? 0
@@ -383,6 +382,36 @@ extension AppModel {
             selectedCueUID = nextSel
         }
         finishCueBatch(previous, name: "Delete Cue", manager: undoManager)
+    }
+
+    /// 18k: deletes the selected lines as one `⌘Z` step, also when they belong to several episodes. Locked lines stay and are
+    /// counted. The line after the last deleted one is active next.
+    @discardableResult
+    func deleteCues(_ uids: Set<UUID>, undoManager: UndoManager? = nil) -> LineTagResult {
+        lastBatchSkippedLockedCount = 0
+        guard flushPendingCueEdits() else { return LineTagResult() }
+        let picked = uids.compactMap { fetchCue(uid: $0) }, open = picked.filter { $0.cueLocks.permits(structural: true) }
+        let result = LineTagResult(changed: open.count, skippedLocked: picked.count - open.count)
+        lastBatchSkippedLockedCount = result.skippedLocked
+        guard !open.isEmpty else { return result }
+        let gone = Set(open.map(\.uid)), episodes = Dictionary(grouping: open, by: \.jobUID)
+        let rows = sttCompareRows.contains(where: gone.contains) ? sttCompareRows : open.flatMap { fetchCues(for: $0.jobUID) }.map(\.uid)
+        let last = rows.lastIndex(where: gone.contains) ?? 0
+        let next = rows.dropFirst(last + 1).first ?? rows.prefix(last).last { !gone.contains($0) }
+
+        undoManager?.beginUndoGrouping()
+        defer { undoManager?.endUndoGrouping() }
+        for (jobUID, cues) in episodes {
+            let previous = cueBatch(for: jobUID, cues: fetchCues(for: jobUID))
+            for cue in cues { container.mainContext.delete(cue) }
+            reindexCues(for: jobUID)
+            if let selected = selectedCueUID, gone.contains(selected) { selectedCueUID = next }
+            guard finishCueBatch(previous, name: open.count == 1 ? "Delete Cue" : "Delete Lines", manager: undoManager) else {
+                return LineTagResult(skippedLocked: result.skippedLocked)
+            }
+        }
+        lineSelection = LineSelection()
+        return result
     }
 
     /// Adds a flagged unknown term to the active job's Show Preset glossary, clears `Unknown Term`

@@ -1,5 +1,6 @@
 import Foundation
 import MultiLockOnSystemKit
+import SwiftData
 import SwiftUI
 import Testing
 @testable import MultiLockOnSystem
@@ -124,6 +125,267 @@ struct STTGalleryVideoTests {
         page.press(.right)
         try await waitForPause(page, at: 2, "The file is back")
         await tearDown(page)
+    }
+
+    // MARK: - 18k Frame & Subtitle
+
+    /// The sheet with the list that its page keeps up to date.
+    private struct Sheet: View {
+        @Query(sort: \SubtitleCue.index) private var cues: [SubtitleCue]
+        let index: CueReviewIndex
+        let window: CGSize
+
+        var body: some View {
+            CueFrameSheet(
+                index: index, hygiene: CueHygieneIndex(), spelling: SpellcheckIndex(), layers: STTLayerVisibility(), window: window,
+                track: .constant(.enm)
+            )
+            .onChange(of: cues.map(\.uid), initial: true) {
+                index.rebuild(cues)
+                index.refresh(filter: nil, search: "", chip: nil)
+            }
+        }
+    }
+
+    private func openSheet(_ page: Page, at line: Int = 0, window: CGSize = CGSize(width: 1_160, height: 760)) -> CueReviewIndex {
+        let index = CueReviewIndex(followsListOrder: true)
+        index.rebuild(page.cues)
+        index.refresh(filter: nil, search: "", chip: nil)
+        page.model.sttCompareRows = index.visible.map(\.uid)
+        page.model.selectedCueUID = page.cues[line].uid
+        page.show(Sheet(index: index, window: window), size: CueFrameSheet.fitting(window))
+        return index
+    }
+
+    @Test("Frame & Subtitle opens the live video paused at its line, follows every step, and closes it with the sheet", .timeLimit(.minutes(1)))
+    func playsInSheet() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 6, layout: .cards, video: clip), model = page.model, player = model.galleryPlayer
+        defer { page.close() }
+        _ = openSheet(page, at: 1)
+        try await page.wait("The sheet asks for the video") { model.galleryVideo != nil }
+        #expect(model.galleryVideo?.isAtLine == false, "The still frame shows until the player is there")
+        try await waitForPause(page, at: 1, "It opens there")
+        try await page.wait("The player takes over from the still frame") { model.galleryVideo?.isAtLine == true }
+        try await page.wait("The still frame is gone") { !page.describes("Video frame of line 2") }
+
+        page.press(.right)
+        try await waitForPause(page, at: 2, "→")
+        try await page.wait("The player is there") { model.galleryVideo?.isAtLine == true }
+        page.press(.space)
+        try await page.wait("Space plays the line") { player.isPlaying && player.currentPlayheadMs() > 3_100 }
+        page.press(.left)
+        try await waitForPause(page, at: 1, "← while it plays")
+        page.press(.period)
+        try await page.wait("Period steps one frame") { player.currentPlayheadMs() >= 2_038 }
+        page.press(.comma)
+        try await page.wait("Comma steps back") { player.currentPlayheadMs() <= 2_002 }
+        try await page.press("Forward 5 Seconds") { player.currentPlayheadMs() >= 6_900 }
+        try await page.press("Back 5 Seconds") { player.currentPlayheadMs() <= 2_100 }
+        try await page.press("Replay Line") { player.isPlaying }
+
+        page.show(Text("The sheet is closed"))
+        try await page.wait("The sheet takes its video along") { model.galleryVideo == nil }
+        await model.galleryTeardownTask?.value
+        #expect(player.loadedSource == nil && !player.isPlaying && model.galleryHoldTask == nil)
+    }
+
+    @Test("The sheet shows the whole video, its controls and the line without scrolling in both window sizes", .timeLimit(.minutes(1)), arguments: [
+        CGSize(width: 880, height: 560), CGSize(width: 1_160, height: 760),
+    ], ["320x180", "320x240"])
+    func fitsSheet(window: CGSize, video: String) async throws {
+        let clip = try await makeClip(video), aspect = video == "320x180" ? 16.0 / 9 : 4.0 / 3
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 3, layout: .cards, video: clip), line = page.cues[0]
+        defer { page.close() }
+        (line.editedText, line.zoneRaw, line.isVerified) = ("Akari-san ,  wait for me!!", "top", true)
+        (line.sttOriginal, line.sttRomanized, line.sttEnglish) = (
+            "灯さん、門が閉まる前に待って！", "Akari-san, mon ga shimaru mae ni matte!", "Akari, wait for me before the gate closes!"
+        )
+        _ = openSheet(page, window: window)
+        try await waitForPause(page, at: 0)
+        try await page.settle()
+        // The sheet is as large as its content, in the middle of the window that the test gives it.
+        let size = CueFrameSheet.size(in: window, aspectRatio: aspect), room = CueFrameSheet.fitting(window)
+        #expect(size.width <= room.width && size.height <= room.height)
+        let sheet = CGRect(x: (room.width - size.width) / 2, y: (room.height - size.height) / 2, width: size.width, height: size.height)
+            .insetBy(dx: Space.xl - 1, dy: Space.xl - 1)
+        #expect(page.overflows().isEmpty)
+        for name in ["Play", "Replay Line", "Back 5 Seconds", "Forward 5 Seconds", "Copy to Editor", "Mark as Sign", "Karaoke", "Delete line 1"] {
+            let frames = page.frames(name)
+            #expect(frames.count == 1 && frames.allSatisfy { sheet.contains($0) && $0.height > 8 }, "\(name) at \(frames) in \(sheet)")
+        }
+        // The controls are right below the picture, which has the shape of the video.
+        let media = CueFrameSheet.layout(in: window, aspectRatio: aspect).media, play = try #require(page.frames("Play").first)
+        #expect(abs(media.width / media.height - aspect) < 0.001)
+        #expect(play.minY >= sheet.minY + FrameStageLayout.headerHeight + media.height, "\(play) under \(media)")
+        page.show(Text("Closed"))
+        try await page.wait("Closed") { page.model.galleryVideo == nil }
+        await page.model.galleryTeardownTask?.value
+    }
+
+    @Test("Without its video, the sheet says Media Offline and the line can still be edited, stepped through and deleted")
+    func worksOffline() async throws {
+        let away = URL(filePath: "/Volumes/MLS Away/Sample Show - 01.mkv"), page = try Page(lines: 3, layout: .cards, video: away), model = page.model
+        defer { page.close() }
+        _ = openSheet(page)
+        let offline = "Media Offline. Source video unavailable. Sample Show - 01.mkv"
+        try await page.wait("Media Offline") { page.describes(offline) }
+        #expect(model.galleryVideo?.state == .missing && page.describes("Video not found.") && page.buttons("Play").isEmpty)
+        page.press(.right)
+        let field = try await page.field("Line 2")
+        #expect(field.isEditable && field.isEnabled)
+        try await page.wait("The next line says so too") { page.model.selectedCueUID == page.cues[1].uid && page.describes(offline) }
+        page.press(.space)
+        #expect(!model.galleryPlayer.isPlaying && model.galleryPlayer.loadedSource == nil)
+        try await page.press("Karaoke") { page.cues[1].song.isKaraoke }
+        try await page.press("Delete line 2") { model.fetchCues().count == 2 }
+        try await page.wait("The next line") { model.selectedCueUID == page.cues[2].uid }
+    }
+
+    @Test("A frame that was read before covers the video at once on the way to its line")
+    func coversWithStill() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 3, layout: .cards, video: clip), model = page.model
+        defer { page.close() }
+        let still = model.stillDescriptor(for: page.cues[1])
+        #expect(model.cueStills.cachedStill(for: still) == nil)
+        _ = await model.loadFullFrame(for: page.cues[1])
+        let image = try #require(model.cueStills.cachedStill(for: still))
+        #expect(image.width == 320 && image.height == 240)
+        #expect(model.cueStills.cachedStill(for: model.stillDescriptor(for: page.cues[2])) == nil, "Only its own line")
+        _ = openSheet(page)
+        try await page.wait("The player is there") { model.galleryVideo?.isAtLine == true }
+        // The still frame counts until the player has arrived at the new line.
+        model.showGalleryVideo(for: page.cues[1], owner: try #require(model.galleryVideo?.owner))
+        #expect(model.galleryVideo?.isAtLine == false)
+        try await page.wait("The player is there again") { model.galleryVideo?.isAtLine == true }
+        #expect(abs(model.galleryPlayer.currentPlayheadMs() - 2_000) <= 2)
+        page.show(Text("Closed"))
+        try await page.wait("Closed") { model.galleryVideo == nil }
+        await model.galleryTeardownTask?.value
+    }
+
+    @Test("A held arrow key seeks to the line where it stops and to none on the way, and Space then plays from there", .timeLimit(.minutes(1)))
+    func debouncesSteps() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 7, layout: .cards, video: clip), model = page.model, player = model.galleryPlayer
+        defer { page.close() }
+        _ = openSheet(page)
+        try await waitForPause(page, at: 0)
+        var seen: Set<Int> = []
+        for _ in 0..<5 {
+            page.press(.right, isRepeat: true)
+            try await Task.sleep(for: .milliseconds(25))
+            seen.insert(player.currentPlayheadMs())
+        }
+        #expect(model.selectedCueUID == page.cues[5].uid)
+        // Pressed before the player is there.
+        page.press(.space)
+        #expect(!player.isPlaying || player.currentPlayheadMs() >= page.cues[5].startMs)
+        try await page.wait("It plays the line where the key stopped") {
+            if player.currentPlayheadMs() < page.cues[5].startMs { seen.insert(player.currentPlayheadMs()) }
+            return player.isPlaying && player.currentPlayheadMs() > page.cues[5].startMs
+        }
+        // The first press seeks at once. The lines after it only pass by.
+        #expect(seen.allSatisfy { ms in page.cues[0...2].contains { abs($0.startMs - ms) <= 2 } }, "\(seen)")
+        page.show(Text("Closed"))
+        try await page.wait("Closed") { model.galleryVideo == nil }
+        await model.galleryTeardownTask?.value
+    }
+
+    @Test("Trash deletes the line, goes on with the next one and seeks there. ⌘Z brings it back, and a locked line stays", .timeLimit(.minutes(1)))
+    func deletesInSheet() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 4, layout: .cards, video: clip), model = page.model
+        defer { page.close() }
+        let uids = page.cues.map(\.uid), stored = { model.fetchCues().map(\.uid) }, undo = try #require(page.window.undoManager)
+        let index = openSheet(page, at: 1)
+        try await waitForPause(page, at: 1)
+
+        try await page.press("Delete line 2") { stored() == [uids[0], uids[2], uids[3]] }
+        try await waitForPause(page, at: 2, "The next line")
+        #expect(undo.undoActionName == "Delete Cue")
+        undo.undo()
+        #expect(stored() == uids && !undo.canUndo && model.selectedCueUID == uids[1], "One undo, back at the line")
+        try await page.wait("The list has it again") { index.visible.map(\.uid) == uids }
+        try await page.wait("The player goes back") { abs(model.galleryPlayer.currentPlayheadMs() - 2_000) <= 2 }
+
+        // The last line: the one before it is the new last one.
+        page.press(.right)
+        page.press(.right)
+        try await waitForPause(page, at: 3)
+        try await page.press("Delete line 4") { stored() == Array(uids[..<3]) }
+        try await waitForPause(page, at: 2, "The new last line")
+
+        page.cues[2].cueLocks = [.timing]
+        try await page.wait("The button of a locked line") { page.isEnabled("Delete line 3") == false }
+        _ = page.buttons("Delete line 3").first?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        #expect(stored() == Array(uids[..<3]) && model.selectedCueUID == uids[2])
+        page.show(Text("Closed"))
+        try await page.wait("Closed") { model.galleryVideo == nil }
+        await model.galleryTeardownTask?.value
+    }
+
+    @Test("Deleting the only line closes the sheet and its video", .timeLimit(.minutes(1)))
+    func closesWithoutLines() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 1, layout: .cards, video: clip), model = page.model
+        defer { page.close() }
+        _ = try await page.list()
+        try await page.press("Inspect full video frame at 00:00:01.000") { page.window.shownSheet != nil }
+        try await waitForPause(page, at: 0)
+        try await page.press("Delete line 1") { model.fetchCues().isEmpty }
+        try await page.wait("The sheet is closed") { page.window.shownSheet == nil && model.galleryVideo == nil }
+        await model.galleryTeardownTask?.value
+        #expect(model.selectedCueUID == nil && model.galleryPlayer.loadedSource == nil)
+        // The sheet had a history of its own, which the window goes on with.
+        let undo = try #require(page.window.undoManager)
+        try await page.wait("The window has its step") { undo.undoActionName == "Delete Cue" }
+        undo.undo()
+        #expect(model.fetchCues().count == 1 && model.selectedCueUID == page.cues[0].uid && !undo.canUndo)
+        undo.redo()
+        #expect(model.fetchCues().isEmpty && !undo.canRedo)
+        undo.undo()
+        #expect(model.fetchCues().count == 1)
+    }
+
+    @Test("A window goes on with the steps of a closed sheet one by one, after its own, and can redo them")
+    func takesSteps() {
+        final class Log { var lines: [String] = [] }
+        let log = Log(), window = UndoManager(), sheet = UndoManager()
+        func add(_ line: String, to manager: UndoManager, isUndo: Bool = false) {
+            if isUndo { log.lines.removeAll { $0 == line } } else { log.lines.append(line) }
+            manager.registerUndo(withTarget: log) { [weak manager] _ in
+                MainActor.assumeIsolated { if let manager { add(line, to: manager, isUndo: !isUndo) } }
+            }
+            manager.setActionName(line)
+        }
+        for manager in [window, sheet] { manager.groupsByEvent = false }
+        for (line, manager) in [("before", window), ("one", sheet), ("two", sheet), ("three", sheet)] {
+            manager.beginUndoGrouping()
+            add(line, to: manager)
+            manager.endUndoGrouping()
+        }
+        window.takeSteps(ofClosed: sheet, name: "Edit")
+        #expect(window.undoCount == 4 && window.undoActionName == "three")
+        window.undo()
+        #expect(log.lines == ["before", "one", "two"] && window.undoActionName == "Edit" && window.redoActionName == "three")
+        window.undo()
+        window.redo()
+        window.redo()
+        #expect(log.lines == ["before", "one", "two", "three"] && !window.canRedo)
+        for _ in 0..<4 { window.undo() }
+        #expect(log.lines.isEmpty && !window.canUndo)
+        // Nothing happened in the next sheet.
+        window.takeSteps(ofClosed: UndoManager(), name: "Edit")
+        window.takeSteps(ofClosed: nil, name: "Edit")
+        #expect(!window.canUndo && window.canRedo)
     }
 
     @Test("The page gives the video its own shape in both window sizes", arguments: [("320x240", 4.0 / 3), ("320x180", 16.0 / 9)])

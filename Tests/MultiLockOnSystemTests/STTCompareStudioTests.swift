@@ -140,6 +140,92 @@ final class STTCompareStudioTests {
         #expect(cues.isEmpty)
     }
 
+    /// Lines of episodes that an older version deleted from the Queue without them.
+    private func addLeftovers() throws -> [UUID] {
+        let gone = [UUID(), UUID()]
+        for (episode, count) in zip(gone, [3, 2]) {
+            for index in 1...count {
+                let cue = SubtitleCue(
+                    jobUID: episode, index: index, startMs: index * 1_000, endMs: index * 1_000 + 900, engineAText: "Old \(index)",
+                    engineBText: "", editedText: "Old \(index)"
+                )
+                if index == 2 { cue.cueLocks = [.text] }
+                model.container.mainContext.insert(cue)
+            }
+        }
+        try model.container.mainContext.save()
+        return gone
+    }
+
+    @Test("18k: Clear All works when the selected line belongs to an episode that is no longer in the Queue")
+    func clearsLeftovers() throws {
+        try add("One.", 1_000, 2_000, locks: [.text])
+        try add("Two.", 2_000, 3_000)
+        job.cueCount = 2
+        let gone = try addLeftovers()
+        model.selectedJobUID = nil
+        rows(model.fetchCues())
+        let line = try #require(model.fetchCues(for: gone[0]).first)
+        model.selectedCueUID = line.uid
+
+        let scope = model.clearAllScope(for: line.jobUID)
+        #expect(scope == ClearAllScope(jobUID: job.uid, title: "Episode", lines: 2, locked: 1, leftovers: 5))
+        #expect(scope.summary == "all 2 lines of “Episode” (1 locked) and 5 lines left over from episodes no longer in the Queue")
+        #expect(!scope.isEmpty && ClearAllScope().isEmpty)
+
+        let before = Set(model.fetchCues().map(\.uid)), session = model.sttCompareSession
+        #expect(event { model.clearSTTCompareWorkspace(for: scope.jobUID, undoManager: $0) })
+        #expect(model.fetchCues().isEmpty && model.selectedCueUID == nil && model.sttCompareRows.isEmpty && job.cueCount == 0)
+        #expect(try reloaded().isEmpty, "Nothing comes back after a restart")
+        #expect(model.sttCompareSession == session + 1 && model.selectedJobUID == job.uid)
+        #expect(model.clearAllScope(for: job.uid).isEmpty)
+
+        undo.undo()
+        #expect(Set(model.fetchCues().map(\.uid)) == before && !undo.canUndo, "One undo brings all of them back")
+        #expect(job.cueCount == 2 && model.fetchCues(for: gone[0])[1].cueLocks == [.text])
+        #expect(try reloaded().count == 7)
+        undo.redo()
+        #expect(try model.fetchCues().isEmpty && reloaded().isEmpty)
+    }
+
+    @Test("18k: With several episodes in the Queue, only lines without an episode go, and one line can still be deleted")
+    func clearsOnlyLeftovers() throws {
+        try add("One.", 1_000, 2_000)
+        let other = ExtractionJob(title: "Other", sourcePath: "")
+        model.container.mainContext.insert(other)
+        try add("Two.", 1_000, 2_000, to: other)
+        let gone = try addLeftovers()
+        model.selectedJobUID = nil
+        rows(model.fetchCues())
+        let line = try #require(model.fetchCues(for: gone[1]).first)
+
+        event { model.deleteCue(uid: line.uid, undoManager: $0) }
+        #expect(model.fetchCues(for: gone[1]).count == 1)
+        undo.undo()
+        #expect(model.fetchCues(for: gone[1]).count == 2)
+
+        let scope = model.clearAllScope(for: line.jobUID)
+        #expect(scope == ClearAllScope(leftovers: 5) && scope.summary == "5 lines left over from episodes no longer in the Queue")
+        #expect(event { model.clearSTTCompareWorkspace(for: scope.jobUID, undoManager: $0) })
+        #expect(try Set(reloaded().map(\.editedText)) == ["One.", "Two."] && model.selectedJobUID == nil)
+        #expect(!model.clearSTTCompareWorkspace(for: nil, undoManager: undo), "Nothing is left to clear")
+        undo.undo()
+        #expect(model.leftoverCues().count == 5)
+    }
+
+    @Test("18k: Deleting an episode from the Queue takes its lines along")
+    func deletesLinesWithEpisode() throws {
+        try add("One.", 1_000, 2_000)
+        let other = ExtractionJob(title: "Other", sourcePath: "")
+        model.container.mainContext.insert(other)
+        try add("Two.", 1_000, 2_000, to: other)
+        #expect(model.deleteJob(uid: other.uid))
+        #expect(try reloaded().map(\.editedText) == ["One."] && model.leftoverCues().isEmpty)
+        job.status = .completed
+        model.removeCompletedJobs()
+        #expect(try reloaded().isEmpty)
+    }
+
     @Test("Clearing only the audio results keeps every line, tag, order and dismissal")
     func clearsAudioResultsOnly() throws {
         let cue = try add("Two  spaces", 1_000, 2_000)

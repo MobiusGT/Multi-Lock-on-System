@@ -184,6 +184,8 @@ final class AppModel {
     var galleryVideo: GalleryVideo?
     @ObservationIgnored var galleryOpenTask: Task<Void, Never>?
     @ObservationIgnored var galleryTeardownTask: Task<Void, Never>?
+    /// Brings the player to the line in view. Nil once it is there.
+    @ObservationIgnored var galleryHoldTask: Task<Void, Never>?
     /// 12-21b Native `GameController` service active strictly while Theater QC is open.
     let theaterGameController = TheaterQCGameControllerService()
 
@@ -346,6 +348,7 @@ final class AppModel {
         handlePopOutMonitorWindowClosed()
         await popOutTeardownTask?.value
         galleryOpenTask?.cancel()
+        galleryHoldTask?.cancel()
         // The audio-only section player, voice-clip audition service, and GameController handlers are stopped here too.
         theaterGameController.stop()
         audioClipPlayer.stop()

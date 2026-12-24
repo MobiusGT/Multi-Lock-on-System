@@ -54,6 +54,10 @@ enum LayoutMetric {
     static let stageEditorMinWidth: CGFloat = 264
     static let stageEditorMaxWidth: CGFloat = 400
     static let stageEditorHeight: CGFloat = 272
+    /// 18k: what a notice about the episode adds to the editor when the line has everything it can have, and the width that the
+    /// editor then has in a low page. There, a 4:3 video also leaves room for the number and times below it.
+    static let stageNoticeHeight: CGFloat = 52
+    static let stageNoticeEditorWidth: CGFloat = 312
     /// 18h: with less than this, the parts of the editor move closer together. A full line needs that much with the usual spaces.
     static let stageEditorRoomyHeight: CGFloat = 328
     /// 18h: the editor in the frame sheet for a line with everything it can have, beside the frame and as a strip below it.

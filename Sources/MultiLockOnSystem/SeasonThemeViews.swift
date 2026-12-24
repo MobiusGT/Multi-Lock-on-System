@@ -4,64 +4,20 @@ import SwiftUI
 
 // MARK: - 18e Banners in STT Compare
 
-/// What the season did to an episode, and what it asks about it: the opening and ending that were put in, and a name that the
-/// subtitles and the cast spell differently.
-struct SeriesNoticeBanners: View {
+/// Looks for names that the subtitles and the cast of a series spell differently, whichever way the page shows them.
+struct NameConflictFinder: ViewModifier {
     @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
     @Query private var presets: [ShowPreset]
-    let jobUID: UUID
-    let cues: [SubtitleCue]
+    let jobUID: UUID?
+    let lines: Int
+    @Binding var conflicts: [NameSpellingConflict]
 
-    @State private var conflicts: [NameSpellingConflict] = []
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let notice = model.seasonThemeNotices[jobUID] {
-                bar {
-                    InlineBanner(
-                        symbol: "music.note.list", title: notice.title,
-                        detail: notice.skippedLocked > 0 ? Self.skipped(notice.skippedLocked) : nil, tone: .ready,
-                        actionTitle: "Undo", actionHelp: "Bring back what OCR read there. Lines you changed since stay",
-                        secondaryActionTitle: "Dismiss", secondaryActionHelp: "Keep the lines and hide this message"
-                    ) {
-                        model.seasonThemeNotices[jobUID] = nil
-                    } action: {
-                        // Works after other edits too, and ⌘Z then puts the song back.
-                        model.removeAppliedSeasonThemes(from: jobUID, undoManager: undoManager)
-                    }
-                    .gridProbe("season-theme-applied", area: "page")
-                }
-            }
-            if let conflict = conflicts.first, let presetUID = model.fetchJob(uid: jobUID).flatMap({ model.seriesPreset(for: $0) })?.uid {
-                bar {
-                    NameSpellingBanner(conflict: conflict) { decision in
-                        model.settleName(conflict, as: decision, for: presetUID, undoManager: undoManager)
-                        conflicts.removeFirst()
-                    }
-                    .gridProbe("name-spelling", area: "page")
-                }
-            }
-        }
-        .kitMotion(.gentle, value: conflicts)
-        .kitMotion(.gentle, value: model.seasonThemeNotices[jobUID])
-        .task(id: Key(jobUID: jobUID, revision: model.exportRevision, count: cues.count, names: presets.map(Names.init))) {
+    func body(content: Content) -> some View {
+        content.task(id: Key(jobUID: jobUID, revision: model.exportRevision, count: lines, names: presets.map(Names.init))) {
             // Typing starts this again, so it waits for a pause.
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            conflicts = model.nameConflicts(in: jobUID)
+            conflicts = jobUID.map { model.nameConflicts(in: $0) } ?? []
         }
-    }
-
-    /// The page's margins, with the same line below as the other banners.
-    private func bar(@ViewBuilder _ content: () -> some View) -> some View {
-        content()
-            .padding(.horizontal, Space.margin)
-            .padding(.vertical, Space.sm)
-            .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private static func skipped(_ count: Int) -> String {
-        "\(count) locked \(count == 1 ? "line" : "lines") stayed as \(count == 1 ? "it was" : "they were")."
     }
 
     private struct Names: Equatable {
@@ -75,51 +31,32 @@ struct SeriesNoticeBanners: View {
     }
 
     private struct Key: Equatable {
-        let jobUID: UUID
+        let jobUID: UUID?
         let revision: UInt64
         let count: Int
         let names: [Names]
     }
 }
 
-/// Asked once for each name of a series. Nothing changes until somebody chooses.
-private struct NameSpellingBanner: View {
-    let conflict: NameSpellingConflict
-    let decide: (NameSpellingDecision) -> Void
+/// What the season did to an episode, and what it asks about it: the opening and ending that were put in, and a name that the
+/// subtitles and the cast spell differently.
+struct SeriesNoticeBanners: View {
+    let notices: [EpisodeNotice]
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-        WrappingRow(spacing: Space.md) {
-            HStack(spacing: Space.md) {
-                Image(systemName: "character.book.closed")
-                    .font(.headline)
-                    .foregroundStyle(StatusTone.info.foreground)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Subs use “\(conflict.inSubtitles)”, imported cast lists “\(conflict.listed)”")
-                        .font(.headline)
-                    Text("Found in \(conflict.lines) \(conflict.lines == 1 ? "line" : "lines"). Your choice counts for the whole series.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            ForEach(notices) { notice in
+                Group {
+                    if notice.actions.count > 2 { EpisodeNoticeBanner(notice: notice) } else { InlineBanner(notice) }
                 }
-                .fixedSize()
+                .gridProbe(notice.id, area: "page")
+                // The page's margins, with the same line below as the other banners.
+                .padding(.horizontal, Space.margin)
+                .padding(.vertical, Space.sm)
+                .overlay(alignment: .bottom) { Divider() }
             }
-            HStack(spacing: Space.sm) {
-                Button("Keep Both") { decide(.both) }
-                    .help("They are two different names. Change nothing and don’t ask again")
-                Button("Use “\(conflict.listed)”") { decide(.listed) }
-                    .help("Change “\(conflict.inSubtitles)” to “\(conflict.listed)” in every episode of this series. Locked lines stay")
-                Button("Use “\(conflict.inSubtitles)”") { decide(.subtitles) }
-                    .buttonStyle(.borderedProminent)
-                    .help("Keep the spelling of the subtitles and change the Glossary and Character Sheet to it")
-            }
-            .fixedSize()
-            .rowTrailing()
         }
-        .padding(.horizontal, Space.lg)
-        .padding(.vertical, Space.md)
-        .background(StatusTone.info.fill, in: shape)
-        .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+        .kitMotion(.gentle, value: notices.map(\.title))
     }
 }
 

@@ -185,7 +185,7 @@ struct BitmapSubsPage: View {
             }
             Button("Remove Source", role: .destructive) {
                 selectedPreviewCueUID = nil
-                model.deleteJobAndCues(uid: job.uid)
+                model.deleteJob(uid: job.uid)
             }
         }
     }

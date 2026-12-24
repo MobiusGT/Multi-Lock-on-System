@@ -112,31 +112,39 @@ extension AppModel {
         return addedUIDs
     }
 
-    func deleteJob(uid: UUID) {
-        guard let job = fetchJob(uid: uid) else { return }
+    /// Deletes an episode with its lines, notes and caches. The source video and exported files stay. Returns false when
+    /// another copy of the app holds its files, or when it can't be saved.
+    @discardableResult
+    func deleteJob(uid: UUID) -> Bool {
+        guard let job = fetchJob(uid: uid) else { return false }
         let layout = projectStorage
         let lock: ProjectLockGuard
         do {
             lock = try layout.project(uid).acquireLock()
         } catch {
             extractionErrorMessage = error.localizedDescription
-            return
+            return false
         }
         if frameScrubber.currentJobUID == uid {
             frameScrubber.cancelAll()
         }
         scrubTimestampByJob.removeValue(forKey: uid)
-        guard flushPendingCueEdits() else { return }
+        guard flushPendingCueEdits() else { return false }
         // Its opening and ending stay with the season, with the last corrections.
         if let preset = seriesPreset(for: job) { refreshSeasonThemes(of: preset) }
         seasonThemeNotices[uid] = nil
+        // STT Compare and Flagged Review list every line while no episode is selected, so none may stay behind.
+        for cue in fetchCues(for: uid) { container.mainContext.delete(cue) }
         container.mainContext.delete(job)
         do {
             try container.mainContext.save()
         } catch {
+            container.mainContext.rollback()
             extractionErrorMessage = error.localizedDescription
-            return
+            return false
         }
+        nativeBitmapProbeByJobUID[uid] = nil
+        honorificsSourceMatches[uid] = nil
         enqueueCacheWrite { [weak self] _ in
             defer { lock.release() }
             do {
@@ -152,6 +160,7 @@ extension AppModel {
         }
         cacheRevision &+= 1
         syncMenuState()
+        return true
     }
 
     // MARK: - 12-16b CoreSpotlight Per-Project Opt-In & Deep-Link Activation

@@ -43,7 +43,7 @@ struct CueFrameSheetTests {
 
     /// Every button of a line, whole and inside the window.
     private func checkButtons(_ page: Page, in size: CGSize, _ comment: Comment) {
-        for name in ["Fix", "Dismiss warning", "Copy to Editor", "Unlock cue text", "Lock cue timing", "Mark as Sign", "Opening", "Ending", "Karaoke"] {
+        for name in ["Fix", "Dismiss warning", "Copy to Editor", "Unlock cue text", "Lock cue timing", "Mark as Sign", "Opening", "Ending", "Karaoke", "Delete line 1"] {
             let frames = page.frames(name)
             #expect(frames.count == 1, "\(comment): \(name)")
             #expect(frames.allSatisfy { CGRect(origin: .zero, size: size).contains($0) && $0.height > 8 }, "\(comment): \(name) at \(frames)")
@@ -51,7 +51,8 @@ struct CueFrameSheetTests {
     }
 
     @Test("The full frame shows all of a line without scrolling, as large as the window allows", arguments: [
-        CGSize(width: 880, height: 560), CGSize(width: 1_160, height: 760), CGSize(width: 1_512, height: 948), CGSize(width: 2_200, height: 800),
+        CGSize(width: 880, height: 560), CGSize(width: 1_160, height: 760), CGSize(width: 1_160, height: 900), CGSize(width: 1_512, height: 948),
+        CGSize(width: 2_200, height: 800),
     ], [16.0 / 9, 4.0 / 3])
     func showsEverything(window: CGSize, aspect: Double) async throws {
         let page = try page()
@@ -59,7 +60,8 @@ struct CueFrameSheetTests {
         let size = try await openSheet(page, in: window, aspect), layout = CueFrameSheet.layout(in: window, aspectRatio: aspect)
         #expect(size == CueFrameSheet.size(in: window, aspectRatio: aspect), "Measured as the snapshots expect it")
         #expect(size.width < window.width && size.height < window.height)
-        #expect(layout.placement == (aspect > 1.5 && (1_100...1_600).contains(window.width) ? .below : .trailing))
+        #expect(layout.placement == (aspect > 1.5 && window.height == 900 ? .below : .trailing))
+        #expect(abs(layout.media.width / layout.media.height - aspect) < 0.001, "No black bars around the picture")
         #expect(page.overflows().isEmpty)
         checkButtons(page, in: size, "\(window)")
 
@@ -67,7 +69,8 @@ struct CueFrameSheetTests {
         let text = try #require(page.frames("Unlock cue text").first), timing = try #require(page.frames("Lock cue timing").first)
         #expect(text.midY == timing.midY && timing.minX > text.maxX)
         let editor = CGPoint(
-            x: layout.placement == .below ? 20 : 36 + layout.media.width, y: 56 + (layout.placement == .below ? layout.media.height + 16 : 0)
+            x: layout.placement == .below ? 20 : 36 + layout.media.width,
+            y: 56 + (layout.placement == .below ? layout.media.height + LayoutMetric.galleryTransportHeight + 16 : 0)
         )
         #expect(abs(text.minY - editor.y) <= 4 && text.minX > editor.x + 80, "\(text) from \(editor)")
         let copy = try #require(page.frames("Copy to Editor").first), fix = try #require(page.frames("Fix").first)
@@ -92,7 +95,8 @@ struct CueFrameSheetTests {
 
     @Test("A much longer line takes a little of the frame before anything scrolls")
     func growsForLongLines() async throws {
-        let window = CGSize(width: 1_160, height: 760), page = try page(
+        // Tall enough that the editor goes below the frame.
+        let window = CGSize(width: 1_160, height: 900), page = try page(
             english: "Akari, wait for me before the gate closes, because the others have already gone home and I cannot carry all of this alone!"
         )
         defer { page.close() }

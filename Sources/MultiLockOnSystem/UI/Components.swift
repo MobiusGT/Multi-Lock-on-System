@@ -90,6 +90,16 @@ struct InlineBanner: View {
         self.action = action
     }
 
+    /// For a notice with one or two actions.
+    init(_ notice: EpisodeNotice) {
+        let second = notice.actions.count > 1 ? notice.actions[0] : nil, main = notice.actions.last
+        self.init(
+            symbol: notice.symbol, title: notice.title, detail: notice.detail, tone: notice.tone, actionTitle: main?.title ?? "",
+            actionHelp: main?.help ?? "", secondaryActionTitle: second?.title, secondaryActionHelp: second?.help ?? "",
+            secondaryAction: second.map { action in { action.run() } }, action: { main?.run() }
+        )
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         HStack(alignment: .center, spacing: Space.md) {

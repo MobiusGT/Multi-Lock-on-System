@@ -19,6 +19,10 @@ final class STTCompareList {
     /// How many locked lines the last tag on the selection left out.
     var tagNote: String?
     var showsFrame = false
+    /// The history of the open full frame. The window takes it over when the sheet closes.
+    @ObservationIgnored var frameUndo: UndoManager?
+    /// Names that the subtitles and the cast of the series spell differently.
+    var nameConflicts: [NameSpellingConflict] = []
     @ObservationIgnored private var values: [UUID: LineValues] = [:]
     /// The line whose picture opened the sheet.
     @ObservationIgnored private(set) var frameCueUID: UUID?

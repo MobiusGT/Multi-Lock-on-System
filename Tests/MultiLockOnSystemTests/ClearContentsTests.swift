@@ -129,7 +129,7 @@ final class ClearContentsTests {
         #expect(model.fetchJob(uid: job.uid)?.inputSourceKind == .pgsSup)
 
         let uid = job.uid, untouched = states(other)
-        #expect(model.deleteJobAndCues(uid: uid))
+        #expect(model.deleteJob(uid: uid))
         #expect(model.fetchJob(uid: uid) == nil && model.fetchCues(for: uid).isEmpty)
         #expect(states(other) == untouched)
     }

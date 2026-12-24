@@ -190,7 +190,7 @@ extension AppModel {
         guard !isBatchRunning, !isExtracting else { return 0 }
         let uids = fetchJobs().map(\.uid)
         if let session = theaterQC, session.scope.isJob { closeTheaterQC() }
-        let removed = uids.count(where: deleteJobAndCues)
+        let removed = uids.count(where: deleteJob)
         if removed > 0 {
             isBatchPausedAfterCurrent = false
             isBatchPausedRateLimited = false
@@ -201,23 +201,6 @@ extension AppModel {
             syncMenuState()
         }
         return removed
-    }
-
-    /// `deleteJob` leaves the cue rows behind, and Flagged Review lists every cue once no job is selected.
-    @discardableResult
-    func deleteJobAndCues(uid: UUID) -> Bool {
-        deleteJob(uid: uid)
-        guard fetchJob(uid: uid) == nil else { return false }
-        for cue in fetchCues(for: uid) { container.mainContext.delete(cue) }
-        do {
-            try container.mainContext.save()
-        } catch {
-            container.mainContext.rollback()
-            extractionErrorMessage = error.localizedDescription
-        }
-        nativeBitmapProbeByJobUID[uid] = nil
-        honorificsSourceMatches[uid] = nil
-        return true
     }
 
     func toggleAutoExport(for jobUID: UUID) {
