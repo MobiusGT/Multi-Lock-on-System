@@ -460,6 +460,7 @@ struct KaraokePage: View {
         let choice = model.karaokeAnimationChoice, start = (selectedLine ?? model.karaokeDocument?.lines.first)?.startMs ?? model.karaokeSongStartMs
         let keep: @MainActor (KaraokeAnimationChoice) -> Void = {
             model.keepKaraokeAnimation(from: $0, undoManager: undoManager)
+            model.subReviewTools.animations.noteUse(of: model.karaokeAnimationChoice, named: animationName)
             model.loopKaraokeLine()
         }
         return VStack(alignment: .leading, spacing: Space.md) {

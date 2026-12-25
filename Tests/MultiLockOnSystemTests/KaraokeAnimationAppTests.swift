@@ -155,10 +155,10 @@ struct KaraokeAnimationVideoTests {
         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
     }
 
-    /// Presses a checkbox once it is there. The effects of the entrance come first, then the ones of the exit.
-    private func toggle(_ name: String, _ place: Int = 0, in page: Page, _ isDone: () -> Bool) async throws {
-        try await page.wait("A checkbox “\(name)”") { page.buttons(name, role: .checkBox).count > place }
-        _ = page.buttons(name, role: .checkBox)[place].perform(NSSelectorFromString("accessibilityPerformPress"))
+    /// Presses a checkbox once it is there.
+    private func toggle(_ name: String, in page: Page, _ isDone: () -> Bool) async throws {
+        try await page.wait("A checkbox “\(name)”") { !page.buttons(name, role: .checkBox).isEmpty }
+        _ = page.buttons(name, role: .checkBox)[0].perform(NSSelectorFromString("accessibilityPerformPress"))
         try await page.wait("“\(name)” does its work", isDone)
     }
 
@@ -306,10 +306,15 @@ struct KaraokeAnimationVideoTests {
         model.subReviewTools.animations.gallery.page = .customize
         try await page.press("Animations · None") { !page.buttons("Beat · None").isEmpty }
         for part in ["Entrance", "Exit", "Beat"] { try await page.press("\(part) · None") { !page.buttons(part).isEmpty } }
+        // 19i: the effects are in categories. The ones of the entrance come first, then the ones of the exit.
+        for (category, place) in [("Wipes & Geometric Masks", 0), ("Slides & Whip-Pans", 1), ("Kinetic Motion & Wave", 0)] {
+            try await page.wait(category) { page.buttons(category).count > place }
+            _ = page.buttons(category)[place].perform(NSSelectorFromString("accessibilityPerformPress"))
+        }
         func animation() -> KaraokeAnimation { model.karaokeRenderConfig.animation }
         try await toggle("Curtain Wipe", in: page) { animation().entrances[.wipe] != nil && animation().exits.isEmpty && page.describes("Curtain Wipe Speed") }
         #expect(!page.describes("Curtain Wipe Intensity"), "A curtain opens all the way")
-        try await toggle("Slide", 1, in: page) { animation().exits[.slide] != nil && animation().entrances[.slide] == nil }
+        try await toggle("Slide", in: page) { animation().exits[.slide] != nil && animation().entrances[.slide] == nil }
         try await toggle("Gentle Tilt", in: page) { animation().effectCount == 3 && page.describes("Gentle Tilt Intensity") }
         try page.adjust("Gentle Tilt Intensity", up: true)
         try await page.wait("Stronger") { (animation().beats[.tilt]?.intensity ?? 0) > 1 }

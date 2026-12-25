@@ -5,7 +5,7 @@ import Foundation
 
 extension KaraokeLineAnimator {
     /// When the line is where it belongs. A glow or an afterimage of its own would not follow it before and after that.
-    var settled: Range<Int> {
+    func settled(_ pieces: [KaraokeLineLayout.Piece]) -> Range<Int> {
         let effects: [(KaraokeLineEffect, Double)] = [
             (.scale, 300), (.tracking, 450), (.slide, 400), (.wipe, 500), (.flip3D, 420), (.dropBounce, 400), (.diagonalWipe, 550), (.splitHalfConverge, 420),
             // 19h
@@ -13,13 +13,15 @@ extension KaraokeLineAnimator {
             (.vhsTrackingWarp, 420), (.filmBurnFlicker, 600),
         ]
         func longest(_ amounts: [KaraokeLineEffect: KaraokeEffectAmount]) -> Int { effects.compactMap { effect, usual in amounts[effect].map { length($0, usual) } }.max() ?? 0 }
-        let start = longest(animation.entrances)
-        return start..<max(start, durationMs - longest(animation.exits))
+        // 19i: the row that a piece is on does not change its times.
+        let passages = passages(pieces, rows: [])
+        let start = max(longest(animation.entrances), passages.filter(\.isArrival).map(\.settles).max() ?? 0)
+        return start..<max(start, min(durationMs - longest(animation.exits), passages.filter { !$0.isArrival }.map(\.settles).min() ?? durationMs))
     }
 
     /// Everything that is a blurred or faint copy of a sung syllable, around its middle.
     func echoes(_ pieces: [KaraokeLineLayout.Piece], look: Look, escape: (String) -> String) -> [KaraokeAnimatedEvent] {
-        let ghost = animation.beats[.ghostAfterimage]?.safe, hasGlow = animation.fillEffect == .dualLayerGlow, stays = settled
+        let ghost = animation.beats[.ghostAfterimage]?.safe, hasGlow = animation.fillEffect == .dualLayerGlow, stays = settled(pieces)
         let ink = animation.beats[.inkBleedBloom]?.safe, ribbon = animation.beats[.motionEchoRibbon]?.safe
         let halo = animation.popReturn?.kind == .popGlowHalo ? animation.popReturn?.amount.safe : nil
         guard let colors = look.colors, hasGlow || [ghost, ink, ribbon, halo].contains(where: { $0 != nil }) else { return [] }

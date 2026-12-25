@@ -32,6 +32,18 @@ extension KaraokeLineEffect {
         case .vhsTrackingWarp: "VHS Tracking"
         case .filmBurnFlicker: "Film Burn"
         case .mosaicTileReveal: "Mosaic"
+        case .centerOutSplitCurtain: "Split Curtain"
+        case .diagonalKatanaSlash: "Katana Slash"
+        case .venetianBlinds: "Four Slats"
+        case .irisCircleExpand: "Iris"
+        case .movingSpotlightWindow: "Spotlight Pass"
+        case .whipPanBlur: "Whip Pan"
+        case .shatterScatterOut: "Shatter"
+        case .gravityCurtainDrop: "Curtain Drop"
+        case .smokeMistEvaporate: "Smoke"
+        case .glitchTearSnapOut: "Glitch Tear"
+        case .pageTurnFold3D: "Page Turn"
+        case .chromaticSplitExit: "Chromatic Split"
         }
     }
 
@@ -63,6 +75,18 @@ extension KaraokeLineEffect {
         case .vhsTrackingWarp: isExit ? "Loses its tracking like an old tape" : "Jumps into place like an old tape"
         case .filmBurnFlicker: isExit ? "Flickers out in warm light" : "Flickers in with warm light"
         case .mosaicTileReveal: isExit ? "The letters vanish in a mixed order" : "The letters pop up in a mixed order"
+        case .centerOutSplitCurtain: isExit ? "Closes into the middle of the line" : "Opens out of the middle of the line"
+        case .diagonalKatanaSlash: isExit ? "Is cut away by a fast slanted edge" : "Is cut free by a fast slanted edge"
+        case .venetianBlinds: isExit ? "Closes in four slats" : "Opens in four slats"
+        case .irisCircleExpand: isExit ? "A circle closes around the middle" : "A circle opens from the middle"
+        case .movingSpotlightWindow: isExit ? "A window of light leaves the line, and the rest goes dark" : "A window of light passes over the dark line"
+        case .whipPanBlur: isExit ? "Is swept to the side, stretched and blurred" : "Sweeps in from the side, stretched and blurred"
+        case .shatterScatterOut: isExit ? "The letters burst out of the middle and spin away" : "Pieces from all around spin together as letters"
+        case .gravityCurtainDrop: isExit ? "Drops out of the picture" : "Drops into the picture from above"
+        case .smokeMistEvaporate: isExit ? "Rises and dissolves like smoke" : "Settles out of smoke"
+        case .glitchTearSnapOut: isExit ? "Tears into three bands and is gone" : "Three torn bands snap together"
+        case .pageTurnFold3D: isExit ? "Folds away around its edge like a page" : "Folds open around its edge like a page"
+        case .chromaticSplitExit: isExit ? "Splits into cyan and magenta copies" : "Cyan and magenta copies come together"
         }
     }
 }
@@ -423,6 +447,152 @@ extension BackdropPopVariant {
         case .equalizerBars: "Small bars move up and down behind each syllable"
         case .spotlightBeam: "A soft beam of light passes behind each syllable"
         case .auraFlameBackdrop: "The shape flickers behind each syllable like a flame"
+        }
+    }
+}
+
+// MARK: - 19i The choreography of a line
+
+extension LineDirection {
+    var title: String {
+        switch self {
+        case .auto: "Automatic"
+        case .left: "Left"
+        case .right: "Right"
+        case .up: "Top"
+        case .down: "Bottom"
+        case .centerOut: "From the Middle"
+        case .edgesIn: "From Both Ends"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .auto: "The usual side of the effect"
+        case .left: "From or to the left side"
+        case .right: "From or to the right side"
+        case .up: "From or to the top"
+        case .down: "From or to the bottom"
+        case .centerOut: "The middle of the line is first, and its ends follow"
+        case .edgesIn: "Both ends of the line are first, and they meet in the middle"
+        }
+    }
+}
+
+extension EasingCurve {
+    var title: String {
+        switch self {
+        case .linear: "Even"
+        case .easeOutSnap: "Snap"
+        case .easeInRush: "Rush"
+        case .gentleDecel: "Gentle"
+        case .springOvershoot: "Spring"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .linear: "The same speed all the way"
+        case .easeOutSnap: "Fast at first, then it settles"
+        case .easeInRush: "Slow at first, then faster and faster"
+        case .gentleDecel: "Slows down softly toward the end"
+        case .springOvershoot: "A little too far, and back"
+        }
+    }
+}
+
+extension CascadeUnit {
+    var title: String {
+        switch self {
+        case .wholeLine: "Whole Line"
+        case .perWord: "Words"
+        case .perSyllable: "Syllables"
+        case .perCharacter: "Letters"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .wholeLine: "All of the line moves as one piece"
+        case .perWord: "Word after word"
+        case .perSyllable: "Syllable after syllable"
+        case .perCharacter: "Letter after letter"
+        }
+    }
+}
+
+extension CascadeOrder {
+    var title: String {
+        switch self {
+        case .leftToRight: "Left to Right"
+        case .rightToLeft: "Right to Left"
+        case .centerOut: "Middle First"
+        case .edgesIn: "Ends First"
+        case .seededRandom: "Shuffled"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .leftToRight: "The first piece moves first"
+        case .rightToLeft: "The last piece moves first"
+        case .centerOut: "The pieces in the middle move first"
+        case .edgesIn: "The pieces at both ends move first"
+        case .seededRandom: "In a mixed order that stays the same for a line"
+        }
+    }
+}
+
+extension LineCollisionMode {
+    var title: String {
+        switch self {
+        case .clampToGap: "Wait"
+        case .allowCrossfadeInDualRow: "Overlap"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .clampToGap: "A line comes in once the one before it has left"
+        case .allowCrossfadeInDualRow: "A line comes in on its own row while the one before it is still sung"
+        }
+    }
+}
+
+extension AlternatingStagingMode {
+    var title: String {
+        switch self {
+        case .none: "Off"
+        case .alternateSides: "Left and Right"
+        case .alternateTopBottom: "Top and Bottom"
+        case .dualRowStaging: "Two Rows"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .none: "Every line comes from the same side"
+        case .alternateSides: "Odd lines come from the left, and even ones from the right"
+        case .alternateTopBottom: "Odd lines come from above, and even ones from below"
+        case .dualRowStaging: "Odd and even lines each have a row of their own, so the next line is there early"
+        }
+    }
+}
+
+extension PairedTrackSyncMode {
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .mirrorExact: "Exactly"
+        case .softComplementary: "Softly"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .off: "A translation or kanji line without syllables stays as it is"
+        case .mirrorExact: "A translation or kanji line does all that its sung line does"
+        case .softComplementary: "A translation or kanji line comes and goes at the same time, but only with a soft slide"
         }
     }
 }

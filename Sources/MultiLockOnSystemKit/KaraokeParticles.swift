@@ -176,7 +176,7 @@ extension KaraokeLineAnimator {
                     guard flight.startCs >= 0, end - flight.startCs >= 6 else { return nil }
                     let head = ["\\an5", flight.place(end - flight.startCs)] + Self.paint(layer.shape, isAccent ? hues.1 : hues.0, unit: unit)
                         + ["\\fscx\(Self.pixels(size))\\fscy\(Self.pixels(size))"] + flight.tags(size)
-                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: depth, text: "{\(head.joined())\\p1}\(layer.shape.drawing){\\p0}")
+                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: depth, text: "{\(head.joined())\\p1}\(Self.fromCorner(layer.shape.drawing)){\\p0}")
                 }
             }
         }

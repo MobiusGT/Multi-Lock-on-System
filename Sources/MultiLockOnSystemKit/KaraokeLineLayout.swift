@@ -5,10 +5,14 @@ import Foundation
 
 /// A value that goes straight from point to point, and is constant before the first and after the last one. Times are milliseconds
 /// from the start of the line.
+///
+/// 19i: a part can also start fast and settle, or the other way round, like `\t(t1,t2,accel,…)`.
 struct KaraokeTrack: Equatable {
     struct Point: Equatable {
         var ms: Int
         var value: Double
+        /// 19i: how the way to this point goes: 1 for straight, less for a fast start, more for a fast end.
+        var accel = 1.0
     }
 
     /// One straight part that is not flat.
@@ -16,12 +20,14 @@ struct KaraokeTrack: Equatable {
         var start: Int
         var end: Int
         var to: Double
+        var accel = 1.0
     }
 
     /// In order of time.
     private(set) var points: [Point]
 
     init(_ points: [(ms: Int, value: Double)]) { self.points = points.map { Point(ms: $0.ms, value: $0.value) } }
+    init(points: [Point]) { self.points = points }
     static func constant(_ value: Double) -> Self { Self([(0, value)]) }
 
     /// 19g: jumps from value to value. A jump takes a hundredth of a second, which no video shows.
@@ -42,22 +48,54 @@ struct KaraokeTrack: Equatable {
         guard let next = points.firstIndex(where: { $0.ms > ms }) else { return points.last?.value ?? 0 }
         guard next > 0 else { return points[0].value }
         let (a, b) = (points[next - 1], points[next])
+        guard b.accel == 1 else { return a.value + (b.value - a.value) * pow(Double(ms - a.ms) / Double(b.ms - a.ms), b.accel) }
         return a.value + (b.value - a.value) * Double(ms - a.ms) / Double(b.ms - a.ms)
     }
 
-    func map(_ change: (Double) -> Double) -> Self { Self(points.map { ($0.ms, change($0.value)) }) }
+    func map(_ change: (Double) -> Double) -> Self { Self(points: points.map { Point(ms: $0.ms, value: change($0.value), accel: $0.accel) }) }
 
     func merged(with other: Self, _ join: (Double, Double) -> Double) -> Self {
-        let times = Set(points.map(\.ms)).union(other.points.map(\.ms)).sorted()
-        return Self(times.map { ($0, join(value(at: $0), other.value(at: $0))) })
+        var times = Set(points.map(\.ms)).union(other.points.map(\.ms)).sorted(), accels: [Int: Double] = [:]
+        if isEased || other.isEased {
+            for (from, to) in zip(times, times.dropFirst()) {
+                if let accel = Self.accel([self, other], from: from, to: to) { accels[to] = accel } else { times += Self.stops(from: from, to: to) }
+            }
+            times.sort()
+        }
+        return Self(points: times.map { Point(ms: $0, value: join(value(at: $0), other.value(at: $0)), accel: accels[$0] ?? 1) })
     }
 
     /// What changes in a part of the line, cut to that part.
     func changes(in window: Range<Int>) -> [Change] {
         zip(points, points.dropFirst()).compactMap { a, b in
             let start = max(a.ms, window.lowerBound), end = min(b.ms, window.upperBound)
-            return a.value != b.value && start < end ? Change(start: start, end: end, to: value(at: end)) : nil
+            // A piece of an eased part is short, so it is drawn straight.
+            return a.value != b.value && start < end ? Change(start: start, end: end, to: value(at: end), accel: start == a.ms && end == b.ms ? b.accel : 1) : nil
         }
+    }
+
+    // MARK: 19i Easing
+
+    var isEased: Bool { points.contains { $0.accel != 1 } }
+
+    /// How several values together go from one of their points to the next one. Nil when they go different ways, so nothing but some
+    /// straight pieces is close to it.
+    static func accel(_ tracks: [Self], from: Int, to: Int) -> Double? {
+        var shared: Double?
+        for track in tracks {
+            guard let next = track.points.firstIndex(where: { $0.ms > from }), next > 0 else { continue }
+            let (a, b) = (track.points[next - 1], track.points[next])
+            guard a.value != b.value else { continue }
+            if b.accel != 1, a.ms != from || b.ms != to { return nil }
+            if let shared, shared != b.accel { return nil }
+            shared = b.accel
+        }
+        return shared ?? 1
+    }
+
+    /// Three moments between two others.
+    static func stops(from: Int, to: Int) -> [Int] {
+        Set((1...3).map { from + (to - from) * $0 / 40 * 10 }).filter { $0 > from && $0 < to }.sorted()
     }
 }
 
@@ -93,6 +131,8 @@ struct KaraokeLineLayout: Equatable {
         var length: Double
         /// 19g: where each letter ends, from the start of the piece. Empty when nobody asked, and all are then as wide as each other.
         var letters: [Double] = []
+        /// 19i: the spaces between it and the piece before it. Empty in the middle of a word and at the start of a row.
+        var space = ""
 
         func edges(isVertical: Bool) -> [Double] {
             let start = (isVertical ? center.y : center.x) - length / 2, count = text.count
@@ -156,7 +196,8 @@ struct KaraokeLineLayout: Equatable {
                     layout.pieces.append(Piece(
                         text: size.text, startCs: parts[place].startCs, endCs: parts[place].endCs,
                         center: CGPoint(x: x + size.glyphWidth / 2, y: top + extent.ascent + (size.descent - size.ascent) / 2), length: size.glyphWidth,
-                        letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : []
+                        letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : [],
+                        space: place > start ? space(between: parts[place - 1].text, and: parts[place].text) : ""
                     ))
                 }
                 x += size.glyphWidth + size.postspaceWidth
@@ -170,12 +211,13 @@ struct KaraokeLineLayout: Equatable {
     static func vertical(_ syllables: [KaraokeTimedText], config: RenderedWidthMeasureConfig, x: Double, top: Double, hasLetters: Bool = false) -> Self {
         let sizes = RenderedWidthMeasureEngine.measureSyllables(syllables.map(\.text), config: config)
         var layout = Self(), y = top
-        for (syllable, size) in zip(syllables, sizes) {
+        for (place, (syllable, size)) in zip(syllables, sizes).enumerated() {
             y += size.prespaceWidth
             if !size.text.isEmpty {
                 layout.pieces.append(Piece(
                     text: size.text, startCs: syllable.startCs, endCs: syllable.endCs, center: CGPoint(x: x, y: y + size.glyphWidth / 2), length: size.glyphWidth,
-                    letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : []
+                    letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : [],
+                    space: place > 0 ? space(between: syllables[place - 1].text, and: syllable.text) : ""
                 ))
             }
             y += size.glyphWidth + size.postspaceWidth
@@ -183,6 +225,10 @@ struct KaraokeLineLayout: Equatable {
         layout.box = CGRect(x: x - config.fontSize / 2, y: top, width: config.fontSize, height: y - top)
         layout.rows = [layout.box]
         return layout
+    }
+
+    private static func space(between last: String, and next: String) -> String {
+        String(last.reversed().prefix(while: \.isWhitespace).reversed()) + String(next.prefix(while: \.isWhitespace))
     }
 
     /// From the first syllable of a row with letters to the last one.

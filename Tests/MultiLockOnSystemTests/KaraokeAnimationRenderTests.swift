@@ -40,12 +40,40 @@ struct KaraokeAnimationRenderTests {
     }
 
     private static func pictures(_ script: String, at times: [Double], size: VideoSize = VideoSize(width: 1_280, height: 720)) async throws -> [Picture] {
-        var found: [Picture] = []
         let request = ASSBitmapRasterizationRequest(
             script: .string(script), canvasSize: size, times: .seconds(times), configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
         )
-        for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) { found.append(Picture(frame)) }
+        var found: [Picture] = [], isAsking = true
+        await fonts.take()
+        do {
+            for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) {
+                if isAsking, !frame.isEmpty {
+                    isAsking = false
+                    await fonts.pass()
+                }
+                found.append(Picture(frame))
+            }
+        } catch {
+            if isAsking { await fonts.pass() }
+            throw error
+        }
+        if isAsking { await fonts.pass() }
         return found
+    }
+
+    private static let fonts = Turn()
+
+    /// One script at a time until its first picture. When every thread of a new process asks for a font at once, Core Text may never answer.
+    private actor Turn {
+        private var isTaken = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func take() async {
+            guard isTaken else { return isTaken = true }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func pass() { if waiting.isEmpty { isTaken = false } else { waiting.removeFirst().resume() } }
     }
 
     private static func script(
@@ -78,7 +106,15 @@ struct KaraokeAnimationRenderTests {
     func effects(_ preset: KaraokeAnimationPreset) async throws {
         let text = "kimi no koe ga", fill = preset.fill ?? .kf, times = Array(stride(from: 1.02, to: 4, by: 0.09))
         let still = try await Self.pictures(Self.script(text, .none, fill: fill), at: times), moving = try await Self.pictures(Self.script(text, preset.animation, fill: fill), at: times)
-        #expect(zip(still, moving).contains { $0.differsInColor(from: $1) })
+        // 19i: a whole line can come and leave only before and after its own times. No syllable has begun at 1.47 s, and all have ended at the last one.
+        let leads = preset.animation.shownLeads(startMs: 1_000), before = Array(stride(from: 1.02 - Double(leads.inMs) / 1_000, to: 1, by: 0.09))
+        let after = Array(stride(from: 4.02, to: 4 + Double(leads.outMs) / 1_000, by: 0.09))
+        let ways = before + after, shown = ways.isEmpty ? [] : try await Self.pictures(Self.script(text, preset.animation, fill: fill), at: ways)
+        #expect(shown.count == ways.count)
+        #expect(
+            zip(still, moving).contains { $0.differsInColor(from: $1) }
+                || zip(shown, Array(repeating: moving[5], count: before.count) + Array(repeating: moving[33], count: after.count)).contains { $0.total > 100 && $0.differsInColor(from: $1) }
+        )
         guard !preset.animation.splitsSyllables else { return }
         // Shapes and the glow of a fill go on while the line stands still, so this is about its entrance and exit only.
         var line = preset.animation

@@ -51,10 +51,14 @@ final class KaraokeSongShelf {
     var message: Message?
     var selected: LinePlace?
     var carrying: CarryRequest?
+    /// 19i: the song that the sheet for frame rates is open for.
+    var resyncing: CarryRequest?
     /// The cards that are open. A song starts closed.
     var open: Set<UUID> = []
     /// For the next song.
     var template = KaraokeTemplateChoice()
+    /// 19i: what the next chorus line gets.
+    var chorus = KaraokeLineChoreography.usualChorus
 
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -371,8 +375,72 @@ extension AppModel {
     /// Gives a song one of the templates of the app, and makes its rows with it, in one step.
     func useTemplate(_ choice: KaraokeTemplateChoice, for id: UUID, of episode: UUID, undoManager: UndoManager?) {
         guard var song = karaokeSong(id, of: episode) else { return }
+        // 19i: a template draws the song itself.
+        song.removeChoreography()
         song.setTemplates(choice.preset, primaryHex: choice.primaryHex, accentHex: choice.accentHex)
         makeEffect(of: song, for: episode, name: choice.preset.title, undoManager: undoManager)
+    }
+
+    // MARK: 19i Choreography
+
+    /// Draws a song with a choreography of its own, in one step. The rows of its template wait until someone asks for them again.
+    /// - Parameter chorus: For the lines that have one of their own already.
+    func setSongChoreography(
+        _ choreography: KaraokeLineChoreography, chorus: KaraokeLineChoreography?, for id: UUID, of episode: UUID, undoManager: UndoManager?
+    ) {
+        guard var song = karaokeSong(id, of: episode) else { return }
+        song.choreography = choreography
+        song.lineChoreographyOverrides = song.lineChoreographyOverrides.mapValues { (chorus ?? $0).following(choreography) }
+        subReviewTools.animations.noteUse(of: KaraokeAnimationChoice(animation: KaraokeAnimation(choreography: choreography)))
+        makeEffect(of: song, for: episode, name: "Song Choreography", undoManager: undoManager)
+    }
+
+    /// Gives one line the choreography of the chorus, or the one of the song again. The song is drawn again in the same step.
+    @discardableResult
+    func setChorus(_ chorus: KaraokeLineChoreography?, line: UUID, in id: UUID, of episode: UUID, undoManager: UndoManager?) -> Bool {
+        guard var song = karaokeSong(id, of: episode), let choreography = song.choreography else { return false }
+        guard (songLocks(song, of: episode)[line] ?? []).isDisjoint(with: .text) else {
+            subReviewTools.songs.message = .init(text: "This line is locked in Sub Review.", isError: true)
+            return false
+        }
+        let new = chorus?.following(choreography)
+        guard song.lineChoreographyOverrides[line] != new else { return false }
+        song.lineChoreographyOverrides[line] = new
+        makeEffect(of: song, for: episode, name: new == nil ? "Remove Chorus Line" : "Mark Chorus Line", undoManager: undoManager)
+        return true
+    }
+
+    /// The song looks as before its choreography.
+    func removeSongChoreography(_ id: UUID, of episode: UUID, undoManager: UndoManager?) {
+        changeKaraokeSong(id, of: episode, name: "Remove Song Choreography", undoManager: undoManager) { $0.removeChoreography() }
+    }
+
+    // MARK: 19i Times
+
+    /// Starts lyrics a little earlier where there is time for it, so an entrance is over before the first syllable. Lines with locked
+    /// times stay.
+    func addSongLeadIns(_ id: UUID, of episode: UUID, undoManager: UndoManager?) {
+        guard let song = karaokeSong(id, of: episode) else { return }
+        let locked = Set(songLocks(song, of: episode).filter(\.value.isTimingLocked).keys)
+        var changed = 0
+        changeKaraokeSong(id, of: episode, name: "Add Lead-Ins", undoManager: undoManager) { changed = $0.normalizeLeadIns(except: locked) }
+        let result = CueToolResult(changed: changed, skippedLocked: locked.count)
+        subReviewTools.songs.message = .init(text: result.message("start earlier now", nothing: "Every line has a lead-in or no room for one") + (changed > 0 ? ". Draw the song again to see it." : ""))
+    }
+
+    /// Moves everything in a song to another frame rate. Its lines belong together, so one with locked times keeps the song as it is.
+    @discardableResult
+    func resyncKaraokeSong(_ id: UUID, of episode: UUID, by resync: KaraokeResync, undoManager: UndoManager?) -> Bool {
+        guard let song = karaokeSong(id, of: episode) else { return false }
+        let locked = songLocks(song, of: episode).values.count { $0.isTimingLocked }
+        guard locked == 0 else {
+            let lines = locked == 1 ? "1 line has" : "\(locked) lines have"
+            subReviewTools.songs.message = .init(text: "\(lines) locked timing in Sub Review, so \(song.name) stays as it is.", isError: true)
+            return false
+        }
+        let changed = changeKaraokeSong(id, of: episode, name: "Convert Frame Rate", undoManager: undoManager) { $0.resync(resync) }
+        if changed { subReviewTools.songs.message = .init(text: "\(song.name) has the times of the other frame rate now.") }
+        return changed
     }
 
     private func makeEffect(
@@ -389,10 +457,12 @@ extension AppModel {
                 var songs = karaokeSongs(of: episode), block = made.block
                 if let place = songs.firstIndex(where: { $0.id == draft.id }) {
                     // An undo step can change the song while the template runs.
-                    guard let known, songs[place].lines == known.lines, songs[place].templates == known.templates else {
-                        return say("\(draft.name) changed in the meantime. Click Re-Apply Template again.", isError: true)
+                    guard let known, songs[place].lines == known.lines, songs[place].templates == known.templates, songs[place].choreography == known.choreography,
+                          songs[place].lineChoreographyOverrides == known.lineChoreographyOverrides else {
+                        return say("\(draft.name) changed in the meantime. Try it again.", isError: true)
                     }
-                    block.mutedLayers = songs[place].mutedLayers
+                    // 19i: the rows of a choreography have layers of their own.
+                    if block.choreography == nil, songs[place].choreography == nil { block.mutedLayers = songs[place].mutedLayers }
                     songs[place] = block
                 } else if known == nil {
                     songs = Self.inOrder(songs + [block])

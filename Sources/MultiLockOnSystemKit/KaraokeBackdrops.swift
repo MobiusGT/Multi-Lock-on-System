@@ -152,8 +152,9 @@ extension KaraokeLineAnimator {
         guard hasBackdrop, let backdrop = animation.backdrop?.safe, let colors = look.colors, limit > 0 else { return [] }
         let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, each = min(backdrop.variant.eventsEach, max(1, limit / max(1, sung.count)))
         let hues = (ASSExporter.assColorCode(fromHex: backdrop.primaryHex) ?? colors.flashOutline, ASSExporter.assColorCode(fromHex: backdrop.accentHex) ?? colors.sung)
+        let settled = settled(pieces)
         let events = sung.flatMap { place, piece in
-            shapes(backdrop, behind: piece, number: place, count: each, colors: hues).compactMap { shape -> KaraokeAnimatedEvent? in
+            shapes(backdrop, behind: piece, number: place, count: each, colors: hues, settled: settled).compactMap { shape -> KaraokeAnimatedEvent? in
                 let end = min(durationCs, shape.endCs)
                 guard shape.startCs >= 0, end - shape.startCs >= 6 else { return nil }
                 return KaraokeAnimatedEvent(
@@ -165,7 +166,7 @@ extension KaraokeLineAnimator {
     }
 
     private func shapes(
-        _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String)
+        _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String), settled: Range<Int>
     ) -> [Shape] {
         let px = unit, center = piece.center, start = piece.startCs, length = piece.endCs - piece.startCs, sung = max(30, length)
         // A shape is 20 pixels wide. At this size it is as high as the text, or a little wider for a long syllable.

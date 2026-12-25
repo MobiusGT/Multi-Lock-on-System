@@ -63,7 +63,8 @@ struct KaraokeFiveSlotAppTests {
         defer { page.close() }
         func gradient() -> KaraokeGradientConfig? { model.karaokeRenderConfig.animation.gradient }
         model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Gradient · None") { !page.buttons("Fire Gradient").isEmpty }
+        try await page.press("Fill · Instant") { !page.buttons("Multi-Color Gradients").isEmpty }
+        try await page.press("Multi-Color Gradients") { !page.buttons("Fire Gradient").isEmpty }
         #expect(KaraokeGradientPalette.builtIn.allSatisfy { page.buttons("\($0.name) Gradient").count == 1 } && page.buttons("Add Color").isEmpty)
         try await page.press("Fire Gradient") { gradient()?.stops == KaraokeGradientPalette.fire.stops && !page.buttons("Add Color").isEmpty }
         try await page.press("Add Color") { gradient()?.stops.count == 4 }
@@ -97,7 +98,10 @@ struct KaraokeFiveSlotAppTests {
         let page = try await openPage(height: 2_000), model = page.model
         defer { page.close() }
         model.subReviewTools.animations.gallery.page = .customize
-        for slot in ["Pop & Return", "Glow Outline", "Pop-Off & Fall", "Backdrop"] { try await page.press("\(slot) · None") { !page.buttons(slot).isEmpty } }
+        // 19i: what a sung syllable does is one slot, in categories.
+        try await page.press("Beat · None") { !page.buttons("Pop & Return / Scale").isEmpty }
+        for category in ["Pop & Return / Scale", "Glow & Hollow Outline", "Pop-Off & Fall"] { try await page.press(category) { page.describes("Show the effects of \(category)") || !page.buttons(category).isEmpty } }
+        try await page.press("Backdrop · None") { !page.buttons("Backdrop").isEmpty }
         #expect(!page.describes("Pop & Return Intensity") && !page.describes("Backdrop Opacity"))
         model.karaokeAnimationChoice.animation = KaraokeAnimation(
             popReturn: .init(.tiltPop), glowOutline: .init(.neonPulseHollow), popOff: .init(structure: .detachOnly, physics: .windScatter), backdrop: .init(shape: .hexagon, variant: .popAndHold)
@@ -106,7 +110,9 @@ struct KaraokeFiveSlotAppTests {
             ["Pop & Return Intensity", "Glow Outline Speed", "Pop-Off & Fall Speed", "Backdrop Size", "Backdrop Opacity", "Backdrop Speed"].allSatisfy(page.describes)
         }
         #expect(page.describes("Each syllable jumps up with a quick tilt.") && page.describes("Down and to the side, as in the wind."))
-        #expect(page.describes("The sung letters fall away themselves, and nothing stays.") && page.describes("The shape pops up behind each syllable and stays until the line ends."))
+        #expect(page.describes("The sung letters fall away themselves, and nothing stays."))
+        // Its category is closed and says what is chosen in it.
+        try await page.press("Shape Ripples & Stamps · Pop & Hold") { page.describes("The shape pops up behind each syllable and stays until the line ends.") }
         try page.adjust("Backdrop Size", up: true)
         try await page.wait("Larger") { (model.karaokeRenderConfig.animation.backdrop?.scale ?? 0) > 1 }
         try page.adjust("Pop & Return Intensity", up: true)
@@ -120,6 +126,7 @@ struct KaraokeFiveSlotAppTests {
         try await page.wait("No shape to choose") { !page.describes("Backdrop Shape") }
         try await page.press("Backdrop") { !page.buttons("Backdrop · Equalizer").isEmpty }
         try await page.press("Pop-Off & Fall") { !page.buttons("Pop-Off & Fall · Letters Leave, Wind").isEmpty }
+        try await page.press("Beat") { !page.buttons("Beat · Tilt Pop, Neon Pulse, Letters Leave, Wind").isEmpty }
     }
 
     @Test("A change that changes nothing is no step, and a new shape gets the chosen colors") func steps() {
@@ -171,7 +178,7 @@ struct KaraokeFiveSlotAppTests {
         for _ in 0..<4 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.shownSheet?.contentView, "five-slots-library")
         shelf.gallery.page = .customize
-        try await page.wait("Its slots") { !page.buttons("Pop-Off & Fall").isEmpty && !page.buttons("Backdrop · None").isEmpty && !page.buttons("Gradient · None").isEmpty }
+        try await page.wait("Its slots") { !page.buttons("Pop-Off & Fall").isEmpty && !page.buttons("Backdrop · None").isEmpty && page.buttons("Multi-Color Gradients").isEmpty }
         let size = try #require(page.window.shownSheet?.contentView?.fittingSize)
         #expect(size.width <= 832 && size.height <= 528, "\(size)")
         for _ in 0..<4 { try await page.settle() }
@@ -210,6 +217,14 @@ struct KaraokeFiveSlotAppTests {
         check(PopOffPhysics.allCases.map { ($0.title, $0.help) })
         check(BackdropPopVariant.allCases.map { ($0.title, $0.help) })
         check(KaraokeAnimationEffects.Slot.allCases.map { ($0.rawValue, $0.help) })
+        // 19i
+        check(LineDirection.allCases.map { ($0.title, $0.help) })
+        check(EasingCurve.allCases.map { ($0.title, $0.help) })
+        check(CascadeUnit.allCases.map { ($0.title, $0.help) })
+        check(CascadeOrder.allCases.map { ($0.title, $0.help) })
+        check(LineCollisionMode.allCases.map { ($0.title, $0.help) })
+        check(AlternatingStagingMode.allCases.map { ($0.title, $0.help) })
+        check(PairedTrackSyncMode.allCases.map { ($0.title, $0.help) })
         #expect(Set(KaraokeBackdropShape.allCases.map(\.title)).count == 23 && Set(DetachGranularity.allCases.map(\.title)).count == 3 && Set(GradientTarget.allCases.map(\.title)).count == 3)
     }
 }

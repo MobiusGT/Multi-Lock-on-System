@@ -52,6 +52,7 @@ extension KaraokeLineAnimator {
         if hasGradient, let gradient { needs(gradient.bands) }
         if hasTint || leans(in: shot.window) { needs(Self.bandCount) }
         if isMoving(slats, in: shot.window) { needs(5) }
+        for veil in shot.veils where veil.bands > 1 { needs(veil.bands) }
         let shift = bandShift(0, of: cell)
         if isMoving(shift.slide, in: shot.window) { needs(3) }
         if isMoving(shift.hop, in: shot.window) { needs(isMoving(shift.slide, in: shot.window) ? 6 : 2) }
@@ -182,7 +183,7 @@ extension KaraokeLineAnimator {
     }
 
     /// Nil while the curtain is open, because it hides nothing then.
-    private func curtainTags(in window: Range<Int>) -> (first: String, changes: [(start: Int, end: Int, tag: String)])? {
+    private func curtainTags(in window: Range<Int>) -> (first: String, changes: [(start: Int, end: Int, accel: Double, tag: String)])? {
         guard !curtainFrame.isNull else { return nil }
         let curtain = curtain, frame = curtainFrame
         func clip(at ms: Int) -> String {
@@ -194,14 +195,16 @@ extension KaraokeLineAnimator {
         let changes = curtain.open.changes(in: window) + curtain.closed.changes(in: window)
         let isOpen = curtain.open.value(at: window.lowerBound) == 1 && curtain.closed.value(at: window.lowerBound) == 0
         if isOpen, changes.isEmpty { return nil }
-        return (clip(at: window.lowerBound), changes.map { (start: $0.start, end: $0.end, tag: clip(at: $0.end)) })
+        return (clip(at: window.lowerBound), changes.map { (start: $0.start, end: $0.end, accel: 1, tag: clip(at: $0.end)) })
     }
 
     /// The one clip of an event, from everything that hides a part of it. An event cannot have two.
-    func clip(_ motion: Motion, _ shot: Shot) -> (first: String, changes: [(start: Int, end: Int, tag: String)])? {
+    func clip(_ motion: Motion, _ shot: Shot) -> (first: String, changes: [(start: Int, end: Int, accel: Double, tag: String)])? {
         guard !motion.isFree else { return nil }
         let window = shot.window, band = shot.band.flatMap { $0.across == nil && $0.along == nil ? nil : $0 }, own = shot.stroke.clip?(band?.share ?? 0.5)
-        guard band != nil || opensInSteps || own != nil else { return curtainTags(in: window) }
+        if let hole = hole(shot) { return hole }
+        let veiled = shot.veils.map(opening), hidden = veiled.contains { $0.along != nil || $0.across != nil }
+        guard band != nil || opensInSteps || own != nil || hidden || shot.veils.contains(where: \.hasOutline) else { return curtainTags(in: window) }
         var (from, to) = opening(band?.share ?? 0.5, shot.reach)
         let frame = stage, side: ClosedRange<Double> = band?.across ?? across(frame)
         var low = KaraokeTrack.constant(side.lowerBound), high = KaraokeTrack.constant(side.upperBound)
@@ -211,6 +214,15 @@ extension KaraokeLineAnimator {
             let shut = slats
             low = shut.map { side.lowerBound + (closed - side.lowerBound) * $0 }
             high = shut.map { side.upperBound + (closed - side.upperBound) * $0 }
+        }
+        if let (shut, edge) = self.slats(shot), let band, band.across != nil {
+            let closed = band.inner.lowerBound + (band.inner.upperBound - band.inner.lowerBound) * edge
+            low = shut.map { side.lowerBound + (closed - side.lowerBound) * $0 }
+            high = shut.map { side.upperBound + (closed - side.upperBound) * $0 }
+        }
+        for part in veiled {
+            if let part = part.along { (from, to) = (from.merged(with: part.from, max), to.merged(with: part.to, min)) }
+            if let part = part.across { (low, high) = (low.merged(with: part.from, max), high.merged(with: part.to, min)) }
         }
         if let hop = shot.shift.hop {
             low = low.merged(with: hop) { isVertical ? $0 + $1 : $0 - $1 }
@@ -225,6 +237,10 @@ extension KaraokeLineAnimator {
             if let part = own.along { (from, to) = (from.merged(with: part.from, max), to.merged(with: part.to, min)) }
             if let part = own.across { (low, high) = (low.merged(with: part.from, max), high.merged(with: part.to, min)) }
         }
+        if shot.veils.contains(where: \.hasOutline) {
+            let edges = [from, to, low, high].map { $0.value(at: window.lowerBound) }
+            if let shape = outline(shot, along: edges[0]...max(edges[0], edges[1]), across: edges[2]...max(edges[2], edges[3])) { return (shape, []) }
+        }
         let tracks = [from, to, low, high], changes = Self.changes(tracks, in: window), isMoving = !changes.isEmpty, name = own?.isInverse == true ? "\\iclip" : "\\clip"
         func written(_ edges: [Double]) -> String {
             // While a clip moves, libass cuts off the fractions of all its sides, so bands share a pixel and leave no seam.
@@ -232,8 +248,8 @@ extension KaraokeLineAnimator {
             return isVertical ? "\(name)(\(low),\(from),\(high),\(to))" : "\(name)(\(from),\(low),\(to),\(high))"
         }
         let first = written(tracks.map { $0.value(at: window.lowerBound) })
-        if band == nil, own == nil, isWhole { return nil }
-        return (first, changes.map { (start: $0.start, end: $0.end, tag: written($0.to)) })
+        if band == nil, own == nil, isWhole, !hidden { return nil }
+        return (first, changes.map { (start: $0.start, end: $0.end, accel: $0.accel, tag: written($0.to)) })
     }
 
     // MARK: The curtain
@@ -257,7 +273,7 @@ extension KaraokeLineAnimator {
         // 19g: what turns toward you gets larger.
         let near = motions.contains { $0.lean.points.count > 1 || $0.spin.points.count > 1 } ? 0.2 * across : 0
         // 19g: some effects go below the line too.
-        let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), animation.needsLetters && isSplit ? 0.6 * fontSize : 0)
+        let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), needsLetters && isSplit ? 0.6 * fontSize : 0)
         let side = wide * longest / 2 + max(0, peak(\.spacing)) * letters / 2 + turn * across / 2, top = tall * across + turn * longest / 2 + near + below
         let hop = peak(\.hop), back = motions.map(\.slide.floor).min() ?? 0, forth = motions.map(\.slide.peak).max() ?? 0
         let grown = isVertical

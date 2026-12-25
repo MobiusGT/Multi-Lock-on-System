@@ -40,7 +40,9 @@ extension KaraokeLineAnimator {
         _ syllables: [KaraokeTimedText], layout: KaraokeLineLayout, anchor: Anchor, looks: [Look], curtain: CGRect? = nil, escape: (String) -> String = { $0 }
     ) -> [[KaraokeAnimatedEvent]] {
         var animator = self, looks = looks
-        if usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
+        // 19i: a line without them writes what it always did.
+        if animation.choreography != nil || (Array(animation.entrances.keys) + Array(animation.exits.keys)).contains(where: \.isPassage) { animator.takeWays() }
+        if animator.usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
         // The shapes behind the syllables have the lowest layer for themselves.
         if hasBackdrop { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1) } }
         var events: [[KaraokeAnimatedEvent]] = []

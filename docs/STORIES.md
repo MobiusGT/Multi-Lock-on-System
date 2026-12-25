@@ -1592,6 +1592,22 @@ Acceptance:
 - [unit] `KaraokeFiveSlotAppTests`: opening the page draws no picture, and the library draws only those of the cards in view. Every slot, its sliders and the gradient editor work through accessibility, each change is one `⌘Z` step, and **Apply** leaves lines with locked text alone.
 Status: done
 
+### S-125 Whole-line karaoke choreography, categories with favorites, and timing tools
+As a typesetter, I let whole lines of a song come in one way and leave another, find an effect by its category, and split, merge, import and convert karaoke lines without losing a hundredth of a second.
+Checkpoint: `19i`
+Screens: karaoke, stt-compare
+Depends: S-121, S-122, S-124
+Acceptance:
+- [unit] `KaraokeChoreographyTests`: 38 effects bring a line in and take it out, each side with its own effect, direction, time, curve and strength, as a whole line, by words, syllables or letters, in five orders. The same line always gets the same events, and never more than 600.
+- [unit] `KaraokeChoreographyTests`: lead-in and lead-out shrink to the gap, so lines on one row never overlap. On two rows a line comes in while the last one is still sung. Lines can take turns with their sides, counted from the start of the song.
+- [unit] `KaraokeCompanionTests`: a translation without `\k` can take the same ways or softer ones, and stays clear of the sung line. Off, it is written as before.
+- [unit] `KaraokeChoreographyTests`: small `\p1` particles are centered on their syllable. Animations of `19d-2`, `19g` and `19h` open and are saved as before.
+- [unit] `KaraokeSongChoreographyTests`, `KaraokeSongStagingTests`: a Song Block has one choreography, and one more for its chorus lines. It goes along to other episodes. The template rows wait, and come back without it.
+- [unit] `KaraokeSplitMergeTests`, `KaraokeLeadInTests`, `KaraokeResyncTests`, `KaraokeLRCTests`, `KaraokeTimingToolTests`: split and merge keep every `\k`, `\kf` and `\ko`. Lead-ins fit into the gap. **Convert Frame Rate** scales lines, syllables and `\t` together without drift. LRC and enhanced LRC come back as they were written. Each is one `⌘Z` step and skips locked lines.
+- [unit] `KaraokeGalleryTests`: 152 presets in 12 categories, with **Whole-Line Choreography & Dual-Row** and **Asymmetric Cinema**, are all different and valid `.ass` at any size.
+- [unit] `KaraokeCategoryTests`, `KaraokeBrowserTests`, `KaraokeChoreographyUITests`: every part under **Customize** has categories that open, close and are searched. **Favorites** and **Recently Used** are filters and the first shelves of the Library, and no card moves under the pointer.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1604,7 +1620,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-124` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-125` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

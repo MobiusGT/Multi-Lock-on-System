@@ -13,6 +13,8 @@ struct KaraokeAnimationSheet: View {
     @State private var name = ""
     /// 19d-3b: a template is for a whole song, and the sheet is often opened for the line in view.
     @State private var takesWholeSong = true
+    /// 19i: the lines around the one on the stage. Reading them takes a moment, and a slider moves many times.
+    @State private var neighbors: [KaraokeNeighbor] = []
 
     var body: some View {
         let template = model.subReviewTools.animations.draft?.template
@@ -90,6 +92,7 @@ struct KaraokeAnimationSheet: View {
         .gridArea("animation-sheet")
         .noInitialFocus()
         .modifier(LineVideoOwner(cue: shown, isAnimationSheet: true))
+        .task(id: shown?.uid) { neighbors = shown.map(model.karaokeNeighbors) ?? [] }
     }
 
     /// The smallest window has room for the sheet.
@@ -115,8 +118,8 @@ struct KaraokeAnimationSheet: View {
     /// The one place where the line moves with everything that was chosen: on its video, or on a dark backdrop without one.
     @ViewBuilder
     private func stage(of cue: SubtitleCue) -> some View {
-        if model.galleryVideo?.state == .missing, let options = model.lineSubtitleOptions(of: cue.jobUID) {
-            let line = model.lineSubtitleCue(of: cue)
+        if model.galleryVideo?.state == .missing, let usual = model.lineSubtitleOptions(of: cue.jobUID) {
+            let line = model.lineSubtitleCue(of: cue), options = options(usual, for: line)
             KaraokeBackdropStage(
                 scene: .line(LineSubtitle(
                     cue: line, options: options, times: cue.startMs...max(cue.startMs, cue.endMs), template: model.subReviewTools.animations.draft?.template,
@@ -126,6 +129,13 @@ struct KaraokeAnimationSheet: View {
         } else {
             LineVideoView(cue: cue, size: Self.videoSize, probe: "animation-picture", area: "animation-sheet")
         }
+    }
+
+    private func options(_ usual: SubtitleExportOptions, for line: ExportableSubtitleCue) -> SubtitleExportOptions {
+        guard line.karaoke?.animation.choreography != nil else { return usual }
+        var options = usual
+        options.karaokeContext = model.karaokeContext(neighbors)
+        return options
     }
 
     private func colors(of cue: SubtitleCue) -> KaraokeColorPalette {

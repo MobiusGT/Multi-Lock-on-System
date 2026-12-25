@@ -273,9 +273,9 @@ struct CueKaraokeStyles {
 
     private(set) var lines: [String] = []
     private var names: [KaraokeStyle: String] = [:]
-    private let canvas: CGSize
-    private let marginLR: Int
-    private let marginV: Int
+    let canvas: CGSize
+    let marginLR: Int
+    let marginV: Int
 
     init(_ cues: [ExportableSubtitleCue], playResX: Int, playResY: Int, marginLR: Int, marginV: Int) {
         (canvas, self.marginLR, self.marginV) = (CGSize(width: playResX, height: playResY), marginLR, marginV)
@@ -296,7 +296,7 @@ struct CueKaraokeStyles {
     func name(of style: KaraokeStyle) -> String { names[style.animated(.none)] ?? "Default" }
 
     private static func pixels(_ value: Double, _ scale: Double) -> Double { max(0, value.isFinite ? min(value, 24) : 0) * scale }
-    private static func font(_ style: KaraokeStyle, _ scale: Double) -> (name: String, size: Int) {
+    static func font(_ style: KaraokeStyle, _ scale: Double) -> (name: String, size: Int) {
         let name = KaraokeEngine.fontField(style.fontName)
         return (name.isEmpty ? "Arial" : name, max(8, Int(((style.fontSize.isFinite && style.fontSize > 0 ? min(style.fontSize, 400) : 52) * scale).rounded())))
     }
@@ -332,18 +332,25 @@ struct CueKaraokeStyles {
         return ["Dialogue: 0,\(start),\(end),\(name)\(Self.glowSuffix),\(actor),0,0,0,,\(block(tags + [blur]))\(text)", "Dialogue: 1,\(line)"]
     }
     /// 19d-2: the same line with its effects, for the times that the event has in the file.
-    /// - Parameter isCentered: 19g: in the middle of the picture, for a sample.
+    /// - Parameters:
+    ///   - isCentered: 19g: in the middle of the picture, for a sample.
+    ///   - entry: 19i: where the line is among the others. A choreography takes some of the time around it.
     func animatedEvents(
         _ karaoke: CueKaraoke, startCs: Int, endCs: Int, actor: String, isTop: Bool, isItalic: Bool, leadCs: Int, isCentered: Bool = false,
-        escape: (String) -> String
+        entry: KaraokeCueStaging.Entry? = nil, escape: (String) -> String
     ) -> [String] {
+        let choreography = karaoke.animation.choreography, place = entry?.place ?? .alone
+        let leads: (inMs: Int, outMs: Int) = choreography?.leads(at: place, startMs: startCs * 10) ?? (0, 0)
+        let (startCs, endCs, leadCs) = (startCs - leads.inMs / 10, endCs + leads.outMs / 10, leadCs + leads.inMs / 10)
         let style = karaoke.style, scale = canvas.height / 1080, name = name(of: style), font = Self.font(style, scale), total = max(1, endCs - startCs)
         let syllables = KaraokeTimedText.timeline(karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: leadCs, totalCs: total)
         let config = RenderedWidthMeasureConfig(
             fontName: font.name, fontSize: Double(font.size), bold: style.isBold, italic: style.isItalic || isItalic, playResX: Int(canvas.width),
             playResY: Int(canvas.height), marginL: marginLR, marginR: marginLR
         )
-        let y = isCentered ? canvas.height / 2 : isTop ? Double(marginV) : canvas.height - Double(marginV)
+        // 19i: away from the edge, to the other row or past a line that is there already.
+        let lane = choreography?.lane(at: place) == 1 ? Self.laneStep(Double(font.size)) : 0, away = choreography == nil ? 0 : lane + height(of: entry?.neighbors ?? [])
+        let y = isCentered ? canvas.height / 2 : isTop ? Double(marginV) + away : canvas.height - Double(marginV) - away
         let layout = KaraokeLineLayout.horizontal(
             syllables, config: config, alignment: isCentered ? 5 : isTop ? 8 : 2, span: Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), y: y,
             hasLetters: karaoke.animation.needsLetters
@@ -359,10 +366,11 @@ struct CueKaraokeStyles {
         let splits = KaraokeLineAnimator.splits(karaoke.animation, layout)
         let animator = KaraokeLineAnimator(
             animation: karaoke.animation, fill: karaoke.tagStyle, durationCs: total, box: layout.box, canvas: canvas, fontSize: Double(font.size),
-            tags: isItalic ? ["\\i1"] : [], alignment: isCentered ? "\\an5" : isTop ? "\\an8" : "", seed: KaraokeDice.seed(karaoke.text), splits: splits
+            tags: isItalic ? ["\\i1"] : [], alignment: isCentered ? "\\an5" : isTop ? "\\an8" : "", seed: KaraokeDice.seed(karaoke.text), splits: splits,
+            place: place
         )
         let events = animator.events(
-            syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered), looks: looks, escape: escape
+            syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered || away > 0 || choreography?.hasLanes == true), looks: looks, escape: escape
         )
         return zip(events, hasGlow ? [name + Self.glowSuffix, name] : [name]).flatMap { events, style in
             events.map { event in

@@ -28,7 +28,12 @@ struct KaraokeAnimationLibraryView: View {
                 .labelsHidden()
                 .fixedSize()
                 .help("Library has the presets. Customize has every effect on its own")
-                if gallery.page == .library { KaraokePresetSearch(text: $gallery.search) }
+                switch gallery.page {
+                case .library: KaraokeSearchField(title: "Search Presets", prompt: "Search presets", help: "Search names, categories and effects", text: $gallery.search)
+                case .customize:
+                    @Bindable var effects = gallery.effects
+                    KaraokeSearchField(title: "Search Effects", prompt: "Search effects", help: "Search the effects of every slot and their categories", text: $effects.search)
+                }
                 Spacer(minLength: 0)
             }
             switch gallery.page {
@@ -37,10 +42,14 @@ struct KaraokeAnimationLibraryView: View {
                 scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
                     .frame(height: cardsHeight)
             case .customize:
-                // On a page that scrolls already, the slots start closed. In the sheet, the ones that the preset uses are open.
-                let effects = KaraokeAnimationEffects(choice: $choice, open: cardsHeight == nil ? KaraokeAnimationEffects.Slot.inUse(by: choice.animation) : [], settle: settle)
+                let effects = KaraokeAnimationEffects(choice: $choice, browser: gallery.effects, settle: settle)
                 if cardsHeight == nil { scrolling { effects } } else { effects }
             }
+        }
+        .onChange(of: gallery.page, initial: true) { _, page in
+            guard page == .customize else { return }
+            // On a page that scrolls already, the slots start closed. In the sheet, the ones that the preset uses are open.
+            if cardsHeight == nil { gallery.effects.open(for: choice) } else { gallery.effects.close() }
         }
         // Another page of the app has no use for it.
         .onDisappear { gallery.isScrolling = false }
@@ -61,7 +70,10 @@ struct KaraokeAnimationLibraryView: View {
     }
 }
 
-private struct KaraokePresetSearch: View {
+private struct KaraokeSearchField: View {
+    let title: String
+    let prompt: String
+    let help: String
     @Binding var text: String
 
     var body: some View {
@@ -69,9 +81,9 @@ private struct KaraokePresetSearch: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Search Presets", text: $text, prompt: Text("Search presets"))
+            TextField(title, text: $text, prompt: Text(prompt))
                 .textFieldStyle(.plain)
-                .help("Search names, categories and effects")
+                .help(help)
             if !text.isEmpty {
                 Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
                     .labelStyle(.iconOnly)
@@ -136,7 +148,7 @@ private struct KaraokePresetCards: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: LayoutMetric.karaokeCardWidth), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
                         ForEach(row.presets) { preset in
                             KaraokePresetCard(
-                                preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews
+                                preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews, pins: shelf.pins
                             ) { use(preset) }
                         }
                     }
@@ -150,6 +162,7 @@ private struct KaraokePresetCards: View {
                 }
             }
         }
+        .onChange(of: gallery.filter, initial: true) { shelf.pins.list() }
         .onAppear { if name.isEmpty, let current, !choice.animation.isEmpty { name = current } }
     }
 
@@ -163,7 +176,12 @@ private struct KaraokePresetCards: View {
     @ViewBuilder
     private func empty(_ gallery: KaraokeGallery) -> some View {
         if gallery.search.isEmpty {
-            Label("No saved presets yet. Put effects together under Customize, name them and click Save.", systemImage: "square.stack.3d.up")
+            let (text, symbol) = switch gallery.filter {
+            case .favorites: ("No favorites yet. Point at a preset and click its star.", "star")
+            case .recent: ("Nothing used yet. A preset comes here when lines or a song get it.", "clock")
+            default: ("No saved presets yet. Put effects together under Customize, name them and click Save.", "square.stack.3d.up")
+            }
+            Label(text, systemImage: symbol)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -192,6 +210,7 @@ private struct KaraokePresetCard: View {
     let isChosen: Bool
     let gallery: KaraokeGallery
     let previews: KaraokePreviewThumbnailCache
+    let pins: KaraokePins
     let use: () -> Void
     @State private var isHovered = false
 
@@ -216,11 +235,26 @@ private struct KaraokePresetCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .contextMenu { favoriteItem }
+        // The star is only there under a pointer.
+        .accessibilityActions { favoriteItem }
         .accessibilityLabel(preset.name)
         .accessibilityValue(complexity.title)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
         .help(preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)")
+        .overlay(alignment: .topTrailing) {
+            // **None** is always the first one of its shelf.
+            if !preset.animation.isEmpty { KaraokeFavoriteStar(name: preset.name, pins: pins, isShown: isHovered).padding(Space.sm) }
+        }
+        .onHover { isHovered = $0 }
+    }
+
+    @ViewBuilder
+    private var favoriteItem: some View {
+        if !preset.animation.isEmpty {
+            let isFavorite = pins.isFavorite(preset.name)
+            Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.slash" : "star") { pins.toggleFavorite(preset.name) }
+        }
     }
 }
 

@@ -573,7 +573,9 @@ extension AppModel {
     func loopKaraokeLine() {
         guard karaokePreviewPlayer.isFileLoaded, let line = karaokeLine(withIndex: karaokeSelectedLineIndex) ?? karaokeDocument?.lines.first else { return }
         pauseOtherPlaybackControllers(except: karaokePreviewPlayer)
-        karaokePreviewPlayer.playRange(startMs: line.startMs, endMs: line.endMs, preRollMs: 0, loop: true)
+        // 19i: with a choreography, the line is there before and after it is sung.
+        let leads = karaokeRenderConfig.animation.shownLeads(startMs: line.startMs)
+        karaokePreviewPlayer.playRange(startMs: line.startMs - leads.inMs, endMs: line.endMs + leads.outMs, preRollMs: 0, loop: true)
     }
 
     func playKaraokeSongSpan() {

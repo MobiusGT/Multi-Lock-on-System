@@ -96,11 +96,22 @@ struct KaraokeEffectRow: View {
 struct KaraokeSliderRow: View {
     enum Format {
         case percent, times
+        /// 19i: in steps of a few milliseconds.
+        case milliseconds(step: Double)
 
         func text(_ value: Double) -> String {
             switch self {
             case .percent: value.formatted(.percent.precision(.fractionLength(0)))
             case .times: "\(value.formatted(.number.precision(.fractionLength(0...2))))×"
+            case .milliseconds: "\(value.formatted(.number.precision(.fractionLength(0)).grouping(.never))) ms"
+            }
+        }
+
+        /// Steps of 5 %, or of a few milliseconds.
+        func rounded(_ value: Double) -> Double {
+            switch self {
+            case .percent, .times: (value * 20).rounded() / 20
+            case .milliseconds(let step): (value / step).rounded() * step
             }
         }
     }
@@ -124,8 +135,8 @@ struct KaraokeSliderRow: View {
                 .frame(minWidth: Space.section + Space.xl, alignment: .leading)
                 .accessibilityHidden(true)
             Slider(value: Binding(get: { value }, set: { new in
-                // Steps of 5 %, without the marks that a slider with steps has.
-                let rounded = (new * 20).rounded() / 20
+                // Without the marks that a slider with steps has.
+                let rounded = format.rounded(new)
                 guard rounded != value else { return }
                 let before = steps.now
                 set(rounded)

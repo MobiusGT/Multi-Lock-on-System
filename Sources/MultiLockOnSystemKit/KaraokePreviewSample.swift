@@ -18,7 +18,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public static let videoWidth = 1_280
     public static let videoHeight = 720
     /// Another number draws all pictures again, after a change of what an effect looks like.
-    static let version = 1
+    static let version = 2
 
     public let name: String
     public let fill: KaraokeTagStyle
@@ -50,8 +50,11 @@ public struct KaraokePreviewSample: Hashable, Sendable {
         let karaoke = CueKaraoke(leadCs: 19, syllables: ["Ka-", "ra-", "o-", "ke"].map { .init(text: $0, durationCs: 25) }, tagStyle: fill, style: style)
         let cue = ExportableSubtitleCue(index: 1, startMs: 0, endMs: Self.durationMs, text: karaoke.text, karaoke: karaoke)
         let styles = CueKaraokeStyles([cue], playResX: Self.videoWidth, playResY: Self.videoHeight, marginLR: 0, marginV: 0)
+        // 19i: a choreography gets the time around the syllables, so the sample is as long as the others.
+        let isStaged = animation.choreography != nil, start = isStaged ? karaoke.leadCs : 0, end = isStaged ? karaoke.durationCs : Self.durationMs / 10
+        let place = KaraokeLinePlace(gapBeforeMs: 2 * start * 10 + KaraokeLineChoreography.clearanceMs, gapAfterMs: 2 * (Self.durationMs - end * 10) + KaraokeLineChoreography.clearanceMs)
         let events = styles.animatedEvents(
-            karaoke, startCs: 0, endCs: Self.durationMs / 10, actor: "", isTop: false, isItalic: false, leadCs: karaoke.leadCs, isCentered: true, escape: { $0 }
+            karaoke, startCs: start, endCs: end, actor: "", isTop: false, isItalic: false, leadCs: karaoke.leadCs - start, isCentered: true, entry: .init(place: place), escape: { $0 }
         )
         return ([
             "[Script Info]", "ScriptType: v4.00+", "PlayResX: \(Self.videoWidth)", "PlayResY: \(Self.videoHeight)", "LayoutResX: \(Self.videoWidth)",

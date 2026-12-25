@@ -251,7 +251,7 @@ struct KaraokeSungEffectTests {
 
 @Suite("19h Karaoke entrances, exits and fills")
 struct KaraokeNewLineEffectTests {
-    private static let newLines = Array(KaraokeLineEffect.allCases.dropFirst(12)), newFills = KaraokeFillMode.allCases.filter { ![.instant, .smoothSweep, .outlineLead, .verticalGradient, .dualLayerGlow, .reverseFade].contains($0) }
+    private static let newLines = Array(KaraokeLineEffect.allCases.dropFirst(12).prefix(14)), newFills = KaraokeFillMode.allCases.filter { ![.instant, .smoothSweep, .outlineLead, .verticalGradient, .dualLayerGlow, .reverseFade].contains($0) }
 
     @Test("Each new entrance and exit moves the line, alone and with a beat, and it stands still between them", arguments: newLines)
     func lines(_ effect: KaraokeLineEffect) {
@@ -462,8 +462,9 @@ struct KaraokeFiveSlotStorageTests {
 
     @Test("The gallery has every family and variant of 19h") func everything() {
         let all = KaraokeAnimationPreset.curated.map(\.animation), modes = Set(KaraokeAnimationPreset.curated.map { KaraokeFillMode(tag: $0.fill ?? .kf, effect: $0.animation.fillEffect) })
-        #expect(KaraokePresetCategory.allCases.count == 10 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
-        #expect(Set(all.flatMap { $0.entrances.keys }).union(all.flatMap { $0.exits.keys }) == Set(KaraokeLineEffect.allCases) && modes == Set(KaraokeFillMode.allCases))
+        #expect(KaraokePresetCategory.allCases.count == 12 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
+        let ways = all.flatMap { Array($0.entrances.keys) + Array($0.exits.keys) + [$0.choreography?.entrance?.effect, $0.choreography?.exit?.effect].compactMap(\.self) }
+        #expect(Set(ways) == Set(KaraokeLineEffect.allCases) && modes == Set(KaraokeFillMode.allCases))
         #expect(Set(all.flatMap { $0.beats.keys }).isSuperset(of: KaraokeSungEffectTests.newBeats))
         #expect(Set(all.compactMap(\.gradient?.mode)) == Set(GradientMode.allCases) && Set(all.compactMap(\.gradient?.target)) == Set(GradientTarget.allCases))
         #expect(Set(all.compactMap(\.gradient?.stops)).isSuperset(of: KaraokeGradientPalette.builtIn.map(\.stops)) && all.contains { $0.gradient?.isUltra == true })

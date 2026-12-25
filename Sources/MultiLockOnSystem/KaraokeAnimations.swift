@@ -62,6 +62,8 @@ final class KaraokeAnimationShelf {
     var draft: Draft?
     /// 19g: what the library shows of all this.
     let gallery = KaraokeGallery()
+    /// 19i: the presets with a star, and the ones that were used last.
+    let pins: KaraokePins
     /// 19g: the colors that someone chose for the Karaoke page in the library, and the ones that it had before.
     fileprivate var pagePalette: KaraokeColorPalette?
     @ObservationIgnored fileprivate var pageColors: KaraokeColorPalette?
@@ -72,6 +74,7 @@ final class KaraokeAnimationShelf {
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
+        pins = KaraokePins(defaults: defaults)
         saved = defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([KaraokeAnimationPreset].self, from: $0) } ?? []
     }
 
@@ -143,6 +146,7 @@ extension AppModel {
     ) {
         subReviewTools.style = (palette?.color(subReviewTools.style) ?? subReviewTools.style).animated(animation)
         if let fill { subReviewTools.tagStyle = fill }
+        subReviewTools.animations.noteUse(of: KaraokeAnimationChoice(fill: subReviewTools.tagStyle, animation: animation, palette: palette))
         restyle(lines, name: "Karaoke Animation", undoManager) { karaoke in
             if let palette { karaoke.style = palette.color(karaoke.style) }
             karaoke.animation = animation
@@ -186,9 +190,13 @@ extension AppModel {
 
     /// The syllables that the video of a line shows. While someone tries out an animation, a line without times gets even ones.
     func shownKaraoke(of cue: SubtitleCue) -> CueKaraoke? {
-        guard let draft = subReviewTools.animations.draft, draft.lines.contains(cue.uid) else { return cue.karaoke }
-        let timed = cue.karaoke.flatMap { $0.fits(cue.editedText) ? $0 : nil }, style = cue.karaoke?.style ?? subReviewTools.style
-        var karaoke = timed ?? CueKaraoke(evenly: cue.editedText, durationMs: cue.endMs - cue.startMs, tagStyle: draft.choice.fill, style: style)
+        shownKaraoke(cue.karaoke, of: cue.uid, text: cue.editedText, durationMs: cue.endMs - cue.startMs)
+    }
+
+    func shownKaraoke(_ own: CueKaraoke?, of line: UUID, text: String, durationMs: Int) -> CueKaraoke? {
+        guard let draft = subReviewTools.animations.draft, draft.lines.contains(line) else { return own }
+        let timed = own.flatMap { $0.fits(text) ? $0 : nil }, style = own?.style ?? subReviewTools.style
+        var karaoke = timed ?? CueKaraoke(evenly: text, durationMs: durationMs, tagStyle: draft.choice.fill, style: style)
         if let palette = draft.choice.palette { karaoke?.style = palette.color(style) }
         karaoke?.tagStyle = draft.choice.fill
         karaoke?.animation = draft.choice.animation

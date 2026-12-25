@@ -39,6 +39,20 @@ nonisolated struct LineSubtitle: Equatable, Sendable {
     }
 }
 
+/// 19i: another line of the episode, at the times of the player.
+nonisolated struct KaraokeNeighbor: Equatable, Sendable {
+    let uid: UUID
+    let cue: ExportableSubtitleCue
+}
+
+extension LineSubtitle {
+    /// 19i: when the line can be seen. With a choreography, that is before and after its own times.
+    nonisolated var shownTimes: ClosedRange<Int> {
+        let leads = (cue.karaoke?.animation ?? .none).shownLeads(startMs: cue.startMs)
+        return cue.startMs - leads.inMs...max(cue.startMs, cue.endMs) + leads.outMs
+    }
+}
+
 extension AppModel {
     /// The times of a line as its video counts them. The player waits at the frame that is on screen when the line starts, so the
     /// line shows from the start of that frame on, and at none before it.
@@ -57,6 +71,28 @@ extension AppModel {
         (line.startMs, line.endMs, line.frameTiming, line.karaoke) = (times.lowerBound, times.upperBound, nil, shownKaraoke(of: cue))
         line.karaoke = line.karaoke?.moved(startByMs: times.lowerBound - start)
         return line
+    }
+
+    /// 19i: the lines that a line with a choreography waits for and takes turns with: all the sung ones, and the others close by.
+    func karaokeNeighbors(of cue: SubtitleCue) -> [KaraokeNeighbor] {
+        let around = cue.startMs - 3_000...max(cue.startMs, cue.endMs) + 3_000
+        return fetchCues(for: cue.jobUID).filter { other in
+            other.uid != cue.uid && !other.isNoise && (!other.karaokeRaw.isEmpty || other.startMs <= around.upperBound && other.endMs >= around.lowerBound)
+        }.map { other in
+            let times = lineSubtitleTimes(of: other)
+            var line = ExportableSubtitleCue(record: other)
+            (line.startMs, line.endMs, line.frameTiming) = (times.lowerBound, times.upperBound, nil)
+            return KaraokeNeighbor(uid: other.uid, cue: line)
+        }
+    }
+
+    /// As they are written now, or while someone tries out an animation on them.
+    func karaokeContext(_ neighbors: [KaraokeNeighbor]) -> [ExportableSubtitleCue] {
+        neighbors.map { neighbor in
+            var line = neighbor.cue
+            line.karaoke = shownKaraoke(line.karaoke, of: neighbor.uid, text: line.text, durationMs: line.endMs - line.startMs)
+            return line
+        }
     }
 
     /// How the lines of an episode look in the export. The global timing offset of a Show Preset is for another release, so it is
@@ -153,6 +189,10 @@ struct LineSubtitles: View {
         if isNew { await readLook(of: shown) } else { try? await Task.sleep(for: .milliseconds(50)) }
         guard !Task.isCancelled, var options = look.options else { return }
         options.importedKaraoke = model.karaokeSongs(of: shown.jobUID)
+        // 19i: a line without syllables can follow one that has a choreography.
+        if shown.cue.karaoke?.animation.choreography != nil || shown.cue.karaoke == nil && !cue.song.isEmpty {
+            options.karaokeContext = model.karaokeContext(model.karaokeNeighbors(of: cue))
+        }
         let timeline = model.episodeFrames(of: shown.jobUID).timeline
         let script = await LineSubtitle(
             cue: shown.cue, options: options, times: shown.times, playerOffsetMs: Int((timeline.playerOffset * 1_000).rounded()), template: shown.template,

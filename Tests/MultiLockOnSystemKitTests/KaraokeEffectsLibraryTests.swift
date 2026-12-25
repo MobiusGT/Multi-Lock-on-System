@@ -7,9 +7,9 @@ import Testing
 
 @Suite("19g Karaoke effects, slot by slot")
 struct KaraokeEffectSlotTests {
-    @Test("There are 26 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
+    @Test("There are 38 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
     func counts() {
-        #expect(KaraokeLineEffect.allCases.count == 26 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
+        #expect(KaraokeLineEffect.allCases.count == 38 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
         #expect(KaraokeParticleShape.allCases.count == 18 && KaraokeParticlePath.allCases.count == 11)
         for mode in KaraokeFillMode.allCases { #expect(KaraokeFillMode(tag: mode.tag, effect: mode.effect) == mode) }
     }
@@ -177,7 +177,8 @@ struct KaraokeEffectSlotTests {
         #expect(events.first { !$0.isShape }?.text == #"{\k60}{\kf28}so{\kf28}ra {\kf28}ni {\kf28}sa{\kf28}ku {\kf28}ha{\kf28}na"#)
         for event in shapes {
             #expect(Song.problems(event, end: 400) == [], "\(event)")
-            #expect(event.text.hasSuffix(#"\p1}\#(shape.drawing){\p0}"#) && event.text.hasPrefix(#"{\an5"#))
+            // 19i: from its own corner, so libass centers it on its place.
+            #expect(event.text.hasSuffix(#"\p1}\#(KaraokeLineAnimator.fromCorner(shape.drawing)){\p0}"#) && event.text.hasPrefix(#"{\an5"#))
         }
         // Fewer with less density, and another line has its shapes elsewhere.
         let few = Song.events(Song.karaoke(KaraokeAnimation(particles: .init(shape: shape, path: path, density: 0.25))))
@@ -250,7 +251,8 @@ struct KaraokeEffectSlotTests {
             (config.layout, config.tagStyle, config.animation) = (layout, preset.fill ?? .kf, preset.animation)
             let events = KaraokeEngine.script(KaraokeDocument(lines: [line]), config: config).split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
             #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
-            for event in events { #expect(Song.problems(event, end: 400) == [], "\(preset.name): \(event)") }
+            let window = Song.window(preset.animation, end: 4_000)
+            for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(preset.name): \(event)") }
             let translation = events.filter { $0.letters.contains("Blooming") }
             #expect((1...12).contains(translation.count) && translation.allSatisfy { $0.letters == "Blooming in the sky" && !$0.text.contains(#"\an5"#) })
         }
@@ -261,11 +263,11 @@ struct KaraokeEffectSlotTests {
 
 @Suite("19g Karaoke gallery")
 struct KaraokeGalleryTests {
-    @Test("There are 129 presets in 10 categories, all different, with names of their own")
+    @Test("There are 152 presets in 12 categories, all different, with names of their own")
     func gallery() {
         let curated = KaraokeAnimationPreset.curated
-        #expect(curated.count == 129 && Set(curated.map(\.name)).count == 129 && Set(curated.map(\.animation)).count == 129)
-        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18])
+        #expect(curated.count == 152 && Set(curated.map(\.name)).count == 152 && Set(curated.map(\.animation)).count == 152)
+        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18, 12, 11])
         #expect(curated.allSatisfy { $0.fill != nil && !$0.animation.isEmpty && KaraokePresetCategory(of: $0.name) != nil })
         #expect(KaraokePresetCategory(of: "Classic Sweep") == nil && KaraokePresetCategory(of: "Falling Sakura") == .romancePetals)
         #expect(Set(curated.compactMap(\.animation.particles?.path)) == Set(KaraokeParticlePath.allCases))
@@ -279,13 +281,14 @@ struct KaraokeGalleryTests {
             for (end, lead) in [(4_000, 60), (2_000, 0), (1_200, 0)] {
                 for style in [KaraokeStyle(), KaraokeStyle.presets[1]] {
                     let karaoke = Song.karaoke(preset.animation, preset.fill ?? .kf, lead: lead, style: style), events = Song.events(karaoke, end: end, width: width, height: height)
-                    for event in events { #expect(Song.problems(event, end: end / 10) == [], "\(event)") }
+                    let window = Song.window(preset.animation, end: end)
+                    for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(event)") }
                     #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
                     #expect(events.count <= KaraokeAnimation.maxEventsPerLine)
                     // The line is there from its start to its end, unless its letters fall away.
                     let text = events.filter { !$0.isShape }
-                    #expect(text.map(\.start).min() == 100)
-                    if preset.animation.popOff?.structure != .detachOnly { #expect(text.map(\.end).max() == end / 10) }
+                    #expect(text.map(\.start).min() == window.lowerBound)
+                    if preset.animation.popOff?.structure != .detachOnly { #expect(text.map(\.end).max() == window.upperBound) }
                 }
             }
         }

@@ -58,13 +58,40 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
     case filmBurnFlicker
     /// `\fscx` and `\fscy`: letters pop up in an order that looks random.
     case mosaicTileReveal
+    // 19i
+    /// `\clip` from the middle of the line, and back into it.
+    case centerOutSplitCurtain
+    /// `\clip(m …)` with an edge that leans by 25 degrees.
+    case diagonalKatanaSlash
+    /// `\clip` in four slats that open from their middle.
+    case venetianBlinds
+    /// `\clip(m …)` in a circle around the middle of the line.
+    case irisCircleExpand
+    /// `\clip`: a window with light passes over a faint line.
+    case movingSpotlightWindow
+    /// `\move`, `\fscx` and `\blur`, like a camera that swings around.
+    case whipPanBlur
+    /// Letters fly away from the middle of the line.
+    case shatterScatterOut
+    /// `\move`: the line falls like a curtain.
+    case gravityCurtainDrop
+    /// `\blur`, `\fsp` and `\move`: the line goes up like smoke.
+    case smokeMistEvaporate
+    /// `\clip` in three bands that jump from side to side.
+    case glitchTearSnapOut
+    /// `\org` at one end of the line and `\fry`, like a page.
+    case pageTurnFold3D
+    /// Cyan and magenta copies part from the line.
+    case chromaticSplitExit
 
     /// 19g: whether a stronger or weaker one looks different. The others are there or not.
     public var hasIntensity: Bool {
         switch self {
-        case .fade, .wipe, .flip3D, .typewriterReveal, .diagonalWipe, .mirrorReflection, .curtainSplitCenter, .blindsVenetian, .mosaicTileReveal: false
+        case .fade, .wipe, .flip3D, .typewriterReveal, .diagonalWipe, .mirrorReflection, .curtainSplitCenter, .blindsVenetian, .mosaicTileReveal,
+             .centerOutSplitCurtain, .diagonalKatanaSlash, .venetianBlinds, .irisCircleExpand, .movingSpotlightWindow, .pageTurnFold3D: false
         case .blur, .tracking, .scale, .slide, .splitCharStagger, .dropBounce, .splitHalfConverge, .shearSkewSlide, .scatterAssemble, .zoomOutSlam,
-             .elasticAccordion, .blurDissolveExit, .carouselArc3D, .tornadoVortex, .freezeShatter, .vhsTrackingWarp, .filmBurnFlicker: true
+             .elasticAccordion, .blurDissolveExit, .carouselArc3D, .tornadoVortex, .freezeShatter, .vhsTrackingWarp, .filmBurnFlicker,
+             .whipPanBlur, .shatterScatterOut, .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .chromaticSplitExit: true
         }
     }
 
@@ -73,7 +100,15 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
     /// 19h: each letter comes and goes alone.
     var movesLetters: Bool {
         switch self {
-        case .splitCharStagger, .scatterAssemble, .carouselArc3D, .tornadoVortex, .freezeShatter, .mosaicTileReveal: true
+        case .splitCharStagger, .scatterAssemble, .carouselArc3D, .tornadoVortex, .freezeShatter, .mosaicTileReveal, .shatterScatterOut: true
+        default: false
+        }
+    }
+    /// 19i: those that are always a way of the line, as with a choreography. The older ones keep what they always wrote.
+    var isPassage: Bool {
+        switch self {
+        case .centerOutSplitCurtain, .diagonalKatanaSlash, .venetianBlinds, .irisCircleExpand, .movingSpotlightWindow, .whipPanBlur, .shatterScatterOut,
+             .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .pageTurnFold3D, .chromaticSplitExit: true
         default: false
         }
     }
@@ -247,6 +282,8 @@ public struct KaraokeVariant<Kind: Codable & Hashable & Sendable>: Codable, Equa
 ///
 /// 19h: five slots. How the line comes and goes, how its syllables fill (with a gradient if there is one), what a sung syllable does
 /// (beats, `popReturn`, `glowOutline` and `popOff`), the shapes around it, and the ones behind it.
+///
+/// 19i: `choreography` is for the line as a whole, before and after it is sung.
 public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public static let none = KaraokeAnimation()
 
@@ -263,15 +300,18 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var glowOutline: KaraokeVariant<GlowOutlineVariant>?
     public var popOff: PopOffFallConfig?
     public var backdrop: BehindSyllableBackdrop?
+    /// 19i: nil without any, as in everything that was saved before.
+    public var choreography: KaraokeLineChoreography?
 
     public init(
         entrances: [KaraokeLineEffect: KaraokeEffectAmount] = [:], exits: [KaraokeLineEffect: KaraokeEffectAmount] = [:],
         beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
-        popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil
+        popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
+        self.choreography = choreography
     }
 
     public var isEmpty: Bool { self == .none }
@@ -280,11 +320,11 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     /// what is drawn around it is an event of its own.
     public var splitsSyllables: Bool {
         !beats.isEmpty || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || popOff?.structure == .detachOnly
-            || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine)
+            || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) || choreography?.splitsLine == true
     }
 
     public var effectCount: Int {
-        let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil]
+        let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil]
         return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self)
     }
 
@@ -292,7 +332,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     var needsLetters: Bool {
         func moves(_ effect: KaraokeLineEffect) -> Bool { effect.movesLetters || effect == .typewriterReveal }
         return entrances.keys.contains(where: moves) || exits.keys.contains(where: moves) || movesSungLetters || gradient?.mode.isAlong == true
-            || popOff.map { $0.granularity != .wholeSyllable } == true
+            || popOff.map { $0.granularity != .wholeSyllable } == true || choreography?.needsLetters == true
     }
 
     /// 19h: whether the letters of a syllable have events of their own while it is sung.
@@ -301,7 +341,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     /// 19g: for a text that nobody sings, such as a translation. It comes in and goes out with the others, and nothing else.
     var unsung: Self {
         func whole(_ effects: [KaraokeLineEffect: KaraokeEffectAmount]) -> [KaraokeLineEffect: KaraokeEffectAmount] {
-            func isOwn(_ effect: KaraokeLineEffect) -> Bool { !effect.splitsLine && effect != .mirrorReflection }
+            func isOwn(_ effect: KaraokeLineEffect) -> Bool { !effect.splitsLine && effect != .mirrorReflection && !effect.isPassage }
             // The slowest one, so the text does not come at another speed each time.
             guard let split = effects.filter({ !isOwn($0.key) }).min(by: { $0.value.safe.speed < $1.value.safe.speed }) else { return effects }
             return effects.filter { isOwn($0.key) }.merging([.fade: KaraokeEffectAmount(speed: split.value.speed)]) { own, _ in own }
@@ -312,7 +352,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -326,7 +366,8 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         self.init(
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
             fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
-            gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop)
+            gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop),
+            choreography: one(.choreography)
         )
     }
 
@@ -345,6 +386,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(glowOutline, forKey: .glowOutline)
         try c.encodeIfPresent(popOff, forKey: .popOff)
         try c.encodeIfPresent(backdrop, forKey: .backdrop)
+        try c.encodeIfPresent(choreography, forKey: .choreography)
     }
 }
 
@@ -400,6 +442,11 @@ public struct KaraokeAnimationPreset: Identifiable, Codable, Equatable, Hashable
         .beat("Wave Ripple", .waveRipple), .beat("Pendulum", .pendulumSwing), .beat("Heartbeat", .heartbeatDoublePulse), .beat("Glitch Slice", .glitchSlice),
         .beat("Ink Bleed", .inkBleedBloom), .beat("Strobe", .strobeFlash), .beat("Jump & Hold", .typeJumpHold), .beat("Echo Ribbon", .motionEchoRibbon),
         .beat("Rubber Band", .rubberBandStretch), .beat("Jello", .wobbleJello), .beat("Split Snap", .verticalSplitSnap),
+        // 19i
+        .line("Split Curtain", .centerOutSplitCurtain), .line("Katana Slash", .diagonalKatanaSlash), .line("Four Slats", .venetianBlinds),
+        .line("Iris", .irisCircleExpand), .line("Spotlight Pass", .movingSpotlightWindow), .line("Whip Pan", .whipPanBlur), .line("Shatter", .shatterScatterOut),
+        .line("Curtain Drop", .gravityCurtainDrop), .line("Smoke", .smokeMistEvaporate), .line("Glitch Tear", .glitchTearSnapOut),
+        .line("Page Turn", .pageTurnFold3D), .line("Chromatic Split", .chromaticSplitExit),
     ]
 
     /// Several effects that go well together.

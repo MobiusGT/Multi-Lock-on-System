@@ -177,6 +177,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     /// 19d-3a songs with an effect of their own. `ASSExporter.render` writes them after the dialogue, in place of the lines that they
     /// show, and the script takes over their size. Empty adds nothing, so golden `.ass` fixtures stay byte-identical.
     public var importedKaraoke: [ImportedKaraokeBlock] = []
+    /// 19i: lines that are not written, but that a karaoke line with a choreography has to leave time for, or takes turns with. Only for
+    /// the preview of one line; an export has all of them anyway.
+    public var karaokeContext: [ExportableSubtitleCue] = []
 
     public init(
         exportSRT: Bool = true,
@@ -687,11 +690,19 @@ public enum ASSExporter: Sendable {
         }
 
         let timingOffset = styleCfg.globalTimingOffsetMs
-        for (cueOffset, cue) in valid.enumerated() {
+        func times(of cue: ExportableSubtitleCue) -> (ownStartMs: Int, startMs: Int, endMs: Int) {
             let startMs = cue.frameTiming?.assStartMs(at: cue.startMs) ?? cue.startMs
             let endMs = cue.frameTiming?.assEndMs(at: cue.endMs) ?? cue.endMs
             let shiftedStart = min(SubtitleTime.limit - 10, max(0, SubtitleTime.clamp(startMs) + SubtitleTime.clamp(timingOffset)))
-            let shiftedEnd = max(shiftedStart + 10, SubtitleTime.clamp(endMs) + SubtitleTime.clamp(timingOffset))
+            return (startMs, shiftedStart, max(shiftedStart + 10, SubtitleTime.clamp(endMs) + SubtitleTime.clamp(timingOffset)))
+        }
+        // 19i: nil unless a line has a choreography.
+        let staging = KaraokeCueStaging(valid, context: options.karaokeContext, songs: songs) { cue in
+            let times = times(of: cue)
+            return (KaraokeEngine.centiseconds(times.startMs) * 10, KaraokeEngine.centiseconds(times.endMs) * 10)
+        }
+        for (cueOffset, cue) in valid.enumerated() {
+            let (startMs, shiftedStart, shiftedEnd) = times(of: cue)
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
@@ -773,8 +784,16 @@ public enum ASSExporter: Sendable {
                     karaoke, start: start, end: end, actor: actorName, tags: tags, leadCs: lead, playResY: playResY, escape: escapeASSSyllable
                 ) : karaokeStyles.animatedEvents(
                     karaoke, startCs: KaraokeEngine.centiseconds(shiftedStart), endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName,
-                    isTop: cue.zone == .top, isItalic: cue.isItalic, leadCs: lead, escape: escapeASSSyllable
+                    isTop: cue.zone == .top, isItalic: cue.isItalic, leadCs: lead, entry: staging?.entries[cueOffset], escape: escapeASSSyllable
                 )
+                continue
+            }
+            if let entry = staging?.entries[cueOffset], let choreography = entry.companion, let styleLine = lines.first(where: { $0.hasPrefix("Style: \(style),") }),
+               let events = karaokeStyles.companionEvents(
+                   choreography, entry, text: cue.text, styleLine: styleLine, tags: tags, startCs: KaraokeEngine.centiseconds(shiftedStart),
+                   endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName, escape: escapeASSText
+               ) {
+                lines += events
                 continue
             }
             let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"

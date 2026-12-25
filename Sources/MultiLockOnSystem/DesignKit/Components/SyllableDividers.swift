@@ -30,6 +30,8 @@ struct SyllableActions {
     let play: @MainActor (ClosedRange<Int>) -> Void
     /// Each call is one `⌘Z` step: the syllables, the ones that they replace, and what was done.
     let commit: @MainActor (_ new: CueKaraoke, _ old: CueKaraoke, _ name: String) -> Void
+    /// 19i: starts a new line at a syllable. Nil where a line stays one line.
+    var splitLine: (@MainActor (Int) -> Void)?
 }
 
 /// What the pointer does. It belongs to the strips of one line and never to the model, so a drag draws only the dividers again. The
@@ -210,6 +212,11 @@ struct SyllableLane: View {
             change("Merge with Next", "arrow.right.to.line", karaoke.mergingSyllable(index))
             change("Merge with Previous", "arrow.left.to.line", index > 0 ? karaoke.mergingSyllable(index - 1) : nil)
         }
+        if let splitLine = actions.splitLine {
+            Divider()
+            Button("Split Line Here", systemImage: "square.split.2x1") { splitLine(index) }
+                .disabled(track.isLocked || karaoke.split(beforeSyllable: index) == nil)
+        }
     }
 
     private func change(_ title: String, _ symbol: String, _ new: CueKaraoke?) -> some View {
@@ -298,7 +305,8 @@ extension AppModel {
         let uid = cue.uid
         return SyllableActions(
             play: { [weak self] span in if let self, let cue = fetchCue(uid: uid) { toggleAudioClip(for: cue, window: span) } },
-            commit: { [weak self, weak undoManager] new, old, name in self?.setSyllables(new, from: old, of: uid, name: name, undoManager: undoManager) }
+            commit: { [weak self, weak undoManager] new, old, name in self?.setSyllables(new, from: old, of: uid, name: name, undoManager: undoManager) },
+            splitLine: { [weak self, weak undoManager] in self?.splitKaraokeLine(uid, beforeSyllable: $0, undoManager: undoManager) }
         )
     }
 

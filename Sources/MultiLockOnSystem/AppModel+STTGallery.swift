@@ -140,7 +140,11 @@ extension AppModel {
         endGalleryHold()
         pauseOtherPlaybackControllers(except: galleryPlayer)
         let timeline = episodeFrames(of: cue.jobUID).timeline, range = galleryRange(of: cue)
-        galleryPlayer.playRange(startMs: timeline.playerMs(forMs: range.lowerBound), endMs: timeline.playerMs(forMs: range.upperBound), preRollMs: 0, loop: loops)
+        // 19i: a line with a choreography is on screen before and after it is sung.
+        let leads = (shownKaraoke(of: cue)?.animation ?? .none).shownLeads(startMs: range.lowerBound)
+        galleryPlayer.playRange(
+            startMs: timeline.playerMs(forMs: range.lowerBound - leads.inMs), endMs: timeline.playerMs(forMs: range.upperBound + leads.outMs), preRollMs: 0, loop: loops
+        )
     }
 
     /// 18o: with frames on screen, a line starts at its first whole frame, so the video shows the number that the line has. A time

@@ -168,9 +168,12 @@ public enum ImportedKaraokeBlockEngine {
     public static func reapply(
         _ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = [], video: KaraokeVideoShape = .init(), limits: KaraokeLuaLimits = .song
     ) async throws -> Reapplied {
-        guard !block.templates.isEmpty else { throw ImportedKaraokeError.noTemplates }
+        guard !block.templates.isEmpty || block.choreography != nil else { throw ImportedKaraokeError.noTemplates }
         guard !block.lines.isEmpty else { throw ImportedKaraokeError.noLines }
+        // 19i: no script has to run for it.
+        if block.choreography != nil { return try await choreographed(block) }
         var block = block
+        block.wakeTemplate()
         // As Aegisub does: the source stays in the script as a comment.
         for index in block.lines.indices where !block.lines[index].event.isKaraokeSource {
             block.lines[index].event.isComment = true

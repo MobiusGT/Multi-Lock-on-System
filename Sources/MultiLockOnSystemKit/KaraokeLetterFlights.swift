@@ -151,7 +151,9 @@ extension KaraokeLineAnimator {
 
     /// Every text of a line with a place of its own.
     func cells(_ pieces: [KaraokeLineLayout.Piece], rows: [CGRect]) -> [Cell] {
-        let line = lineMotion, count = animation.needsLetters ? pieces.reduce(0) { $0 + $1.text.count } : 0, shares = shares(pieces, rows: rows)
+        let passages = passages(pieces, rows: rows)
+        if !passages.isEmpty { return stagedCells(pieces, rows: rows, passages: passages) }
+        let line = lineMotion, count = needsLetters ? pieces.reduce(0) { $0 + $1.text.count } : 0, shares = shares(pieces, rows: rows)
         let arrivals = flights(animation.entrances, letters: count, isArrival: true), departures = flights(animation.exits, letters: count, isArrival: false)
         var first = 0
         return pieces.enumerated().flatMap { number, piece -> [Cell] in
@@ -206,7 +208,7 @@ extension KaraokeLineAnimator {
     }
 
     /// The letters of a syllable, each at its place, for whoever moves them.
-    private func singles(_ piece: KaraokeLineLayout.Piece, reach: Reach, shares: [Double]?) -> [(place: Int, letter: Cell)] {
+    func singles(_ piece: KaraokeLineLayout.Piece, reach: Reach, shares: [Double]?) -> [(place: Int, letter: Cell)] {
         var left = (isVertical ? piece.center.y : piece.center.x) - piece.length / 2
         return zip(piece.text, reach.edges).enumerated().compactMap { place, letter in
             let middle = (left + letter.1) / 2
@@ -224,7 +226,7 @@ extension KaraokeLineAnimator {
     /// Letters that go up, or grow, one after the other while the syllable is sung. Each of them has its own part of a sweep. A move
     /// must not cut that part, so the letter stays up until it is over.
     /// - Returns: The letters, and when the syllable is one text again. Nil without such an effect.
-    private func wave(
+    func wave(
         _ piece: KaraokeLineLayout.Piece, reach: Reach, shares: [Double]?, motion: Motion, on line: Motion, until limit: Int
     ) -> (cells: [Cell], end: Int)? {
         guard animation.movesSungLetters, detail.hasLetters, piece.endCs > piece.startCs, !reach.edges.isEmpty else { return nil }

@@ -10,13 +10,15 @@ final class KaraokeGallery {
     enum Page: String, CaseIterable { case library = "Library", customize = "Customize" }
 
     enum Filter: Hashable, CaseIterable {
-        case all, category(KaraokePresetCategory), custom
+        case all, favorites, recent, category(KaraokePresetCategory), custom
 
-        static let allCases: [Filter] = [.all] + KaraokePresetCategory.allCases.map(Filter.category) + [.custom]
+        static let allCases: [Filter] = [.all, .favorites, .recent] + KaraokePresetCategory.allCases.map(Filter.category) + [.custom]
 
         var title: String {
             switch self {
             case .all: "All"
+            case .favorites: "Favorites"
+            case .recent: "Recently Used"
             case .category(let category): category.title
             case .custom: "Custom"
             }
@@ -25,6 +27,8 @@ final class KaraokeGallery {
         var help: String {
             switch self {
             case .all: "Show every preset"
+            case .favorites: "Show only the presets with a star"
+            case .recent: "Show only the last \(KaraokePins.recentLimit) presets that you used"
             case .category(let category): "Show only \(category.title) presets"
             case .custom: "Show only the presets that you saved"
             }
@@ -43,6 +47,8 @@ final class KaraokeGallery {
     var page = Page.library
     var filter = Filter.all
     var search = ""
+    /// 19i: the categories of the **Customize** page.
+    let effects = KaraokeEffectBrowser()
     /// The cards scroll. None of them moves until they rest.
     var isScrolling = false
 
@@ -64,10 +70,16 @@ final class KaraokeGallery {
 
     /// The cards for the filter and the search.
     func shelves(of shelf: KaraokeAnimationShelf) -> [Shelf] {
+        let words = search.split(whereSeparator: \.isWhitespace)
+        // 19i: on top of everything else, but a search finds each preset once.
+        let favorites = Shelf(title: Filter.favorites.title, presets: shelf.presets(named: shelf.pins.listed.favorites))
+        let recent = Shelf(title: Filter.recent.title, presets: shelf.presets(named: shelf.pins.listed.recent))
         let all: [Shelf] = switch filter {
+        case .favorites: [favorites]
+        case .recent: [recent]
         case .all:
             // **None** is the plainest of the plain ones.
-            KaraokePresetCategory.allCases.map { Shelf(title: $0.title, presets: ($0 == .cleanBroadcast ? [Self.none] : []) + shelf.open($0.presets)) }
+            (words.isEmpty ? [favorites, recent] : []) + KaraokePresetCategory.allCases.map { Shelf(title: $0.title, presets: ($0 == .cleanBroadcast ? [Self.none] : []) + shelf.open($0.presets)) }
                 + [
                     Shelf(title: "Custom", presets: shelf.saved), Shelf(title: "More Combinations", presets: shelf.open(KaraokeAnimationPreset.combos)),
                     Shelf(title: "Single Effects", presets: shelf.singles),
@@ -75,7 +87,6 @@ final class KaraokeGallery {
         case .category(let category): [Shelf(title: category.title, presets: shelf.open(category.presets))]
         case .custom: [Shelf(title: "Custom", presets: shelf.saved)]
         }
-        let words = search.split(whereSeparator: \.isWhitespace)
         // 19h: with this many presets, the events are only counted for someone who may be looking for them.
         let asksForWeight = words.contains { word in KaraokeComplexity.allCases.contains { $0.title.localizedStandardContains(word) } }
         return all.compactMap { shelf in

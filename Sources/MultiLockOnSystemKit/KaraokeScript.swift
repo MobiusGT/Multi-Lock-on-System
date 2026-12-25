@@ -128,6 +128,14 @@ struct KaraokeScriptStyle: Equatable {
     }
 
     var primaryHex: String { "#" + Self.hexDigits(fields[3]).suffix(6).reversedPairs }
+    // 19i: for a line that is drawn in its look.
+    var secondaryHex: String { "#" + Self.hexDigits(fields[4]).suffix(6).reversedPairs }
+    var outlineHex: String { "#" + Self.hexDigits(fields[5]).suffix(6).reversedPairs }
+    var outline: Double { max(0, number(16, 0)) }
+    var shadow: Double { max(0, number(17, 0)) }
+    /// As on a number pad.
+    var alignment: Int { Int(min(9, max(1, number(18, 2).rounded(.towardZero)))) }
+    var margins: (left: Double, right: Double, vertical: Double) { (max(0, number(19, 0)), max(0, number(20, 0)), max(0, number(21, 0))) }
 
     /// The style that karaskel makes for the furigana of this one.
     var furigana: Self {

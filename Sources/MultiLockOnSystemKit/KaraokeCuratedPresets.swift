@@ -8,6 +8,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case cleanBroadcast, magicalGirl, shonenAction, neonCyber, romancePetals, retroPop, perspective3D, minimalist
     // 19h
     case popOffFall, gradientsHollow
+    // 19i
+    case wholeLine, asymmetricCinema
 
     public var title: String {
         switch self {
@@ -21,10 +23,12 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .minimalist: "Minimalist"
         case .popOffFall: "Pop-Off & Fall"
         case .gradientsHollow: "Gradients & Hollow Glow"
+        case .wholeLine: "Whole-Line Choreography & Dual-Row"
+        case .asymmetricCinema: "Asymmetric Cinema"
         }
     }
 
-    public var presets: [KaraokeAnimationPreset] { KaraokeAnimationPreset.gallery[self] ?? [] }
+    public var presets: [KaraokeAnimationPreset] { KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? [] }
 
     /// Nil for a preset that is not one of the gallery.
     public init?(of name: String) {
@@ -82,7 +86,7 @@ extension KaraokeAnimationPreset {
     public var complexity: KaraokeComplexity { animation.complexity(fill: fill ?? .kf) }
 
     /// All of them, in the order of their categories.
-    public static let curated: [KaraokeAnimationPreset] = KaraokePresetCategory.allCases.flatMap { gallery[$0] ?? [] }
+    public static let curated: [KaraokeAnimationPreset] = KaraokePresetCategory.allCases.flatMap(\.presets)
 
     fileprivate static let gallery: [KaraokePresetCategory: [KaraokeAnimationPreset]] = {
         typealias Amount = KaraokeEffectAmount

@@ -64,6 +64,13 @@ struct KaraokeSongsCard: View {
         }
         // The step belongs to the page, so ⌘Z works after the sheet is closed.
         .sheet(item: $shelf.carrying) { KaraokeSongCarrySheet(request: $0, undoManager: undoManager).sheetCanvas() }
+        .sheet(item: $shelf.resyncing) { request in
+            let song = model.karaokeSong(request.song, of: request.episode)
+            KaraokeResyncSheet(what: song?.name ?? "Song", firstMs: song?.lines.map(\.startMs).min() ?? song?.startMs ?? 0, lastMs: song?.endMs ?? 0) {
+                model.resyncKaraokeSong(request.song, of: request.episode, by: $0, undoManager: undoManager)
+            }
+            .sheetCanvas()
+        }
     }
 }
 
@@ -134,7 +141,10 @@ private struct KaraokeSongDetails: View {
         let shelf = model.subReviewTools.songs, isWorking = shelf.working == song.id
         VStack(alignment: .leading, spacing: Space.md) {
             WrappingRow(spacing: Space.sm) {
-                if song.canReapply {
+                if song.choreography != nil {
+                    StatusBadge(title: "Choreography", symbol: "arrow.left.and.right.text.vertical", tone: .info)
+                        .help("The app draws the lines of this song, and they come in and go out as a whole")
+                } else if song.canReapply {
                     StatusBadge(title: "Template", symbol: "curlybraces", tone: .info)
                         .help("The effect can be made again from the lyrics")
                 } else {
@@ -154,17 +164,21 @@ private struct KaraokeSongDetails: View {
                 ) { Task { await model.readKaraokeSongs(of: episode) } }
             }
             ForEach(shelf.notes[song.id] ?? [], id: \.self) { KaraokeSongNote($0) }
-            if !song.lines.isEmpty, song.templates.isEmpty {
+            if !song.lines.isEmpty, song.templates.isEmpty, song.choreography == nil {
                 KaraokeSongNote("The fx rows don't follow the lyrics, because this song has no template. Choose one of the built-in templates to make new rows.")
             }
             actions(isWorking: isWorking)
             Group {
                 lyrics
                 if let summary {
-                    if song.canReapply, !summary.swatches.isEmpty { colors(summary.swatches) }
+                    // 19i: the colors of a template do nothing while the app draws the song.
+                    if song.canReapply, song.choreography == nil, !summary.swatches.isEmpty { colors(summary.swatches) }
                     layers(summary.layers)
                 }
-                if !song.lines.isEmpty { templates(isWorking: isWorking) }
+                if !song.lines.isEmpty {
+                    KaraokeSongStaging(song: song, episode: episode)
+                    templates(isWorking: isWorking)
+                }
             }
             .disabled(isWorking)
         }
@@ -183,11 +197,11 @@ private struct KaraokeSongDetails: View {
                 Button("Stop", systemImage: "stop.fill") { shelf.stop() }
                     .help("Stop now. The song keeps the rows that it has")
             } else if song.canReapply {
-                Button("Re-Apply Template", systemImage: "arrow.triangle.2.circlepath") {
+                Button(song.choreography == nil ? "Re-Apply Template" : "Draw Again", systemImage: "arrow.triangle.2.circlepath") {
                     model.reapplyKaraokeSong(song.id, of: episode, undoManager: undoManager)
                 }
                 .disabled(shelf.working != nil)
-                .help("Make the fx rows of \(song.name) again from its lyrics and template. Nothing else changes (undo with ⌘Z)")
+                .help("Make the fx rows of \(song.name) again from its lyrics and \(song.choreography == nil ? "template" : "choreography"). Nothing else changes (undo with ⌘Z)")
             } else if song.lines.isEmpty {
                 Button("Reconstruct Editable Lyrics", systemImage: "text.magnifyingglass") {
                     model.reconstructSongLyrics(song.id, of: episode, undoManager: undoManager)
@@ -209,6 +223,14 @@ private struct KaraokeSongDetails: View {
                     .disabled(shiftMs == 0 || isWorking)
                     .help("Move the lyrics and all fx rows of \(song.name) together (undo with ⌘Z)")
             }
+            if song.lines.contains(where: \.isTimed) {
+                Button("Add Lead-Ins", systemImage: "arrow.left.to.line") { model.addSongLeadIns(song.id, of: episode, undoManager: undoManager) }
+                    .disabled(isWorking)
+                    .help("Start each line up to \(KaraokeLeadInNormalizer.usualLeadMs) ms earlier where there is room, so its entrance is over before the first syllable (undo with ⌘Z)")
+            }
+            Button("Convert Frame Rate…", systemImage: "speedometer") { shelf.resyncing = .init(song: song.id, episode: episode) }
+                .disabled(isWorking)
+                .help("Stretch the lyrics, syllables and fx rows to a release with another speed, such as 25 and 23.976 fps")
             Button("Carry to Other Episodes…", systemImage: "square.on.square") { shelf.carrying = .init(song: song.id, episode: episode) }
                 .disabled(isWorking || episode == KaraokeSongShelf.looseEpisode)
                 .help("Put a copy of this song into other episodes of the season")
@@ -364,6 +386,7 @@ private struct KaraokeSongLyrics: View {
                     .frame(width: LayoutMetric.glossaryCategoryWidth, alignment: .leading)
                     .help(line.event.style)
             }
+            KaraokeChorusToggle(song: song, episode: episode, line: line, isLocked: locks.isTextLocked)
             Toggle("Syllables", systemImage: "waveform", isOn: Binding(
                 get: { isShown }, set: { shelf.selected = $0 ? .init(song: song, line: line.id) : nil }
             ))
@@ -408,7 +431,7 @@ private struct KaraokeLyricField: View {
             .textFieldStyle(.roundedBorder)
             .focused($isEditing)
             .disabled(isLocked)
-            .help(isLocked ? "The text of this line is locked in Sub Review" : "Other words get the time of the old ones. Then click Re-Apply Template (undo with ⌘Z)")
+            .help(isLocked ? "The text of this line is locked in Sub Review" : "Other words get the time of the old ones. Then draw the song again (undo with ⌘Z)")
             .onSubmit(take)
             .onChange(of: isEditing) { if !isEditing { take() } }
             .onDisappear(perform: take)

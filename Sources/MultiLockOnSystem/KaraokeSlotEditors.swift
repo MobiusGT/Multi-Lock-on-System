@@ -5,9 +5,7 @@ import SwiftUI
 
 /// One of several ways, or none, with its strength and speed: **Pop & Return** and **Glow Outline**.
 struct KaraokeVariantEditor<Kind: CaseIterable & Codable & Hashable & Sendable>: View {
-    /// Of the slot.
-    let slot: String
-    let help: String
+    let slot: KaraokeAnimationEffects.Slot
     let title: (Kind) -> String
     let explained: (Kind) -> String
     let path: WritableKeyPath<KaraokeAnimation, KaraokeVariant<Kind>?>
@@ -16,16 +14,16 @@ struct KaraokeVariantEditor<Kind: CaseIterable & Codable & Hashable & Sendable>:
     var body: some View {
         let variant = steps.now.animation[keyPath: path]
         AdaptiveOptionPicker(
-            slot, options: [nil] + Array(Kind.allCases).map(Optional.some),
+            slot.rawValue, options: [nil] + Array(Kind.allCases).map(Optional.some),
             selection: steps.binding({ $0.animation[keyPath: path]?.kind }, { choice, kind in
                 // Its strength stays while someone tries out the others.
                 choice.animation[keyPath: path] = kind.map { KaraokeVariant($0, choice.animation[keyPath: path]?.amount ?? KaraokeEffectAmount()) }
-            }), help: help
+            }), help: slot.help
         ) { $0.map(title) ?? "None" }
         .fixedSize()
         if let variant {
             KaraokeSlotNote(explained(variant.kind) + ".")
-            KaraokeAmountSliders(title: slot, amount: variant.amount, steps: steps) { part, value in
+            KaraokeAmountSliders(title: slot.rawValue, amount: variant.amount, steps: steps) { part, value in
                 steps.choice.wrappedValue.animation[keyPath: path]?.amount[keyPath: part] = value
             }
         }
@@ -69,19 +67,12 @@ struct KaraokePopOffEditor: View {
 
 // MARK: - 19h The shape behind a syllable
 
+/// 19i: what all kinds of backdrops have in common. The kinds are in categories above it.
 struct KaraokeBackdropEditor: View {
     let steps: KaraokeChoiceSteps
 
     var body: some View {
-        let backdrop = steps.now.animation.backdrop
-        AdaptiveOptionPicker(
-            "Backdrop", options: [nil] + BackdropPopVariant.allCases.map(Optional.some),
-            selection: steps.binding({ $0.animation.backdrop?.variant }, Self.use),
-            help: "The shape behind each sung syllable. It is drawn with \\p1 below the text, so the video needs no extra files"
-        ) { $0?.title ?? "None" }
-        .fixedSize()
-        if let backdrop {
-            KaraokeSlotNote(backdrop.variant.help + ".")
+        if let backdrop = steps.now.animation.backdrop {
             if backdrop.variant.usesShape {
                 AdaptiveOptionPicker(
                     "Backdrop Shape", options: KaraokeBackdropShape.allCases,
@@ -97,13 +88,6 @@ struct KaraokeBackdropEditor: View {
             .font(.caption)
             .controlSize(.small)
         }
-    }
-
-    private static func use(_ choice: inout KaraokeAnimationChoice, _ variant: BackdropPopVariant?) {
-        guard let variant else { return choice.animation.backdrop = nil }
-        let isNew = choice.animation.backdrop == nil
-        if isNew { choice.animation.backdrop = BehindSyllableBackdrop(variant: variant) } else { choice.animation.backdrop?.variant = variant }
-        if isNew, let palette = choice.palette { choice.animation = palette.color(choice.animation) }
     }
 
     private func slider(

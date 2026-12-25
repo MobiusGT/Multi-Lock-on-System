@@ -319,7 +319,12 @@ public enum SeasonThemeTemplateEngine: Sendable {
     public static func carried(_ song: ImportedKaraokeBlock, toStartMs startMs: Int, offsetMs: Int = 0) -> ImportedKaraokeBlock {
         var copy = song
         copy.id = UUID()
-        for index in copy.lines.indices { copy.lines[index].id = UUID() }
+        copy.lineChoreographyOverrides = [:]
+        for index in copy.lines.indices {
+            copy.lines[index].id = UUID()
+            // 19i: a chorus keeps its own choreography there too.
+            copy.lineChoreographyOverrides[copy.lines[index].id] = song.lineChoreographyOverrides[song.lines[index].id]
+        }
         copy.needsReapply = song.needsReapply
         copy.shift(byMs: startMs + offsetMs - start(of: song))
         return copy

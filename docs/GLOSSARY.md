@@ -55,12 +55,18 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |
 | Entrance, Exit, Fill, Beat, Particles | Some of the parts of a Karaoke Animation under **Customize**: the start of the line, its end, how a syllable takes its color, what it does while it is sung, and the small shapes around it. Entrances, exits and beats have sliders for **Intensity** and **Speed**, particles for **Density** and **Size** | Intro, Outro, Highlight, Sparks, Emitter |
+| Whole Line, Choreography | How a whole line of karaoke comes in and leaves: two effects, each with **Direction**, **Pace**, **Moves As** and **Order**. **Leave the Same Way** uses one for both. A Song Block can have one for all of its lines | Macro FX, Staging, Transition |
+| Lead-In, Lead-Out | The time in which a line of karaoke can be seen before and after its own times. It is shorter when the next line is close | Preline, Postline, Preroll |
+| Lines Take Turns | Every other line of a song comes from the other side, or has a row of its own | Alternating, Odd/Even, Dual-Row |
+| Translations Follow | The translation of a sung line comes and goes with it, in the same way or softly | Paired Sync, Mirror |
+| Chorus Line | A line of a Song Block with the star. It has the choreography under **Chorus** and not the one under **Song** | Override, Highlight Line |
 | Gradient | Two to five colors across the sung letters, their outline or both, in one of four directions. Twelve palettes start it, and **Ultra** makes the one from top to bottom smoother | Color Ramp, Blend |
 | Pop & Return | What a syllable does as it is sung before it goes back to its place: a pop, a spring, a tilt or a squash. A Karaoke Animation has one of the seven, next to its beats | Bounce Mode, Impact |
 | Glow Outline | Sung syllables lose their inside and keep glowing edges until the line ends. There are five kinds | Hollow Mode, Neon Stroke |
 | Pop-Off & Fall | Sung letters come off the line and fall. With **Copy Leaves** the line stays below a copy that falls, and with **Letters Leave** nothing stays. **Pieces** says what falls together | Detach, Gravity, Shatter |
 | Backdrop (Karaoke) | A shape or a light behind each sung syllable, below all text. It has sliders for **Size**, **Opacity** and **Speed** | Background, Slot 5, Layer 0 |
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
+| Favorites, Recently Used | The presets with your star, and the last twelve that you used. Both are filters and the first shelves of the Library | Pinned, History |
 | Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them. It is under **Custom** in the Library | Macro |
 | Light, Medium, Heavy FX | The badge of a preset: how much a player has to draw for a usual line. Light is one or two events, Heavy FX more than 80 | Low, High, Performance |
 | Own Colors | The lines keep the colors of their Karaoke Style. A palette or a color of your own replaces them with **Apply** | Default, Reset Colors |
@@ -142,6 +148,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
 | Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
 | Split Syllable / Merge with Next / Merge with Previous | In the menu of a syllable below the waveform. The line keeps its length. A click plays the syllable, and dragging its divider moves where the next one starts | Cut, Join |
+| Split Line Here / Split Line Before / Merge with Next Karaoke Line | Make two karaoke lines of one before a syllable, or one of two. Every syllable stays at its time | Cut Line, Join Lines |
+| Add Lead-Ins | Start karaoke lines a little earlier with an empty `\k`, as far as there is room. The syllables stay at their times | Pad, Preroll |
+| Convert Frame Rate… | Move karaoke to a video with another speed, such as 25 to 23.976 fps: lines, syllables and the times in tags together | Resync, Stretch, FPS Fix |
+| Import Lyrics (.lrc)… / Export LRC… / Export Enhanced LRC… | Lyrics with a time for each line, or for each word too | Lyrics Sync |
 | Karaoke Pipeline | The steps in **Engines & Pipeline** that prepare the sound of songs for **Auto-Time Syllables**. Each one can be off | Song Mode, 2nd Pipeline |
 | Raw mix / Dry vocals | The sound of a song as it is, and its voice alone without instruments and echo | Original, Stem, Acapella |
 | Remove Karaoke Timing | Show the line without karaoke again. Its text stays | Clear Tags |

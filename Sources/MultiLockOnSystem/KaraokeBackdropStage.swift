@@ -36,7 +36,8 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         switch scene {
         case .line(let line):
             guard let text = await line.script() else { return nil }
-            (script, startMs, durationMs) = (text, line.cue.startMs, max(100, line.cue.endMs - line.cue.startMs))
+            let times = line.shownTimes
+            (script, startMs, durationMs) = (text, times.lowerBound, max(100, times.upperBound - times.lowerBound))
             shape = CGSize(width: max(1, line.options.videoWidth), height: max(1, line.options.videoHeight))
         case .sample(let sample):
             (script, startMs, durationMs) = (sample.script, 0, KaraokePreviewSample.durationMs)

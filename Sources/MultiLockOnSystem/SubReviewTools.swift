@@ -91,6 +91,8 @@ final class SubReviewTools {
 
     var shift: LinesRequest?
     var styling: LinesRequest?
+    /// 19i: the lines that the sheet for frame rates is open for.
+    var resync: LinesRequest?
     var note: Note?
     var failure: Failure?
     private(set) var activity: Activity? { didSet { if activity != oldValue { mirror() } } }

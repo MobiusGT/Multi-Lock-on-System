@@ -105,6 +105,9 @@ struct LineToolItems: View {
             styleMenu
             tagMenu
             animationMenu
+            Menu("Karaoke Lines", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                KaraokeLineItems(model: model, lines: { lines }, cue: cue, undoManager: { undoManager })
+            }
             Button("Remove Karaoke Timing", systemImage: "xmark") { model.removeKaraokeTiming(from: lines, undoManager: undoManager) }
                 .disabled(cue?.karaokeRaw.isEmpty == true)
                 .help("Show the line without karaoke again. Its text stays")
@@ -152,6 +155,10 @@ private struct KaraokeAnimationMenu: View {
             }))
             items(tools.animations.saved, current)
             Divider()
+            // 19i
+            let pins = tools.animations.pins, favorites = tools.animations.presets(named: pins.favorites), recent = tools.animations.presets(named: pins.recent)
+            if !favorites.isEmpty { Menu("Favorites") { items(favorites, current) } }
+            if !recent.isEmpty { Menu("Recently Used") { items(recent, current) } }
             // 19g: 36 in one list are too many to look through.
             ForEach(KaraokePresetCategory.allCases, id: \.self) { category in
                 Menu(category.title) { items(tools.animations.open(category.presets), current) }
@@ -201,6 +208,7 @@ struct TimingToolCommands: View {
                 .disabled(state.activity != nil)
             Button("Space Syllables Evenly") { model.spaceSyllablesEvenly(in: model.subReviewTargets, undoManager: undoManager) }
             Button("Karaoke Animation…") { model.editKaraokeAnimation(of: model.subReviewTargets) }
+            Menu("Karaoke Lines") { KaraokeLineItems(model: model, lines: { model.subReviewTargets }, undoManager: { undoManager }) }
             Button("Remove Karaoke Timing") { model.removeKaraokeTiming(from: model.subReviewTargets, undoManager: undoManager) }
         }
         .disabled(!isEnabled)
@@ -266,6 +274,14 @@ struct SubReviewToolSheets: ViewModifier {
             // The steps belong to the page, so ⌘Z works after the sheet is closed.
             .sheet(item: $tools.shift) { ShiftTimesSheet(request: $0, undoManager: undoManager).sheetCanvas() }
             .sheet(item: $tools.styling) { KaraokeStyleSheet(request: $0, undoManager: undoManager).sheetCanvas() }
+            .sheet(item: $tools.resync) { request in
+                let cues = request.lines.compactMap { model.fetchCue(uid: $0) }, open = cues.filter { !$0.cueLocks.isTimingLocked }
+                KaraokeResyncSheet(
+                    what: open.count == 1 ? "1 line" : "\(open.count) lines", firstMs: open.map(\.startMs).min() ?? 0, lastMs: open.map(\.endMs).max() ?? 0,
+                    lockedCount: cues.count - open.count
+                ) { model.resyncKaraoke(of: request.lines, by: $0, undoManager: undoManager) }
+                .sheetCanvas()
+            }
     }
 }
 
