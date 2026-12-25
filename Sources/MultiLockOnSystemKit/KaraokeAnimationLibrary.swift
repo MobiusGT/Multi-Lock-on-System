@@ -302,16 +302,19 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var backdrop: BehindSyllableBackdrop?
     /// 19i: nil without any, as in everything that was saved before.
     public var choreography: KaraokeLineChoreography?
+    /// 19j: what bounces from syllable to syllable with `KaraokeFillEffect.bouncingBallGuide`. Nil for the ball.
+    public var guideIcon: CompositeVectorIcon?
 
     public init(
         entrances: [KaraokeLineEffect: KaraokeEffectAmount] = [:], exits: [KaraokeLineEffect: KaraokeEffectAmount] = [:],
         beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
-        popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil
+        popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
+        guideIcon: CompositeVectorIcon? = nil
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
-        self.choreography = choreography
+        (self.choreography, self.guideIcon) = (choreography, guideIcon)
     }
 
     public var isEmpty: Bool { self == .none }
@@ -352,7 +355,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -367,7 +370,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
             fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
             gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop),
-            choreography: one(.choreography)
+            choreography: one(.choreography), guideIcon: one(.guideIcon)
         )
     }
 
@@ -387,6 +390,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(popOff, forKey: .popOff)
         try c.encodeIfPresent(backdrop, forKey: .backdrop)
         try c.encodeIfPresent(choreography, forKey: .choreography)
+        try c.encodeIfPresent(guideIcon, forKey: .guideIcon)
     }
 }
 
@@ -400,11 +404,14 @@ public struct KaraokeAnimationPreset: Identifiable, Codable, Equatable, Hashable
     public var animation: KaraokeAnimation
     /// 19g: nil leaves the colors of a line as they are. Only a saved preset has some.
     public var palette: KaraokeColorPalette?
+    /// 19j: what else a saved preset brings. Nil for one that is only an animation, as they all were before.
+    public var extras: KaraokePresetExtras?
 
     public var id: String { name }
 
-    public init(name: String, fill: KaraokeTagStyle? = nil, animation: KaraokeAnimation, palette: KaraokeColorPalette? = nil) {
+    public init(name: String, fill: KaraokeTagStyle? = nil, animation: KaraokeAnimation, palette: KaraokeColorPalette? = nil, extras: KaraokePresetExtras? = nil) {
         (self.name, self.fill, self.animation, self.palette) = (name, fill, animation, palette)
+        self.extras = extras?.isEmpty == false ? extras : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -412,7 +419,7 @@ public struct KaraokeAnimationPreset: Identifiable, Codable, Equatable, Hashable
         self.init(
             name: try c.decode(String.self, forKey: .name), fill: try? c.decodeIfPresent(KaraokeTagStyle.self, forKey: .fill),
             animation: (try? c.decodeIfPresent(KaraokeAnimation.self, forKey: .animation)) ?? .none,
-            palette: try? c.decodeIfPresent(KaraokeColorPalette.self, forKey: .palette)
+            palette: try? c.decodeIfPresent(KaraokeColorPalette.self, forKey: .palette), extras: try? c.decodeIfPresent(KaraokePresetExtras.self, forKey: .extras)
         )
     }
 

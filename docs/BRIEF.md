@@ -26,7 +26,7 @@ Fragmented multi-tool extraction workflows (VideoSubFinder, VideOCR, manual `ffm
 - **SubtitleCue:** start/end milliseconds, zone (`bottom`/`top`), Engine A text, Engine B text & confidence, edited final text, `isItalic`, `isDualSpeaker`, `secondaryText`, `isNoise`/`noiseReason`, `isMissingLineProbe`, verification state, flag reasons, cleaned crop frame path, revision rationale.
 - **STTSegment:** start/end milliseconds, language code, raw transcript, romanized text, English translation, divergence score/flag.
 - **ShowPreset:** name, source language, Bottom/Top normalized crop rects, exclusion mask rects, target style sample image paths, Show Glossary entries, timing & cleanup defaults, and customizable ASS v4+ styling & global `±ms` timing offset defaults.
-- **Project Archive:** portable `.mlosarchive` backup with a SHA-256 manifest, without source media, caches, models or credentials. `.zgmfx` bundles share one episode or carry season settings forward.
+- **Project Archive:** portable `.stts` backup with a SHA-256 manifest, without source media, caches, models or credentials. `.zgmfx` bundles share one episode or carry season settings forward.
 - **EngineConfig:** per-stage provider selection (Stage 1, 1.5, 2, 2.5 Romanizer/Translator, 3.5 QA), model IDs, parameters, Keychain API key references, and pipeline presets (`Max Accuracy`, `100% Local Offline`, `Fast Draft`).
 
 ## Shape

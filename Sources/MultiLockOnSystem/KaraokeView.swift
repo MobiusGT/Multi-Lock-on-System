@@ -540,7 +540,9 @@ struct KaraokePage: View {
                     controller: model.karaokePreviewPlayer,
                     activeCueStartMs: selectedLine?.startMs,
                     activeCueEndMs: selectedLine?.endMs,
-                    onAttachVideo: { pickVideoFile() }
+                    onAttachVideo: { pickVideoFile() },
+                    // 19j
+                    stageOverlay: { AnyView(KaraokePlacementHandles(picture: $0)) }
                 )
 
                 if model.magneticTimelinePreferences.showInKaraoke, model.karaokeDocument != nil {

@@ -68,6 +68,8 @@ struct KaraokeBackdropStage: View {
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     let scene: KaraokeBackdropScene
     var size: CGSize?
+    /// Beside the button.
+    var note = "No video, so the line plays on a dark backdrop."
     @State private var film: KaraokeBackdropFilm?
     @State private var place = 0
     @State private var isStopped: Bool?
@@ -106,7 +108,7 @@ struct KaraokeBackdropStage: View {
                     .buttonStyle(.borderless)
                     .disabled(film == nil)
                     .help(isPlaying ? "Stop the preview" : "Play the preview over and over")
-                Text("No video, so the line plays on a dark backdrop.")
+                Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -21,6 +21,8 @@ struct PsychoFramePlayerView: View {
     var isCompact = false
     /// Optional external reference frame for Onion-Skin Verify (e.g., Theater QC grab or checkpoint frame).
     var externalOnionSkinImage: CGImage? = nil
+    /// 19j: handles of a page on top of the video. It gets the rectangle that the picture has in the view.
+    var stageOverlay: ((CGRect) -> AnyView)? = nil
 
     @State private var videoContentRect: CGRect = .zero
     @State private var showCollisionBoxOverlay: Bool = false
@@ -96,6 +98,7 @@ struct PsychoFramePlayerView: View {
                                 )
                             }
                         }
+                        .overlay { if !isColorPickingActive, let stageOverlay { stageOverlay(videoContentRect) } }
                     }
 
                     if controller.isLoadingMedia {
@@ -299,6 +302,8 @@ struct PsychoFramePlayerView: View {
                             eyedropperError = message
                         }
                     )
+                } else if let stageOverlay {
+                    stageOverlay(fitted)
                 }
             }
         }

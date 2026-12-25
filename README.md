@@ -59,7 +59,7 @@ Current release: **`v1.2.0`**.
 | **Translation** | Translate or relay `.ass`, `.srt` and `.vtt` files with no video attached, using Apple Translation or your configured AI engine. |
 | **Review** | **Intelligent Cue Split**, per-cue text and timing locks, a Pop-Out Monitor, game controller support in Theater QC, and Translator Notes. |
 | **Mastering** | **Verified Master** exports that replace an earlier file only after every check passes, read-only AudioQC, Rendered Subtitle QC, **Season Auto-Master**, paired `eng`/`enm` honorifics tracks, and a pure-Swift ASS to Blu-ray PGS `.sup` encoder. |
-| **Projects** | `.csv`/`.xlsx` round trips with conflict review, SHA-256 verified `.mlosarchive` backups, episode checkpoints with visual diff, and an original CC0 sample project. |
+| **Projects** | `.csv`/`.xlsx` round trips with conflict review, SHA-256 verified `.stts` backups, episode checkpoints with visual diff, and an original CC0 sample project. |
 | **Everywhere** | A global **Command Palette** (`⌘K`), native Liquid Glass controls, four non-AI Shortcuts actions, opt-in Spotlight indexing per project, and the headless `mls-cli`. |
 
 ---
@@ -93,7 +93,7 @@ Press `⌘K` for the Command Palette, `⌘/` for keyboard shortcuts, and `⌃⌘
 | **Text Subtitles** | `.ass`, `.ssa`, `.srt`, `.vtt`, MP4 `mov_text` |
 | **Broadcast Captions** | EIA-608 `.scc`, ARIB STD-B24 (`.arib`, `.b24`) |
 | **Exports** | `.ass`, `.srt`, `.vtt`, Blu-ray `.sup`, remuxed `.mkv` (with fonts & chapters), searchable Diff `.pdf`, `.csv`, `.xlsx`, Markdown and JSON release reports |
-| **Projects** | `.zgmfx` episode bundles, `.mlosarchive` project archives, Show Preset `.json` bundles |
+| **Projects** | `.zgmfx` episode bundles, `.stts` project archives, Show Preset `.json` bundles |
 
 ---
 
@@ -149,7 +149,7 @@ swift test
 cli="/Applications/Multi Lock-on System.app/Contents/MacOS/mls-cli"
 "$cli" qc episode.ass --json
 "$cli" export episode.ass --format vtt --output episode.vtt
-"$cli" verify-archive episode.mlosarchive
+"$cli" verify-archive episode.stts
 "$cli" sample --output-dir ./sample
 ```
 

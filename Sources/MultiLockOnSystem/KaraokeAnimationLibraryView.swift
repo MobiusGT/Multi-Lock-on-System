@@ -7,6 +7,7 @@ import SwiftUI
 /// Karaoke page show the same one.
 struct KaraokeAnimationLibraryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     @Binding var choice: KaraokeAnimationChoice
     /// Of the preset that was clicked last, for `KaraokeAnimationNameRow`.
     @Binding var name: String
@@ -18,7 +19,8 @@ struct KaraokeAnimationLibraryView: View {
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
 
     var body: some View {
-        @Bindable var gallery = model.subReviewTools.animations.gallery
+        let shelf = model.subReviewTools.animations
+        @Bindable var gallery = shelf.gallery
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
                 Picker("View", selection: $gallery.page) {
@@ -35,6 +37,13 @@ struct KaraokeAnimationLibraryView: View {
                     KaraokeSearchField(title: "Search Effects", prompt: "Search effects", help: "Search the effects of every slot and their categories", text: $effects.search)
                 }
                 Spacer(minLength: 0)
+                KaraokePresetMenu(shelf: shelf, make: startNew)
+            }
+            if let message = shelf.message {
+                InlineBanner(
+                    symbol: message.isError ? "exclamationmark.triangle.fill" : "checkmark.circle", title: message.text, detail: nil, tone: message.isError ? .warning : .info,
+                    actionTitle: "Dismiss", actionHelp: "Close this message"
+                ) { shelf.message = nil }
             }
             switch gallery.page {
             case .library:
@@ -51,8 +60,26 @@ struct KaraokeAnimationLibraryView: View {
             // On a page that scrolls already, the slots start closed. In the sheet, the ones that the preset uses are open.
             if cardsHeight == nil { gallery.effects.open(for: choice) } else { gallery.effects.close() }
         }
+        // 19j: any other file goes where the rest of the window would take it.
+        .dropDestination(for: URL.self) { urls, _ in
+            let presets = urls.filter(KaraokeGATXCodec.accepts)
+            guard !presets.isEmpty else { return model.handleSmartDrop(urls: urls, from: model.sidebar, undoManager: undoManager) }
+            Task { await shelf.open(files: presets) }
+            return true
+        }
+        .modifier(KaraokePresetSheets(shelf: shelf))
         // Another page of the app has no use for it.
         .onDisappear { gallery.isScrolling = false }
+    }
+
+    /// 19j: starts with nothing, on the page that has every effect.
+    private func startNew() {
+        let shelf = model.subReviewTools.animations, before = choice
+        template?.wrappedValue = nil
+        choice = KaraokeAnimationChoice(fill: before.fill, palette: before.palette)
+        name = shelf.freeName("My Preset")
+        shelf.gallery.page = .customize
+        if choice != before { settle(before) }
     }
 
     private func scrolling(@ViewBuilder _ content: () -> some View) -> some View {
@@ -131,6 +158,7 @@ private struct KaraokeFilterPills: View {
 /// The presets for the filter and the search, with the templates below them.
 private struct KaraokePresetCards: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     @Binding var choice: KaraokeAnimationChoice
     @Binding var name: String
     /// 19d-3b: false while a template is chosen, so no preset looks like the chosen one.
@@ -149,7 +177,12 @@ private struct KaraokePresetCards: View {
                         ForEach(row.presets) { preset in
                             KaraokePresetCard(
                                 preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews, pins: shelf.pins
-                            ) { use(preset) }
+                            ) { use(preset) } items: {
+                                KaraokePresetItems(preset: preset, shelf: shelf, undoManager: undoManager) {
+                                    use(preset)
+                                    gallery.page = .customize
+                                }
+                            }
                         }
                     }
                 }
@@ -179,7 +212,7 @@ private struct KaraokePresetCards: View {
             let (text, symbol) = switch gallery.filter {
             case .favorites: ("No favorites yet. Point at a preset and click its star.", "star")
             case .recent: ("Nothing used yet. A preset comes here when lines or a song get it.", "clock")
-            default: ("No saved presets yet. Put effects together under Customize, name them and click Save.", "square.stack.3d.up")
+            default: ("No saved presets yet. Put effects together under Customize, name them and click Save, or drop a .gatx file here.", "square.stack.3d.up")
             }
             Label(text, systemImage: symbol)
                 .foregroundStyle(.secondary)
@@ -196,6 +229,8 @@ private struct KaraokePresetCards: View {
     }
 
     private func use(_ preset: KaraokeAnimationPreset) {
+        // 19j: vocalists are for a Song Block. Here they can only be read.
+        guard !preset.isOnlyForSongs else { return model.subReviewTools.animations.describing = .init(name: preset.name) }
         let before = choice
         name = preset.animation.isEmpty ? "" : preset.name
         choice.use(preset)
@@ -204,7 +239,7 @@ private struct KaraokePresetCards: View {
 }
 
 /// A preset with its picture. It moves while it is chosen or the pointer is over it, and rests while the cards scroll.
-private struct KaraokePresetCard: View {
+private struct KaraokePresetCard<Items: View>: View {
     let preset: KaraokeAnimationPreset
     let palette: KaraokeColorPalette?
     let isChosen: Bool
@@ -212,6 +247,8 @@ private struct KaraokePresetCard: View {
     let previews: KaraokePreviewThumbnailCache
     let pins: KaraokePins
     let use: () -> Void
+    /// 19j: what else can be done with it.
+    @ViewBuilder let items: Items
     @State private var isHovered = false
 
     var body: some View {
@@ -219,14 +256,21 @@ private struct KaraokePresetCard: View {
         Button(action: use) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 KaraokeCardPicture(
-                    sample: KaraokePreviewSample(preset, palette: palette), previews: previews, isMoving: (isChosen || isHovered) && !gallery.isScrolling
+                    sample: KaraokePreviewSample(preset.sample, palette: preset.isOnlyForSongs ? nil : palette), previews: previews, isMoving: (isChosen || isHovered) && !gallery.isScrolling
                 )
                 HStack(spacing: Space.xs) {
                     Text(preset.name)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    KaraokeComplexityBadge(complexity: complexity)
+                    if preset.isOnlyForSongs {
+                        Image(systemName: "music.mic")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("For Song Blocks")
+                    } else {
+                        KaraokeComplexityBadge(complexity: complexity)
+                    }
                 }
             }
             .padding(Space.xs)
@@ -235,13 +279,17 @@ private struct KaraokePresetCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .contextMenu { favoriteItem }
+        .contextMenu {
+            favoriteItem
+            if !preset.isPlain { items }
+        }
         // The star is only there under a pointer.
         .accessibilityActions { favoriteItem }
         .accessibilityLabel(preset.name)
         .accessibilityValue(complexity.title)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .help(preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)")
+        .help(preset.isOnlyForSongs ? "\(preset.name). \(preset.contents). Use it under Vocalists in a Song Block"
+            : preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)")
         .overlay(alignment: .topTrailing) {
             // **None** is always the first one of its shelf.
             if !preset.animation.isEmpty { KaraokeFavoriteStar(name: preset.name, pins: pins, isShown: isHovered).padding(Space.sm) }
@@ -330,6 +378,7 @@ private struct KaraokeCardPicture: View {
 /// Keeps the effects under a name, and copies or deletes a saved combination.
 struct KaraokeAnimationNameRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     let choice: KaraokeAnimationChoice
     @Binding var name: String
 
@@ -340,15 +389,18 @@ struct KaraokeAnimationNameRow: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: LayoutMetric.inspectorMin)
                 .help("Save keeps the effects under this name, for every episode")
-            Button("Save") { shelf.save(choice, named: name) }
+            Button("Save") { shelf.save(choice, named: name, undoManager: undoManager) }
                 .disabled(choice.animation.isEmpty || !shelf.canSave(choice, named: name))
                 .help(isSaved ? "Replace the saved combination with this name" : "Keep these effects under this name")
-            Button("Duplicate") { name = shelf.duplicate(choice, named: name) }
+            Button("Duplicate") { name = shelf.duplicate(choice, named: name, undoManager: undoManager) }
                 .disabled(choice.animation.isEmpty)
                 .help("Save a copy under a name of its own")
-            Button("Delete", role: .destructive) { shelf.delete(named: name) }
+            Button("Delete", role: .destructive) { shelf.delete(named: name, undoManager: undoManager) }
                 .disabled(!isSaved)
-                .help("Take the saved combination out of the list. Lines that use it keep their effects")
+                .help("Take the saved combination out of the list. Lines that use it keep their effects (undo with ⌘Z)")
+            Button("Details…") { shelf.describing = .init(name: name.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                .disabled(!isSaved)
+                .help("Change the name, pack, notes and font of the saved combination")
         }
     }
 }

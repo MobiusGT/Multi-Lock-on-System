@@ -168,8 +168,10 @@ public enum ImportedKaraokeBlockEngine {
     public static func reapply(
         _ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = [], video: KaraokeVideoShape = .init(), limits: KaraokeLuaLimits = .song
     ) async throws -> Reapplied {
-        guard !block.templates.isEmpty || block.choreography != nil else { throw ImportedKaraokeError.noTemplates }
+        guard !block.templates.isEmpty || block.choreography != nil || block.hasVocalists else { throw ImportedKaraokeError.noTemplates }
         guard !block.lines.isEmpty else { throw ImportedKaraokeError.noLines }
+        // 19j: some lines are drawn by the app and others by a template.
+        if block.hasVocalists { return try await staged(block, fonts: fonts, video: video, limits: limits) }
         // 19i: no script has to run for it.
         if block.choreography != nil { return try await choreographed(block) }
         var block = block
@@ -184,14 +186,14 @@ public enum ImportedKaraokeBlockEngine {
             limits: limits
         )
         guard !output.rows.isEmpty else { throw ImportedKaraokeError.noEffect(output.notes) }
-        block.effects = output.rows
         block.styles = block.styles + furiganaStyles(for: output.rows, in: block.styles)
+        block.effects = await placed(output.rows, block)
         block.needsReapply = false
         return Reapplied(block: block, missingFonts: output.missingFonts, notes: output.notes)
     }
 
     /// The styles that karaskel derives, if rows use them and the script doesn't have them.
-    private static func furiganaStyles(for rows: [KaraokeScriptEvent], in lines: [String]) -> [String] {
+    static func furiganaStyles(for rows: [KaraokeScriptEvent], in lines: [String]) -> [String] {
         let styles = lines.compactMap { KaraokeScriptStyle(line: $0) }, known = Set(styles.map(\.name)), used = Set(rows.map(\.style))
         return styles.map(\.furigana).filter { used.contains($0.name) && !known.contains($0.name) }.map(\.line)
     }

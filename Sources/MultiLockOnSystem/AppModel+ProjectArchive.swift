@@ -5,7 +5,7 @@ import Observation
 import SwiftData
 import UniformTypeIdentifiers
 
-// MARK: - 12-21c-2 Complete Project Archive & Restore (`.mlosarchive`)
+// MARK: - 12-21c-2 Complete Project Archive & Restore (`.stts`)
 
 struct ProjectArchiveNotice: Equatable {
     let title: String
@@ -110,7 +110,7 @@ extension AppModel {
         )
     }
 
-    /// Exports a complete SHA-256 verified `.mlosarchive` off `@MainActor`.
+    /// Exports a complete SHA-256 verified `.stts` off `@MainActor`.
     @discardableResult
     func exportProjectArchive(
         for job: ExtractionJob,
@@ -301,8 +301,8 @@ extension AppModel {
     func presentRestoreProjectArchivePanel() {
         guard projectArchiveRestoreSession == nil else { return }
         let panel = NSOpenPanel()
-        panel.title = "Restore Project Archive (.mlosarchive)"
-        panel.message = "Choose a .mlosarchive file to verify its SHA-256 integrity manifest and preview its contents before restoring."
+        panel.title = "Restore Project Archive (.stts)"
+        panel.message = "Choose a .stts file to verify its SHA-256 integrity manifest and preview its contents before restoring."
         panel.prompt = "Inspect"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false

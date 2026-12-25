@@ -88,8 +88,8 @@ public enum MLSCLICommandEngine: Sendable {
           Preserves enm sidecar metadata when --honorifics-enm is enabled and acquires
           Projects/.locks/<id>.lock when --project-dir is supplied.
 
-      verify-archive <file.mlosarchive> [--json]
-          Verify SHA-256 manifest digests and Zip-Slip/Zip-Bomb safety of a .mlosarchive backup.
+      verify-archive <file.stts> [--json]
+          Verify SHA-256 manifest digests and Zip-Slip/Zip-Bomb safety of a .stts backup.
 
       sample --output-dir <dir> [--json]
           Write the 100% original CC0 sample project (.ass, .srt, preset JSON, CC0 notice).
@@ -447,7 +447,7 @@ public enum MLSCLICommandEngine: Sendable {
         guard let archivePath else {
             return MLSCLIExecutionResult(
                 exitCode: .usageOrLockConflict,
-                stderr: "Usage: mls-cli verify-archive <file.mlosarchive> [--json]\n"
+                stderr: "Usage: mls-cli verify-archive <file.stts> [--json]\n"
             )
         }
 

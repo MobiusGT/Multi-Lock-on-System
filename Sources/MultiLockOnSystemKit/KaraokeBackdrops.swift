@@ -96,14 +96,20 @@ public struct BehindSyllableBackdrop: Codable, Equatable, Hashable, Sendable {
     /// `#RRGGBB`. Empty follows the colors of the line.
     public var primaryHex: String
     public var accentHex: String
+    /// 19j: a picture of its own in place of `shape`, for the variants that draw one. Nil without one, as in everything that was saved
+    /// before.
+    public var icon: CompositeVectorIcon?
 
     public init(
         shape: KaraokeBackdropShape = .hollowRing, variant: BackdropPopVariant = .hollowExpandingRipple, scale: Double = 1, opacity: Double = 0.7, speed: Double = 1,
-        primaryHex: String = "", accentHex: String = ""
+        primaryHex: String = "", accentHex: String = "", icon: CompositeVectorIcon? = nil
     ) {
         (self.shape, self.variant, self.scale, self.opacity, self.speed) = (shape, variant, scale, opacity, speed)
-        (self.primaryHex, self.accentHex) = (primaryHex, accentHex)
+        (self.primaryHex, self.accentHex, self.icon) = (primaryHex, accentHex, icon)
     }
+
+    /// The icon that is drawn.
+    var shownIcon: CompositeVectorIcon? { variant.usesShape ? icon : nil }
 
     /// Also for values from a file that someone edited.
     var safe: Self {
@@ -122,7 +128,8 @@ public struct BehindSyllableBackdrop: Codable, Equatable, Hashable, Sendable {
         func text(_ key: CodingKeys) -> String { (try? c.decodeIfPresent(String.self, forKey: key)) ?? "" }
         self.init(
             shape: try c.decode(KaraokeBackdropShape.self, forKey: .shape), variant: try c.decode(BackdropPopVariant.self, forKey: .variant), scale: number(.scale, 1),
-            opacity: number(.opacity, 0.7), speed: number(.speed, 1), primaryHex: text(.primaryHex), accentHex: text(.accentHex)
+            opacity: number(.opacity, 0.7), speed: number(.speed, 1), primaryHex: text(.primaryHex), accentHex: text(.accentHex),
+            icon: try? c.decodeIfPresent(CompositeVectorIcon.self, forKey: .icon)
         )
         self = safe
     }
@@ -150,9 +157,29 @@ extension KaraokeLineAnimator {
     /// The shapes behind a line, in the order of its syllables. They end with the line at the latest.
     func backdropEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> [KaraokeAnimatedEvent] {
         guard hasBackdrop, let backdrop = animation.backdrop?.safe, let colors = look.colors, limit > 0 else { return [] }
-        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, each = min(backdrop.variant.eventsEach, max(1, limit / max(1, sung.count)))
+        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, inks = backdrop.shownIcon?.inks() ?? []
+        let each = min(backdrop.variant.eventsEach, max(1, limit / max(1, sung.count * max(1, inks.count))))
         let hues = (ASSExporter.assColorCode(fromHex: backdrop.primaryHex) ?? colors.flashOutline, ASSExporter.assColorCode(fromHex: backdrop.accentHex) ?? colors.sung)
         let settled = settled(pieces)
+        guard inks.isEmpty else {
+            // 19j: the layers of an icon one after the other, so each one is on top of the one before it.
+            var events: [KaraokeAnimatedEvent] = []
+            let step = max(1, Int((Double(sung.count * each * inks.count) / Double(limit)).rounded(.up)))
+            for (number, item) in sung.enumerated() where number.isMultiple(of: step) {
+                let layers = inks.map { shapes(backdrop, behind: item.element, number: item.offset, count: each, colors: hues, settled: settled, ink: $0) }
+                for place in layers[0].indices {
+                    let end = min(durationCs, layers[0][place].endCs)
+                    guard layers[0][place].startCs >= 0, end - layers[0][place].startCs >= 6, events.count + layers.count <= limit else { continue }
+                    events += layers.map { layer in
+                        let shape = layer[place]
+                        return KaraokeAnimatedEvent(
+                            startCs: shape.startCs, endCs: end, layer: Self.backdropLayer, text: "{\\an\(shape.alignment)\(shape.place)\\shad0\(shape.tags)\\p1}\(shape.drawing){\\p0}"
+                        )
+                    }
+                }
+            }
+            return events
+        }
         let events = sung.flatMap { place, piece in
             shapes(backdrop, behind: piece, number: place, count: each, colors: hues, settled: settled).compactMap { shape -> KaraokeAnimatedEvent? in
                 let end = min(durationCs, shape.endCs)
@@ -166,11 +193,12 @@ extension KaraokeLineAnimator {
     }
 
     private func shapes(
-        _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String), settled: Range<Int>
+        _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String), settled: Range<Int>,
+        ink: CompositeVectorIcon.Ink? = nil
     ) -> [Shape] {
         let px = unit, center = piece.center, start = piece.startCs, length = piece.endCs - piece.startCs, sung = max(30, length)
         // A shape is 20 pixels wide. At this size it is as high as the text, or a little wider for a long syllable.
-        let usual = 5 * min(1.5 * fontSize, max(fontSize, 0.9 * piece.length)) * backdrop.scale
+        let usual = 5 * min(1.5 * fontSize, max(fontSize, 0.9 * piece.length)) * backdrop.scale / (ink == nil ? 1 : CompositeVectorIcon.sizeFactor)
         func time(_ cs: Double) -> Int { max(6, Int((cs / backdrop.speed).rounded())) }
         func point(_ x: Double, _ y: Double) -> String { "\(Self.pixels(x)),\(Self.pixels(y))" }
         /// Along the direction of reading, and away from the line.
@@ -183,11 +211,13 @@ extension KaraokeLineAnimator {
         let sweep = min(durationCs - start, max(6, Int(Double(length) / backdrop.speed)))
         let opaque = alpha(backdrop.opacity), blur = { (value: Double) in "\\blur\(Self.pixels(value * px))" }
         /// Only its edges, or all of it. A ring is never full.
+        /// 19j: a layer of an icon is always full, because its colors are areas.
         func paint(_ color: String, isHollow: Bool, width: Double = 2) -> String {
-            isHollow || backdrop.shape == .hollowRing ? "\\1a&HFF&\\3c\(color)\\3a\(opaque)\\bord\(Self.pixels(width * px))" : "\\1c\(color)\\1a\(opaque)\\bord0"
+            if let ink { return "\\1c\(ink.color ?? color)\\1a\(ink.alpha(backdrop.opacity))\\bord0" }
+            return isHollow || backdrop.shape == .hollowRing ? "\\1a&HFF&\\3c\(color)\\3a\(opaque)\\bord\(Self.pixels(width * px))" : "\\1c\(color)\\1a\(opaque)\\bord0"
         }
-        func gone(isHollow: Bool) -> String { isHollow || backdrop.shape == .hollowRing ? "\\3a&HFF&" : "\\1a&HFF&" }
-        let drawing = backdrop.shape.drawing
+        func gone(isHollow: Bool) -> String { ink == nil && (isHollow || backdrop.shape == .hollowRing) ? "\\3a&HFF&" : "\\1a&HFF&" }
+        let drawing = ink?.drawing ?? backdrop.shape.drawing
         switch backdrop.variant {
         case .hollowExpandingRipple:
             let life = time(65), step = min(time(14), max(6, sung / count))

@@ -473,7 +473,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         let job = UUID(), preset = UUID(), session = UUID(), live = UUID(), historical = UUID()
         var layout: ProjectStorageLayout { .init(baseURL: root.appending(path: "source")) }
         var target: ProjectStorageLayout { .init(baseURL: root.appending(path: "target")) }
-        var file: URL { root.appending(path: "test.mlosarchive") }
+        var file: URL { root.appending(path: "test.stts") }
         var png: Data {
             Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
         }
@@ -893,7 +893,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         container.mainContext.insert(job)
         model.pendingCueEdit = PendingCueEdit(uid: b.live, jobUID: b.job, secondary: false, rationale: nil,
                                              managerID: nil, revisionID: nil)
-        let output = b.root.appending(path: "unsaved.mlosarchive")
+        let output = b.root.appending(path: "unsaved.stts")
         await #expect(throws: ProjectArchiveError.self) { try await model.exportProjectArchive(for: job, to: output) }
         await #expect(throws: ProjectArchiveError.self) { _ = try await model.restoreProjectArchive(from: b.file) }
         #expect(model.pendingCueEdit != nil)
@@ -1063,8 +1063,8 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         let cacheDir = try sourceModel.projectStorage.cacheDirectory(for: job.uid, create: true)
         try Data("secret-cache-blob".utf8).write(to: cacheDir.appending(path: "stage1_temp.bin"))
 
-        // --- Export `.mlosarchive` ---
-        let archiveURL = sourceRoot.appending(path: "seed_ep01_backup.mlosarchive")
+        // --- Export `.stts` ---
+        let archiveURL = sourceRoot.appending(path: "seed_ep01_backup.stts")
         let manifest = try await sourceModel.exportProjectArchive(for: job, to: archiveURL)
 
         #expect(manifest.schemaVersion == 1)
@@ -1140,7 +1140,7 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         #expect(restoredTLNotes.first?.visibility == .assTopStyle)
 
         // --- Verify tampered archive fails SHA-256 verification cleanly without mutating target store ---
-        let tamperedURL = freshRestoreRoot.appending(path: "tampered.mlosarchive")
+        let tamperedURL = freshRestoreRoot.appending(path: "tampered.stts")
         var tamperedEntries = try SafeZipArchive.read(from: archiveURL)
         let snapIdx = try #require(tamperedEntries.firstIndex { $0.path == "snapshot/project_state.json" })
         tamperedEntries[snapIdx].data.append(Data(" ".utf8)) // 1-byte tamper breaks SHA-256!

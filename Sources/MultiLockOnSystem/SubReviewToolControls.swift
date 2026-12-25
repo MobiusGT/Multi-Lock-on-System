@@ -153,7 +153,7 @@ private struct KaraokeAnimationMenu: View {
             Toggle("None", isOn: Binding(get: { current.animation.isEmpty }, set: { _ in
                 model.setKaraokeAnimation(.none, fill: nil, of: lines, undoManager: undoManager)
             }))
-            items(tools.animations.saved, current)
+            items(tools.animations.saved.filter { !$0.isOnlyForSongs }, current)
             Divider()
             // 19i
             let pins = tools.animations.pins, favorites = tools.animations.presets(named: pins.favorites), recent = tools.animations.presets(named: pins.recent)
@@ -173,7 +173,7 @@ private struct KaraokeAnimationMenu: View {
     private func items(_ presets: [KaraokeAnimationPreset], _ current: KaraokeAnimationChoice) -> some View {
         ForEach(presets) { preset in
             Toggle(preset.name, isOn: Binding(get: { current.matches(preset) }, set: { _ in
-                model.setKaraokeAnimation(preset.animation, fill: preset.fill, palette: preset.palette, of: lines, undoManager: undoManager)
+                model.setKaraokeAnimation(preset.animation, fill: preset.fill, palette: preset.palette, look: preset.extras?.style, of: lines, undoManager: undoManager)
             }))
         }
     }

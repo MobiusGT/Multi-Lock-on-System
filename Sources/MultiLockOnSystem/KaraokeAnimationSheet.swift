@@ -78,7 +78,7 @@ struct KaraokeAnimationSheet: View {
                     Button("Apply") {
                         let picked = choice.wrappedValue
                         close()
-                        model.setKaraokeAnimation(picked.animation, fill: picked.fill, palette: picked.palette, of: request.lines, undoManager: undoManager)
+                        model.setKaraokeAnimation(picked.animation, fill: picked.fill, palette: picked.palette, look: picked.look, of: request.lines, undoManager: undoManager)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)

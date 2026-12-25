@@ -41,7 +41,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Mastering Fingerprint | The SHA-256 digest of every input that affects a master (`MasteringFingerprint` in code). A change marks the existing master `Outdated` and never invalidates a Stage Cache | export hash, checksum |
 | Cue Lock | A per-cue lock on text, start or end (`CueLockFlags` in code) that batch edits, cleanup and re-runs must respect | freeze, pin, protect flag |
 | Translator Note | A note attached to a cue. It exports as a top-aligned `TLNote` style line in `.ass`, goes to Release Notes, or stays internal | TL comment, annotation |
-| Project Archive | A portable `.mlosarchive` backup of one project with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
+| Project Archive | A portable `.stts` backup of one project with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
 | PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
 | Spectral Vocal Focus | Built-in local vocal isolation that lowers background music before Stage 1.5, with no model download | denoise, vocal remover |
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
@@ -65,13 +65,23 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Glow Outline | Sung syllables lose their inside and keep glowing edges until the line ends. There are five kinds | Hollow Mode, Neon Stroke |
 | Pop-Off & Fall | Sung letters come off the line and fall. With **Copy Leaves** the line stays below a copy that falls, and with **Letters Leave** nothing stays. **Pieces** says what falls together | Detach, Gravity, Shatter |
 | Backdrop (Karaoke) | A shape or a light behind each sung syllable, below all text. It has sliders for **Size**, **Opacity** and **Speed** | Background, Slot 5, Layer 0 |
+| Icon (Karaoke) | A picture from an SVG file in up to 12 colors, in place of the bouncing ball, the particles or the shape behind a syllable: **Use an SVG File…** | Sprite, Asset |
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
+| Pack | Some of your own presets with one name for all of them. A pack has a shelf of its own under **Custom** and goes into one file | Collection, Bundle |
+| `.gatx` file | One karaoke preset or a pack for other people, from **Export as .gatx…**. **Import .gatx…** shows what is in it before anything is kept | Preset JSON, Theme File |
 | Favorites, Recently Used | The presets with your star, and the last twelve that you used. Both are filters and the first shelves of the Library | Pinned, History |
 | Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them. It is under **Custom** in the Library | Macro |
 | Light, Medium, Heavy FX | The badge of a preset: how much a player has to draw for a usual line. Light is one or two events, Heavy FX more than 80 | Low, High, Performance |
 | Own Colors | The lines keep the colors of their Karaoke Style. A palette or a color of your own replaces them with **Apply** | Default, Reset Colors |
 | Song Block | A whole song with its lyrics and its effect in one entry on the Karaoke page. Sub Review shows it as one badge: name, lyric lines, `fx` rows and layers. **Import Karaoke .ass…** and **Make Song Block** add one | Karaoke Group, Track |
 | Template | A Lua script that draws a song as Aegisub does, imported or built in: **Sparkle Trail**, **Hearts and Petals**, **Starburst Pop**, **Character Spin-In**. It belongs to a Song Block, never to a single line | Macro, Script, Preset |
+| Vocalist | One voice of a Song Block with a font, colors and effects or a template of its own: a character of the Character Sheet or a slot such as **Vocalist A**, **Backing** or **Chorus** | Singer Profile, Actor, Track |
+| Together | What a lyric looks like that several vocalists sing: **Colors of All** or **Style of the Chorus** | Unison Mode, Blend |
+| Signs | `♦ ♥ ♠ ♣ ●` in front of what each vocalist sings, so nobody has to tell the colors apart | Symbols, Markers |
+| Rows for Duets | Lyrics that are sung at the same time get a row each | Lanes, Tracks |
+| Draw Song / Draw Again | Write the `fx` rows of a song in the looks of its vocalists. Until then the video shows the old ones | Render, Generate |
+| Check Contrast on This Frame | Compare the brightness of each vocalist with the video behind the lyrics, without color | Accessibility Check |
+| Place on Video | A frame around the lyrics on the preview. Drag it to move the whole song, and the handle beside it for the space between its rows | Position Mode, Transform |
 | fx rows | The lines that a template drew. They are counted and never listed | Generated Lines, Effects |
 | Re-Apply Template | Draw the `fx` rows of this song again after a change of its lyrics or colors. **Re-Apply Needed** says when. Nothing starts it but you | Refresh, Regenerate |
 | Reconstruct Editable Lyrics | Read the lyrics and syllables of a song back that came with finished `fx` rows only | Recover, Extract |
@@ -147,6 +157,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
 | Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
+| Kanji Timer | Links the syllables of a timed lyric to its kanji, with their readings above them. **Link Suggestions** links all that is left | Furigana Editor, Ruby Mode |
 | Split Syllable / Merge with Next / Merge with Previous | In the menu of a syllable below the waveform. The line keeps its length. A click plays the syllable, and dragging its divider moves where the next one starts | Cut, Join |
 | Split Line Here / Split Line Before / Merge with Next Karaoke Line | Make two karaoke lines of one before a syllable, or one of two. Every syllable stays at its time | Cut Line, Join Lines |
 | Add Lead-Ins | Start karaoke lines a little earlier with an empty `\k`, as far as there is room. The syllables stay at their times | Pad, Preroll |

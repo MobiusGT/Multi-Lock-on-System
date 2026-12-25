@@ -35,6 +35,14 @@ final class KaraokePins {
         recent = Array(([name] + recent.filter { $0 != name }).prefix(Self.recentLimit))
     }
 
+    /// 19j: a preset has another name now.
+    func rename(_ old: String, to new: String) {
+        func renamed(_ names: [String]) -> [String] { names.filter { $0 != new }.map { $0 == old ? new : $0 } }
+        if favorites.contains(old) { favorites = renamed(favorites) }
+        if recent.contains(old) { recent = renamed(recent) }
+        listed = (renamed(listed.favorites), renamed(listed.recent))
+    }
+
     func list() {
         if listed != (favorites, recent) { listed = (favorites, recent) }
     }

@@ -83,7 +83,13 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
     public var styles: [String]
     /// `code` and `template` lines
     public var templates: [KaraokeScriptEvent] { didSet { if templates != oldValue { needsReapply = true } } }
-    public var lines: [ImportedKaraokeLine] { didSet { if lines != oldValue { needsReapply = true } } }
+    public var lines: [ImportedKaraokeLine] {
+        didSet {
+            guard lines != oldValue else { return }
+            needsReapply = true
+            keepSingers(oldValue)
+        }
+    }
     /// The `Dialogue: … fx` rows.
     public var effects: [KaraokeScriptEvent]
     /// Layers that stay in the song but not in an export.
@@ -98,6 +104,13 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
     public var lineChoreographyOverrides: [UUID: KaraokeLineChoreography] = [:] { didSet { if lineChoreographyOverrides != oldValue { needsReapply = true } } }
     /// What the template made, while the app draws the song.
     public internal(set) var resting: Resting?
+    // 19j
+    /// The vocalists of the song and who sings what. The app draws the lines that somebody has. Nil for a song without them.
+    public var cast: KaraokeVocalistCast? { didSet { if cast != oldValue { needsReapply = true } } }
+    /// How far the song was moved. `place(_:)` changes it, because the finished rows go along.
+    public internal(set) var placement: KaraokeBlockPlacement?
+    /// Styles that were made for the vocalists, by name.
+    var castStyles: [String] = []
 
     public struct Resting: Codable, Equatable, Sendable {
         var effects: [KaraokeScriptEvent]
@@ -113,15 +126,15 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
     public init(
         id: UUID = UUID(), name: String, section: SongSection = .none, scriptInfo: [String], styles: [String], templates: [KaraokeScriptEvent] = [],
         lines: [ImportedKaraokeLine] = [], effects: [KaraokeScriptEvent] = [], mutedLayers: Set<ImportedKaraokeLayer> = [], needsReapply: Bool = false,
-        choreography: KaraokeLineChoreography? = nil, lineChoreographyOverrides: [UUID: KaraokeLineChoreography] = [:]
+        choreography: KaraokeLineChoreography? = nil, lineChoreographyOverrides: [UUID: KaraokeLineChoreography] = [:], cast: KaraokeVocalistCast? = nil
     ) {
         (self.id, self.name, self.section, self.scriptInfo, self.styles) = (id, name, section, scriptInfo, styles)
         (self.templates, self.lines, self.effects) = (templates, lines, effects)
         (self.mutedLayers, self.needsReapply) = (mutedLayers, needsReapply)
-        (self.choreography, self.lineChoreographyOverrides) = (choreography, lineChoreographyOverrides)
+        (self.choreography, self.lineChoreographyOverrides, self.cast) = (choreography, lineChoreographyOverrides, cast)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, section, scriptInfo, styles, templates, lines, effects, mutedLayers, needsReapply, choreography, lineChoreographyOverrides, resting }
+    private enum CodingKeys: String, CodingKey { case id, name, section, scriptInfo, styles, templates, lines, effects, mutedLayers, needsReapply, choreography, lineChoreographyOverrides, resting, cast, placement, castStyles }
 
     /// A field that is missing or that a newer version writes in another way is empty, so the rest of the project still opens.
     public init(from decoder: Decoder) throws {
@@ -133,9 +146,11 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
             templates: list(.templates), lines: list(.lines), effects: list(.effects), mutedLayers: Set(list(.mutedLayers) as [ImportedKaraokeLayer]),
             needsReapply: (try? c.decodeIfPresent(Bool.self, forKey: .needsReapply)) ?? false,
             choreography: try? c.decodeIfPresent(KaraokeLineChoreography.self, forKey: .choreography),
-            lineChoreographyOverrides: Dictionary((list(.lineChoreographyOverrides) as [LineOverride]).map { ($0.line, $0.choreography) }) { first, _ in first }
+            lineChoreographyOverrides: Dictionary((list(.lineChoreographyOverrides) as [LineOverride]).map { ($0.line, $0.choreography) }) { first, _ in first },
+            cast: try? c.decodeIfPresent(KaraokeVocalistCast.self, forKey: .cast)
         )
         resting = try? c.decodeIfPresent(Resting.self, forKey: .resting)
+        (placement, castStyles) = (try? c.decodeIfPresent(KaraokeBlockPlacement.self, forKey: .placement), list(.castStyles))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -156,12 +171,16 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
         let own = lines.compactMap { line in lineChoreographyOverrides[line.id].map { LineOverride(line: line.id, choreography: $0) } }
         if !own.isEmpty { try c.encode(own, forKey: .lineChoreographyOverrides) }
         try c.encodeIfPresent(resting, forKey: .resting)
+        // 19j: and so is one without vocalists that was not moved.
+        try c.encodeIfPresent(cast, forKey: .cast)
+        try c.encodeIfPresent(placement, forKey: .placement)
+        if !castStyles.isEmpty { try c.encode(castStyles, forKey: .castStyles) }
     }
 
     // MARK: What it is
 
     /// Whether the lyrics can be edited and the effect made anew. Otherwise only its finished rows are there.
-    public var canReapply: Bool { !lines.isEmpty && (!templates.isEmpty || choreography != nil) }
+    public var canReapply: Bool { !lines.isEmpty && (!templates.isEmpty || choreography != nil || hasVocalists) }
     /// 19i: whether the colors are those of a template. The app takes its own from the styles.
     private var hasTemplate: Bool { !templates.isEmpty && !lines.isEmpty }
 

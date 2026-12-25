@@ -268,7 +268,7 @@ struct CaptureQueuePage: View {
                             model.presentRestoreProjectArchivePanel()
                         }
                         .buttonStyle(.bordered)
-                        .help("Restore a SHA-256 verified .mlosarchive complete project backup into your library")
+                        .help("Restore a SHA-256 verified .stts complete project backup into your library")
 
                         Button("Open CC0 Sample Project") {
                             _ = model.openBundledCC0SampleProject()
@@ -622,16 +622,16 @@ struct CaptureQueuePage: View {
 
                     Divider()
 
-                    Button("Export Project Archive (.mlosarchive)…", systemImage: "archivebox.fill") {
+                    Button("Export Project Archive (.stts)…", systemImage: "archivebox.fill") {
                         model.openProjectArchiveExportSheet(for: selectedJob)
                     }
                     .disabled(selectedJob == nil)
-                    .help("Package live cues, unsnapshotted edits, Show Preset, checkpoints, Theater QC notes, export history, and translator notes into a SHA-256 verified .mlosarchive")
+                    .help("Package live cues, unsnapshotted edits, Show Preset, checkpoints, Theater QC notes, export history, and translator notes into a SHA-256 verified .stts")
 
                     Button("Restore Project Archive…", systemImage: "arrow.uturn.down.square") {
                         model.presentRestoreProjectArchivePanel()
                     }
-                    .help("Verify SHA-256 digests and restore a complete .mlosarchive backup")
+                    .help("Verify SHA-256 digests and restore a complete .stts backup")
 
                     Divider()
 
@@ -641,7 +641,7 @@ struct CaptureQueuePage: View {
                     .help("Create a fresh offline copy of the 100% original CC0 sample project without touching existing projects")
                 }
                 .accessibilityLabel("Project Bundle and Archive")
-                .help("Export or import .zgmfx bundles and SHA-256 verified .mlosarchive complete project backups")
+                .help("Export or import .zgmfx bundles and SHA-256 verified .stts complete project backups")
 
                 Button("Add Video…", systemImage: "plus") {
                     presentAddVideoPanel()

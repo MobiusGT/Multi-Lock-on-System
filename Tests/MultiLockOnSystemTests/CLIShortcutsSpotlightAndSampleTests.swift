@@ -231,7 +231,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
         #expect(!FileManager.default.fileExists(atPath: conflictOut.path))
 
         // verify-archive: valid vs tampered
-        let archiveURL = root.appending(path: "backup.mlosarchive", directoryHint: .notDirectory)
+        let archiveURL = root.appending(path: "backup.stts", directoryHint: .notDirectory)
         let archiveProjectID = UUID()
         let snapshot = ProjectArchiveStateSnapshot(
             job: ArchivedExtractionJob(uid: archiveProjectID, title: "Archive Episode", sourcePath: "/tmp/ep01.mkv", cueCount: 1),
@@ -254,7 +254,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
         #expect(okReport.cueCount == 1)
 
         // Tamper one entry inside the ZIP to break SHA-256 manifest digest
-        let tamperedURL = root.appending(path: "tampered.mlosarchive", directoryHint: .notDirectory)
+        let tamperedURL = root.appending(path: "tampered.stts", directoryHint: .notDirectory)
         var entries = try SafeZipArchive.read(from: archiveURL)
         if let idx = entries.firstIndex(where: { $0.path == "snapshot/project_state.json" }) {
             var modified = entries[idx].data
@@ -549,7 +549,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
 
         // 4. VerifyProjectArchiveIntent
         let layout = ProjectStorageLayout(baseURL: root.appending(path: "store", directoryHint: .isDirectory))
-        let archiveURL = root.appending(path: "intent_check.mlosarchive", directoryHint: .notDirectory)
+        let archiveURL = root.appending(path: "intent_check.stts", directoryHint: .notDirectory)
         let projectID = UUID()
         _ = try ProjectArchiveEngine.createArchive(
             projectID: projectID,
@@ -566,7 +566,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
 
         let verifyIntent = VerifyProjectArchiveIntent(archiveFile: IntentFile(fileURL: archiveURL))
         let verifyResult = try await verifyIntent.perform()
-        #expect(verifyResult.value?.contains("Verified intent_check.mlosarchive") == true)
+        #expect(verifyResult.value?.contains("Verified intent_check.stts") == true)
         #expect(verifyResult.value?.contains("1 cues") == true)
     }
     @Test("A2-02 CLI and Shortcuts protect the entire output set before creating the first file")

@@ -9,6 +9,8 @@ struct KaraokeAnimationChoice: Equatable, Sendable {
     var animation: KaraokeAnimation = .none
     /// 19g: nil keeps the colors that each line has. Its shapes are then the ones of the preset.
     var palette: KaraokeColorPalette?
+    /// 19j: the font, the size and the edges of a saved preset. Nil keeps those that each line has.
+    var look: KaraokeStyle?
 
     /// 19g: the karaoke tag and what is on top of it, as one of six.
     var fillMode: KaraokeFillMode {
@@ -19,6 +21,7 @@ struct KaraokeAnimationChoice: Equatable, Sendable {
     /// 19g: chosen colors make no other preset of it.
     func matches(_ preset: KaraokeAnimationPreset) -> Bool {
         if let own = preset.palette, palette?.looks(like: own) != true { return false }
+        if let own = preset.extras?.style, look != own { return false }
         return preset.matches(fill: fill, animation: animation)
             || palette.map { KaraokeAnimationPreset(name: "", fill: preset.fill, animation: $0.color(preset.animation)).matches(fill: fill, animation: animation) } == true
     }
@@ -26,7 +29,14 @@ struct KaraokeAnimationChoice: Equatable, Sendable {
     mutating func use(_ preset: KaraokeAnimationPreset) {
         fill = preset.fill ?? fill
         palette = preset.palette ?? palette
+        look = preset.extras?.style
         animation = palette?.color(preset.animation) ?? preset.animation
+    }
+
+    /// 19j: the style of a line with the font and the colors of this. The animation is not in it.
+    func dressing(_ style: KaraokeStyle) -> KaraokeStyle {
+        let dressed = look?.dressing(style) ?? style
+        return palette?.color(dressed) ?? dressed
     }
 
     /// 19g: other colors for the line and its shapes.
@@ -54,9 +64,13 @@ final class KaraokeAnimationShelf {
         var plays = 0
     }
 
-    private(set) var saved: [KaraokeAnimationPreset] {
-        didSet { defaults?.set(try? JSONEncoder().encode(saved), forKey: Self.key) }
-    }
+    private(set) var saved: [KaraokeAnimationPreset]
+    /// 19j: why the presets could not be read or kept, or what an import did.
+    var message: KaraokeSongShelf.Message?
+    /// 19j: the files that wait for **Import**.
+    var importing: KaraokePresetImport?
+    /// 19j: the saved preset whose details are open.
+    var describing: KaraokePresetDetailsRequest?
     /// The lines that the sheet is open for. Their video belongs to the sheet for as long.
     var editing: SubReviewTools.LinesRequest? { didSet { if editing == nil { draft = nil } } }
     var draft: Draft?
@@ -67,15 +81,65 @@ final class KaraokeAnimationShelf {
     /// 19g: the colors that someone chose for the Karaoke page in the library, and the ones that it had before.
     fileprivate var pagePalette: KaraokeColorPalette?
     @ObservationIgnored fileprivate var pageColors: KaraokeColorPalette?
+    /// 19j: the same for the font.
+    fileprivate var pageLook: KaraokeStyle?
+    @ObservationIgnored fileprivate var pageFont: KaraokeStyle?
 
     /// 19g: the pictures of the cards. The app gives them a folder.
     @ObservationIgnored var previews = KaraokePreviewThumbnailCache(layout: nil)
     @ObservationIgnored private let defaults: UserDefaults?
+    /// 19j: the file of the saved presets. Without one they are in the settings, as they were before.
+    @ObservationIgnored private var store: KaraokePresetStore?
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
         pins = KaraokePins(defaults: defaults)
         saved = defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([KaraokeAnimationPreset].self, from: $0) } ?? []
+    }
+
+    // MARK: 19j Where they are kept
+
+    /// Reads the saved presets from their file, and moves those that are still in the settings into it.
+    func keep(in store: KaraokePresetStore) {
+        self.store = store
+        let older = saved
+        do {
+            saved = KaraokePresetLibrary.merge(older, into: try store.load() ?? []).presets
+        } catch {
+            let folder = store.url.deletingLastPathComponent().path(percentEncoded: false)
+            message = .init(text: "Couldn’t read your saved karaoke presets, so their file was put aside in \(folder). \(error.localizedDescription)", isError: true)
+        }
+        // They stay in the settings until they are in the file.
+        guard !older.isEmpty, (try? store.save(saved)) != nil else { return }
+        defaults?.removeObject(forKey: Self.key)
+    }
+
+    /// Every change of the saved presets goes through here: one `⌘Z` step, kept at once.
+    func change(_ name: String, undoManager: UndoManager? = nil, _ make: (inout [KaraokeAnimationPreset]) -> Void) {
+        let old = saved
+        var new = old
+        make(&new)
+        guard new != old else { return }
+        // What it said about the last change is over.
+        (saved, message) = (new, nil)
+        do {
+            if let store { try store.save(new) } else { defaults?.set(try JSONEncoder().encode(new), forKey: Self.key) }
+        } catch {
+            message = .init(text: "Couldn’t save your karaoke presets. \(error.localizedDescription)", isError: true)
+        }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in shelf.change(name, undoManager: undoManager) { $0 = old } }
+        undoManager?.setActionName(name)
+    }
+
+    /// The packs that a saved preset belongs to, by their names.
+    var packs: [String] { Set(saved.map(\.pack)).subtracting([""]).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+
+    func savedPreset(named name: String) -> KaraokeAnimationPreset? { saved.first { $0.name == Self.trimmed(name) } }
+
+    /// A name that no preset has.
+    func freeName(_ name: String) -> String {
+        let taken = Set((KaraokeAnimationPreset.builtIn + saved).map(\.name))
+        return taken.contains(name) ? KaraokeAnimationPreset.copyName(of: name, taken: taken) : name
     }
 
     // MARK: Combinations
@@ -98,13 +162,13 @@ final class KaraokeAnimationShelf {
     /// Whether there is a name, and something new to keep under it.
     func canSave(_ choice: KaraokeAnimationChoice, named name: String) -> Bool {
         let name = Self.trimmed(name)
-        return !name.isEmpty && !saved.contains { $0.name == name && $0.palette == choice.palette && choice.matches($0) }
+        return !name.isEmpty && !saved.contains { $0.name == name && $0.palette == choice.palette && $0.extras?.style == choice.look && choice.matches($0) }
     }
 
     /// 19g: what a line has. Its colors count when a saved combination has the same ones.
     func choice(fill: KaraokeTagStyle, style: KaraokeStyle) -> KaraokeAnimationChoice {
-        let palette = saved.lazy.compactMap(\.palette).first { $0.color(style) == style }
-        return KaraokeAnimationChoice(fill: fill, animation: style.animation, palette: palette)
+        let palette = saved.lazy.compactMap(\.palette).first { $0.color(style) == style }, look = saved.lazy.compactMap(\.extras?.style).first { $0.dressing(style) == style }
+        return KaraokeAnimationChoice(fill: fill, animation: style.animation, palette: palette, look: look)
     }
 
     /// The combination that looks like this. With two of them, the one with this name.
@@ -114,24 +178,51 @@ final class KaraokeAnimationShelf {
         return alike.first { $0.name == name } ?? alike.first
     }
 
-    /// Keeps a combination under its name, in the place of one that has it already.
-    func save(_ choice: KaraokeAnimationChoice, named name: String) {
+    /// Keeps a combination under its name, in the place of one that has it already. That one keeps its pack and its notes.
+    func save(_ choice: KaraokeAnimationChoice, named name: String, undoManager: UndoManager? = nil) {
         let name = Self.trimmed(name)
         guard !name.isEmpty else { return }
-        let preset = KaraokeAnimationPreset(name: name, fill: choice.fill, animation: choice.animation, palette: choice.palette)
-        if let place = saved.firstIndex(where: { $0.name == name }) { saved[place] = preset } else { saved.append(preset) }
+        put(preset(of: choice, named: name, extras: savedPreset(named: name)?.extras), undoManager: undoManager)
+    }
+
+    private func preset(of choice: KaraokeAnimationChoice, named name: String, extras: KaraokePresetExtras?) -> KaraokeAnimationPreset {
+        var extras = extras ?? KaraokePresetExtras()
+        extras.style = choice.look
+        return KaraokeAnimationPreset(name: name, fill: choice.fill, animation: choice.animation, palette: choice.palette, extras: extras)
+    }
+
+    /// 19j: a preset in the place of the one with its name, or of another one that it was before.
+    func put(_ preset: KaraokeAnimationPreset, for old: String? = nil, undoManager: UndoManager? = nil) {
+        change("Save Preset", undoManager: undoManager) { saved in
+            if let place = saved.firstIndex(where: { $0.name == old ?? preset.name }) { saved[place] = preset } else { saved.append(preset) }
+        }
+        if let old, old != preset.name { pins.rename(old, to: preset.name) }
     }
 
     /// Saves it once more, as a start for another one. Returns the name of the copy.
-    func duplicate(_ choice: KaraokeAnimationChoice, named name: String) -> String {
-        let name = Self.trimmed(name), taken = Set((KaraokeAnimationPreset.builtIn + saved).map(\.name))
-        let copy = KaraokeAnimationPreset.copyName(of: name.isEmpty ? "Combination" : name, taken: taken)
-        save(choice, named: copy)
+    func duplicate(_ choice: KaraokeAnimationChoice, named name: String, undoManager: UndoManager? = nil) -> String {
+        let name = Self.trimmed(name), copy = copyName(of: name)
+        put(preset(of: choice, named: copy, extras: savedPreset(named: name)?.extras), undoManager: undoManager)
         return copy
     }
 
+    /// 19j: a copy of a preset, with everything that it brings.
+    @discardableResult
+    func duplicate(_ preset: KaraokeAnimationPreset, undoManager: UndoManager? = nil) -> String {
+        var copy = preset
+        copy.name = copyName(of: preset.name)
+        put(copy, undoManager: undoManager)
+        return copy.name
+    }
+
+    private func copyName(of name: String) -> String {
+        KaraokeAnimationPreset.copyName(of: name.isEmpty ? "Combination" : name, taken: Set((KaraokeAnimationPreset.builtIn + saved).map(\.name)))
+    }
+
     /// The ones of the app stay, and one that was replaced comes back.
-    func delete(named name: String) { saved.removeAll { $0.name == Self.trimmed(name) } }
+    func delete(named name: String, undoManager: UndoManager? = nil) {
+        change("Delete Preset", undoManager: undoManager) { $0.removeAll { $0.name == Self.trimmed(name) } }
+    }
 
     private static func trimmed(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -141,14 +232,17 @@ final class KaraokeAnimationShelf {
 extension AppModel {
     /// Changes how the karaoke of the lines moves, in one step. The next timed lines move the same way. Lines with locked text stay
     /// as they are. Without a fill or a palette, every line keeps its own.
+    /// - Parameter look: The font and the edges of a preset. Nil leaves every line its own.
     func setKaraokeAnimation(
-        _ animation: KaraokeAnimation, fill: KaraokeTagStyle?, palette: KaraokeColorPalette? = nil, of lines: Set<UUID>, undoManager: UndoManager? = nil
+        _ animation: KaraokeAnimation, fill: KaraokeTagStyle?, palette: KaraokeColorPalette? = nil, look: KaraokeStyle? = nil, of lines: Set<UUID>,
+        undoManager: UndoManager? = nil
     ) {
-        subReviewTools.style = (palette?.color(subReviewTools.style) ?? subReviewTools.style).animated(animation)
+        let choice = KaraokeAnimationChoice(fill: fill ?? subReviewTools.tagStyle, animation: animation, palette: palette, look: look)
+        subReviewTools.style = choice.dressing(subReviewTools.style).animated(animation)
         if let fill { subReviewTools.tagStyle = fill }
-        subReviewTools.animations.noteUse(of: KaraokeAnimationChoice(fill: subReviewTools.tagStyle, animation: animation, palette: palette))
+        subReviewTools.animations.noteUse(of: choice)
         restyle(lines, name: "Karaoke Animation", undoManager) { karaoke in
-            if let palette { karaoke.style = palette.color(karaoke.style) }
+            karaoke.style = choice.dressing(karaoke.style)
             karaoke.animation = animation
             if let fill { karaoke.tagStyle = fill }
         }
@@ -197,7 +291,7 @@ extension AppModel {
         guard let draft = subReviewTools.animations.draft, draft.lines.contains(line) else { return own }
         let timed = own.flatMap { $0.fits(text) ? $0 : nil }, style = own?.style ?? subReviewTools.style
         var karaoke = timed ?? CueKaraoke(evenly: text, durationMs: durationMs, tagStyle: draft.choice.fill, style: style)
-        if let palette = draft.choice.palette { karaoke?.style = palette.color(style) }
+        karaoke?.style = draft.choice.dressing(style)
         karaoke?.tagStyle = draft.choice.fill
         karaoke?.animation = draft.choice.animation
         return karaoke
@@ -217,11 +311,21 @@ extension AppModel {
                 palette.color(&painted)
                 return painted == config ? palette : nil
             }
-            return KaraokeAnimationChoice(fill: config.tagStyle, animation: config.animation, palette: palette)
+            // 19j: and so has another font.
+            let look = subReviewTools.animations.pageLook.flatMap { look in
+                let style = config.style(named: look.name)
+                return look.dressing(style) == style ? look : nil
+            }
+            return KaraokeAnimationChoice(fill: config.tagStyle, animation: config.animation, palette: palette, look: look)
         }
         set {
-            let shelf = subReviewTools.animations, old = karaokeAnimationChoice.palette
+            let shelf = subReviewTools.animations, before = karaokeAnimationChoice, old = before.palette
             var config = karaokeRenderConfig
+            if newValue.look != before.look {
+                if before.look == nil { shelf.pageFont = config.style(named: "") }
+                if let look = newValue.look ?? shelf.pageFont { config.apply(look.dressing(config.style(named: ""))) }
+                shelf.pageLook = newValue.look
+            }
             if newValue.palette != old {
                 if old == nil { shelf.pageColors = karaokePageColors }
                 (newValue.palette ?? shelf.pageColors)?.color(&config)

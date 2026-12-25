@@ -295,13 +295,13 @@ struct CueKaraokeStyles {
 
     func name(of style: KaraokeStyle) -> String { names[style.animated(.none)] ?? "Default" }
 
-    private static func pixels(_ value: Double, _ scale: Double) -> Double { max(0, value.isFinite ? min(value, 24) : 0) * scale }
+    static func pixels(_ value: Double, _ scale: Double) -> Double { max(0, value.isFinite ? min(value, 24) : 0) * scale }
     static func font(_ style: KaraokeStyle, _ scale: Double) -> (name: String, size: Int) {
         let name = KaraokeEngine.fontField(style.fontName)
         return (name.isEmpty ? "Arial" : name, max(8, Int(((style.fontSize.isFinite && style.fontSize > 0 ? min(style.fontSize, 400) : 52) * scale).rounded())))
     }
 
-    private static func styleLines(_ style: KaraokeStyle, name: String, scale: Double, margins: String) -> [String] {
+    static func styleLines(_ style: KaraokeStyle, name: String, scale: Double, margins: String) -> [String] {
         func color(_ hex: String, _ fallback: String) -> String { KaraokeEngine.styleColor(hex, fallback: fallback) }
         func pixels(_ value: Double) -> String { String(format: "%.1f", Self.pixels(value, scale)) }
         let (font, size) = font(style, scale)

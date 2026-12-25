@@ -192,8 +192,8 @@ struct AppCommandSet: Commands {
             }
             .disabled(!menuState.hasAnyCues && !(menuState.isSubCompareActive && menuState.hasSubCompareRows))
 
-            Menu("Project Archive (.mlosarchive)") {
-                Button("Export Project Archive (.mlosarchive)…") {
+            Menu("Project Archive (.stts)") {
+                Button("Export Project Archive (.stts)…") {
                     model.sidebar = .captureQueue
                     model.openProjectArchiveExportSheet()
                 }

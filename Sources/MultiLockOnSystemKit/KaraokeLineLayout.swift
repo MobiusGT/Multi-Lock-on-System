@@ -133,6 +133,8 @@ struct KaraokeLineLayout: Equatable {
         var letters: [Double] = []
         /// 19i: the spaces between it and the piece before it. Empty in the middle of a word and at the start of a row.
         var space = ""
+        /// 19j: which of the syllables it is of.
+        var syllable = 0
 
         func edges(isVertical: Bool) -> [Double] {
             let start = (isVertical ? center.y : center.x) - length / 2, count = text.count
@@ -161,19 +163,26 @@ struct KaraokeLineLayout: Equatable {
     ///   - y: The edge or middle that the alignment names.
     ///   - wraps: Whether a line that is too long goes on in another row, as with `WrapStyle: 0`.
     ///   - hasLetters: 19g: whether to measure single letters too.
+    ///   - configs: 19j: one for each syllable, for a line that several vocalists share. Nil for one font.
     static func horizontal(
         _ syllables: [KaraokeTimedText], config: RenderedWidthMeasureConfig, alignment: Int, span: ClosedRange<Double>, y: Double, wraps: Bool = true,
-        hasLetters: Bool = false
+        hasLetters: Bool = false, configs: [RenderedWidthMeasureConfig]? = nil
     ) -> Self {
         // A line break inside a syllable divides it. Both parts are sung at the same time.
-        var parts: [KaraokeTimedText] = [], hardBreaks: Set<Int> = []
-        for syllable in syllables {
+        var parts: [KaraokeTimedText] = [], hardBreaks: Set<Int> = [], owners: [Int] = []
+        for (number, syllable) in syllables.enumerated() {
             for (place, text) in syllable.text.components(separatedBy: .newlines).enumerated() {
                 if place > 0 { hardBreaks.insert(parts.count) }
-                if place == 0 || !text.isEmpty { parts.append(KaraokeTimedText(text: text, startCs: syllable.startCs, endCs: syllable.endCs)) }
+                if place == 0 || !text.isEmpty {
+                    parts.append(KaraokeTimedText(text: text, startCs: syllable.startCs, endCs: syllable.endCs))
+                    owners.append(number)
+                }
             }
         }
-        let sizes = RenderedWidthMeasureEngine.measureSyllables(parts.map(\.text), config: config)
+        func font(_ place: Int) -> RenderedWidthMeasureConfig { configs.map { $0[owners[place]] } ?? config }
+        let sizes = configs == nil ? RenderedWidthMeasureEngine.measureSyllables(parts.map(\.text), config: config) : parts.indices.chunked { font($0) == font($1) }.flatMap { run in
+            RenderedWidthMeasureEngine.measureSyllables(run.map { parts[$0].text }, config: font(run[0]))
+        }
         let rows = rows(of: sizes, hardBreaks: hardBreaks, width: wraps ? span.upperBound - span.lowerBound : nil)
         let heights = rows.map { row in (ascent: sizes[row].map(\.ascent).max() ?? 0, descent: sizes[row].map(\.descent).max() ?? 0) }
         let height = heights.reduce(0) { $0 + $1.ascent + $1.descent }
@@ -196,8 +205,8 @@ struct KaraokeLineLayout: Equatable {
                     layout.pieces.append(Piece(
                         text: size.text, startCs: parts[place].startCs, endCs: parts[place].endCs,
                         center: CGPoint(x: x + size.glyphWidth / 2, y: top + extent.ascent + (size.descent - size.ascent) / 2), length: size.glyphWidth,
-                        letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : [],
-                        space: place > start ? space(between: parts[place - 1].text, and: parts[place].text) : ""
+                        letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: font(place)) : [],
+                        space: place > start ? space(between: parts[place - 1].text, and: parts[place].text) : "", syllable: owners[place]
                     ))
                 }
                 x += size.glyphWidth + size.postspaceWidth
@@ -217,7 +226,7 @@ struct KaraokeLineLayout: Equatable {
                 layout.pieces.append(Piece(
                     text: size.text, startCs: syllable.startCs, endCs: syllable.endCs, center: CGPoint(x: x, y: y + size.glyphWidth / 2), length: size.glyphWidth,
                     letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : [],
-                    space: place > 0 ? space(between: syllables[place - 1].text, and: syllable.text) : ""
+                    space: place > 0 ? space(between: syllables[place - 1].text, and: syllable.text) : "", syllable: place
                 ))
             }
             y += size.glyphWidth + size.postspaceWidth
@@ -279,5 +288,14 @@ struct KaraokeLineLayout: Equatable {
             }
         }
         return filled.map(\.range)
+    }
+}
+
+extension Collection {
+    /// Neighbors that belong together, as arrays.
+    func chunked(by belongs: (Element, Element) -> Bool) -> [[Element]] {
+        reduce(into: []) { groups, element in
+            if let last = groups.last?.last, belongs(last, element) { groups[groups.count - 1].append(element) } else { groups.append([element]) }
+        }
     }
 }

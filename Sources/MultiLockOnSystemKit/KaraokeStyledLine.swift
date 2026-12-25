@@ -56,22 +56,32 @@ struct KaraokeStyledLine {
         tags.append(tag)
     }
 
-    /// Where the line is, and the point that its place is counted from.
-    func layout(_ syllables: [KaraokeTimedText], hasLetters: Bool = false) -> (layout: KaraokeLineLayout, point: CGPoint) {
-        let look = style.text, side = alignment > 6 ? 1.0 : -1
-        let config = RenderedWidthMeasureConfig(
+    /// 19j: what the letters of a font are measured with at the place of the line.
+    func config(_ look: ScriptTextMeasurer.Style) -> RenderedWidthMeasureConfig {
+        RenderedWidthMeasureConfig(
             fontName: look.fontName, fontSize: look.fontSize, bold: look.bold, italic: look.italic, playResX: Int(canvas.width), playResY: Int(canvas.height),
             marginL: Int(margins.left), marginR: Int(margins.right), scaleX: look.scaleX, spacing: look.spacing, layoutResX: layoutRes.x, layoutResY: layoutRes.y
         )
+    }
+
+    /// The point that the place of the line is counted from, and what its margins leave.
+    var room: (point: CGPoint, span: ClosedRange<Double>) {
+        let side = alignment > 6 ? 1.0 : -1
         let edge: Double = alignment > 6 ? margins.vertical : alignment > 3 ? canvas.height / 2 : canvas.height - margins.vertical
         let y = position.map { Double($0.y) } ?? edge, shifted = y + side * away, span = position.map { Double($0.x)...Double($0.x) } ?? margins.left...max(margins.left + 1, canvas.width - margins.right)
-        let layout = KaraokeLineLayout.horizontal(syllables, config: config, alignment: alignment, span: span, y: shifted, wraps: position == nil, hasLetters: hasLetters)
         let x = switch alignment % 3 {
         case 1: span.lowerBound
         case 2: (span.lowerBound + span.upperBound) / 2
         default: span.upperBound
         }
-        return (layout, CGPoint(x: x, y: shifted))
+        return (CGPoint(x: x, y: shifted), span)
+    }
+
+    /// Where the line is, and the point that its place is counted from.
+    func layout(_ syllables: [KaraokeTimedText], hasLetters: Bool = false) -> (layout: KaraokeLineLayout, point: CGPoint) {
+        let (point, span) = room
+        let layout = KaraokeLineLayout.horizontal(syllables, config: config(style.text), alignment: alignment, span: span, y: point.y, wraps: position == nil, hasLetters: hasLetters)
+        return (layout, point)
     }
 
     /// The font size of the script, which the rows of a line are counted in.

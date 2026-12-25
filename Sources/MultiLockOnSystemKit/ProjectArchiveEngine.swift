@@ -2,9 +2,9 @@ import CryptoKit
 import Darwin
 import Foundation
 
-// MARK: - 12-21c-2 Complete Project Archive & Restore (`.mlosarchive`)
+// MARK: - 12-21c-2 Complete Project Archive & Restore (`.stts`)
 
-/// SHA-256 integrity record for one file stored inside a `.mlosarchive` package.
+/// SHA-256 integrity record for one file stored inside a `.stts` package.
 public struct ArchiveFileDigest: Codable, Equatable, Hashable, Sendable {
     public var relativePath: String
     public var byteCount: Int
@@ -17,7 +17,7 @@ public struct ArchiveFileDigest: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Versioned integrity manifest written at the root (`manifest.json`) of every `.mlosarchive` bundle.
+/// Versioned integrity manifest written at the root (`manifest.json`) of every `.stts` bundle.
 public struct ProjectArchiveManifest: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
     public static let defaultExcludedCategories: [String] = [
@@ -646,6 +646,7 @@ public struct ProjectArchiveExtractedResult: Equatable, Sendable {
 
 public enum ProjectArchiveError: Error, Equatable, LocalizedError, Sendable {
     case invalidDestination
+    case notAnArchiveFile(String)
     case missingManifest
     case unsupportedSchema(Int)
     case missingStateSnapshot
@@ -657,7 +658,9 @@ public enum ProjectArchiveError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidDestination:
-            "Choose a .mlosarchive destination file."
+            "Choose a .stts destination file."
+        case .notAnArchiveFile(let name):
+            "“\(name)” isn’t a project archive. Choose a .stts file."
         case .missingManifest:
             "This archive is missing manifest.json."
         case .unsupportedSchema(let version):
@@ -679,7 +682,7 @@ public enum ProjectArchiveError: Error, Equatable, LocalizedError, Sendable {
 // MARK: - Complete Project Archive Engine
 
 public enum ProjectArchiveEngine: Sendable {
-    public static let pathExtension = "mlosarchive"
+    public static let pathExtension = "stts"
     static let manifestPath = "manifest.json"
     static let stateSnapshotPath = "snapshot/project_state.json"
     static let projectsDirPrefix = "projects_dir/"
@@ -691,7 +694,7 @@ public enum ProjectArchiveEngine: Sendable {
     // MARK: - Export
 
     /// Packages live SwiftData state (`stateSnapshot`), `Projects/<projectID>/`, and confined preset assets
-    /// into a SHA-256 verified `.mlosarchive` ZIP written atomically to `destinationURL`.
+    /// into a SHA-256 verified `.stts` ZIP written atomically to `destinationURL`.
     /// Strictly excludes credentials, `Cache/`, downloaded ML models, and source media files.
     @discardableResult
     public static func createArchive(
@@ -792,7 +795,7 @@ public enum ProjectArchiveEngine: Sendable {
 
     // MARK: - Inspect & Verify Integrity
 
-    /// Reads a `.mlosarchive`, enforces Zip-Slip/Zip-Bomb guards, verifies every file's SHA-256 digest
+    /// Reads a `.stts`, enforces Zip-Slip/Zip-Bomb guards, verifies every file's SHA-256 digest
     /// against `manifest.json`, and returns a non-destructive `ProjectArchivePreview`.
     /// Never writes to disk or mutates any store.
     public static func inspect(
@@ -904,6 +907,10 @@ public enum ProjectArchiveEngine: Sendable {
         limits: SafeZipLimits,
         throwOnIntegrityFailure: Bool
     ) throws -> VerifiedArchivePayload {
+        // `.stts` is the only archive format. A file with any other extension is never opened.
+        guard url.pathExtension.lowercased() == Self.pathExtension else {
+            throw ProjectArchiveError.notAnArchiveFile(url.lastPathComponent)
+        }
         let entries = try SafeZipArchive.read(from: url, limits: limits)
         let map = SafeZipArchive.entryMap(from: entries)
 

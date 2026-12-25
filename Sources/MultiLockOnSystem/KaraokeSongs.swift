@@ -31,6 +31,27 @@ final class KaraokeSongShelf {
         let line: UUID
     }
 
+    struct VocalistRequest: Identifiable {
+        let song: UUID
+        let episode: UUID
+        let profile: UUID
+        var id: UUID { profile }
+    }
+
+    struct KanjiRequest: Identifiable {
+        let song: UUID
+        let episode: UUID
+        /// The line in romaji or kana.
+        let line: UUID
+        var id: UUID { line }
+    }
+
+    struct Picture: Equatable {
+        let ms: Int
+        /// From 0 for black to 1 for white.
+        let luminance: Double
+    }
+
     struct CarryRequest: Identifiable {
         let song: UUID
         let episode: UUID
@@ -59,6 +80,14 @@ final class KaraokeSongShelf {
     var template = KaraokeTemplateChoice()
     /// 19i: what the next chorus line gets.
     var chorus = KaraokeLineChoreography.usualChorus
+    /// 19j: the vocalist whose effects are open in a sheet.
+    var dressing: VocalistRequest?
+    /// 19j: the line whose kanji get their times.
+    var kanji: KanjiRequest?
+    /// 19j: the song with handles on the video of the Karaoke page.
+    var placing: UUID?
+    /// 19j: how bright the video was behind a song when someone checked it last.
+    var pictures: [UUID: Picture] = [:]
 
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -190,7 +219,7 @@ extension AppModel {
     // MARK: Locks
 
     /// A lyric line has the locks of the same line in Sub Review.
-    private func songLocks(_ song: ImportedKaraokeBlock, of episode: UUID) -> [UUID: CueLockFlags] {
+    func songLocks(_ song: ImportedKaraokeBlock, of episode: UUID) -> [UUID: CueLockFlags] {
         guard episode != KaraokeSongShelf.looseEpisode else { return [:] }
         return song.locks(from: fetchCues(for: episode).filter { !$0.cueLocks.isEmpty }.map {
             .init(text: $0.editedText, startMs: $0.startMs, endMs: $0.endMs, locks: $0.cueLocks)
@@ -277,7 +306,7 @@ extension AppModel {
 extension AppModel {
     /// Changes one song in one step.
     @discardableResult
-    private func changeKaraokeSong(
+    func changeKaraokeSong(
         _ id: UUID, of episode: UUID, name: String, undoManager: UndoManager?, _ change: (inout ImportedKaraokeBlock) -> Void
     ) -> Bool {
         var songs = karaokeSongs(of: episode)
@@ -443,7 +472,7 @@ extension AppModel {
         return changed
     }
 
-    private func makeEffect(
+    func makeEffect(
         of draft: ImportedKaraokeBlock, for episode: UUID, name: String, undoManager: UndoManager?, done: (@MainActor (String, Bool) -> Void)? = nil
     ) {
         let shelf = subReviewTools.songs, known = karaokeSong(draft.id, of: episode), folders = songFontFolders(of: episode), video = songVideo(of: episode)
@@ -458,11 +487,11 @@ extension AppModel {
                 if let place = songs.firstIndex(where: { $0.id == draft.id }) {
                     // An undo step can change the song while the template runs.
                     guard let known, songs[place].lines == known.lines, songs[place].templates == known.templates, songs[place].choreography == known.choreography,
-                          songs[place].lineChoreographyOverrides == known.lineChoreographyOverrides else {
+                          songs[place].lineChoreographyOverrides == known.lineChoreographyOverrides, songs[place].cast == known.cast, songs[place].placement == known.placement else {
                         return say("\(draft.name) changed in the meantime. Try it again.", isError: true)
                     }
                     // 19i: the rows of a choreography have layers of their own.
-                    if block.choreography == nil, songs[place].choreography == nil { block.mutedLayers = songs[place].mutedLayers }
+                    if block.choreography == nil, songs[place].choreography == nil, !block.hasVocalists, !songs[place].hasVocalists { block.mutedLayers = songs[place].mutedLayers }
                     songs[place] = block
                 } else if known == nil {
                     songs = Self.inOrder(songs + [block])

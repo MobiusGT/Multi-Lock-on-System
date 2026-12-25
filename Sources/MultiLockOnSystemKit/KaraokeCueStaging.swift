@@ -25,7 +25,10 @@ struct KaraokeCueStaging {
         _ cues: [ExportableSubtitleCue], context: [ExportableSubtitleCue] = [], songs: [ImportedKaraokeBlock] = [], time: (ExportableSubtitleCue) -> (startMs: Int, endMs: Int)
     ) {
         let everything = cues + context, numbers = everything.indices.filter { !everything[$0].isTypeset }, all = numbers.map { everything[$0] }
-        let sung = all.map(\.shownKaraoke), blocks = songs.filter { $0.choreography != nil }
+        // 19j: a vocalist can have a choreography too, and it counts here when a translation follows it.
+        let sung = all.map(\.shownKaraoke), blocks = songs.filter { song in
+            song.choreography != nil || song.hasVocalists && song.cast?.profiles.contains { $0.style.animation.choreography?.paired != nil } == true
+        }
         guard !blocks.isEmpty || sung.contains(where: { $0?.animation.choreography != nil }) else { return nil }
         let spans = zip(all, sung).map { cue, karaoke in
             let time = time(cue)
@@ -39,7 +42,7 @@ struct KaraokeCueStaging {
         for block in blocks {
             let lines = block.lines.filter(\.isTimed), own = lines.map { KaraokeLinePlace.Span(startMs: $0.startMs, endMs: $0.endMs) }
             for (line, (span, place)) in zip(lines, zip(own, KaraokeLinePlace.places(of: own))) {
-                if let paired = block.choreography(for: line.id)?.paired { leaders.append((span, paired, place.index)) }
+                if let paired = (block.choreography(for: line.id) ?? block.cast?.choreography(for: line))?.paired { leaders.append((span, paired, place.index)) }
             }
         }
         for (line, number) in zip(all.indices, numbers) where number < cues.count {

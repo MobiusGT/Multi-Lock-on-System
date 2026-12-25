@@ -134,18 +134,18 @@ struct ConvertSubtitleFormatIntent: AppIntent {
     }
 }
 
-/// Deterministic, non-AI Shortcut action verifying a `.mlosarchive` backup's SHA-256 manifest offline.
+/// Deterministic, non-AI Shortcut action verifying a `.stts` backup's SHA-256 manifest offline.
 struct VerifyProjectArchiveIntent: AppIntent {
     nonisolated static var title: LocalizedStringResource { "Verify Project Archive" }
     nonisolated static var description: IntentDescription {
         IntentDescription(
-            "Verifies the SHA-256 manifest and Zip-Slip/Zip-Bomb safety of a .mlosarchive project backup offline.",
+            "Verifies the SHA-256 manifest and Zip-Slip/Zip-Bomb safety of a .stts project backup offline.",
             categoryName: "Archives"
         )
     }
     nonisolated static var openAppWhenRun: Bool { false }
 
-    @Parameter(title: "Project Archive (.mlosarchive)")
+    @Parameter(title: "Project Archive (.stts)")
     var archiveFile: IntentFile
 
     nonisolated init() {}

@@ -66,6 +66,10 @@ struct KaraokeAnimationEffects: View {
         case .fill(let category):
             pills(category.modes, in: group, of: part, title: \.title, help: \.help, chosen: choice.fillMode) { choice, mode in choice.fillMode = mode }
             if choice.fillMode.category == category { KaraokeSlotNote(choice.fillMode.help + ".") }
+            // 19j
+            if choice.fillMode == .bouncingBallGuide, choice.fillMode.category == category {
+                KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps) { $0.animation.guideIcon = $1 }
+            }
             if category == .gradients { KaraokeGradientEditor(steps: steps) }
         case .beat(let category):
             switch category {
@@ -126,6 +130,7 @@ struct KaraokeAnimationEffects: View {
         if !shapes.isEmpty { title("Shape") }
         groups(shapes, of: .particles)
         if let layer {
+            KaraokeIconRow(use: "the particles", icon: layer.icon, steps: steps) { $0.animation.particles?.icon = $1 }
             if !paths.isEmpty { title("Motion") }
             groups(paths, of: .particles)
             Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
@@ -170,6 +175,9 @@ struct KaraokeAnimationEffects: View {
         .toggleStyle(.checkbox)
         .help("It is drawn with \\p1 below the text, so the video needs no extra files")
         groups(browser.groups(of: .backdrop), of: .backdrop)
+        if let backdrop = choice.animation.backdrop, backdrop.variant.usesShape {
+            KaraokeIconRow(use: "the shape behind each syllable", icon: backdrop.icon, steps: steps) { $0.animation.backdrop?.icon = $1 }
+        }
         KaraokeBackdropEditor(steps: steps)
     }
 

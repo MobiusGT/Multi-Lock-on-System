@@ -1057,7 +1057,7 @@ Acceptance:
 Status: done
 
 ### S-085 Translator Notes, spreadsheets & Project Archives
-As the user, I attach notes to cues, send cues through `.csv` or `.xlsx` and review conflicts before applying them, and back up or restore a project as a SHA-256 verified `.mlosarchive`.
+As the user, I attach notes to cues, send cues through `.csv` or `.xlsx` and review conflicts before applying them, and back up or restore a project as a SHA-256 verified `.stts`.
 Checkpoint: `12-21c-2` (`38ca2f4`, `65f8cef`)
 Screens: flagged-review, sub-compare, export-sheet
 Depends: S-066, S-076
@@ -1608,6 +1608,21 @@ Acceptance:
 - [unit] `KaraokeCategoryTests`, `KaraokeBrowserTests`, `KaraokeChoreographyUITests`: every part under **Customize** has categories that open, close and are searched. **Favorites** and **Recently Used** are filters and the first shelves of the Library, and no card moves under the pointer.
 Status: done
 
+### S-126 Vocalists in one song, Kanji Timer, icons from SVG, placing on the video and presets as `.gatx`
+As a typesetter, I give every singer of an opening a look of their own, put kanji with their readings on the timed syllables, draw with my own icons, move the song on the video, and share my presets as files.
+Checkpoint: `19j`
+Screens: karaoke, stt-compare
+Depends: S-121, S-124, S-125
+Acceptance:
+- [unit] `KaraokeVocalistStylingTests`, `KaraokeVocalistFlowTests`: a Song Block has up to 12 vocalists from the Character Sheet or as slots, each with a font, colors, a gradient, effects or a Lua template. They sing whole lines, syllables of a line, or together in the colors of all or in the style of the chorus. Nothing is drawn before the user asks. Each choice is one `⌘Z` step and skips locked lines, and without vocalists the song is what it was.
+- [unit] `KaraokeVocalistStylingTests`: with **Rows for Duets** overlapping lines get rows of their own, and lead-ins and lead-outs never run into another line of the row. **Signs** put `♦ ♥ ♠ ♣ ●` in front of each part. The contrast check works without color, on black, gray and white or on the picture behind the lyrics. Other episodes get the vocalists with the lines.
+- [unit] `KaraokeKanjiTimerTests`, `KaraokeVocalistPageTests`: `←`, `→` and `Return` link syllables to kanji, with suggestions from the kana between them. The line has `{\k5}明日|あ{\k10}#|し`, `!` and `<`, each style gets its `-furigana` style once, and readings never cover each other.
+- [unit] `CompositeVectorIconTests`, `KaraokeVocalistRenderTests`: an SVG file becomes at most 12 colored `\p1` layers with 400 vertices around the middle, for the bouncing ball, particles and shapes behind syllables. libass draws all of its colors.
+- [unit] `KaraokeKanjiAndPlaceTests`, `KaraokeVocalistPageTests`: the frame on the video is around the lyrics. A song moves with everything in it in one `⌘Z` step, another **Row Space** draws it again, and one line with locked text keeps it in its place.
+- [unit] `KaraokeGATXCodecTests`, `KaraokePresetSharingTests`: presets can be made, changed, copied, deleted and put into packs, one `⌘Z` step each, in a file beside `Projects/`. `.gatx` files, also `.GATX`, come back whole. Values above the limits are clamped and named, and Lua stays in the sandbox.
+- [unit] `KaraokePresetSharingTests`, `TranslatorNotesSpreadsheetAndArchiveTests`: project archives are `.stts` files, from export to restore and `mls-cli verify-archive`. No other extension is read, and no code or guide names the one of before.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1620,7 +1635,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-125` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-126` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

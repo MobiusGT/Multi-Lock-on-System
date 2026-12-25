@@ -405,7 +405,7 @@ final class SeriesAppTests {
         let snapshot = model.currentCheckpointCues(for: .job(second.uid))
         #expect(snapshot.count { $0.song?.section == .op } == 12 && snapshot.count { $0.song?.isKaraoke == true } == 6)
 
-        let archive = root.appending(path: "episode.mlosarchive")
+        let archive = root.appending(path: "episode.stts")
         try await model.exportProjectArchive(for: second, to: archive)
         let folder = root.appending(path: "other", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -582,7 +582,7 @@ extension SeriesAppTests {
         let job = episode(1)
         job.localLyrics = ["ed": lyrics]
         try model.container.mainContext.save()
-        let archive = root.appending(path: "lyrics.mlosarchive")
+        let archive = root.appending(path: "lyrics.stts")
         try await model.exportProjectArchive(for: job, to: archive)
         let folder = root.appending(path: "restored", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

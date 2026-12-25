@@ -325,6 +325,12 @@ public enum SeasonThemeTemplateEngine: Sendable {
             // 19i: a chorus keeps its own choreography there too.
             copy.lineChoreographyOverrides[copy.lines[index].id] = song.lineChoreographyOverrides[song.lines[index].id]
         }
+        // 19j: and every vocalist keeps their lines.
+        if var cast = song.cast {
+            let singers = cast.assignments
+            cast.assignments = Dictionary(uniqueKeysWithValues: zip(song.lines, copy.lines).compactMap { old, new in singers[old.id].map { (new.id, $0) } })
+            copy.cast = cast
+        }
         copy.needsReapply = song.needsReapply
         copy.shift(byMs: startMs + offsetMs - start(of: song))
         return copy

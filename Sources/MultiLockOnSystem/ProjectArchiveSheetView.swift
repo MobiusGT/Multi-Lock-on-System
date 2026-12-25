@@ -23,7 +23,7 @@ struct ProjectArchiveExportSheetView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                StatusBadge(title: ".mlosarchive", symbol: "archivebox.fill", tone: .info)
+                StatusBadge(title: ".stts", symbol: "archivebox.fill", tone: .info)
             }
             .padding(.horizontal, Space.xl)
             .padding(.vertical, Space.lg)
@@ -83,7 +83,7 @@ struct ProjectArchiveExportSheetView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.isExporting)
-                .help("Choose where to save the portable SHA-256 verified .mlosarchive file")
+                .help("Choose where to save the portable SHA-256 verified .stts file")
                 .accessibilityLabel("Export project archive")
             }
             .padding(.horizontal, Space.xl)
@@ -154,7 +154,7 @@ struct ProjectArchiveExportSheetView: View {
         let stem = SubtitleExporter.baseFilenameStem(forVideoPath: "", fallbackTitle: job.title)
         let panel = NSSavePanel()
         panel.title = "Export Complete Project Archive"
-        panel.message = "Saves live cues, Show Preset, checkpoints, Theater QC notes, export history, and translator notes into one portable .mlosarchive file."
+        panel.message = "Saves live cues, Show Preset, checkpoints, Theater QC notes, export history, and translator notes into one portable .stts file."
         panel.prompt = "Export"
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false

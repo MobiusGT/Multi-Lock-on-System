@@ -190,8 +190,8 @@ public enum CommandPaletteEngine {
             case .exportCSV: return item(.masteringAndExport, "Export Spreadsheet (.csv)…", "Save comma-separated cues")
             case .exportXLSX: return item(.masteringAndExport, "Export Spreadsheet (.xlsx)…", "Save an Excel workbook")
             case .importSpreadsheet: return item(.masteringAndExport, "Import Spreadsheet (.csv / .xlsx)…", "Preview changes and conflicts", ["excel"])
-            case .exportArchive: return item(.projectAndUtilities, "Export Project Archive (.mlosarchive)…", "Back up the selected episode", ["backup"])
-            case .restoreArchive: return item(.projectAndUtilities, "Restore Project Archive…", "Verify a .mlosarchive before restoring", ["backup"])
+            case .exportArchive: return item(.projectAndUtilities, "Export Project Archive (.stts)…", "Back up the selected episode", ["backup"])
+            case .restoreArchive: return item(.projectAndUtilities, "Restore Project Archive…", "Verify a .stts before restoring", ["backup"])
             case .sampleProject: return item(.projectAndUtilities, "Open CC0 Sample Project", "Explore a bundled offline episode", ["demo"])
             case .relinkMedia: return item(.projectAndUtilities, "Relink Missing Media…", "Locate a moved or renamed source", ["offline"])
             }
