@@ -259,7 +259,8 @@ public struct EpisodeCheckpoint: Codable, Equatable, Identifiable, Sendable {
     public var cues: [CheckpointCueSnapshot]
     /// `ShowPreset.assStyleProfile` when the checkpoint was saved; nil means the built-in styles.
     public var assStyleProfile: ShowPresetASSStyleProfile?
-    /// 19d-3a: the songs with an effect of their own. Nil without any, and in checkpoints from before.
+    /// 19d-3a: the songs with an effect of their own. Empty when the episode had none. Nil in checkpoints from before and in the ones of Sub
+    /// Compare: nobody knows then.
     public var karaokeBlocks: [ImportedKaraokeBlock]?
 
     public init(
@@ -768,20 +769,60 @@ public struct CheckpointDiffOptions: Equatable, Sendable {
     }
 }
 
+/// 19g: one Song Block that is not the same as in the snapshot. Its rows are not compared one by one: a song comes back as a whole.
+public struct CheckpointSongChange: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case changed, added, removed }
+
+    public var name: String
+    public var kind: Kind
+
+    public init(name: String, kind: Kind) { (self.name, self.kind) = (name, kind) }
+
+    /// “OP changed”, read from the snapshot to the current episode.
+    public var title: String {
+        switch kind {
+        case .changed: "\(name) changed"
+        case .added: "\(name) was added"
+        case .removed: "\(name) was removed"
+        }
+    }
+
+    /// - Parameter baseline: Nil when the snapshot does not know its songs. Then nothing differs.
+    /// - Returns: The changes in the order of the snapshot, then the new songs.
+    static func between(_ baseline: [ImportedKaraokeBlock]?, _ current: [ImportedKaraokeBlock]) -> [Self] {
+        guard let baseline, baseline != current else { return [] }
+        var rest = current
+        var changes: [Self] = []
+        for song in baseline {
+            // A song that was imported again is another one with the same name.
+            guard let place = rest.firstIndex(where: { $0.id == song.id }) ?? rest.firstIndex(where: { $0.name == song.name }) else {
+                changes.append(.init(name: song.name, kind: .removed))
+                continue
+            }
+            if rest.remove(at: place) != song { changes.append(.init(name: song.name, kind: .changed)) }
+        }
+        return changes + rest.map { .init(name: $0.name, kind: .added) }
+    }
+}
+
 public struct CheckpointDiffResult: Equatable, Sendable {
     /// Every row in time order, unchanged rows included.
     public var entries: [CheckpointCueDiff]
     public var summary: CheckpointDiffSummary
     public var styleProfileChanged: Bool
+    public var songChanges: [CheckpointSongChange]
 
-    public init(entries: [CheckpointCueDiff], summary: CheckpointDiffSummary, styleProfileChanged: Bool) {
+    public init(
+        entries: [CheckpointCueDiff], summary: CheckpointDiffSummary, styleProfileChanged: Bool, songChanges: [CheckpointSongChange] = []
+    ) {
         self.entries = entries
         self.summary = summary
         self.styleProfileChanged = styleProfileChanged
+        self.songChanges = songChanges
     }
 
     public var changes: [CheckpointCueDiff] { entries.filter(\.kind.isChange) }
-    public var hasDifferences: Bool { summary.changed > 0 || styleProfileChanged }
+    public var hasDifferences: Bool { summary.changed > 0 || styleProfileChanged || !songChanges.isEmpty }
 }
 
 // MARK: - Selective Restore
@@ -834,6 +875,8 @@ public enum CheckpointDiffEngine {
         current: [CheckpointCueSnapshot],
         baselineStyleProfile: ShowPresetASSStyleProfile? = nil,
         currentStyleProfile: ShowPresetASSStyleProfile? = nil,
+        baselineSongs: [ImportedKaraokeBlock]? = nil,
+        currentSongs: [ImportedKaraokeBlock] = [],
         options: CheckpointDiffOptions = CheckpointDiffOptions()
     ) -> CheckpointDiffResult {
         var baselineUsed = Array(repeating: false, count: baseline.count)
@@ -909,7 +952,8 @@ public enum CheckpointDiffEngine {
         return CheckpointDiffResult(
             entries: entries,
             summary: summary,
-            styleProfileChanged: options.compareStyleProfiles && baselineStyleProfile != currentStyleProfile
+            styleProfileChanged: options.compareStyleProfiles && baselineStyleProfile != currentStyleProfile,
+            songChanges: CheckpointSongChange.between(baselineSongs, currentSongs)
         )
     }
 
@@ -1145,6 +1189,9 @@ extension ZGMFXBundle {
 
     /// The bundle's `ShowPreset.assStyleProfile`; nil for built-in styles or a bundle without a preset.
     public var checkpointStyleProfile: ShowPresetASSStyleProfile? { preset?.assStyleProfile }
+
+    /// Nil when the bundle has no songs with an effect. An older bundle can leave them out, so that never means that there were none.
+    public var checkpointSongs: [ImportedKaraokeBlock]? { karaoke?.importedBlocks }
 }
 
 // MARK: - 12-20a-1 v2 Patch Notes Formatter
@@ -1180,6 +1227,7 @@ public enum CheckpointPatchNotesFormatter: Sendable {
         lines.append("- **Added Cues:** \(diff.summary.added)")
         lines.append("- **Removed Cues:** \(diff.summary.removed)")
         lines.append("- **ASS Typography Updated:** \(diff.styleProfileChanged ? "Yes" : "No")")
+        if !diff.songChanges.isEmpty { lines.append("- **Song Blocks Updated:** \(diff.songChanges.count)") }
 
         let textEntries = diff.entries.filter { $0.kind == .textChanged || $0.kind == .textAndTimingChanged }
         if !textEntries.isEmpty {
@@ -1256,6 +1304,13 @@ public enum CheckpointPatchNotesFormatter: Sendable {
             lines.append("## ASS Typography")
             lines.append("")
             lines.append("- **ASS Typography Updated:** Show Preset ASS style profile differs from \(baseline).")
+        }
+
+        if !diff.songChanges.isEmpty {
+            lines.append("")
+            lines.append("## Song Blocks")
+            lines.append("")
+            for change in diff.songChanges { lines.append("- \(escapeMarkdownCell(singleLine(change.title)))") }
         }
 
         lines.append("")

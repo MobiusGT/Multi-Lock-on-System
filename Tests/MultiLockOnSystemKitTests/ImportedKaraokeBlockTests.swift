@@ -483,7 +483,9 @@ private func baked(_ section: SongSection = .op) async throws -> ImportedKaraoke
             for x in [numbers[0], numbers[2]] { #expect((700 * scale...1_220 * scale).contains(x)) }
             for y in [numbers[1], numbers[3]] { #expect((850 * scale...1_120 * scale).contains(y)) }
             let size = try #require(row.text.firstMatch(of: /\\fscx(\d+)/).flatMap { Double($0.output.1) })
-            #expect((40 * scale...135 * scale).contains(size))
+            #expect((40 * scale...200 * scale).contains(size))
+            // 19g: a star has 20 units, and a smaller one is only a dot in a 720p video.
+            if preset == .sparkleTrail { #expect(size / 100 * 20 >= 12 * Double(height) / 720 - 0.5) }
         }
     }
 

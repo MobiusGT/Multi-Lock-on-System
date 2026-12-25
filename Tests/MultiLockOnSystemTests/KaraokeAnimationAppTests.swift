@@ -64,7 +64,7 @@ struct KaraokeAnimationLineTests {
     func shelf() throws {
         let name = "mls-19d2-\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: name))
         defer { store.removePersistentDomain(forName: name) }
-        let shelf = SubReviewTools(defaults: store).animations, builtIn = KaraokeAnimationPreset.combos
+        let shelf = SubReviewTools(defaults: store).animations, builtIn = KaraokeAnimationPreset.curated + KaraokeAnimationPreset.combos
         #expect(shelf.combinations == builtIn && shelf.singles == KaraokeAnimationPreset.singles)
         var mine = KaraokeAnimationChoice(fill: .k, animation: builtIn[2].animation)
         shelf.save(mine, named: "  Mine ")
@@ -155,7 +155,7 @@ struct KaraokeAnimationVideoTests {
         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
     }
 
-    /// Presses a checkbox, or a button that stays on, once it is there. The presets come first, then the effects of the entrance.
+    /// Presses a checkbox once it is there. The effects of the entrance come first, then the ones of the exit.
     private func toggle(_ name: String, _ place: Int = 0, in page: Page, _ isDone: () -> Bool) async throws {
         try await page.wait("A checkbox “\(name)”") { page.buttons(name, role: .checkBox).count > place }
         _ = page.buttons(name, role: .checkBox)[place].perform(NSSelectorFromString("accessibilityPerformPress"))
@@ -185,9 +185,12 @@ struct KaraokeAnimationVideoTests {
                 #expect(size.width <= 832 && size.height <= 528, "It fits the smallest window: \(size)")
             }
             // Each syllable has events of its own, and the line plays as soon as they are on the video.
-            try await toggle("Pop & Hop", in: page) { player.isPlaying }
+            model.subReviewTools.animations.gallery.search = "Pop & Hop"
+            try await page.press("Pop & Hop") { player.isPlaying }
             #expect(model.subReviewTools.animations.draft?.choice.animation == KaraokeAnimationPreset.combos[2].animation)
             try await page.wait("Its syllables") { rects().count >= 3 }
+            // 19g: the stage plays the line over and over.
+            #expect(player.abLoopEnabled && player.abLoopStartMs == cue.startMs)
             if isApplied { shoot(page.window.shownSheet?.contentView, "animation-sheet-\(mode.rawValue)") }
             #expect(cue.karaokeRaw == plain)
             try await page.press("Duplicate") { model.subReviewTools.animations.isSaved("Pop & Hop Copy") }
@@ -274,9 +277,13 @@ struct KaraokeAnimationVideoTests {
         player.seek(toMs: 2_000)
         try await page.wait("Romaji and Japanese") { rects() == 2 }
 
-        try await page.press("Animations · None") { page.describes("Combinations") }
+        model.subReviewTools.animations.gallery.search = "Pop & Hop"
+        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
         shoot(page.window.contentView, "animation-page")
-        try await toggle("Pop & Hop", in: page) { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation }
+        try await page.press("Pop & Hop") { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation && player.isPlaying }
+        #expect(player.abLoopEnabled && player.abLoopStartMs == 1_000, "19g: the video plays the line over and over")
+        player.pause()
+        player.seek(toMs: 2_000)
         try await page.wait("A picture for each syllable") { rects() == 4 && model.karaokePreviewScript.contains(#"\an5"#) }
         let undo = try #require(page.window.undoManager)
         #expect(undo.undoActionName == "Karaoke Animation" && model.karaokeRenderConfig.tagStyle == .k)
@@ -296,13 +303,14 @@ struct KaraokeAnimationVideoTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_400))
+        model.subReviewTools.animations.gallery.page = .customize
         try await page.press("Animations · None") { !page.buttons("Beat · None").isEmpty }
         for part in ["Entrance", "Exit", "Beat"] { try await page.press("\(part) · None") { !page.buttons(part).isEmpty } }
         func animation() -> KaraokeAnimation { model.karaokeRenderConfig.animation }
-        try await toggle("Curtain Wipe", 1, in: page) { animation().entrances[.wipe] != nil && animation().exits.isEmpty && page.describes("Curtain Wipe Speed") }
+        try await toggle("Curtain Wipe", in: page) { animation().entrances[.wipe] != nil && animation().exits.isEmpty && page.describes("Curtain Wipe Speed") }
         #expect(!page.describes("Curtain Wipe Intensity"), "A curtain opens all the way")
         try await toggle("Slide", 1, in: page) { animation().exits[.slide] != nil && animation().entrances[.slide] == nil }
-        try await toggle("Gentle Tilt", 1, in: page) { animation().effectCount == 3 && page.describes("Gentle Tilt Intensity") }
+        try await toggle("Gentle Tilt", in: page) { animation().effectCount == 3 && page.describes("Gentle Tilt Intensity") }
         try page.adjust("Gentle Tilt Intensity", up: true)
         try await page.wait("Stronger") { (animation().beats[.tilt]?.intensity ?? 0) > 1 }
         page.window.setContentSize(CGSize(width: 880, height: 1_600))

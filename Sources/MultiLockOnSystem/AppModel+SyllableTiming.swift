@@ -206,6 +206,7 @@ extension AppModel {
         var (tag, style) = (subReviewTools.tagStyle, subReviewTools.style)
         let pipeline = karaokePipeline
         if pipeline.defaultEffect == .animation, let preset = subReviewTools.animations.preset(named: pipeline.animationName) {
+            style = preset.palette?.color(style) ?? style
             style.animation = preset.animation
             tag = preset.fill ?? tag
         }

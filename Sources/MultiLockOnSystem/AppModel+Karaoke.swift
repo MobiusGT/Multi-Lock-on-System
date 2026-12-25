@@ -569,6 +569,13 @@ extension AppModel {
         karaokePreviewPlayer.playRange(startMs: line.startMs, endMs: line.endMs, preRollMs: 1_500)
     }
 
+    /// 19g: the stage of the animation library is the video of the page. It plays the chosen line, or the first one, over and over.
+    func loopKaraokeLine() {
+        guard karaokePreviewPlayer.isFileLoaded, let line = karaokeLine(withIndex: karaokeSelectedLineIndex) ?? karaokeDocument?.lines.first else { return }
+        pauseOtherPlaybackControllers(except: karaokePreviewPlayer)
+        karaokePreviewPlayer.playRange(startMs: line.startMs, endMs: line.endMs, preRollMs: 0, loop: true)
+    }
+
     func playKaraokeSongSpan() {
         ensureKaraokeVideoLoaded()
         karaokePreviewPlayer.playRange(startMs: karaokeSongStartMs, endMs: karaokeSongEndMs, preRollMs: 0)

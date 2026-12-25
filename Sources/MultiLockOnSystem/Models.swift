@@ -1206,6 +1206,7 @@ final class AppModel {
         let sttCompareDefaults: UserDefaults? = isEphemeralTestStore ? nil : .standard
         self.sttCompareDefaults = sttCompareDefaults
         subReviewTools = SubReviewTools(defaults: sttCompareDefaults)
+        subReviewTools.animations.previews = KaraokePreviewThumbnailCache(layout: ProjectStorageLayout(baseURL: cacheBase))
         sttCompareViewMode = STTCompareViewMode.load(from: sttCompareDefaults)
         sttCompareTimingDisplay = STTCompareTimingDisplay.load(from: sttCompareDefaults)
         classicSplits = ClassicWorkspaceLayoutSolver.Splits.load(from: sttCompareDefaults)

@@ -163,7 +163,7 @@ struct LineSubtitles: View {
         // 19d-2: the line plays only once its new animation is on the picture.
         let plays = !isNew && look.plays != shown.plays
         (look.line, look.font, look.plays) = (shown.line, font, shown.plays)
-        if plays { model.replayGalleryLine(cue) }
+        if plays { model.replayGalleryLine(cue, loops: true) }
     }
 
     private func readLook(of shown: Shown) async {

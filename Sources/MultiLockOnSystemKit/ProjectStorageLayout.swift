@@ -15,6 +15,8 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     public var projectsRoot: URL { baseURL.appending(component: "Projects", directoryHint: .isDirectory) }
     public var cacheRoot: URL { baseURL.appending(component: "Cache", directoryHint: .isDirectory) }
     public var packetIndexCacheRoot: URL { cacheRoot.appending(component: "packet_index", directoryHint: .isDirectory) }
+    /// 19g: the moving pictures of the karaoke gallery.
+    public var karaokePreviewCacheRoot: URL { cacheRoot.appending(component: "karaoke_previews", directoryHint: .isDirectory) }
     var legacyJobs: URL { baseURL.appending(component: "jobs", directoryHint: .isDirectory) }
     var sessions: URL { baseURL.appending(component: "sub_compare_sessions", directoryHint: .isDirectory) }
 
@@ -145,8 +147,13 @@ public struct ProjectStorageLayout: Sendable, Equatable {
 
     /// Backup-excluded `Cache/packet_index/` directory for `PsychoFrame.PacketIndexCache`.
     /// Never touches `Projects/`; purged cleanly during global cache purges.
-    public func packetIndexCacheDirectory(create: Bool = true) throws -> URL {
-        let directory = packetIndexCacheRoot
+    public func packetIndexCacheDirectory(create: Bool = true) throws -> URL { try sharedCache(packetIndexCacheRoot, create: create) }
+
+    /// 19g: backup-excluded `Cache/karaoke_previews/`, with a folder for each preset and its colors. All of it can be drawn again.
+    public func karaokePreviewCacheDirectory(create: Bool = true) throws -> URL { try sharedCache(karaokePreviewCacheRoot, create: create) }
+
+    /// Belongs to the app and not to one job.
+    private func sharedCache(_ directory: URL, create: Bool) throws -> URL {
         if create {
             try Self.ensureDisposable(cacheRoot)
             try Self.ensureDisposable(directory)
@@ -157,9 +164,13 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     }
 
     /// Removes cached `PsychoFrame` packet index records under `Cache/packet_index/` without touching `Projects/`.
-    public func clearPacketIndexCache() throws {
+    public func clearPacketIndexCache() throws { try clearSharedCache(packetIndexCacheRoot) }
+
+    /// 19g: removes `Cache/karaoke_previews/`. The next visit to the gallery draws what it shows.
+    public func clearKaraokePreviewCache() throws { try clearSharedCache(karaokePreviewCacheRoot) }
+
+    private func clearSharedCache(_ directory: URL) throws {
         try Self.migrationLock.withLock { _ in
-            let directory = packetIndexCacheRoot
             if try Self.checkDirectory(directory) {
                 try Self.files.removeItem(at: directory)
             }

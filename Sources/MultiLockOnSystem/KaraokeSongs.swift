@@ -134,15 +134,39 @@ extension AppModel {
     private func setKaraokeSongs(_ songs: [ImportedKaraokeBlock], of episode: UUID, name: String, undoManager: UndoManager?) {
         let old = karaokeSongs(of: episode)
         guard songs != old else { return }
+        putKaraokeSongs(songs, of: episode)
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.setKaraokeSongs(old, of: episode, name: name, undoManager: undoManager)
+        }
+        undoManager?.setActionName(name)
+    }
+
+    /// Without an undo step: for `setKaraokeSongs`, and for a checkpoint, which has one for all that it restores.
+    func putKaraokeSongs(_ songs: [ImportedKaraokeBlock], of episode: UUID) {
         subReviewTools.songs.install(songs, for: episode)
         persistKaraokeSongs(of: episode)
         invalidateExportContext()
         if episode == karaokeSongEpisode { refreshKaraokeRender() }
         refreshSongLocks(of: episode)
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            model.setKaraokeSongs(old, of: episode, name: name, undoManager: undoManager)
+    }
+
+    /// 19g: what a checkpoint changes. A song stays as it is while a line of it is locked in Sub Review and would come back different.
+    /// - Returns: Nil when nothing changes.
+    func checkpointSongRestore(_ saved: [ImportedKaraokeBlock], of episode: UUID) -> CheckpointSongRestore? {
+        let current = karaokeSongs(of: episode)
+        let kept = current.filter { song in
+            let locks = songLocks(song, of: episode)
+            let lines = Dictionary(saved.flatMap(\.lines).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return song.lines.contains { line in
+                guard let lock = locks[line.id] else { return false }
+                guard let old = lines[line.id] else { return true }
+                let isRetimed = old.karaoke != line.karaoke
+                return !lock.permits(text: old.text != line.text, start: isRetimed || old.startMs != line.startMs, end: isRetimed || old.endMs != line.endMs)
+            }
         }
-        undoManager?.setActionName(name)
+        let ids = Set(kept.map(\.id)), names = Set(kept.map(\.name))
+        let restored = Self.inOrder(saved.filter { !ids.contains($0.id) && !names.contains($0.name) } + kept)
+        return restored == current ? nil : CheckpointSongRestore(previous: current, restored: restored)
     }
 
     private func persistKaraokeSongs(of episode: UUID) {

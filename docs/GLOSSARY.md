@@ -54,15 +54,18 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |
-| Entrance, Exit, Beat | The three parts of a Karaoke Animation: the start of the line, its end, and each syllable. Every effect has a checkbox and sliders for **Intensity** and **Speed** | Intro, Outro, Highlight |
-| Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them | Preset |
+| Entrance, Exit, Fill, Beat, Particles | The parts of a Karaoke Animation under **Customize**: the start of the line, its end, how a syllable takes its color, what it does while it is sung, and the small shapes around it. Entrances, exits and beats have sliders for **Intensity** and **Speed**, particles for **Density** and **Size** | Intro, Outro, Highlight, Sparks, Emitter |
+| Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
+| Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them. It is under **Custom** in the Library | Macro |
+| Light, Medium, Heavy FX | The badge of a preset: how much a player has to draw for a usual line. Light is one or two events, Heavy FX more than 80 | Low, High, Performance |
+| Own Colors | The lines keep the colors of their Karaoke Style. A palette or a color of your own replaces them with **Apply** | Default, Reset Colors |
 | Song Block | A whole song with its lyrics and its effect in one entry on the Karaoke page. Sub Review shows it as one badge: name, lyric lines, `fx` rows and layers. **Import Karaoke .ass…** and **Make Song Block** add one | Karaoke Group, Track |
 | Template | A Lua script that draws a song as Aegisub does, imported or built in: **Sparkle Trail**, **Hearts and Petals**, **Starburst Pop**, **Character Spin-In**. It belongs to a Song Block, never to a single line | Macro, Script, Preset |
 | fx rows | The lines that a template drew. They are counted and never listed | Generated Lines, Effects |
 | Re-Apply Template | Draw the `fx` rows of this song again after a change of its lyrics or colors. **Re-Apply Needed** says when. Nothing starts it but you | Refresh, Regenerate |
 | Reconstruct Editable Lyrics | Read the lyrics and syllables of a song back that came with finished `fx` rows only | Recover, Extract |
 | Carry to Other Episodes… | Copy a Song Block to where the same lyrics are in other episodes of the Show Preset, with an offset for each | Sync, Propagate |
-| Syllable Fill | How a syllable takes its color: at once (`\k`), as a sweep (`\kf`) or with its outline (`\ko`). **Tag Style** on the Karaoke page | Karaoke Mode |
+| Syllable Fill | How a syllable takes its color: at once (`\k`), as a sweep (`\kf`), with its outline (`\ko`), as a vertical gradient, with a second glow, or lit up and fading back. The first three are **Tag Style** on the Karaoke page | Karaoke Mode |
 | Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review, and the song over the one of the Karaoke page. Turn it off for a source with burned-in text | Overlay, Caption Preview |
 | Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |

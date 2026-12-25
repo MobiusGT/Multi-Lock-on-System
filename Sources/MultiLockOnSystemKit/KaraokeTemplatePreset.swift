@@ -58,11 +58,12 @@ public enum KaraokeTemplatePreset: String, CaseIterable, Codable, Identifiable, 
         let random = "function between(low, high) return low + math.random() * (high - low) end"
         switch self {
         case .sparkleTrail:
+            // 19g: 12 to 26 pixels of a 720p video. Smaller ones were only dots there. `px` counts pixels of 1080p.
             return [random, shape, #"sparkle_star = "\#(Self.star)""#, "function sparkle() "
                 + "local at, life = (j - 1) / maxj, between(350, 600); "
                 + "local x, y = line.left + syl.left + at * syl.width, line.middle + between(-0.45, 0.45) * line.height; "
                 + #"retime("presyl", at * syl.duration, at * syl.duration + life); "#
-                + "return shape(sparkle_star, accent, x, y, x + between(-14, 14) * px, y + between(4, 26) * px, between(45, 120) * px, between(0, 90), life) end"]
+                + "return shape(sparkle_star, accent, x, y, x + between(-14, 14) * px, y + between(4, 26) * px, between(90, 195) * px, between(0, 90), life) end"]
         case .heartsAndPetals:
             return [random, shape, #"petal_shapes = {"\#(Self.heart)", "\#(Self.petal)"}"#, "function float() "
                 + "local at, life = between(0, 0.8) * syl.duration, between(900, 1500); "

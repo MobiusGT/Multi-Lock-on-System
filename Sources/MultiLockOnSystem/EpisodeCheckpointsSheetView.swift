@@ -51,6 +51,7 @@ struct EpisodeCheckpointsSheetView: View {
     @State private var checked: Set<String> = []
     @State private var modes: [String: CheckpointRestoreMode] = [:]
     @State private var restoreTypography = false
+    @State private var restoreSongs = false
     @State private var renamingID: UUID?
     @State private var renameText = ""
     @State private var pendingDelete: EpisodeCheckpointSummary?
@@ -68,7 +69,8 @@ struct EpisodeCheckpointsSheetView: View {
     }
 
     private var typographyChecked: Bool { restoreTypography && session.diff?.styleProfileChanged == true }
-    private var restoreCount: Int { checked.count + (typographyChecked ? 1 : 0) }
+    private var songsChecked: Bool { restoreSongs && session.diff?.songChanges.isEmpty == false }
+    private var restoreCount: Int { checked.count + (typographyChecked ? 1 : 0) + (songsChecked ? 1 : 0) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,7 +97,7 @@ struct EpisodeCheckpointsSheetView: View {
         .onChange(of: session.baseline?.origin) {
             checked.removeAll()
             modes.removeAll()
-            restoreTypography = false
+            (restoreTypography, restoreSongs) = (false, false)
             copiedPatchNotes = false
         }
         .onDisappear {
@@ -106,6 +108,7 @@ struct EpisodeCheckpointsSheetView: View {
             let live = Set(changes.map(\.id))
             checked.formIntersection(live)
             if session.diff?.styleProfileChanged != true { restoreTypography = false }
+            if session.diff?.songChanges.isEmpty != false { restoreSongs = false }
         }
         .confirmationDialog(
             "Delete “\(pendingDelete?.name ?? "")”?",
@@ -146,7 +149,7 @@ struct EpisodeCheckpointsSheetView: View {
             Spacer(minLength: Space.sm)
             InfoPopoverButton(
                 title: "Checkpoints & Diff",
-                message: "Save a named checkpoint before risky edits such as mass shifts, re-translation, Smart Rewrap, Find & Replace or QC Fix-It. A checkpoint keeps cue text, timing, zones, flags and review state, plus the Show Preset’s ASS typography.\n\nChoose a checkpoint, or compare with a .zgmfx bundle, to see Snapshot → Current differences. Nothing is restored automatically: check the cues you want back, pick Text & Timing, Text Only or Timing Only, then click Restore Selected. The whole restore is one ⌘Z undo step.\n\nCues added since the snapshot are removed only when you check them. ASS typography is restored only when you check its box."
+                message: "Save a named checkpoint before risky edits such as mass shifts, re-translation, Smart Rewrap, Find & Replace or QC Fix-It. A checkpoint keeps cue text, timing, zones, flags and review state, the episode’s Song Blocks, and the Show Preset’s ASS typography.\n\nChoose a checkpoint, or compare with a .zgmfx bundle, to see Snapshot → Current differences. Nothing is restored automatically: check the cues you want back, pick Text & Timing, Text Only or Timing Only, then click Restore Selected. The whole restore is one ⌘Z undo step.\n\nCues added since the snapshot are removed only when you check them. ASS typography and Song Blocks are restored only when you check their boxes. A Song Block with a line that is locked in Sub Review stays as it is."
             )
         }
         .gridProbe("checkpoints-header", area: "checkpoints-sheet")
@@ -350,6 +353,7 @@ struct EpisodeCheckpointsSheetView: View {
                 if session.diff?.styleProfileChanged == true {
                     typographyBanner(baseline)
                 }
+                if let songs = session.diff?.songChanges, !songs.isEmpty { songBanner(songs) }
                 diffContent
             } else if session.isLoadingList || session.isLoadingBaseline {
                 progress("Loading snapshot…")
@@ -451,22 +455,40 @@ struct EpisodeCheckpointsSheetView: View {
     }
 
     private func typographyBanner(_ baseline: CheckpointBaseline) -> some View {
+        banner(
+            "ASS Typography Differs", symbol: "textformat", detail: typographyDetail(baseline),
+            option: "Also restore ASS typography from this snapshot", isOn: $restoreTypography,
+            help: "Off by default, so restoring cues never changes show styles unexpectedly"
+        )
+    }
+
+    private func songBanner(_ changes: [CheckpointSongChange]) -> some View {
+        let shown = changes.prefix(3).map(\.title) + (changes.count > 3 ? ["\(changes.count - 3) more"] : [])
+        return banner(
+            "Song Blocks Differ", symbol: "music.note.list",
+            detail: "Since the snapshot, \(shown.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))).",
+            option: "Also restore the Song Blocks from this snapshot", isOn: $restoreSongs,
+            help: "Off by default. All Song Blocks of the episode return to the snapshot, with their lyrics and effects"
+        )
+    }
+
+    private func banner(_ title: String, symbol: String, detail: String, option: String, isOn: Binding<Bool>, help: String) -> some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         return HStack(alignment: .top, spacing: Space.md) {
-            Image(systemName: "textformat")
+            Image(systemName: symbol)
                 .font(.headline)
                 .foregroundStyle(Surface.info)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("ASS Typography Differs")
+                Text(title)
                     .font(.callout.weight(.semibold))
-                Text(typographyDetail(baseline))
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Toggle("Also restore ASS typography from this snapshot", isOn: $restoreTypography)
+                Toggle(option, isOn: isOn)
                     .toggleStyle(.checkbox)
-                    .help("Off by default, so restoring cues never changes show styles unexpectedly")
+                    .help(help)
             }
             Spacer(minLength: 0)
         }
@@ -495,7 +517,7 @@ struct EpisodeCheckpointsSheetView: View {
     private var diffContent: some View {
         if let diff = session.diff {
             if diff.changes.isEmpty {
-                matchesState(styleDiffers: diff.styleProfileChanged)
+                matchesState(othersDiffer: diff.hasDifferences)
                 if filter == .allCues { rowList }
             } else {
                 rowList
@@ -521,12 +543,12 @@ struct EpisodeCheckpointsSheetView: View {
         .gridProbe("checkpoints-diff-list", area: "checkpoints-sheet", edge: "diff")
     }
 
-    private func matchesState(styleDiffers: Bool) -> some View {
+    private func matchesState(othersDiffer: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
             Image(systemName: "checkmark.circle")
                 .foregroundStyle(Surface.success)
                 .accessibilityHidden(true)
-            Text(styleDiffers ? "Cues match this snapshot" : "Current episode matches this snapshot")
+            Text(othersDiffer ? "Cues match this snapshot" : "Current episode matches this snapshot")
                 .font(.callout)
             Spacer(minLength: 0)
         }
@@ -584,10 +606,10 @@ struct EpisodeCheckpointsSheetView: View {
 
             Button("Select None") {
                 checked.removeAll()
-                restoreTypography = false
+                (restoreTypography, restoreSongs) = (false, false)
             }
-            .disabled(checked.isEmpty && !restoreTypography)
-            .help("Uncheck every cue and the typography box")
+            .disabled(checked.isEmpty && !restoreTypography && !restoreSongs)
+            .help("Uncheck every cue, the typography box and the Song Blocks box")
 
             if !changes.isEmpty {
                 Text("\(checked.count) of \(changes.count) selected")
@@ -601,10 +623,15 @@ struct EpisodeCheckpointsSheetView: View {
             Button("Restore Selected (\(restoreCount))", action: restore)
                 .buttonStyle(.borderedProminent)
                 .disabled(restoreCount == 0 || session.isDiffing)
-                .help("Restore the checked cues\(typographyChecked ? " and ASS typography" : "") from the snapshot as one ⌘Z undo step")
+                .help("Restore \(restoredParts) from the snapshot as one ⌘Z undo step")
         }
         .controlSize(.regular)
         .gridProbe("checkpoints-footer", area: "checkpoints-sheet")
+    }
+
+    private var restoredParts: String {
+        ["the checked cues", typographyChecked ? "ASS typography" : nil, songsChecked ? "Song Blocks" : nil].compactMap { $0 }
+            .formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
     }
 
     private func restore() {
@@ -612,8 +639,8 @@ struct EpisodeCheckpointsSheetView: View {
         let selections = Dictionary(uniqueKeysWithValues: checked.map { ($0, modes[$0] ?? .both) })
         let plan = CheckpointDiffEngine.resolve(diff.entries, selections: selections)
         let typography = typographyChecked
-        guard !plan.isEmpty || typography else { return }
-        model.applyCheckpointRestore(plan, restoreTypography: typography, in: session, undoManager: undoManager)
+        guard !plan.isEmpty || typography || songsChecked else { return }
+        model.applyCheckpointRestore(plan, restoreTypography: typography, restoreSongs: songsChecked, in: session, undoManager: undoManager)
         dismiss()
     }
 }

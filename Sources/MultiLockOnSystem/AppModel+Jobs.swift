@@ -621,7 +621,11 @@ extension AppModel {
 
     func clearAllStageCache(for jobUID: UUID) {
         guard let job = fetchJob(uid: jobUID) else { return }
-        enqueueCacheWrite { $0.clearJobCache(jobUID: jobUID) }
+        enqueueCacheWrite {
+            $0.clearJobCache(jobUID: jobUID)
+            $0.clearKaraokePreviews()
+        }
+        subReviewTools.animations.previews.forget()
         job.staleStages = []
         try? container.mainContext.save()
         cacheRevision &+= 1

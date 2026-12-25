@@ -133,13 +133,14 @@ extension AppModel {
         galleryPlayer.play()
     }
 
-    /// Plays the line once from its start and stops at its end.
-    func replayGalleryLine(_ cue: SubtitleCue) {
+    /// Plays the line from its start and stops at its end.
+    /// - Parameter loops: 19g: goes on from the start again, for the stage of the animation library.
+    func replayGalleryLine(_ cue: SubtitleCue, loops: Bool = false) {
         guard isGalleryVideoReady else { return }
         endGalleryHold()
         pauseOtherPlaybackControllers(except: galleryPlayer)
         let timeline = episodeFrames(of: cue.jobUID).timeline, range = galleryRange(of: cue)
-        galleryPlayer.playRange(startMs: timeline.playerMs(forMs: range.lowerBound), endMs: timeline.playerMs(forMs: range.upperBound), preRollMs: 0)
+        galleryPlayer.playRange(startMs: timeline.playerMs(forMs: range.lowerBound), endMs: timeline.playerMs(forMs: range.upperBound), preRollMs: 0, loop: loops)
     }
 
     /// 18o: with frames on screen, a line starts at its first whole frame, so the video shows the number that the line has. A time

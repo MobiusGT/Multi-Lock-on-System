@@ -1,44 +1,179 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-// MARK: - 19d-2 The combinations
+// MARK: - 19d-2 The library
 
-/// Every combination in one click.
-struct KaraokeAnimationPresets: View {
+/// Every preset as a card with a picture that moves, and every effect to put together by hand. The sheet of Sub Review and the
+/// Karaoke page show the same one.
+struct KaraokeAnimationLibraryView: View {
     @Environment(AppModel.self) private var model
     @Binding var choice: KaraokeAnimationChoice
-    /// Of the combination that was clicked last, for `KaraokeAnimationNameRow`.
+    /// Of the preset that was clicked last, for `KaraokeAnimationNameRow`.
     @Binding var name: String
-    /// 19d-3b: false while a template is chosen, so no combination looks like the chosen one.
-    var isChosen = true
+    /// 19d-3b: nil where lines cannot become a Song Block.
+    var template: Binding<KaraokeTemplatePreset?>?
+    /// Of the cards. Nil takes all the room there is.
+    var cardsHeight: CGFloat?
     /// After each change, with what was there before.
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
 
     var body: some View {
-        let shelf = model.subReviewTools.animations, current = isChosen ? shelf.preset(for: choice, named: name)?.name : nil
+        @Bindable var gallery = model.subReviewTools.animations.gallery
         VStack(alignment: .leading, spacing: Space.sm) {
-            row("Combinations", [KaraokeAnimationPreset(name: "None", animation: .none)] + shelf.combinations, current)
-            row("Single Effects", shelf.singles, current)
+            HStack(spacing: Space.sm) {
+                Picker("View", selection: $gallery.page) {
+                    ForEach(KaraokeGallery.Page.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Library has the presets. Customize has every effect on its own")
+                if gallery.page == .library { KaraokePresetSearch(text: $gallery.search) }
+                Spacer(minLength: 0)
+            }
+            switch gallery.page {
+            case .library:
+                KaraokeFilterPills(filter: $gallery.filter)
+                scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
+                    .frame(height: cardsHeight)
+            case .customize:
+                // On a page that scrolls already, the slots start closed.
+                let effects = KaraokeAnimationEffects(choice: $choice, open: cardsHeight == nil ? Set(KaraokeAnimationEffects.Slot.allCases) : [], settle: settle)
+                if cardsHeight == nil { scrolling { effects } } else { effects }
+            }
         }
-        .onAppear { if name.isEmpty { name = current ?? "" } }
+        // Another page of the app has no use for it.
+        .onDisappear { gallery.isScrolling = false }
     }
 
-    private func row(_ title: String, _ presets: [KaraokeAnimationPreset], _ current: String?) -> some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Text(title)
-                .font(.caption)
+    private func scrolling(@ViewBuilder _ content: () -> some View) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The bar of a scroll view that always shows one must not cover the numbers.
+                .padding(.trailing, Space.md)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollPhaseChange { _, phase in
+            let gallery = model.subReviewTools.animations.gallery
+            if gallery.isScrolling != phase.isScrolling { gallery.isScrolling = phase.isScrolling }
+        }
+    }
+}
+
+private struct KaraokePresetSearch: View {
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            WrappingRow(spacing: Space.xs) {
-                ForEach(presets) { preset in
-                    let isNone = preset.animation.isEmpty
-                    Toggle(preset.name, isOn: Binding(
-                        get: { isNone ? isChosen && choice.animation.isEmpty : preset.name == current }, set: { _ in use(preset) }
-                    ))
-                    .toggleStyle(.button)
-                    .help(isNone ? "No movement. The syllables only fill with color" : preset.summary)
+                .accessibilityHidden(true)
+            TextField("Search Presets", text: $text, prompt: Text("Search presets"))
+                .textFieldStyle(.plain)
+                .help("Search names, categories and effects")
+            if !text.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Clear the search")
+            }
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(Surface.control, in: Capsule())
+        .overlay { Capsule().strokeBorder(Surface.hairline) }
+        .frame(maxWidth: LayoutMetric.inspectorMin)
+    }
+}
+
+private struct KaraokeFilterPills: View {
+    @Binding var filter: KaraokeGallery.Filter
+
+    var body: some View {
+        WrappingRow(spacing: Space.xs) {
+            ForEach(KaraokeGallery.Filter.allCases, id: \.self) { pill in
+                let isOn = pill == filter
+                Button { filter = pill } label: {
+                    Text(pill.title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isOn ? Palette.accentText : .secondary)
+                        .padding(.horizontal, Space.sm)
+                        .padding(.vertical, Space.xs)
+                        .background(isOn ? Palette.accentSoft : Surface.card, in: Capsule())
+                        .overlay { Capsule().strokeBorder(isOn ? Palette.accent : Surface.hairline) }
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+                .help(pill.help)
+                .kitMotion(.snappy, value: isOn)
+            }
+        }
+    }
+}
+
+// MARK: - 19g The cards
+
+/// The presets for the filter and the search, with the templates below them.
+private struct KaraokePresetCards: View {
+    @Environment(AppModel.self) private var model
+    @Binding var choice: KaraokeAnimationChoice
+    @Binding var name: String
+    /// 19d-3b: false while a template is chosen, so no preset looks like the chosen one.
+    let isChosen: Bool
+    let template: Binding<KaraokeTemplatePreset?>?
+    let settle: @MainActor (KaraokeAnimationChoice) -> Void
+
+    var body: some View {
+        let shelf = model.subReviewTools.animations, gallery = shelf.gallery, shelves = gallery.shelves(of: shelf)
+        let current = !isChosen ? nil : choice.animation.isEmpty ? KaraokeGallery.none.name : shelf.preset(for: choice, named: name)?.name
+        VStack(alignment: .leading, spacing: Space.md) {
+            ForEach(shelves) { row in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    title(row.title)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: LayoutMetric.karaokeCardWidth), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
+                        ForEach(row.presets) { preset in
+                            KaraokePresetCard(
+                                preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews
+                            ) { use(preset) }
+                        }
+                    }
                 }
             }
-            .controlSize(.small)
+            if shelves.isEmpty { empty(gallery) }
+            if let template, gallery.filter == .all, gallery.search.isEmpty {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    title("Templates")
+                    KaraokeTemplatePresets(preset: template)
+                }
+            }
+        }
+        .onAppear { if name.isEmpty, let current, !choice.animation.isEmpty { name = current } }
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder
+    private func empty(_ gallery: KaraokeGallery) -> some View {
+        if gallery.search.isEmpty {
+            Label("No saved presets yet. Put effects together under Customize, name them and click Save.", systemImage: "square.stack.3d.up")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Label("No preset matches “\(gallery.search)”.", systemImage: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            if gallery.filter != .all {
+                Button("Search All Presets") { gallery.filter = .all }
+                    .controlSize(.small)
+                    .help("Look in every category")
+            }
         }
     }
 
@@ -49,6 +184,114 @@ struct KaraokeAnimationPresets: View {
         settle(before)
     }
 }
+
+/// A preset with its picture. It moves while it is chosen or the pointer is over it, and rests while the cards scroll.
+private struct KaraokePresetCard: View {
+    let preset: KaraokeAnimationPreset
+    let palette: KaraokeColorPalette?
+    let isChosen: Bool
+    let gallery: KaraokeGallery
+    let previews: KaraokePreviewThumbnailCache
+    let use: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous), complexity = gallery.complexity(of: preset)
+        Button(action: use) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                KaraokeCardPicture(
+                    sample: KaraokePreviewSample(preset, palette: palette), previews: previews, isMoving: (isChosen || isHovered) && !gallery.isScrolling
+                )
+                HStack(spacing: Space.xs) {
+                    Text(preset.name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    KaraokeComplexityBadge(complexity: complexity)
+                }
+            }
+            .padding(Space.xs)
+            .background(isChosen ? Palette.accentSoft : isHovered ? Surface.cardHover : Surface.card, in: shape)
+            .overlay { shape.strokeBorder(isChosen ? Palette.accent : Surface.hairline) }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityLabel(preset.name)
+        .accessibilityValue(complexity.title)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .help(preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)")
+    }
+}
+
+/// How much a player has to draw, on every card.
+struct KaraokeComplexityBadge: View {
+    let complexity: KaraokeComplexity
+
+    var body: some View {
+        Text(complexity.title)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(complexity.tone.foreground)
+            .padding(.horizontal, Space.xs)
+            .background(complexity.tone.fill, in: Capsule())
+            .fixedSize()
+            .help(complexity.help)
+    }
+}
+
+/// The pictures of a sample. Without `isMoving` there is one still picture and no timer.
+private struct KaraokeCardPicture: View {
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    let sample: KaraokePreviewSample
+    let previews: KaraokePreviewThumbnailCache
+    let isMoving: Bool
+    @State private var still: CGImage?
+    @State private var frames: [CGImage] = []
+    @State private var place = KaraokePreviewSample.restFrame
+
+    private struct Motion: Equatable {
+        let sample: KaraokePreviewSample
+        let isOn: Bool
+    }
+
+    var body: some View {
+        ZStack {
+            Surface.videoCanvas
+            if let image = frames.indices.contains(place) ? frames[place] : still {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+            }
+        }
+        .aspectRatio(CGSize(width: KaraokePreviewSample.tileWidth, height: KaraokePreviewSample.tileHeight), contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .task(id: sample) {
+            // A color that someone drags through its shades is drawn once it rests.
+            if still != nil { do { try await Task.sleep(for: .milliseconds(300)) } catch { return } }
+            guard let image = try? await previews.still(of: sample), !Task.isCancelled else { return }
+            still = image
+        }
+        .task(id: Motion(sample: sample, isOn: isMoving && !reducesMotion)) { await move() }
+    }
+
+    private func move() async {
+        guard isMoving, !reducesMotion else {
+            // It stops as it was drawn at first.
+            (frames, place) = ([], KaraokePreviewSample.restFrame)
+            return
+        }
+        // Not for a card that the pointer only passes.
+        do { try await Task.sleep(for: .milliseconds(frames.isEmpty ? 60 : 300)) } catch { return }
+        guard let strip = try? await previews.frames(of: sample), !Task.isCancelled else { return }
+        frames = strip
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(KaraokePreviewSample.frameMs)) } catch { return }
+            place = (place + 1) % strip.count
+        }
+    }
+}
+
+// MARK: - The name
 
 /// Keeps the effects under a name, and copies or deletes a saved combination.
 struct KaraokeAnimationNameRow: View {
@@ -72,368 +315,6 @@ struct KaraokeAnimationNameRow: View {
             Button("Delete", role: .destructive) { shelf.delete(named: name) }
                 .disabled(!isSaved)
                 .help("Take the saved combination out of the list. Lines that use it keep their effects")
-        }
-    }
-}
-
-extension KaraokeAnimationPreset {
-    /// `Entrance: Soft Fade · Beat: Glow Surge, Scale Pulse`.
-    var summary: String {
-        [
-            ("Entrance", KaraokeLineEffect.allCases.filter { animation.entrances[$0] != nil }.map(\.title)),
-            ("Exit", KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)),
-            ("Beat", KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)),
-        ].filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1.joined(separator: ", "))" }.joined(separator: " · ")
-    }
-}
-
-// MARK: - The effects
-
-/// Every effect to switch on and mix, with its strength and speed.
-struct KaraokeAnimationEffects: View {
-    enum Part: String, CaseIterable { case entrance = "Entrance", exit = "Exit", beat = "Beat" }
-
-    @Binding var choice: KaraokeAnimationChoice
-    /// Off where the page has a picker for the tag already.
-    var showsFill = true
-    let settle: @MainActor (KaraokeAnimationChoice) -> Void
-    @State private var open: Set<Part>
-
-    init(
-        choice: Binding<KaraokeAnimationChoice>, showsFill: Bool = true, open: Set<Part> = [], settle: @escaping @MainActor (KaraokeAnimationChoice) -> Void
-    ) {
-        _choice = choice
-        (self.showsFill, self.settle) = (showsFill, settle)
-        // Only where it starts. What someone opens or closes later stays with the view.
-        _open = State(initialValue: open)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
-            if showsFill {
-                AdaptiveOptionPicker(
-                    "Syllable Fill", options: KaraokeTagStyle.allCases, selection: Binding(get: { choice.fill }, set: { set(\.fill, $0) }),
-                    help: "\\k colors each syllable at once. \\kf sweeps across it. \\ko shows its outline only once it is sung"
-                ) { $0.title }
-                .fixedSize()
-            }
-            part(.entrance, KaraokeLineEffect.allCases.filter { choice.animation.entrances[$0] != nil }.map(\.title), help: "How the line comes in") {
-                ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help(isExit: false), hasIntensity: effect.hasIntensity,
-                        amount: amount(\.entrances[effect]), begin: begin, settle: settle
-                    )
-                }
-            }
-            part(.exit, KaraokeLineEffect.allCases.filter { choice.animation.exits[$0] != nil }.map(\.title), help: "How the line goes out") {
-                ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help(isExit: true), hasIntensity: effect.hasIntensity,
-                        amount: amount(\.exits[effect]), begin: begin, settle: settle
-                    )
-                }
-            }
-            part(.beat, KaraokeBeatEffect.allCases.filter { choice.animation.beats[$0] != nil }.map(\.title), help: "What each syllable does while it is sung") {
-                ForEach(KaraokeBeatEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help, hasIntensity: true, amount: amount(\.beats[effect]), begin: begin, settle: settle
-                    )
-                }
-            }
-        }
-    }
-
-    private func part(_ part: Part, _ used: [String], help: String, @ViewBuilder _ rows: () -> some View) -> some View {
-        FullRowDisclosure(
-            part.rawValue, collapsedTitle: "\(part.rawValue) · \(used.isEmpty ? "None" : used.joined(separator: ", "))", help: help,
-            isExpanded: Binding(get: { open.contains(part) }, set: { if $0 { open.insert(part) } else { open.remove(part) } })
-        ) {
-            VStack(alignment: .leading, spacing: Space.sm, content: rows)
-        }
-    }
-
-    private func begin() -> KaraokeAnimationChoice { choice }
-
-    private func set<Value>(_ part: WritableKeyPath<KaraokeAnimationChoice, Value>, _ value: Value) {
-        let before = choice
-        choice[keyPath: part] = value
-        settle(before)
-    }
-
-    private func amount(_ part: WritableKeyPath<KaraokeAnimation, KaraokeEffectAmount?>) -> Binding<KaraokeEffectAmount?> {
-        Binding(get: { choice.animation[keyPath: part] }, set: { choice.animation[keyPath: part] = $0 })
-    }
-}
-
-/// One effect: a checkbox, and its sliders while it is on.
-private struct KaraokeEffectRow: View {
-    let title: String
-    let help: String
-    let hasIntensity: Bool
-    @Binding var amount: KaraokeEffectAmount?
-    /// What there is before a change.
-    let begin: @MainActor () -> KaraokeAnimationChoice
-    let settle: @MainActor (KaraokeAnimationChoice) -> Void
-    /// While a slider is dragged. All of the drag is one change.
-    @State private var beforeDrag: KaraokeAnimationChoice?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(title, isOn: Binding(get: { amount != nil }, set: { isOn in change { amount = isOn ? KaraokeEffectAmount() : nil } }))
-                .toggleStyle(.checkbox)
-                .help(help)
-            if amount != nil {
-                Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
-                    if hasIntensity {
-                        slider("Intensity", \.intensity, KaraokeEffectAmount.intensityRange, help: "How strong \(title) is") {
-                            $0.formatted(.percent.precision(.fractionLength(0)))
-                        }
-                    }
-                    slider("Speed", \.speed, KaraokeEffectAmount.speedRange, help: "How fast \(title) is") {
-                        "\($0.formatted(.number.precision(.fractionLength(0...2))))×"
-                    }
-                }
-                .font(.caption)
-                .controlSize(.small)
-                .padding(.leading, Space.xl)
-            }
-        }
-    }
-
-    private func slider(
-        _ name: String, _ part: WritableKeyPath<KaraokeEffectAmount, Double>, _ range: ClosedRange<Double>, help: String, _ label: (Double) -> String
-    ) -> some View {
-        let value = amount?[keyPath: part] ?? 1
-        return GridRow {
-            Text(name)
-                .foregroundStyle(.secondary)
-                // The same for one slider and for two, so all of them start in one line.
-                .frame(minWidth: Space.section + Space.xl, alignment: .leading)
-                .accessibilityHidden(true)
-            Slider(value: Binding(get: { value }, set: { new in
-                // Steps of 5 %, without the marks that a slider with steps has.
-                let rounded = (new * 20).rounded() / 20
-                guard rounded != amount?[keyPath: part] else { return }
-                if beforeDrag == nil { change { amount?[keyPath: part] = rounded } } else { amount?[keyPath: part] = rounded }
-            }), in: range) { isDragging in
-                if isDragging {
-                    beforeDrag = begin()
-                } else if let before = beforeDrag {
-                    beforeDrag = nil
-                    settle(before)
-                }
-            }
-            .accessibilityLabel("\(title) \(name)")
-            .accessibilityValue(label(value))
-            .help(help)
-            Text(label(value))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-                .frame(minWidth: LayoutMetric.classicNumberWidth, alignment: .trailing)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func change(_ make: () -> Void) {
-        let before = begin()
-        make()
-        settle(before)
-    }
-}
-
-// MARK: - The sheet of Sub Review
-
-/// Tries out animations on the video of a line. The lines change only with **Apply**, in one step.
-struct KaraokeAnimationSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
-    let request: SubReviewTools.LinesRequest
-    let undoManager: UndoManager?
-    @State private var name = ""
-    /// 19d-3b: a template is for a whole song, and the sheet is often opened for the line in view.
-    @State private var takesWholeSong = true
-
-    var body: some View {
-        let template = model.subReviewTools.animations.draft?.template
-        let cues = cues, shown = cues.first { $0.uid == model.selectedCueUID } ?? cues.first
-        let locked = cues.count { $0.cueLocks.isTextLocked }
-        VStack(alignment: .leading, spacing: Space.lg) {
-            HStack(spacing: Space.md) {
-                Text("Karaoke Animation")
-                    .font(.headline)
-                Text(cues.count == 1 ? "1 line" : "\(cues.count) lines")
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                if locked > 0, template == nil {
-                    Label(CueToolResult(skippedLocked: locked).message("", nothing: ""), systemImage: "lock.fill")
-                        .foregroundStyle(.secondary)
-                        .help("Lines with locked text stay as they are")
-                }
-            }
-            HStack(alignment: .top, spacing: Space.xl) {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    if let shown {
-                        LineVideoView(cue: shown, size: Self.videoSize, probe: "animation-picture", area: "animation-sheet")
-                        notes(of: shown)
-                    }
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            KaraokeAnimationPresets(choice: choice, name: $name, isChosen: template == nil, settle: play)
-                            Text("Templates")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            KaraokeTemplatePresets(preset: Binding(get: { template?.preset }, set: { if let preset = $0 { use(preset) } }))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                }
-                .frame(width: Self.videoSize.width)
-                ScrollView {
-                    Group {
-                        if let template { options(of: template) } else {
-                            KaraokeAnimationEffects(choice: choice, open: Set(KaraokeAnimationEffects.Part.allCases), settle: play)
-                        }
-                    }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        // The bar of a scroll view that always shows one must not cover the numbers.
-                        .padding(.trailing, Space.md)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-            }
-            .frame(height: Self.contentHeight)
-            HStack(spacing: Space.sm) {
-                if template == nil { KaraokeAnimationNameRow(choice: choice.wrappedValue, name: $name) }
-                Spacer(minLength: Space.md)
-                Button("Cancel", role: .cancel) { close() }
-                    .keyboardShortcut(.cancelAction)
-                    .help("Close without a change (Esc)")
-                if let template {
-                    Button("Make Song Block") {
-                        let lines = songLines
-                        close()
-                        model.makeKaraokeSong(from: lines, with: template, undoManager: undoManager)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(cues.isEmpty || model.subReviewTools.songs.working != nil)
-                    .help("Make a song of these lines with this template. The lines stay in Sub Review (undo with ⌘Z)")
-                } else {
-                    Button("Apply") {
-                        let picked = choice.wrappedValue
-                        close()
-                        model.setKaraokeAnimation(picked.animation, fill: picked.fill, of: request.lines, undoManager: undoManager)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(cues.isEmpty || locked == cues.count)
-                    .help("Use it for these lines, and for the next ones that are timed (undo with ⌘Z)")
-                }
-            }
-        }
-        .padding(Space.xl)
-        .frame(width: LayoutMetric.sheetSeries)
-        .gridArea("animation-sheet")
-        .noInitialFocus()
-        .modifier(LineVideoOwner(cue: shown, isAnimationSheet: true))
-    }
-
-    /// The smallest window has room for the sheet.
-    private static let videoSize = CGSize(width: 384, height: 216)
-    private static let contentHeight: CGFloat = 400
-
-    private var cues: [SubtitleCue] {
-        request.lines.compactMap { model.fetchCue(uid: $0) }.sorted { ($0.startMs, $0.index) < ($1.startMs, $1.index) }
-    }
-
-    private var choice: Binding<KaraokeAnimationChoice> {
-        let shelf = model.subReviewTools.animations
-        return Binding(get: { shelf.draft?.choice ?? KaraokeAnimationChoice() }, set: { shelf.draft?.choice = $0 })
-    }
-
-    private func play(_ before: KaraokeAnimationChoice) {
-        model.subReviewTools.animations.draft?.template = nil
-        model.subReviewTools.animations.draft?.plays += 1
-    }
-
-    // MARK: 19d-3b Templates
-
-    private func use(_ preset: KaraokeTemplatePreset) {
-        let tools = model.subReviewTools
-        tools.songs.template.preset = preset
-        tools.animations.draft?.template = tools.songs.template
-        tools.animations.draft?.plays += 1
-    }
-
-    /// All lines of the song when the sheet was opened for one of them.
-    private var songLines: Set<UUID> {
-        guard request.lines.count == 1, takesWholeSong, let line = request.lines.first else { return request.lines }
-        return model.sungLines(around: line)
-    }
-
-    private func options(of template: KaraokeTemplateChoice) -> some View {
-        let tools = model.subReviewTools, all = request.lines.count == 1 ? request.lines.first.map { model.sungLines(around: $0).count } ?? 1 : 1
-        return VStack(alignment: .leading, spacing: Space.md) {
-            Text(template.preset.title)
-                .font(.callout.weight(.semibold))
-            Text(template.preset.help + ".")
-                .foregroundStyle(.secondary)
-            HStack(spacing: Space.lg) {
-                KaraokeTemplateColors(choice: Binding(get: { template }, set: {
-                    // The video follows each shade without playing the line again.
-                    tools.songs.template = $0
-                    tools.animations.draft?.template = $0
-                }))
-            }
-            if all > 1 {
-                Toggle("Whole song (\(all) lines)", isOn: $takesWholeSong)
-                    .toggleStyle(.checkbox)
-                    .help("Off makes a block of the chosen line only")
-            }
-            KaraokeSongNote("Make Song Block draws the effect as fx rows, as Aegisub does. The video and every .ass export show them in place of the lines, which stay in Sub Review. Change lyrics and colors later under Song Blocks on the Karaoke page.")
-        }
-    }
-
-    /// The sheet takes a moment to slide away, and its video must not be heard while it does.
-    private func close() {
-        model.galleryPlayer.pause()
-        dismiss()
-    }
-
-    /// Why the video does not show what **Apply** does.
-    @ViewBuilder
-    private func notes(of cue: SubtitleCue) -> some View {
-        if !showsSubtitleOnVideo {
-            HStack(spacing: Space.sm) {
-                Label("Subtitle on Video is off.", systemImage: "captions.bubble")
-                Button("Turn On") { showsSubtitleOnVideo = true }
-                    .buttonStyle(.link)
-                    .help("Show the line on its video, here and in Sub Review")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else if !(cue.karaoke?.fits(cue.editedText) ?? false) {
-            Label("No syllable times yet, so the video shows even ones.", systemImage: "metronome")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help("Close the sheet and use Auto-Time Syllables or Space Syllables Evenly. Apply keeps the effects for the next timed line")
-        }
-    }
-}
-
-/// Opens the sheet over Sub Review, or over **Frame & Subtitle** while that one is open.
-struct KaraokeAnimationSheetHost: ViewModifier {
-    @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
-    var isActive = true
-
-    func body(content: Content) -> some View {
-        let shelf = model.subReviewTools.animations
-        // The step belongs to the page, so ⌘Z works after the sheet is closed.
-        content.sheet(item: Binding(get: { isActive ? shelf.editing : nil }, set: { if isActive { shelf.editing = $0 } })) {
-            KaraokeAnimationSheet(request: $0, undoManager: undoManager).sheetCanvas()
         }
     }
 }

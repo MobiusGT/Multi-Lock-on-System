@@ -80,11 +80,16 @@ struct KaraokePipelineCard: View {
         case .none:
             note("New karaoke lines only fill with color.")
         case .animation:
-            let shelf = model.subReviewTools.animations, names = (shelf.combinations + shelf.singles).map(\.name)
-            AdaptiveOptionPicker(
-                "Combination", options: names.contains(pipeline.animationName) ? names : [pipeline.animationName] + names,
-                selection: setting(\.animationName, "Default Combination"), help: "The combination that newly timed lines get"
-            ) { $0 }
+            let shelf = model.subReviewTools.animations, isKnown = shelf.preset(named: pipeline.animationName) != nil
+            // 19g: a list this long needs the titles of the library.
+            Picker("Combination", selection: setting(\.animationName, "Default Combination")) {
+                if !isKnown { Text(pipeline.animationName).tag(pipeline.animationName) }
+                names("Custom", shelf.saved)
+                ForEach(KaraokePresetCategory.allCases, id: \.self) { names($0.title, shelf.open($0.presets)) }
+                names("More Combinations", shelf.open(KaraokeAnimationPreset.combos))
+                names("Single Effects", shelf.singles)
+            }
+            .help("The combination that newly timed lines get")
         case .template:
             AdaptiveOptionPicker(
                 "Template", options: KaraokeTemplatePreset.allCases, selection: setting(\.template, "Default Template"),
@@ -92,6 +97,11 @@ struct KaraokePipelineCard: View {
             ) { $0.title }
             note("A template belongs to a whole song, so it is made with Make Song Block in Karaoke Animation, never by itself.")
         }
+    }
+
+    @ViewBuilder
+    private func names(_ title: String, _ presets: [KaraokeAnimationPreset]) -> some View {
+        if !presets.isEmpty { Section(title) { ForEach(presets) { Text($0.name).tag($0.name) } } }
     }
 
     private func note(_ text: String) -> some View {

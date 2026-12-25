@@ -332,8 +332,10 @@ struct CueKaraokeStyles {
         return ["Dialogue: 0,\(start),\(end),\(name)\(Self.glowSuffix),\(actor),0,0,0,,\(block(tags + [blur]))\(text)", "Dialogue: 1,\(line)"]
     }
     /// 19d-2: the same line with its effects, for the times that the event has in the file.
+    /// - Parameter isCentered: 19g: in the middle of the picture, for a sample.
     func animatedEvents(
-        _ karaoke: CueKaraoke, startCs: Int, endCs: Int, actor: String, isTop: Bool, isItalic: Bool, leadCs: Int, escape: (String) -> String
+        _ karaoke: CueKaraoke, startCs: Int, endCs: Int, actor: String, isTop: Bool, isItalic: Bool, leadCs: Int, isCentered: Bool = false,
+        escape: (String) -> String
     ) -> [String] {
         let style = karaoke.style, scale = canvas.height / 1080, name = name(of: style), font = Self.font(style, scale), total = max(1, endCs - startCs)
         let syllables = KaraokeTimedText.timeline(karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: leadCs, totalCs: total)
@@ -341,9 +343,10 @@ struct CueKaraokeStyles {
             fontName: font.name, fontSize: Double(font.size), bold: style.isBold, italic: style.isItalic || isItalic, playResX: Int(canvas.width),
             playResY: Int(canvas.height), marginL: marginLR, marginR: marginLR
         )
-        let y = isTop ? Double(marginV) : canvas.height - Double(marginV)
+        let y = isCentered ? canvas.height / 2 : isTop ? Double(marginV) : canvas.height - Double(marginV)
         let layout = KaraokeLineLayout.horizontal(
-            syllables, config: config, alignment: isTop ? 8 : 2, span: Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), y: y
+            syllables, config: config, alignment: isCentered ? 5 : isTop ? 8 : 2, span: Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), y: y,
+            hasLetters: karaoke.animation.needsLetters
         )
         let outline = Self.pixels(style.outlineWidth, scale), hasGlow = style.hasGlow
         var looks = [KaraokeLineAnimator.Look(
@@ -353,13 +356,13 @@ struct CueKaraokeStyles {
         if hasGlow {
             looks.insert(.init(outline: outline + Self.pixels(style.glowSize, scale) / 2, shadow: 0, blur: Self.pixels(style.glowSize, scale), layer: 0), at: 0)
         }
-        let splits = karaoke.animation.splitsSyllables
+        let splits = KaraokeLineAnimator.splits(karaoke.animation, layout)
         let animator = KaraokeLineAnimator(
             animation: karaoke.animation, fill: karaoke.tagStyle, durationCs: total, box: layout.box, canvas: canvas, fontSize: Double(font.size),
-            tags: (isTop && !splits ? ["\\an8"] : []) + (isItalic ? ["\\i1"] : [])
+            tags: (splits ? [] : isCentered ? ["\\an5"] : isTop ? ["\\an8"] : []) + (isItalic ? ["\\i1"] : []), seed: KaraokeDice.seed(karaoke.text), splits: splits
         )
         let events = animator.events(
-            syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: false), looks: looks, escape: escape
+            syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered), looks: looks, escape: escape
         )
         return zip(events, hasGlow ? [name + Self.glowSuffix, name] : [name]).flatMap { events, style in
             events.map { event in

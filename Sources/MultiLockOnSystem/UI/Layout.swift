@@ -30,6 +30,12 @@ enum LayoutMetric {
     /// The New Series sheet: the show beside its episodes. It fits the smallest window.
     static let sheetSeries: CGFloat = 832
     static let sheetSeriesShowWidth: CGFloat = 336
+    /// 19g: a preset of the karaoke library, at least. Two fit beside the video of its sheet.
+    static let karaokeCardWidth: CGFloat = 168
+    /// Of the cards on the Karaoke page, which scroll in a box of their own.
+    static let karaokeCardsHeight: CGFloat = 320
+    /// The dark backdrop that shows a preset where there is no video.
+    static let karaokeStage = CGSize(width: 384, height: 216)
     static let sheetSeriesContentHeight: CGFloat = 288
 
     /// Click target of an icon-only button in a row.

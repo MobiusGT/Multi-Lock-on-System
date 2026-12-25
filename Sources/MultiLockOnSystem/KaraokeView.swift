@@ -454,14 +454,26 @@ struct KaraokePage: View {
         return choice.animation.isEmpty ? "None" : model.subReviewTools.animations.preset(for: choice, named: animationName)?.name ?? "Custom"
     }
 
-    /// The video below shows every change at once. A click or a drag of a slider is one undo step.
+    /// The video below shows every change at once and plays the line over and over. A click or a drag of a slider is one undo step.
     private var animations: some View {
         @Bindable var model = model
-        let keep: @MainActor (KaraokeAnimationChoice) -> Void = { model.keepKaraokeAnimation(from: $0, undoManager: undoManager) }
+        let choice = model.karaokeAnimationChoice, start = (selectedLine ?? model.karaokeDocument?.lines.first)?.startMs ?? model.karaokeSongStartMs
+        let keep: @MainActor (KaraokeAnimationChoice) -> Void = {
+            model.keepKaraokeAnimation(from: $0, undoManager: undoManager)
+            model.loopKaraokeLine()
+        }
         return VStack(alignment: .leading, spacing: Space.md) {
-            KaraokeAnimationPresets(choice: $model.karaokeAnimationChoice, name: $animationName, settle: keep)
-            KaraokeAnimationNameRow(choice: model.karaokeAnimationChoice, name: $animationName)
-            KaraokeAnimationEffects(choice: $model.karaokeAnimationChoice, showsFill: false, settle: keep)
+            KaraokeAnimationLibraryView(choice: $model.karaokeAnimationChoice, name: $animationName, cardsHeight: LayoutMetric.karaokeCardsHeight, settle: keep)
+            if model.karaokeVideoURL == nil {
+                let look = KaraokeAnimationPreset(name: "Stage", fill: choice.fill, animation: choice.animation)
+                KaraokeBackdropStage(scene: .sample(KaraokePreviewSample(look, palette: model.karaokePageColors)), size: LayoutMetric.karaokeStage)
+            }
+            KaraokeThemeColors(
+                choice: $model.karaokeAnimationChoice, base: model.karaokePageColors,
+                video: model.karaokeVideoURL.map { .init(title: $0.lastPathComponent, url: $0, ms: start) }, willPick: { model.karaokePreviewPlayer.pause() },
+                settle: keep
+            )
+            KaraokeAnimationNameRow(choice: choice, name: $animationName)
         }
         .gridProbe("karaoke-animations", area: "", edge: "=karaoke-animations")
     }

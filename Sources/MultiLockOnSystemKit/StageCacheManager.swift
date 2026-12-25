@@ -997,7 +997,11 @@ public struct StageCacheManager: Sendable {
             }
         }
         try? storage.clearPacketIndexCache()
+        clearKaraokePreviews()
     }
+
+    /// 19g: they belong to no job, so every way to clear a cache clears them.
+    public func clearKaraokePreviews() { try? storage.clearKaraokePreviewCache() }
 
     public func deleteJob(jobUID: UUID) throws {
         try storage.deleteProject(jobUID)
@@ -1125,6 +1129,10 @@ public struct StageCacheManager: Sendable {
         if !Task.isCancelled, (try? ProjectStorageLayout.checkDirectory(storage.packetIndexCacheRoot)) == true {
             totalFreed += directorySizeBytes(at: storage.packetIndexCacheRoot)
             try? storage.clearPacketIndexCache()
+        }
+        if !Task.isCancelled, (try? ProjectStorageLayout.checkDirectory(storage.karaokePreviewCacheRoot)) == true {
+            totalFreed += directorySizeBytes(at: storage.karaokePreviewCacheRoot)
+            clearKaraokePreviews()
         }
         return totalFreed
     }

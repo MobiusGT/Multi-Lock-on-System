@@ -1557,6 +1557,23 @@ Acceptance:
 - [unit] `KaraokeStudioPageTests`: the badge in Sub Review, the card on the Karaoke page, the templates in **Karaoke Animation** and the settings are on screen and work through accessibility.
 Status: done
 
+### S-123 Karaoke effects library with four slots and 36 presets
+As a typesetter, I pick a look for a song from a gallery that moves under the pointer, change its parts and colors without code, and see it on the video at once.
+Checkpoint: `19g`
+Screens: karaoke, stt-compare
+Depends: S-120, S-121, S-122
+Acceptance:
+- [unit] `KaraokeEffectSlotTests`: 12 entrances and exits, 6 fills, 13 beats, and 12 own (CC0) `\p1` shapes on 7 paths. Every one makes events that a player can read, also for a line that is too short. Animations of `19d-2` read and write as before.
+- [unit] `KaraokeEffectSlotTests`: a syllable has at most 12 shapes and a line 400, however long it is. The same line always gets the same ones, inside of its times, and they are as large in 720p as in 4K.
+- [unit] `KaraokeGalleryTests`: 36 presets in 8 categories, all different, are valid `.ass` at any size and length. The badge (**Light**, **Medium**, **Heavy FX**) follows the number of events. Without karaoke the `.ass` file is the same to the last byte.
+- [unit] `KaraokeGalleryRenderTests`: libass draws 12 pictures for each preset. They move, and the line is on the one that shows at rest.
+- [unit] `KaraokePreviewCacheTests`: two presets are drawn at a time at most, and one that nobody waits for is not drawn. The pictures lie in `Cache/karaoke_previews/`, out of backups and `Projects/`, and **Clear All Job Cache** takes them away.
+- [unit] `KaraokeLibraryUITests`: filter pills, search, all slots, colors and **Apply** work through accessibility, in the sheet and on the Karaoke page. **Apply** is one `⌘Z` step, and lines with locked text keep their look.
+- [unit] `KaraokeLibraryUITests`: every choice shows on one looping preview: the video of the line, or a dark backdrop when there is none.
+- [unit] `KaraokeCheckpointTests`: a checkpoint keeps the Song Blocks, names what changed, and brings them back with the cues in one `⌘Z` step. One from before leaves them alone, and a locked line keeps its song.
+- [unit] `ImportedKaraokeBlockTests`: the stars of **Sparkle Trail** are 12 px or more in 720p.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1569,7 +1586,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120`, `S-121` and `S-122` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-123` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

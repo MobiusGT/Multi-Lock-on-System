@@ -145,12 +145,18 @@ private struct KaraokeAnimationMenu: View {
 
     var body: some View {
         let tools = model.subReviewTools, karaoke = cue?.karaoke
-        let current = KaraokeAnimationChoice(fill: karaoke?.tagStyle ?? tools.tagStyle, animation: karaoke?.animation ?? tools.style.animation)
+        let current = tools.animations.choice(fill: karaoke?.tagStyle ?? tools.tagStyle, style: karaoke?.style ?? tools.style)
         Menu("Karaoke Animation", systemImage: "circle.dotted.and.circle") {
             Toggle("None", isOn: Binding(get: { current.animation.isEmpty }, set: { _ in
                 model.setKaraokeAnimation(.none, fill: nil, of: lines, undoManager: undoManager)
             }))
-            items(tools.animations.combinations, current)
+            items(tools.animations.saved, current)
+            Divider()
+            // 19g: 36 in one list are too many to look through.
+            ForEach(KaraokePresetCategory.allCases, id: \.self) { category in
+                Menu(category.title) { items(tools.animations.open(category.presets), current) }
+            }
+            Menu("More Combinations") { items(tools.animations.open(KaraokeAnimationPreset.combos), current) }
             Menu("Single Effects") { items(tools.animations.singles, current) }
             Divider()
             Button("Edit Animation…") { model.editKaraokeAnimation(of: lines) }
@@ -160,7 +166,7 @@ private struct KaraokeAnimationMenu: View {
     private func items(_ presets: [KaraokeAnimationPreset], _ current: KaraokeAnimationChoice) -> some View {
         ForEach(presets) { preset in
             Toggle(preset.name, isOn: Binding(get: { current.matches(preset) }, set: { _ in
-                model.setKaraokeAnimation(preset.animation, fill: preset.fill, of: lines, undoManager: undoManager)
+                model.setKaraokeAnimation(preset.animation, fill: preset.fill, palette: preset.palette, of: lines, undoManager: undoManager)
             }))
         }
     }

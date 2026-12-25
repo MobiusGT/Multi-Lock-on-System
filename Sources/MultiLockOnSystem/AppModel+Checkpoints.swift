@@ -30,12 +30,14 @@ struct CheckpointBaseline: Sendable {
     }
 
     let origin: Origin
-    let title: String
+    var title: String
     let createdAtMs: Int64
     let cues: [CheckpointCueSnapshot]
     let styleProfile: ShowPresetASSStyleProfile?
     /// False for a `.zgmfx` bundle without `preset.json`: its typography is unknown, not built-in.
     let carriesTypography: Bool
+    /// 19g: the Song Blocks of the snapshot. Nil when it does not say whether there were any.
+    var songs: [ImportedKaraokeBlock]?
 
     var isExternal: Bool {
         if case .zgmfxBundle = origin { return true }
@@ -55,6 +57,12 @@ struct CheckpointTypographyRestore: Sendable {
     let presetUID: UUID
     let previous: ShowPresetASSStyleProfile?
     let restored: ShowPresetASSStyleProfile?
+}
+
+/// 19g: the Song Blocks that a restore changes, and what undo puts back.
+struct CheckpointSongRestore: Sendable {
+    let previous: [ImportedKaraokeBlock]
+    let restored: [ImportedKaraokeBlock]
 }
 
 /// Live state of one **Checkpoints & Diff** sheet. Files load and save off the main actor; nothing
@@ -166,6 +174,13 @@ extension AppModel {
         }
     }
 
+    /// The Song Blocks of an episode. Nil for Sub Compare, which has none.
+    func checkpointSongs(for scope: CheckpointScope) async -> [ImportedKaraokeBlock]? {
+        guard case .job(let uid) = scope else { return nil }
+        await loadKaraokeSongs(of: uid)
+        return subReviewTools.songs.isLoaded(uid) ? karaokeSongs(of: uid) : nil
+    }
+
     private func isCheckpointScopeLive(_ scope: CheckpointScope) -> Bool {
         switch scope {
         case .job(let uid): fetchJob(uid: uid) != nil
@@ -243,6 +258,10 @@ extension AppModel {
     @discardableResult
     func createCheckpoint(name: String, note: String, in session: EpisodeCheckpointsSession) async -> Bool {
         guard !session.isSaving, isCheckpointScopeLive(session.scope) else { return false }
+        session.isSaving = true
+        defer { session.isSaving = false }
+        let songs = await checkpointSongs(for: session.scope)
+        guard isCheckpointScopeLive(session.scope) else { return false }
         let now = Date.now
         let cleaned = EpisodeCheckpoint.sanitizedName(name)
         let checkpoint = EpisodeCheckpoint(
@@ -252,11 +271,10 @@ extension AppModel {
             sourceKind: session.scope.sourceKind,
             episodeTitle: session.episodeTitle,
             cues: currentCheckpointCues(for: session.scope),
-            assStyleProfile: checkpointPreset(for: session.scope)?.assStyleProfile
+            assStyleProfile: checkpointPreset(for: session.scope)?.assStyleProfile,
+            karaokeBlocks: songs
         )
         let store = session.store
-        session.isSaving = true
-        defer { session.isSaving = false }
         do {
             try await writeProjectFile { try store.save(checkpoint) }
         } catch {
@@ -280,12 +298,7 @@ extension AppModel {
             if let position = session.checkpoints.firstIndex(where: { $0.id == id }) {
                 session.checkpoints[position] = renamed.summary
             }
-            if let baseline = session.baseline, baseline.origin == .checkpoint(id) {
-                session.baseline = CheckpointBaseline(
-                    origin: baseline.origin, title: renamed.name, createdAtMs: baseline.createdAtMs, cues: baseline.cues,
-                    styleProfile: baseline.styleProfile, carriesTypography: baseline.carriesTypography
-                )
-            }
+            if session.baseline?.origin == .checkpoint(id) { session.baseline?.title = renamed.name }
             return true
         } catch {
             session.errorMessage = "Couldn’t rename the checkpoint. \(error.localizedDescription)"
@@ -323,7 +336,7 @@ extension AppModel {
             return CheckpointBaseline(
                 origin: .checkpoint(id), title: checkpoint.name, createdAtMs: checkpoint.createdAtMs,
                 cues: checkpoint.cues.map { $0.representable(in: kind) },
-                styleProfile: checkpoint.assStyleProfile, carriesTypography: true
+                styleProfile: checkpoint.assStyleProfile, carriesTypography: true, songs: checkpoint.karaokeBlocks
             )
         } failure: { error in
             "Couldn’t open the checkpoint. \(error.localizedDescription)"
@@ -491,7 +504,7 @@ extension AppModel {
                 origin: .zgmfxBundle(url), title: url.lastPathComponent,
                 createdAtMs: EpisodeCheckpoint.milliseconds(since1970: bundle.manifest.updatedAt),
                 cues: bundle.checkpointCues.map { $0.representable(in: kind) },
-                styleProfile: bundle.checkpointStyleProfile, carriesTypography: bundle.carriesTypography
+                styleProfile: bundle.checkpointStyleProfile, carriesTypography: bundle.carriesTypography, songs: bundle.checkpointSongs
             )
         } failure: { error in
             "Couldn’t read the .zgmfx bundle. \(ZGMFXBundlePanels.describe(error))"
@@ -539,10 +552,13 @@ extension AppModel {
         let generation = session.diffGeneration
         session.isDiffing = true
         session.diffTask?.cancel()
-        session.diffTask = Task { [weak session] in
+        let scope = session.scope
+        session.diffTask = Task { [weak self, weak session] in
+            let songs = await self?.checkpointSongs(for: scope)
             let result = await Self.computeCheckpointDiff(
                 baseline: baseline.cues, current: current,
-                baselineProfile: baseline.styleProfile, currentProfile: currentProfile, options: options
+                baselineProfile: baseline.styleProfile, currentProfile: currentProfile,
+                baselineSongs: songs == nil ? nil : baseline.songs, currentSongs: songs ?? [], options: options
             )
             guard let session, !Task.isCancelled, session.diffGeneration == generation else { return }
             session.diff = result
@@ -556,23 +572,27 @@ extension AppModel {
         current: [CheckpointCueSnapshot],
         baselineProfile: ShowPresetASSStyleProfile?,
         currentProfile: ShowPresetASSStyleProfile?,
+        baselineSongs: [ImportedKaraokeBlock]?,
+        currentSongs: [ImportedKaraokeBlock],
         options: CheckpointDiffOptions
     ) async -> CheckpointDiffResult {
         CheckpointDiffEngine.diff(
             baseline: baseline, current: current,
-            baselineStyleProfile: baselineProfile, currentStyleProfile: currentProfile, options: options
+            baselineStyleProfile: baselineProfile, currentStyleProfile: currentProfile,
+            baselineSongs: baselineSongs, currentSongs: currentSongs, options: options
         )
     }
 
     // MARK: Restore (strictly manual, one ⌘Z step)
 
-    /// **Restore Selected**: applies every checked row, and the snapshot's typography when
-    /// `restoreTypography` is on, as one undo step with redo. Rows whose cue changed since the preview
-    /// are skipped. Returns the number of cues (plus typography) changed.
+    /// **Restore Selected**: applies every checked row, the snapshot's typography when `restoreTypography`
+    /// is on and its Song Blocks when `restoreSongs` is, as one undo step with redo. Rows whose cue changed since
+    /// the preview are skipped. Returns the number of cues (plus typography and songs) changed.
     @discardableResult
     func applyCheckpointRestore(
         _ plan: CheckpointRestorePlan,
         restoreTypography: Bool,
+        restoreSongs: Bool = false,
         in session: EpisodeCheckpointsSession,
         undoManager: UndoManager?
     ) -> Int {
@@ -589,9 +609,8 @@ extension AppModel {
         case .exportedMaster: "Last Exported Master"
         case .zgmfxBundle: ".zgmfx Bundle"
         }
-        let actionName = plan.cueCount == 0
-            ? "Restore ASS Typography from \(source)"
-            : "Restore \(plan.cueCount == 1 ? "Cue" : "\(plan.cueCount) Cues") from \(source)"
+        let what = plan.cueCount == 1 ? "Cue" : plan.cueCount > 1 ? "\(plan.cueCount) Cues" : typography == nil && restoreSongs ? "Song Blocks" : "ASS Typography"
+        let actionName = "Restore \(what) from \(source)"
 
         let applied: Int
         switch session.scope {
@@ -603,8 +622,9 @@ extension AppModel {
                 if fetchCue(uid: cue.id) != nil { copy.id = UUID() }
                 return copy
             }
+            let songs = restoreSongs ? baseline.songs.flatMap { checkpointSongRestore($0, of: jobUID) } : nil
             applied = applyJobCheckpointRestore(
-                resolved, jobUID: jobUID, typography: typography, actionName: actionName, undoManager: undoManager
+                resolved, jobUID: jobUID, typography: typography, songs: songs, actionName: actionName, undoManager: undoManager
             )
         case .subCompareSession(let sessionID):
             applied = applySubCompareCheckpointRestore(
@@ -633,6 +653,7 @@ extension AppModel {
         _ plan: CheckpointRestorePlan,
         jobUID: UUID,
         typography: CheckpointTypographyRestore?,
+        songs: CheckpointSongRestore? = nil,
         actionName: String,
         undoManager: UndoManager?
     ) -> Int {
@@ -671,18 +692,19 @@ extension AppModel {
             applied.recreations.append(snapshot)
         }
         let typographyApplied = typography.map { applyCheckpointTypography($0.restored, presetUID: $0.presetUID) } ?? false
-        guard !applied.isEmpty || typographyApplied else { return 0 }
+        guard !applied.isEmpty || typographyApplied || songs != nil else { return 0 }
         guard finishJobCheckpointChange(jobUID) else { return 0 }
+        if let songs { putKaraokeSongs(songs.restored, of: jobUID) }
 
         let appliedTypography = typographyApplied ? typography : nil
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.revertJobCheckpointRestore(
-                applied, removedRecords: removedRecords, jobUID: jobUID, typography: appliedTypography,
+                applied, removedRecords: removedRecords, jobUID: jobUID, typography: appliedTypography, songs: songs,
                 actionName: actionName, undoManager: undoManager
             )
         }
         undoManager?.setActionName(actionName)
-        return applied.cueCount + (typographyApplied ? 1 : 0)
+        return applied.cueCount + (typographyApplied ? 1 : 0) + (songs == nil ? 0 : 1)
     }
 
     private func revertJobCheckpointRestore(
@@ -690,6 +712,7 @@ extension AppModel {
         removedRecords: [CueEditState],
         jobUID: UUID,
         typography: CheckpointTypographyRestore?,
+        songs: CheckpointSongRestore?,
         actionName: String,
         undoManager: UndoManager?
     ) {
@@ -707,10 +730,11 @@ extension AppModel {
         }
         if let typography { applyCheckpointTypography(typography.previous, presetUID: typography.presetUID) }
         guard finishJobCheckpointChange(jobUID) else { return }
+        if let songs { putKaraokeSongs(songs.previous, of: jobUID) }
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.applyJobCheckpointRestore(
-                applied, jobUID: jobUID, typography: typography, actionName: actionName, undoManager: undoManager
+                applied, jobUID: jobUID, typography: typography, songs: songs, actionName: actionName, undoManager: undoManager
             )
         }
         undoManager?.setActionName(actionName)

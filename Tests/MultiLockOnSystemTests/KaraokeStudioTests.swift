@@ -8,7 +8,7 @@ import Testing
 
 /// Two episodes of a show with sung lines, in a store of their own and without a window. All lyrics are written for these tests (CC0).
 @MainActor
-private final class Studio {
+final class Studio {
     let container: ModelContainer
     let model: AppModel
     let undo = UndoManager()

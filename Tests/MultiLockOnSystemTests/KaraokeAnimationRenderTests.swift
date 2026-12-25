@@ -79,7 +79,12 @@ struct KaraokeAnimationRenderTests {
         let text = "kimi no koe ga", fill = preset.fill ?? .kf, times = Array(stride(from: 1.02, to: 4, by: 0.09))
         let still = try await Self.pictures(Self.script(text, .none, fill: fill), at: times), moving = try await Self.pictures(Self.script(text, preset.animation, fill: fill), at: times)
         #expect(zip(still, moving).contains { $0.differsInColor(from: $1) })
-        if !preset.animation.splitsSyllables { #expect(still[17].difference(from: moving[17]) < 0.01) }
+        guard !preset.animation.splitsSyllables else { return }
+        // Shapes and the glow of a fill go on while the line stands still, so this is about its entrance and exit only.
+        var line = preset.animation
+        (line.particles, line.fillEffect) = (nil, nil)
+        let middle = line == preset.animation ? moving[17] : try await Self.pictures(Self.script(text, line, fill: fill), at: times)[17]
+        #expect(still[17].difference(from: middle) < 0.01)
     }
 
     @Test("No frame between two events of a syllable is empty or drawn twice", arguments: [KaraokeTagStyle.k, .kf, .ko])

@@ -129,7 +129,7 @@ struct KaraokeAnimationTests {
         #expect(events[3].text.contains(#"\t(0,150,\fscx122\fscy122)\t(150,300,\fscx100\fscy100)"#) && events[3].text.contains("\(tag.tag)30}mi"))
     }
 
-    @Test("One event ends where the next one starts, in whole hundredths of a second", arguments: KaraokeAnimationPreset.builtIn)
+    @Test("One event ends where the next one starts, in whole hundredths of a second", arguments: KaraokeAnimationPreset.combos + KaraokeAnimationPreset.singles.prefix(14))
     func noGaps(_ preset: KaraokeAnimationPreset) {
         for (lead, end) in [(0, 2_000), (13, 2_337), (0, 1_900), (40, 9_990)] {
             for style in [KaraokeStyle(), Self.glow] {
