@@ -57,6 +57,8 @@ public struct CompositeVectorIcon: Codable, Equatable, Hashable, Sendable {
     public private(set) var layers: [Layer]
 
     public var vertexCount: Int { layers.reduce(0) { $0 + $1.vertexCount } }
+    /// 19l: how much a player has to draw for one of it.
+    public var weight: KaraokeComplexity { vertexCount <= 120 ? .light : vertexCount <= 260 ? .medium : .heavy }
     /// The colors that it has of its own.
     public var colors: [String] { layers.map(\.colorHex).filter { !$0.isEmpty }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
 

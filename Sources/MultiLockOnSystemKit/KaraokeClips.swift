@@ -273,7 +273,7 @@ extension KaraokeLineAnimator {
         // 19g: what turns toward you gets larger.
         let near = motions.contains { $0.lean.points.count > 1 || $0.spin.points.count > 1 } ? 0.2 * across : 0
         // 19g: some effects go below the line too.
-        let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), needsLetters && isSplit ? 0.6 * fontSize : 0)
+        let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), peak(\.press), needsLetters && isSplit ? 0.6 * fontSize : 0)
         let side = wide * longest / 2 + max(0, peak(\.spacing)) * letters / 2 + turn * across / 2, top = tall * across + turn * longest / 2 + near + below
         let hop = peak(\.hop), back = motions.map(\.slide.floor).min() ?? 0, forth = motions.map(\.slide.peak).max() ?? 0
         let grown = isVertical

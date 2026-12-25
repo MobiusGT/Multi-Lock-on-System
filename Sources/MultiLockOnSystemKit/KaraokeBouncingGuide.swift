@@ -1,0 +1,240 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - 19l What the guide does as it lands
+
+/// How the ball or the icon of `KaraokeFillEffect.bouncingBallGuide` behaves on its way from syllable to syllable. Each part can be
+/// turned on alone.
+public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
+    /// `\fscx` and `\fscy`: it gives way as it lands and gets tall as it leaves.
+    public var squashes: Bool
+    /// `\frz`: once around on every hop.
+    public var spins: Bool
+    /// A short white light where it lands.
+    public var flashes: Bool
+    /// `\frz`: it rocks from side to side on the last syllable, and three small stars fly up.
+    public var wobbles: Bool
+    /// It stands on a syllable for a moment and presses it down. The syllable springs back as the guide leaves.
+    public var pushesDown: Bool
+
+    public init(squashes: Bool = false, spins: Bool = false, flashes: Bool = false, wobbles: Bool = false, pushesDown: Bool = false) {
+        (self.squashes, self.spins, self.flashes, self.wobbles, self.pushesDown) = (squashes, spins, flashes, wobbles, pushesDown)
+    }
+
+    public var isEmpty: Bool { self == Self() }
+
+    /// A part that a file does not have is off.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func has(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) == true }
+        self.init(squashes: has(.squashes), spins: has(.spins), flashes: has(.flashes), wobbles: has(.wobbles), pushesDown: has(.pushesDown))
+    }
+}
+
+extension KaraokeAnimation {
+    /// Whether the syllables move below the guide, so each needs events of its own.
+    var pushesDown: Bool { fillEffect == .bouncingBallGuide && guideMotion?.pushesDown == true }
+}
+
+// MARK: - The syllable below it
+
+extension KaraokeLineAnimator {
+    /// How long the guide stands on a syllable before it leaves, in hundredths of a second: a quarter of it.
+    func contact(_ piece: KaraokeLineLayout.Piece) -> Int {
+        guard let guide = animation.guideMotion, guide.squashes || guide.pushesDown, piece.endCs - piece.startCs >= 12 else { return 0 }
+        return min(12, max(4, (piece.endCs - piece.startCs) / 4))
+    }
+
+    /// How far a syllable gives way. A little less than its outline and shadow need between two rows.
+    var pressDepth: Double { 0.12 * fontSize }
+
+    /// Down while the guide stands on the syllable, and back with a small jump as it leaves.
+    ///
+    /// One event moves only once, and a sweep must not be cut in two. So the syllable turns by a fraction of a degree around a point far
+    /// to its side, which looks like a way straight down and leaves its `\move` free. Next to another turn it has to use the move, and
+    /// a sweep then waits below until the syllable was sung.
+    func press(_ syllable: Range<Int>, _ piece: KaraokeLineLayout.Piece, _ motion: inout Motion) {
+        let stays = contact(piece) * 10
+        guard animation.pushesDown, stays > 0 else { return }
+        let start = syllable.lowerBound, down = start + stays / 20 * 10, leaves = start + stays
+        let left = syllable.upperBound - leaves, over = leaves + min(80, left / 20 * 10), rests = leaves + min(160, left / 10 * 10)
+        func track(_ rest: Double, _ low: Double, _ high: Double) -> KaraokeTrack { KaraokeTrack([(start, rest), (down, low), (leaves, low), (over, high), (rests, rest)]) }
+        motion.stretch(track(1, 1.05, 0.98), track(1, 0.88, 1.04))
+        motion.press = track(0, pressDepth, -0.25 * pressDepth)
+        guard !isPressed(motion, in: syllable) else { return }
+        motion.press = .constant(0)
+        guard motion.slide.changes(in: syllable).isEmpty, motion.hop.changes(in: syllable).isEmpty else { return }
+        let waits = fill == .kf && durationMs - syllable.upperBound >= 40, end = waits ? syllable.upperBound : leaves
+        motion.add(\.hop, KaraokeTrack([(start, 0), (down, -pressDepth), (end, -pressDepth), (min(durationMs, end + (waits ? 80 : max(20, min(80, left)))), 0)]))
+    }
+
+    /// Whether a text goes down by a turn in a part of the line. Any other turn would throw it far away.
+    func isPressed(_ motion: Motion, in window: Range<Int>) -> Bool {
+        guard motion.press.points.count > 1, !motion.press.changes(in: window).isEmpty, motion.origin == nil, !motion.pivots.contains(where: { $0.window.overlaps(window) }) else { return false }
+        return [motion.angle, motion.lean, motion.spin].allSatisfy { $0.value(at: window.lowerBound) == 0 && $0.changes(in: window).isEmpty }
+    }
+
+    private var pressReach: Double { 4_000 * unit }
+
+    /// To the left of a text, or above a column.
+    func pressOrigin(_ center: CGPoint) -> CGPoint { isVertical ? CGPoint(x: center.x, y: center.y - pressReach) : CGPoint(x: center.x - pressReach, y: center.y) }
+
+    /// `\frz` for a way toward the line, in pixels.
+    func pressAngle(_ depth: Double) -> Double { -asin(depth / pressReach) * 180 / .pi - (isVertical ? 90 : 0) }
+}
+
+// MARK: - The guide
+
+extension KaraokeLineAnimator {
+    /// 19h: a ball that lands on each syllable when it is sung: up in one move and down in the next.
+    func ball(_ pieces: [KaraokeLineLayout.Piece], look: Look) -> [KaraokeAnimatedEvent] {
+        guard animation.fillEffect == .bouncingBallGuide, let colors = look.colors else { return [] }
+        let sung = pieces.filter { $0.endCs > $0.startCs }
+        if let guide = animation.guideMotion, !guide.isEmpty { return bounces(sung, guide, look: look, sungColor: colors.sung) }
+        let size = Self.pixels(60 * unit)
+        // 19j: an icon is a little larger, so its colors can be seen. With less room for the line it has fewer of them.
+        let icon = animation.guideIcon, inks = icon?.inks(limit: min(detail.bands, max(1, eventLimit / max(1, 4 * sung.count)))) ?? [], radius = (icon == nil ? 6 : 10) * unit
+        let iconSize = Self.pixels(100 * unit / CompositeVectorIcon.sizeFactor)
+        let balls: [(head: String, drawing: String)] = icon == nil
+            ? [("\\fscx\(size)\\fscy\(size)\\1c\(colors.sung)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0\\p1", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
+            : inks.map { ("\\fscx\(iconSize)\\fscy\(iconSize)\\1c\($0.color ?? colors.sung)\($0.opacity < 1 ? "\\1a\($0.alpha())" : "")\\bord0\\shad0\\p1", $0.drawing) }
+        func hop(_ from: CGPoint, _ to: CGPoint, _ startCs: Int, _ endCs: Int, _ fade: String = "") -> [KaraokeAnimatedEvent] {
+            guard endCs > startCs, startCs >= 0, endCs <= durationCs else { return [] }
+            return balls.map { ball in
+                KaraokeAnimatedEvent(
+                    startCs: startCs, endCs: endCs, layer: look.layer + 2,
+                    text: "{\\an5\\move(\(Self.pixels(from.x)),\(Self.pixels(from.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\(fade)\(ball.head)}\(ball.drawing){\\p0}"
+                )
+            }
+        }
+        func spot(_ piece: KaraokeLineLayout.Piece, _ height: Double = 0) -> CGPoint { above(piece, 0.42 * fontSize + radius + height) }
+        guard let first = sung.first, let last = sung.last else { return [] }
+        let height = 16 * unit
+        var events = hop(spot(first, 1.5 * height), spot(first), max(0, first.startCs - 25), first.startCs, "\\fad(100,0)")
+        for (piece, next) in zip(sung, sung.dropFirst()) {
+            let (from, to) = (spot(piece), spot(next)), top = isVertical ? CGPoint(x: max(from.x, to.x) + height, y: (from.y + to.y) / 2) : CGPoint(x: (from.x + to.x) / 2, y: min(from.y, to.y) - height)
+            let middle = (piece.startCs + next.startCs) / 2
+            events += hop(from, top, piece.startCs, middle) + hop(top, to, middle, next.startCs)
+        }
+        return events + hop(spot(last), spot(last, height), last.startCs, min(durationCs, last.startCs + 30), "\\fad(0,150)")
+    }
+
+    /// Over the middle of a syllable, or to the right of it in a column.
+    private func above(_ piece: KaraokeLineLayout.Piece, _ away: Double) -> CGPoint {
+        isVertical ? CGPoint(x: piece.center.x + away, y: piece.center.y) : CGPoint(x: piece.center.x, y: piece.center.y - away)
+    }
+
+    /// One straight part of the way of the guide. Sizes are shares of its own, and angles are degrees.
+    private struct Leg {
+        var startCs: Int
+        var endCs: Int
+        var from: CGPoint
+        var to: CGPoint
+        /// How long the move takes, in milliseconds. Nil for all of it.
+        var moveMs: Int?
+        var size = CGSize(width: 1, height: 1)
+        /// Each with its times in milliseconds of the leg.
+        var sizes: [(from: Int, to: Int, size: CGSize)] = []
+        var angle = 0.0
+        var angles: [(from: Int, to: Int, angle: Double)] = []
+        var fade = ""
+    }
+
+    /// 19l: the guide with what its landings do. It flies along a parabola that is cut into straight parts, two for a line with many
+    /// syllables or colors and up to four for the others.
+    private func bounces(_ sung: [KaraokeLineLayout.Piece], _ guide: KaraokeGuideMotion, look: Look, sungColor: String) -> [KaraokeAnimatedEvent] {
+        guard let first = sung.first, let last = sung.last else { return [] }
+        let icon = animation.guideIcon, radius = (icon == nil ? 7 : 13) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
+        // Half of the line is for the guide, and the rest for everything else.
+        let room = max(1, eventLimit / 2), colors = min(icon?.layers.count ?? 1, detail.bands)
+        let parts = (detail.bands > 4 ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
+        let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? []
+        let layers: [(paint: String, drawing: String)] = icon == nil
+            ? [("\\1c\(sungColor)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
+            : inks.map { ("\\1c\($0.color ?? sungColor)\($0.opacity < 1 ? "\\1a\($0.alpha())" : "")\\bord0\\shad0", $0.drawing) }
+
+        func point(_ point: CGPoint) -> String { "\(Self.pixels(point.x)),\(Self.pixels(point.y))" }
+        func size(_ size: CGSize) -> String { "\\fscx\(Self.pixels(usual * size.width))\\fscy\(Self.pixels(usual * size.height))" }
+        func fly(_ leg: Leg) -> [KaraokeAnimatedEvent] {
+            guard leg.startCs >= 0, leg.endCs > leg.startCs, leg.endCs <= durationCs else { return [] }
+            let place = leg.from == leg.to ? "\\pos(\(point(leg.from)))" : "\\move(\(point(leg.from)),\(point(leg.to))\(leg.moveMs.map { ",0,\($0)" } ?? ""))"
+            let turns = guide.spins || !leg.angles.isEmpty ? "\\frz\(Self.pixels(leg.angle))" : ""
+            let changes = leg.sizes.map { "\\t(\($0.from),\($0.to),\(size($0.size)))" } + leg.angles.map { "\\t(\($0.from),\($0.to),\\frz\(Self.pixels($0.angle)))" }
+            return layers.map { layer in
+                KaraokeAnimatedEvent(
+                    startCs: leg.startCs, endCs: leg.endCs, layer: look.layer + 2,
+                    text: "{\\an5\(place)\(leg.fade)\(layer.paint)\(size(leg.size))\(turns)\(changes.joined())\\p1}\(layer.drawing){\\p0}"
+                )
+            }
+        }
+
+        let height = 22 * unit, squashed = CGSize(width: 1.22, height: 0.78), tall = CGSize(width: 0.94, height: 1.08), whole = CGSize(width: 1, height: 1) // grid: ok shares of the size of a drawing
+        func spot(_ piece: KaraokeLineLayout.Piece, _ height: Double = 0) -> CGPoint { above(piece, 0.42 * fontSize + radius + height) }
+        /// Where it leaves from: lower when the syllable gives way, and when it is flat itself.
+        func low(_ piece: KaraokeLineLayout.Piece) -> CGPoint {
+            contact(piece) == 0 ? spot(piece) : spot(piece, -(guide.pushesDown ? pressDepth : 0) - (guide.squashes ? 0.15 * radius : 0))
+        }
+        func land(_ piece: KaraokeLineLayout.Piece) -> [KaraokeAnimatedEvent] {
+            let stays = contact(piece), half = stays / 2 * 10
+            var leg = Leg(startCs: piece.startCs, endCs: piece.startCs + stays, from: spot(piece), to: low(piece), moveMs: half)
+            if guide.squashes { leg.sizes = [(0, half, squashed), (half, stays * 10, tall)] }
+            return (guide.flashes ? [light(at: above(piece, 0.42 * fontSize), piece.startCs, look: look)].compactMap(\.self) : []) + (stays > 0 ? fly(leg) : [])
+        }
+
+        var events = fly(Leg(startCs: max(0, first.startCs - 25), endCs: first.startCs, from: spot(first, 1.5 * height), to: spot(first), fade: "\\fad(100,0)"))
+        for (piece, next) in zip(sung, sung.dropFirst()) {
+            events += land(piece)
+            let start = piece.startCs + contact(piece), length = next.startCs - start, count = min(parts, max(1, length / 4)), (from, to) = (low(piece), spot(next))
+            // Forward like a wheel, and back when the next syllable is on a new row. A very short hop has no time for it.
+            let turn = guide.spins && length >= 16 ? (isVertical || to.x >= from.x ? -360.0 : 360) : 0
+            func way(_ part: Int) -> (cs: Int, point: CGPoint, angle: Double) {
+                let share = Double(part) / Double(count), up = 4 * height * share * (1 - share)
+                let line = CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share)
+                return (start + length * part / count, isVertical ? CGPoint(x: line.x + up, y: line.y) : CGPoint(x: line.x, y: line.y - up), turn * share)
+            }
+            for part in 0..<count {
+                let (one, other) = (way(part), way(part + 1)), life = (other.cs - one.cs) * 10
+                var leg = Leg(startCs: one.cs, endCs: other.cs, from: one.point, to: other.point, angle: one.angle)
+                if turn != 0 { leg.angles = [(0, life, other.angle)] }
+                if part == 0, guide.squashes, contact(piece) > 0 { (leg.size, leg.sizes) = (tall, [(0, life, whole)]) }
+                events += fly(leg)
+            }
+        }
+        events += land(last)
+        let start = last.startCs + contact(last), left = min(durationCs - start, 110)
+        guard guide.wobbles, left >= 30 else {
+            return events + fly(Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, height), fade: "\\fad(0,150)"))
+        }
+        // Four times to the side and back, as fast as the line allows.
+        let swing = min(120, left * 6 / 50 * 10)
+        var rest = Leg(startCs: start, endCs: start + left, from: low(last), to: spot(last), moveMs: 60, fade: "\\fad(0,150)")
+        rest.angles = [18.0, -18, 18, -18, 0].enumerated().map { ($0.offset * swing, ($0.offset + 1) * swing, $0.element) }
+        if guide.squashes, contact(last) > 0 { (rest.size, rest.sizes) = (tall, [(0, 60, whole)]) }
+        return events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
+    }
+
+    /// A white light that spreads out on the syllable.
+    private func light(at center: CGPoint, _ startCs: Int, look: Look) -> KaraokeAnimatedEvent? {
+        let end = min(durationCs, startCs + 18)
+        guard end - startCs >= 6 else { return nil }
+        func size(_ part: Double) -> String { "\\fscx\(Self.pixels(130 * unit * part))\\fscy\(Self.pixels(70 * unit * part))" }
+        return KaraokeAnimatedEvent(
+            startCs: startCs, endCs: end, layer: look.layer + 1,
+            text: "{\\an5\\pos(\(Self.pixels(center.x)),\(Self.pixels(center.y)))\\1c&HFFFFFF&\\1a&H30&\\bord0\\shad0\(Self.blurTag(3 * unit))\(size(0.5))\\t(0,\((end - startCs) * 10),0.6,\(size(1.6))\\1a&HFF&)\\p1}\(Self.fromCorner(KaraokeParticleShape.bokeh.drawing)){\\p0}"
+        )
+    }
+
+    /// Three small stars that say that something was caught.
+    private func stars(around center: CGPoint, _ startCs: Int, until endCs: Int, look: Look) -> [KaraokeAnimatedEvent] {
+        guard endCs - startCs >= 6 else { return [] }
+        return [-50.0, 0, 50].map { degrees in
+            let angle = degrees * .pi / 180, reach = 24 * unit, size = Self.pixels(34 * unit), small = Self.pixels(16 * unit)
+            let from = CGPoint(x: center.x + sin(angle) * reach / 3, y: center.y - cos(angle) * reach / 3), to = CGPoint(x: center.x + sin(angle) * reach, y: center.y - cos(angle) * reach)
+            return KaraokeAnimatedEvent(
+                startCs: startCs, endCs: endCs, layer: look.layer + 2,
+                text: "{\\an5\\move(\(Self.pixels(from.x)),\(Self.pixels(from.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c&H5ED7FF&\\bord0\\shad0\(Self.blurTag(0.6 * unit))"
+                    + "\\fscx\(size)\\fscy\(size)\\fad(0,120)\\t(\\frz\(Self.pixels(degrees))\\fscx\(small)\\fscy\(small))\\p1}\(Self.fromCorner(KaraokeParticleShape.star.drawing)){\\p0}"
+            )
+        }
+    }
+}

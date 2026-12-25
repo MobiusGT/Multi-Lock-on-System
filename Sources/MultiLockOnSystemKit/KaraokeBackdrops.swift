@@ -216,7 +216,7 @@ extension KaraokeLineAnimator {
         func alpha(_ part: Double) -> String { String(format: "&H%02X&", Int((255 * (1 - min(1, max(0, part)))).rounded())) }
         // What follows the singing takes longer when it is slow, but never longer than the line.
         let sweep = min(durationCs - start, max(6, Int(Double(length) / backdrop.speed)))
-        let opaque = alpha(backdrop.opacity), blur = { (value: Double) in "\\blur\(Self.pixels(value * px))" }
+        let opaque = alpha(backdrop.opacity), blur = { (value: Double) in Self.blurTag(value * px) }
         /// Only its edges, or all of it. A ring is never full.
         /// 19j: a layer of an icon is always full, because its colors are areas.
         func paint(_ color: String, isHollow: Bool, width: Double = 2) -> String {

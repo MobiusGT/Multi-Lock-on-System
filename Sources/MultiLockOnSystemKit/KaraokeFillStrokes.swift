@@ -52,6 +52,7 @@ extension KaraokeLineAnimator {
         let (before, after) = (KaraokeTrack.constant(-.greatestFiniteMagnitude), KaraokeTrack.constant(.greatestFiniteMagnitude))
         let waits = Stroke(paint: .next)
         func pixels(_ value: Double) -> String { Self.pixels(value * unit) }
+        func blur(_ value: Double) -> String { Self.blurTag(value * unit) }
         /// From the top of the letters, or from the start of a column.
         func down(_ from: KaraokeTrack, _ to: KaraokeTrack) -> Stroke.Clip { isVertical ? Stroke.Clip(along: (from, to)) : Stroke.Clip(across: (from, to)) }
         let (first, last) = isVertical ? (left, right) : (top, bottom)
@@ -65,7 +66,7 @@ extension KaraokeLineAnimator {
             let width = 12 * unit
             return [
                 Stroke(isInstant: true),
-                Stroke(paint: .solid("&HFFFFFF&"), tags: "\\bord0\\shad0\\blur\(pixels(2))", clip: { _ in Stroke.Clip(along: (track(left - width, right), track(left, right + width))) }),
+                Stroke(paint: .solid("&HFFFFFF&"), tags: "\\bord0\\shad0\(blur(2))", clip: { _ in Stroke.Clip(along: (track(left - width, right), track(left, right + width))) }),
             ]
         case .chromaticSplitSweep:
             func ghost(_ color: String, _ side: Double) -> Stroke {
@@ -75,7 +76,7 @@ extension KaraokeLineAnimator {
         case .dualBorderNeonTube:
             let halo = gain(.glow, of: cell.piece)
             return [
-                Stroke(paint: .solid(colors.flashOutline), tags: "\\1a&HFF&\\3a&H60&\\shad0\\bord\(pixels(6 * halo))\\blur\(pixels(5 * halo))"),
+                Stroke(paint: .solid(colors.flashOutline), tags: "\\1a&HFF&\\3a&H60&\\shad0\\bord\(pixels(6 * halo))\(blur(5 * halo))"),
                 Stroke(tags: "\\3c&HFFFFFF&\\bord\(pixels(1.5))"),
             ]
         case .spotlightCutout:
@@ -88,11 +89,11 @@ extension KaraokeLineAnimator {
             let line = 1.5 * unit
             return [
                 waits, Stroke(isInstant: true, clip: { _ in down(before, track(first, last)) }),
-                Stroke(paint: .solid("&HFFFFFF&"), tags: "\\blur\(pixels(2))", clip: { _ in down(track(first - line, last - line), track(first + line, last + line)) }),
+                Stroke(paint: .solid("&HFFFFFF&"), tags: blur(2), clip: { _ in down(track(first - line, last - line), track(first + line, last + line)) }),
             ]
         case .calligraphyBrushReveal:
             // Every strip starts a little after the one above it, like a brush that is held at an angle.
-            return [waits, Stroke(isInstant: true, tags: "\\blur\(pixels(1))", clip: { share in
+            return [waits, Stroke(isInstant: true, tags: blur(1), clip: { share in
                 let lag = 0.3 * Double(end - start), from = start + Int(lag * share / 10) * 10, to = max(from + 10, end - Int(lag * (1 - share) / 10) * 10)
                 return Stroke.Clip(along: (before, KaraokeTrack([(from, left), (to, right)])))
             }, strips: 3)]

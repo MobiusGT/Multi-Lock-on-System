@@ -39,11 +39,11 @@ struct KaraokeAnimationLibraryView: View {
                 Spacer(minLength: 0)
                 KaraokePresetMenu(shelf: shelf, make: startNew)
             }
-            if let message = shelf.message {
+            if let message = shelf.message ?? shelf.icons.message {
                 InlineBanner(
                     symbol: message.isError ? "exclamationmark.triangle.fill" : "checkmark.circle", title: message.text, detail: nil, tone: message.isError ? .warning : .info,
                     actionTitle: "Dismiss", actionHelp: "Close this message"
-                ) { shelf.message = nil }
+                ) { (shelf.message, shelf.icons.message) = (nil, nil) }
             }
             switch gallery.page {
             case .library:
@@ -63,6 +63,11 @@ struct KaraokeAnimationLibraryView: View {
         // 19j: any other file goes where the rest of the window would take it.
         .dropDestination(for: URL.self) { urls, _ in
             let presets = urls.filter(KaraokeGATXCodec.accepts)
+            // 19l: a picture becomes an icon.
+            if presets.isEmpty, let icon = urls.first(where: KaraokeIconFile.accepts) {
+                Task { await shelf.icons.open(icon, undoManager: undoManager) }
+                return true
+            }
             guard !presets.isEmpty else { return model.handleSmartDrop(urls: urls, from: model.sidebar, undoManager: undoManager) }
             Task { await shelf.open(files: presets) }
             return true
@@ -130,26 +135,54 @@ private struct KaraokeSearchField: View {
 private struct KaraokeFilterPills: View {
     @Binding var filter: KaraokeGallery.Filter
 
+    private static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
+    /// 19l: the genres are in one menu, so the cards keep their room.
+    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) }
+
     var body: some View {
         WrappingRow(spacing: Space.xs) {
-            ForEach(KaraokeGallery.Filter.allCases, id: \.self) { pill in
+            ForEach(Self.pills, id: \.self) { pill in
+                if pill == .custom { genres }
                 let isOn = pill == filter
-                Button { filter = pill } label: {
-                    Text(pill.title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(isOn ? Palette.accentText : .secondary)
-                        .padding(.horizontal, Space.sm)
-                        .padding(.vertical, Space.xs)
-                        .background(isOn ? Palette.accentSoft : Surface.card, in: Capsule())
-                        .overlay { Capsule().strokeBorder(isOn ? Palette.accent : Surface.hairline) }
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-                .help(pill.help)
-                .kitMotion(.snappy, value: isOn)
+                Button { filter = pill } label: { label(pill.title, isOn: isOn) }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                    .help(pill.help)
+                    .kitMotion(.snappy, value: isOn)
             }
         }
+    }
+
+    private var genres: some View {
+        let isOn = Self.genres.contains(filter)
+        return Menu {
+            ForEach(Self.genres, id: \.self) { genre in
+                Toggle(genre.title, isOn: Binding(get: { filter == genre }, set: { if $0 { filter = genre } }))
+            }
+        } label: {
+            label(isOn ? filter.title : "Anime Genres", isOn: isOn, symbol: "chevron.down")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(isOn ? "Anime Genres, \(filter.title)" : "Anime Genres")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .help(isOn ? filter.help : "Show the presets of one genre, from Mecha & Sci-Fi to Retro OVA & City Pop")
+    }
+
+    private func label(_ title: String, isOn: Bool, symbol: String? = nil) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(title)
+            if let symbol { Image(systemName: symbol).imageScale(.small) }
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(isOn ? Palette.accentText : .secondary)
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(isOn ? Palette.accentSoft : Surface.card, in: Capsule())
+        .overlay { Capsule().strokeBorder(isOn ? Palette.accent : Surface.hairline) }
+        .contentShape(.capsule)
     }
 }
 
@@ -309,6 +342,8 @@ private struct KaraokePresetCard<Items: View>: View {
 /// How much a player has to draw, on every card.
 struct KaraokeComplexityBadge: View {
     let complexity: KaraokeComplexity
+    /// 19l: nil for a preset.
+    var help: String?
 
     var body: some View {
         Text(complexity.title)
@@ -317,7 +352,7 @@ struct KaraokeComplexityBadge: View {
             .padding(.horizontal, Space.xs)
             .background(complexity.tone.fill, in: Capsule())
             .fixedSize()
-            .help(complexity.help)
+            .help(help ?? complexity.help)
     }
 }
 

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - 19g Copies below the line, and what floats above it
+// MARK: - 19g Copies below the line
 
 extension KaraokeLineAnimator {
     /// When the line is where it belongs. A glow or an afterimage of its own would not follow it before and after that.
@@ -34,7 +34,7 @@ extension KaraokeLineAnimator {
                 text: "{\\an5\(offset == 0 ? "\\pos(\(point(0)))" : "\\move(\(point(offset)),\(point(0)))")\(shared)\(tags(end - start))}\(escape(piece.text))"
             )
         }
-        func blur(_ size: Double) -> String { "\\blur\(Self.pixels(size * unit))" }
+        func blur(_ size: Double) -> String { Self.blurTag(size * unit) }
         func glow(_ piece: KaraokeLineLayout.Piece) -> KaraokeAnimatedEvent? {
             event(piece, (piece.startCs * 10)..<(piece.endCs * 10 + 200)) { length in
                 // 19k: a loud syllable glows wider and brighter.
@@ -87,42 +87,7 @@ extension KaraokeLineAnimator {
         return [KaraokeAnimatedEvent(
             startCs: window.lowerBound / 10, endCs: window.upperBound / 10, layer: look.layer,
             text: "{\\an5\\move(\(point(first == nil ? near : far)),\(point(first == nil ? far : near)))\(fades)\(tags.joined())\(isVertical ? "\\frz-90" : "")\\frx180"
-                + "\\alpha&HB0&\\blur\(Self.pixels(2 * unit))\\3c\(colors.outline)\\shad0\(color)}\(escape(text))"
+                + "\\alpha&HB0&\(Self.blurTag(2 * unit))\\3c\(colors.outline)\\shad0\(color)}\(escape(text))"
         )]
-    }
-
-    /// 19h: a ball that lands on each syllable when it is sung: up in one move and down in the next.
-    func ball(_ pieces: [KaraokeLineLayout.Piece], look: Look) -> [KaraokeAnimatedEvent] {
-        guard animation.fillEffect == .bouncingBallGuide, let colors = look.colors else { return [] }
-        let sung = pieces.filter { $0.endCs > $0.startCs }, size = Self.pixels(60 * unit)
-        // 19j: an icon is a little larger, so its colors can be seen. With less room for the line it has fewer of them.
-        let icon = animation.guideIcon, inks = icon?.inks(limit: min(detail.bands, max(1, eventLimit / max(1, 4 * sung.count)))) ?? [], radius = (icon == nil ? 6 : 10) * unit
-        let iconSize = Self.pixels(100 * unit / CompositeVectorIcon.sizeFactor)
-        let balls: [(head: String, drawing: String)] = icon == nil
-            ? [("\\fscx\(size)\\fscy\(size)\\1c\(colors.sung)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0\\p1", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
-            : inks.map { ("\\fscx\(iconSize)\\fscy\(iconSize)\\1c\($0.color ?? colors.sung)\($0.opacity < 1 ? "\\1a\($0.alpha())" : "")\\bord0\\shad0\\p1", $0.drawing) }
-        /// On top of a syllable, or to the right of it in a column.
-        func spot(_ piece: KaraokeLineLayout.Piece, _ height: Double = 0) -> CGPoint {
-            let away = 0.42 * fontSize + radius + height
-            return isVertical ? CGPoint(x: piece.center.x + away, y: piece.center.y) : CGPoint(x: piece.center.x, y: piece.center.y - away)
-        }
-        func hop(_ from: CGPoint, _ to: CGPoint, _ startCs: Int, _ endCs: Int, _ fade: String = "") -> [KaraokeAnimatedEvent] {
-            guard endCs > startCs, startCs >= 0, endCs <= durationCs else { return [] }
-            return balls.map { ball in
-                KaraokeAnimatedEvent(
-                    startCs: startCs, endCs: endCs, layer: look.layer + 2,
-                    text: "{\\an5\\move(\(Self.pixels(from.x)),\(Self.pixels(from.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\(fade)\(ball.head)}\(ball.drawing){\\p0}"
-                )
-            }
-        }
-        guard let first = sung.first, let last = sung.last else { return [] }
-        let height = 16 * unit
-        var events = hop(spot(first, 1.5 * height), spot(first), max(0, first.startCs - 25), first.startCs, "\\fad(100,0)")
-        for (piece, next) in zip(sung, sung.dropFirst()) {
-            let (from, to) = (spot(piece), spot(next)), top = isVertical ? CGPoint(x: max(from.x, to.x) + height, y: (from.y + to.y) / 2) : CGPoint(x: (from.x + to.x) / 2, y: min(from.y, to.y) - height)
-            let middle = (piece.startCs + next.startCs) / 2
-            events += hop(from, top, piece.startCs, middle) + hop(top, to, middle, next.startCs)
-        }
-        return events + hop(spot(last), spot(last, height), last.startCs, min(durationCs, last.startCs + 30), "\\fad(0,150)")
     }
 }

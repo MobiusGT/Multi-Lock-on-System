@@ -75,6 +75,7 @@ struct KaraokeAnimationEffects: View {
             // 19j
             if choice.fillMode == .bouncingBallGuide, choice.fillMode.category == category {
                 KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps) { $0.animation.guideIcon = $1 }
+                KaraokeGuideMotionRow(steps: steps)
             }
             if category == .gradients { KaraokeGradientEditor(steps: steps) }
         case .beat(let category):

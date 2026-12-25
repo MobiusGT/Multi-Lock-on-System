@@ -149,6 +149,9 @@ struct KaraokeLineAnimator {
         var pivots: [Pivot] = []
         /// Where an event has to end, because the next one draws the text in another way.
         var cuts: [Int] = []
+        // 19l
+        /// Pixels toward the line, while the guide stands on the syllable.
+        var press = KaraokeTrack.constant(0)
     }
 
     /// Whole hundredths of a second, and never more than half of the line.
@@ -259,6 +262,7 @@ struct KaraokeLineAnimator {
         motion.hop = line.hop.points.count > 1 ? line.hop.merged(with: hop, +) : hop
         addNewBeats(syllable, piece, on: line, &motion)
         addSungEffects(syllable, piece, on: line, &motion)
+        press(syllable, piece, &motion)
         return motion
     }
 
@@ -574,7 +578,7 @@ struct KaraokeLineAnimator {
         let slide = shift.slide.map { motion.slide.merged(with: $0, +) } ?? motion.slide, hop = shift.hop.map { motion.hop.merged(with: $0, +) } ?? motion.hop
         func turns(_ track: KaraokeTrack) -> Bool { track.value(at: window.lowerBound) != 0 || !track.changes(in: window).isEmpty }
         let pivot = motion.pivots.first { $0.window.overlaps(window) && (turns(motion.angle) || turns(motion.spin)) }?.point
-        let origin = pivot ?? motion.origin.flatMap { turns(motion.angle) ? $0 : nil }
+        let origin = pivot ?? motion.origin.flatMap { turns(motion.angle) ? $0 : nil } ?? (isPressed(motion, in: window) ? pressOrigin(center) : nil)
         func point(at ms: Int) -> String {
             let along = slide.value(at: ms), away = hop.value(at: ms)
             var point = isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away)
@@ -657,11 +661,17 @@ struct KaraokeLineAnimator {
             add(motion.scale, rest: 100) { "\\fscx\(Self.pixels($0 * fontScale.width))\\fscy\(Self.pixels($0 * fontScale.height))" }
         }
         add(motion.spacing, rest: 0) { "\\fsp\(Self.pixels($0 + fontSpacing))" }
-        add(motion.blur.map { $0 + look.blur }, rest: 0) { "\\blur\(Self.pixels($0))" }
+        add(motion.blur.map { $0 + look.blur }, rest: 0, Self.blurTag)
         // `\ko` shows the outline of a syllable only once it is sung.
         let outline = shot.isLead && fill == .ko ? KaraokeTrack.constant(0) : motion.outline.map { max(0, $0 + look.outline) }
         add(outline, rest: look.outline) { "\\bord\(Self.pixels($0))" }
-        if isVertical { add(motion.angle.map { $0 - 90 }, rest: nil) { "\\frz\(Self.pixels($0))" } } else { add(motion.angle, rest: 0) { "\\frz\(Self.pixels($0))" } }
+        if isPressed(motion, in: window) {
+            add(motion.press.map(pressAngle), rest: nil) { "\\frz\(ASSNumber.format($0, maxFractionDigits: 3))" }
+        } else if isVertical {
+            add(motion.angle.map { $0 - 90 }, rest: nil) { "\\frz\(Self.pixels($0))" }
+        } else {
+            add(motion.angle, rest: 0) { "\\frz\(Self.pixels($0))" }
+        }
         // A column is turned already, so what leans in a row spins in it.
         addTurn(motion.lean, isVertical ? "fry" : "frx")
         addTurn(motion.spin, isVertical ? "frx" : "fry")

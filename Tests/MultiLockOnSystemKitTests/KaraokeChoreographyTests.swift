@@ -74,7 +74,7 @@ struct KaraokeChoreographyTests {
         let animation = animation(LineTransitionSpec(.blur, durationMs: 300, easing: .easeOutSnap), LineTransitionSpec(.scale, durationMs: 200, easing: .easeInRush))
         let event = try #require(Song.events(Song.karaoke(animation)).first)
         #expect(event.text.contains(#"\t(0,300,0.4,"#) && event.text.contains(#"\t(3500,3700,2.4,"#))
-        #expect(event.text.contains(#"\blur12"#) && !event.text.contains(#"\t(3500,3700,2.4,\blur"#))
+        #expect(event.text.contains(#"\blur10"#) && !event.text.contains(#"\t(3500,3700,2.4,\blur"#))
         // Linked, the line leaves the way it came: what decelerates on the way in is slow at first on the way out.
         let linked = try #require(Song.events(Song.karaoke(KaraokeChoreographyTests.make(LineTransitionSpec(.scale, durationMs: 300, easing: .easeOutSnap)))).first)
         #expect(linked.text.contains(#"\t(0,300,0.4,\fscx100"#) && linked.text.contains(#"\t(3400,3700,2.4,\fscx50"#))

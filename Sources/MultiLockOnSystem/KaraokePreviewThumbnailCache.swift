@@ -13,8 +13,8 @@ actor KaraokePreviewThumbnailCache {
     typealias Renderer = @Sendable (KaraokePreviewSample) async throws -> [CGImage]
 
     static let maxRenders = 2
-    /// Folders that stay when there are more: every preset in about ten sets of colors.
-    static let maxFolders = 1_300
+    /// Folders that stay when there are more: every preset in about eight sets of colors. 19l: there are more presets.
+    static let maxFolders = 2_000
 
     /// One preset that is being drawn, for everybody who asked for it.
     private struct Render {
@@ -76,8 +76,8 @@ actor KaraokePreviewThumbnailCache {
     }
 
     private func keep(_ image: CGImage, _ name: String) {
-        // Some 100 KB each. Every preset stays at hand, in one or two sets of colors.
-        if stills.count >= 320 { stills = [:] }
+        // Some 100 KB each. Every preset stays at hand, in one set of colors.
+        if stills.count >= 400 { stills = [:] }
         stills[name] = image
     }
 

@@ -59,7 +59,7 @@ struct KaraokeAnimationTests {
 
     @Test("Effects of the whole line fit into one event with the usual syllables", arguments: [
         (KaraokeLineEffect.fade, #"\fad(250,250)"#),
-        (.blur, #"\blur12\t(0,350,\blur0)\t(650,1000,\blur12)"#),
+        (.blur, #"\blur10\t(0,350,\blur0)\t(650,1000,\blur10)"#),
         (.tracking, #"\fsp-7.8\t(0,450,\fsp0)\t(550,1000,\fsp13)"#),
         (.scale, #"\fscx50\fscy50\t(0,210,\fscx108\fscy108)\t(210,300,\fscx100\fscy100)\t(700,1000,\fscx50\fscy50)"#),
     ])

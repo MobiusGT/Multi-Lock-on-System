@@ -10,6 +10,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case popOffFall, gradientsHollow
     // 19i
     case wholeLine, asymmetricCinema
+    // 19l
+    case mechaSciFi, battleShonen, monsterTamer, magicalTransformation, isekaiFantasy, idolStage, sliceOfLife, darkFantasy, samuraiManga, retroOVA
 
     public var title: String {
         switch self {
@@ -25,10 +27,27 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .gradientsHollow: "Gradients & Hollow Glow"
         case .wholeLine: "Whole-Line Choreography & Dual-Row"
         case .asymmetricCinema: "Asymmetric Cinema"
+        case .mechaSciFi: "Mecha & Sci-Fi"
+        case .battleShonen: "Battle Shonen & Martial Arts"
+        case .monsterTamer: "Monster Tamer & Adventure"
+        case .magicalTransformation: "Magical Girl Transformation"
+        case .isekaiFantasy: "Isekai & Fantasy RPG"
+        case .idolStage: "Idol & Stage Live"
+        case .sliceOfLife: "Slice of Life & Romance"
+        case .darkFantasy: "Dark Fantasy & Supernatural"
+        case .samuraiManga: "Samurai & Manga"
+        case .retroOVA: "Retro OVA & City Pop"
         }
     }
 
-    public var presets: [KaraokeAnimationPreset] { KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? [] }
+    /// 19l: the ones for a genre of anime, which the gallery shows as a group of their own.
+    public static let genres: [KaraokePresetCategory] = [
+        .mechaSciFi, .battleShonen, .monsterTamer, .magicalTransformation, .isekaiFantasy, .idolStage, .sliceOfLife, .darkFantasy, .samuraiManga, .retroOVA,
+    ]
+
+    public var presets: [KaraokeAnimationPreset] {
+        KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? KaraokeAnimationPreset.animeGenres[self] ?? []
+    }
 
     /// Nil for a preset that is not one of the gallery.
     public init?(of name: String) {

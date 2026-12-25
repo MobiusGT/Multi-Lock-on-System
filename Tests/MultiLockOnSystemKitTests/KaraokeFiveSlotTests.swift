@@ -236,7 +236,7 @@ struct KaraokeSungEffectTests {
         case .glitchSlice:
             #expect(own.count == 3 && own.allSatisfy { $0.numbers("clip").count == 1 } && Set(own.map { $0.numbers("move")[0][0] }).count == 3)
             #expect(own.allSatisfy { (80...120).contains(Int($0.numbers("move")[0][4])) })
-        case .inkBleedBloom: #expect(text.contains(#"\t(\blur12\fscx115\fscy115\alpha&HFF&)"#))
+        case .inkBleedBloom: #expect(text.contains(#"\t(\blur10\fscx115\fscy115\alpha&HFF&)"#))
         case .strobeFlash: #expect(colors("1c", in: text).count >= 5)
         case .typeJumpHold: #expect(own.contains { $0.numbers("move").first.map { $0[3] == $0[1] - 15 } == true })
         case .motionEchoRibbon: #expect(["60", "90", "C0"].allSatisfy { text.contains("\\alpha&H\($0)&") } && own.map(\.start).contains(164) && own.map(\.start).contains(168))
@@ -462,7 +462,7 @@ struct KaraokeFiveSlotStorageTests {
 
     @Test("The gallery has every family and variant of 19h") func everything() {
         let all = KaraokeAnimationPreset.curated.map(\.animation), modes = Set(KaraokeAnimationPreset.curated.map { KaraokeFillMode(tag: $0.fill ?? .kf, effect: $0.animation.fillEffect) })
-        #expect(KaraokePresetCategory.allCases.count == 12 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
+        #expect(KaraokePresetCategory.allCases.count == 22 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
         let ways = all.flatMap { Array($0.entrances.keys) + Array($0.exits.keys) + [$0.choreography?.entrance?.effect, $0.choreography?.exit?.effect].compactMap(\.self) }
         #expect(Set(ways) == Set(KaraokeLineEffect.allCases) && modes == Set(KaraokeFillMode.allCases))
         #expect(Set(all.flatMap { $0.beats.keys }).isSuperset(of: KaraokeSungEffectTests.newBeats))

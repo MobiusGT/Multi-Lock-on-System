@@ -65,7 +65,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Glow Outline | Sung syllables lose their inside and keep glowing edges until the line ends. There are five kinds | Hollow Mode, Neon Stroke |
 | Pop-Off & Fall | Sung letters come off the line and fall. With **Copy Leaves** the line stays below a copy that falls, and with **Letters Leave** nothing stays. **Pieces** says what falls together | Detach, Gravity, Shatter |
 | Backdrop (Karaoke) | A shape or a light behind each sung syllable, below all text. It has sliders for **Size**, **Opacity** and **Speed** | Background, Slot 5, Layer 0 |
-| Icon (Karaoke) | A picture from an SVG file in up to 12 colors, in place of the bouncing ball, the particles or the shape behind a syllable: **Use an SVG File…** | Sprite, Asset |
+| Icon (Karaoke) | A picture in up to 12 colors, in place of the bouncing ball, the particles or the shape behind a syllable. **Choose Icon…** has those of the app and your own, and **Import…** takes a PNG, WebP, JPEG or SVG file | Sprite, Asset |
+| My Icons | The icons that you imported. They stay on this Mac, and a preset that uses one has a copy of it | Library, Assets |
+| Smooth Shapes, Pixel Sprite | How **Import Custom Icon** draws a picture: with smooth outlines, or with every pixel as a sharp square | Vectorize, Trace, 8-Bit Mode |
+| Push Syllables Down | The guide of **Bouncing Ball** presses each syllable down as it lands, and the syllable springs back. **Squash & Stretch**, **Spin**, **Impact Flash** and **Catch Wobble** are next to it | Interactive Mode, Physics |
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
 | Pack | Some of your own presets with one name for all of them. A pack has a shelf of its own under **Custom** and goes into one file | Collection, Bundle |
 | `.gatx` file | One karaoke preset or a pack for other people, from **Export as .gatx…**. **Import .gatx…** shows what is in it before anything is kept | Preset JSON, Theme File |

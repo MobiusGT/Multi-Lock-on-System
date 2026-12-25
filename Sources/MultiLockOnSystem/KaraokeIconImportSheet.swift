@@ -1,0 +1,254 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 19l A picture becomes an icon
+
+/// The picture and what libass draws of its icon, side by side, with everything that changes the result.
+struct KaraokeIconImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var item: KaraokeIconImport
+
+    var body: some View {
+        let source = item.picture.source, isPixel = item.options.mode == .pixel
+        VStack(alignment: .leading, spacing: Space.md) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("Import Custom Icon")
+                    .font(.headline)
+                Text("\(source.name) · \(source.width) × \(source.height) pixels")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(source.name)
+            }
+            HStack(alignment: .top, spacing: Space.lg) {
+                pane("Original", item.picture.original, isSharp: isPixel, help: "The picture as it is in the file")
+                pane("Preview", item.preview, isSharp: false, help: "Drawn by libass, the renderer of mpv and IINA")
+                    .overlay { if item.isConverting, item.preview == nil { ProgressView().controlSize(.small) } }
+            }
+            facts
+            Grid(alignment: .leading, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                GridRow {
+                    label("Name")
+                    HStack(spacing: Space.md) {
+                        TextField("Name", text: $item.name, prompt: Text(source.name))
+                            .textFieldStyle(.roundedBorder)
+                            .help("The name of the icon under My Icons")
+                        Picker("Style", selection: $item.options.mode) {
+                            ForEach(KaraokeImageVectorImporter.Mode.allCases, id: \.self) { Text($0.title) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        .help(item.options.mode.help)
+                    }
+                }
+                slider(
+                    "Colors", Binding(get: { Double(item.options.colorCount) }, set: { item.options.colorCount = Int($0.rounded()) }), Self.colors, "\(item.options.colorCount)",
+                    help: "At most this many colors. Each one is a layer that a player draws"
+                )
+                if !isPixel {
+                    slider("Detail", $item.options.detail, 0...1, item.options.detail.formatted(.percent.precision(.fractionLength(0))), help: "Less has smooth edges and few points. More stays close to every edge")
+                }
+                if source.isOpaque {
+                    slider(
+                        "Remove Background", $item.options.background, KaraokeImageVectorImporter.Options.backgroundRange,
+                        item.options.background == 0 ? "Off" : item.options.background.formatted(.percent.precision(.fractionLength(0))),
+                        help: "This picture has no transparency. Everything that touches its edges and looks like its corners goes away. More removes more shades"
+                    )
+                }
+            }
+            KaraokeSongNote("Drawings with flat colors work best. A photo becomes a poster of a few colors. Icons stay on this Mac and in presets that you export.")
+            HStack(spacing: Space.sm) {
+                Spacer(minLength: 0)
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close without importing (Esc)")
+                Button(item.use == nil ? "Add to My Icons" : "Use Icon") {
+                    item.finish()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!item.canFinish)
+                .help(item.use.map { "Draw \($0) as this icon, and keep it under My Icons (undo with ⌘Z)" } ?? "Keep this icon for guides, particles and backdrops (undo with ⌘Z)")
+            }
+        }
+        .padding(Space.xl)
+        .frame(width: LayoutMetric.sheetWide)
+        .gridArea("icon-import")
+        .noInitialFocus()
+        .task(id: item.options) { await item.convert() }
+    }
+
+    private static let colors = Double(KaraokeImageVectorImporter.Options.colorRange.lowerBound)...Double(KaraokeImageVectorImporter.Options.colorRange.upperBound)
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                if let icon = item.result?.icon {
+                    KaraokeComplexityBadge(complexity: icon.weight, help: icon.weight.iconHelp)
+                    Text(icon.size)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                } else if let problem = item.problem {
+                    KaraokeSongNote(problem, isWarning: true)
+                } else {
+                    Text("Converting…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: Space.lg)
+            ForEach(item.result?.notes ?? [], id: \.self) { KaraokeSongNote($0) }
+        }
+    }
+
+    private func pane(_ title: String, _ image: CGImage?, isSharp: Bool, help: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            ZStack {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(isSharp ? .none : .high)
+                        .aspectRatio(contentMode: .fit)
+                        .padding(Space.sm)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: LayoutMetric.iconPreviewHeight)
+            .background(Surface.videoCanvas, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .accessibilityElement()
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isImage)
+            .help(help)
+        }
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+
+    private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ shown: String, help: String) -> some View {
+        GridRow {
+            label(title)
+            HStack(spacing: Space.md) {
+                Slider(value: value, in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue(shown)
+                    .help(help)
+                Text(shown)
+                    .monospacedDigit()
+                    .frame(width: Space.section + Space.sm, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+// MARK: - Words
+
+extension KaraokeImageVectorImporter.Mode {
+    var title: String {
+        switch self {
+        case .smooth: "Smooth Shapes"
+        case .pixel: "Pixel Sprite"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .smooth: "Follows the edges of each color with smooth outlines. For logos, emblems and drawings"
+        case .pixel: "Every pixel stays a sharp square. For pixel art of up to \(KaraokeImageVectorImporter.spriteSide) × \(KaraokeImageVectorImporter.spriteSide) pixels"
+        }
+    }
+}
+
+extension KaraokeComplexity {
+    /// 19l: of an icon, whose points count and not its events.
+    var iconHelp: String {
+        switch self {
+        case .light: "Light: a simple icon. Every player draws it"
+        case .medium: "Medium: fine for a guide and for shapes behind syllables. As particles, use a low density"
+        case .heavy: "Heavy: many points. Use it as a guide, not as particles, for slow players and TVs"
+        }
+    }
+}
+
+extension CompositeVectorIcon {
+    /// `3 of 12 layers · 96 of 400 points`.
+    var size: String { "\(layers.count) of \(Self.maxLayers) layers · \(vertexCount) of \(Self.maxVertices) points" }
+}
+
+// MARK: - Choosing one
+
+/// Every icon there is: the ones that someone imported, and those of the app.
+struct KaraokeIconChooser: View {
+    let shelf: KaraokeIconShelf
+    /// The one that is in use.
+    let current: CompositeVectorIcon?
+    let undoManager: UndoManager?
+    let choose: (CompositeVectorIcon) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                section("My Icons", shelf.saved, isMine: true)
+                section("Icons", CompositeVectorIcon.builtIn)
+                section("Frames & Bursts", CompositeVectorIcon.settings)
+            }
+            .padding(Space.lg)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: LayoutMetric.sheetCompact, height: LayoutMetric.karaokeCardsHeight)
+        .onAppear { shelf.read() }
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ icons: [CompositeVectorIcon], isMine: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            if icons.isEmpty {
+                KaraokeSlotNote("Import a PNG, WebP, JPEG or SVG file, and it stays here.")
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.side, maximum: Self.side), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
+                    ForEach(icons, id: \.name) { icon in tile(icon, isMine: isMine) }
+                }
+            }
+        }
+    }
+
+    private static let side = Space.section + Space.md
+
+    @ViewBuilder
+    private func tile(_ icon: CompositeVectorIcon, isMine: Bool) -> some View {
+        let isChosen = icon.layers == current?.layers
+        let button = Button { choose(icon) } label: {
+            KaraokeIconPicture(icon: icon)
+                .frame(width: Self.side, height: Self.side)
+                .overlay { if isChosen { RoundedRectangle(cornerRadius: Radius.xs, style: .continuous).strokeBorder(Palette.accent, lineWidth: 2) } }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(icon.name)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .help("\(icon.name) (\(icon.weight.title.lowercased()), \(icon.layers.count) layers)")
+        if isMine {
+            button.contextMenu {
+                Button("Delete", systemImage: "trash", role: .destructive) { shelf.delete(named: icon.name, undoManager: undoManager) }
+            }
+        } else {
+            button
+        }
+    }
+}

@@ -1637,6 +1637,20 @@ Acceptance:
 - [unit] `ASSNumberFormatTests`: `ASSNumber.format` writes the same bytes as before without `String(format:)`, also next to a half.
 Status: done
 
+### S-129 Anime genres, icons from pictures and a guide that presses syllables down
+As a typesetter, I pick a look that fits the genre of my show from more than 200 presets, turn a picture of my own into an icon for it, and let a guide bounce on the syllables, and mpv and IINA draw all of it.
+Checkpoint: `19l`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), **Import Custom Icon**
+Depends: S-120, S-124, S-125, S-126
+Acceptance:
+- [unit] `KaraokeImageImporterTests`: a PNG, WebP or JPEG becomes an icon of 2 to 12 colors without any dependency. **Smooth Shapes** follows the edges with curves and keeps corners sharp, **Pixel Sprite** keeps every pixel of art up to 48 × 48 a whole square, also when the file is larger. No picture and no slider gets over 12 layers or 400 points, the background of an opaque picture goes away as far as the slider says, and a file that can't be used says why.
+- [unit] `KaraokeIconImportTests`, `KaraokeIconStoreTests`: the sheet shows the picture beside what libass draws of its icon, with the badge Light, Medium or Heavy, and fits the smallest window. Icons are kept in `karaoke_presets/icons.json`, never in `Cache/`, and go on a guide, on particles, behind syllables and into `.gatx` files. Adding, using and deleting are `⌘Z` steps.
+- [unit] `KaraokeBuiltInIconTests`: 23 icons and 11 frames and bursts, all drawn for the app (CC0), stand in the middle of their box within the limits.
+- [unit] `KaraokeBouncingGuideTests`, `KaraokeAnimeGenreRenderTests`: the guide flies along a curve with all layers of its icon, and can squash, spin, flash and wobble. With **Push Syllables Down** a syllable goes down as the guide lands and is back before the next one. Without these options every guide writes the same bytes as before.
+- [unit] `KaraokeAnimeGenreTests`: 78 presets in ten genres bring the app to 230. No name of a preset or an icon belongs to a franchise.
+- [unit] `KaraokeAnimeGenreTests`, `KaraokeAnimeGenreRenderTests`: every new preset keeps the rules of mpv and IINA: no vector `\clip` in `\t`, `\blur` of 10 at most, `\an` and a place on every `\p1`, all five header lines, 600 events at most. libass draws each of them, and `inspectASS` sees its shapes.
+Status: done
+
 ### S-131 MLX vocal separation, de-reverb, forced alignment, 30s shootout and Stage 3 `[Sxx]` injection
 As a typesetter, the local Python worker isolates and de-reverbs vocals in pure MLX with single-model unified-memory discipline, aligns Japanese and multilingual karaoke syllables with `mms-300m` and `Qwen3-ForcedAligner`, benchmarks vocal separators over a 30-second window, and carries MOSS `[Sxx]` speaker tags cleanly through Stage 3 without adding any Python dependencies.
 Checkpoint: `19o`
@@ -1671,7 +1685,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-127` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-129` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

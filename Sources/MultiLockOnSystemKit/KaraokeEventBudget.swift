@@ -6,9 +6,13 @@ import Foundation
 extension KaraokeAnimation {
     /// For all five slots together. More than this is more than libass draws in time.
     public static let maxEventsPerLine = 600
+    /// 19l: for `\blur`, in pixels of the script. mpv and IINA keep every blurred picture, and a wider one no longer fits into that.
+    public static let maxBlur = 10.0
 }
 
 extension KaraokeLineAnimator {
+    static func blurTag(_ size: Double) -> String { "\\blur\(pixels(min(KaraokeAnimation.maxBlur, size)))" }
+
     /// What a line with too many events goes without, step by step. Its text always stays.
     struct Detail: Equatable {
         /// At most, for one syllable or line.

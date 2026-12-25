@@ -36,6 +36,8 @@ enum LayoutMetric {
     static let karaokeCardsHeight: CGFloat = 320
     /// The dark backdrop that shows a preset where there is no video.
     static let karaokeStage = CGSize(width: 384, height: 216)
+    /// 19l: of a picture and of its icon, next to each other.
+    static let iconPreviewHeight: CGFloat = 168
     static let sheetSeriesContentHeight: CGFloat = 288
 
     /// Click target of an icon-only button in a row.

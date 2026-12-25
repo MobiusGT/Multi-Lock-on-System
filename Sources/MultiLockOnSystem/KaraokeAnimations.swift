@@ -78,6 +78,8 @@ final class KaraokeAnimationShelf {
     let gallery = KaraokeGallery()
     /// 19i: the presets with a star, and the ones that were used last.
     let pins: KaraokePins
+    /// 19l: pictures that became icons.
+    let icons = KaraokeIconShelf()
     /// 19g: the colors that someone chose for the Karaoke page in the library, and the ones that it had before.
     fileprivate var pagePalette: KaraokeColorPalette?
     @ObservationIgnored fileprivate var pageColors: KaraokeColorPalette?

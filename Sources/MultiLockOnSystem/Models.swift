@@ -1212,7 +1212,10 @@ final class AppModel {
         subReviewTools = SubReviewTools(defaults: sttCompareDefaults)
         subReviewTools.animations.previews = KaraokePreviewThumbnailCache(layout: ProjectStorageLayout(baseURL: cacheBase))
         // 19j: a test without a folder of its own keeps nothing.
-        if !isEphemeralTestStore || assetsRootOverride != nil { subReviewTools.animations.keep(in: KaraokePresetStore(layout: ProjectStorageLayout(baseURL: cacheBase))) }
+        if !isEphemeralTestStore || assetsRootOverride != nil {
+            subReviewTools.animations.keep(in: KaraokePresetStore(layout: ProjectStorageLayout(baseURL: cacheBase)))
+            subReviewTools.animations.icons.keep(in: KaraokeIconStore(layout: ProjectStorageLayout(baseURL: cacheBase)))
+        }
         sttCompareViewMode = STTCompareViewMode.load(from: sttCompareDefaults)
         sttCompareTimingDisplay = STTCompareTimingDisplay.load(from: sttCompareDefaults)
         classicSplits = ClassicWorkspaceLayoutSolver.Splits.load(from: sttCompareDefaults)

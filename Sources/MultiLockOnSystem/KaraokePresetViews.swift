@@ -28,6 +28,7 @@ struct KaraokePresetItems: View {
 
 /// **Presets**: a new one, and files.
 struct KaraokePresetMenu: View {
+    @Environment(\.undoManager) private var undoManager
     let shelf: KaraokeAnimationShelf
     let make: () -> Void
 
@@ -43,9 +44,13 @@ struct KaraokePresetMenu: View {
             }
             Button("Export All Custom Presets…", systemImage: "square.and.arrow.up") { shelf.export(shelf.document(ofPack: nil)) }
                 .disabled(shelf.saved.isEmpty)
+            Divider()
+            Button("Import Custom Icon…", systemImage: "photo.badge.plus") {
+                if let url = KaraokeIconShelf.pickFile() { Task { await shelf.icons.open(url, undoManager: undoManager) } }
+            }
         }
         .fixedSize()
-        .help("Make a preset of your own, and share presets as .gatx files. You can also drop a .gatx file on the library")
+        .help("Make a preset of your own, share presets as .gatx files, and turn pictures into icons. You can also drop these files on the library")
     }
 }
 
@@ -57,6 +62,7 @@ struct KaraokePresetSheets: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(item: $shelf.importing) { KaraokePresetImportSheet(files: $0, shelf: shelf, undoManager: undoManager).sheetCanvas() }
+            .sheet(item: Bindable(shelf.icons).importing) { KaraokeIconImportSheet(item: $0).sheetCanvas() }
             .sheet(item: $shelf.describing) { request in
                 if let preset = shelf.savedPreset(named: request.name) { KaraokePresetDetailsSheet(preset: preset, shelf: shelf, undoManager: undoManager).sheetCanvas() }
             }

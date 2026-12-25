@@ -19,6 +19,8 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     public var karaokePreviewCacheRoot: URL { cacheRoot.appending(component: "karaoke_previews", directoryHint: .isDirectory) }
     /// 19j: the presets that someone made for karaoke. They stay when the cache is emptied.
     public var karaokePresetsURL: URL { baseURL.appending(path: "karaoke_presets/presets.gatx") }
+    /// 19l: the icons that someone imported, beside them.
+    public var karaokeIconsURL: URL { baseURL.appending(path: "karaoke_presets/icons.json") }
     var legacyJobs: URL { baseURL.appending(component: "jobs", directoryHint: .isDirectory) }
     var sessions: URL { baseURL.appending(component: "sub_compare_sessions", directoryHint: .isDirectory) }
 

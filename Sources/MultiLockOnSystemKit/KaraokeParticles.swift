@@ -224,8 +224,8 @@ extension KaraokeLineAnimator {
     private static func paint(_ shape: KaraokeParticleShape, _ color: String, unit: Double) -> [String] {
         switch shape {
         case .bubble: ["\\1c\(color)\\1a&HC0&\\3c&HFFFFFF&\\bord\(pixels(1.5 * unit))\\shad0"]
-        case .bokeh: ["\\1c\(color)\\1a&H70&\\bord0\\shad0\\blur\(pixels(2 * unit))"]
-        default: ["\\1c\(color)\\bord0\\shad0\\blur\(pixels(0.6 * unit))"]
+        case .bokeh: ["\\1c\(color)\\1a&H70&\\bord0\\shad0\(blurTag(2 * unit))"]
+        default: ["\\1c\(color)\\bord0\\shad0\(blurTag(0.6 * unit))"]
         }
     }
 
@@ -299,7 +299,7 @@ extension KaraokeLineAnimator {
             let start = piece.startCs + Int(Double(min(length, 40)) * dice.between(0, 0.6)), middle = life * 5
             return [Flight(startCs: start, endCs: start + life, place: { _ in "\\pos(\(point(place.x, place.y)))" }) { size in
                 func grown(_ part: Double) -> String { "\\fscx\(Self.pixels(size * part))\\fscy\(Self.pixels(size * part))" }
-                return ["\\blur\(Self.pixels(2 * px))\\fad(80,160)\\t(0,\(middle),\(grown(1.35)))\\t(\(middle),\(life * 10),\(grown(0.6)))"]
+                return ["\(Self.blurTag(2 * px))\\fad(80,160)\\t(0,\(middle),\(grown(1.35)))\\t(\(middle),\(life * 10),\(grown(0.6)))"]
             }]
         case .fireworksBurst:
             let top = CGPoint(x: center.x, y: center.y - 30 * px), rise = 18
@@ -328,7 +328,7 @@ extension KaraokeLineAnimator {
             let from = CGPoint(x: center.x - away, y: center.y - high), to = CGPoint(x: center.x + away, y: center.y + high * 0.6)
             let slope = -atan2(to.y - from.y, to.x - from.x) * 180 / .pi
             return [Flight(startCs: start, endCs: start + life, place: move(from, to, life)) { size in
-                ["\\fscx\(Self.pixels(size * 1.8))\\fscy\(Self.pixels(size * 0.5))\\blur\(Self.pixels(2 * px))\\frz\(Self.pixels(slope))\\fad(40,\(life * 5))"]
+                ["\\fscx\(Self.pixels(size * 1.8))\\fscy\(Self.pixels(size * 0.5))\(Self.blurTag(2 * px))\\frz\(Self.pixels(slope))\\fad(40,\(life * 5))"]
             }]
         case .matrixRain:
             let start = piece.startCs + Int(Double(length) * dice.between(0, 0.7)), life = Int(dice.between(45, 80)), wide = isVertical ? across : half

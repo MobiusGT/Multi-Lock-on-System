@@ -188,7 +188,7 @@ extension KaraokeFillMode {
         case .dualBorderNeonTube: "Each syllable lights up like a neon tube, with white edges and a wide glow"
         case .spotlightCutout: "A light passes over each syllable, and the rest of it stays dark"
         case .laserScanline: "A thin line of light uncovers the color from the top down"
-        case .bouncingBallGuide: "A ball lands on each syllable when it is sung"
+        case .bouncingBallGuide: "A ball or an icon lands on each syllable when it is sung. It can spin, squash and push the syllables down"
         case .calligraphyBrushReveal: "The color comes in slanted strokes, as from a brush"
         case .halftonePopFill: "Thick black edges and a colored shadow snap in, as in a comic"
         }

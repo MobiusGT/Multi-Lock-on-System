@@ -1,12 +1,13 @@
-import AppKit
 import MultiLockOnSystemKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - 19j A picture in place of a shape
 
-/// Takes an SVG file as the shape of a guide, of particles or of what pops up behind a syllable, and changes its colors.
+/// 19l: an icon of the app, or one from a picture or an SVG file, as the shape of a guide, of particles or of what pops up behind a
+/// syllable. Its colors can be changed.
 struct KaraokeIconRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     /// What the icon is there for, such as `the ball`.
     let use: String
     let icon: CompositeVectorIcon?
@@ -14,8 +15,10 @@ struct KaraokeIconRow: View {
     let set: (inout KaraokeAnimationChoice, CompositeVectorIcon?) -> Void
     @State private var notes: [String] = []
     @State private var problem: String?
+    @State private var isChoosing = false
 
     var body: some View {
+        let shelf = model.subReviewTools.animations.icons
         VStack(alignment: .leading, spacing: Space.xs) {
             WrappingRow(spacing: Space.sm) {
                 if let icon {
@@ -24,14 +27,23 @@ struct KaraokeIconRow: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(icon.name.isEmpty ? "Custom Icon" : icon.name)
                             .lineLimit(1)
-                        Text("\(icon.layers.count) of \(CompositeVectorIcon.maxLayers) layers · \(icon.vertexCount) of \(CompositeVectorIcon.maxVertices) points")
+                        Text(icon.size)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
+                    KaraokeComplexityBadge(complexity: icon.weight, help: icon.weight.iconHelp)
                 }
-                Button(icon == nil ? "Use an SVG File…" : "Replace…", systemImage: "square.and.arrow.down", action: pick)
-                    .help("Draw \(use) as the picture of an SVG file, in up to \(CompositeVectorIcon.maxLayers) colors. You can also drop the file here")
+                Button("Choose Icon…", systemImage: "square.grid.2x2") { isChoosing = true }
+                    .help("Draw \(use) as an icon of the app or one of your own")
+                    .popover(isPresented: $isChoosing, arrowEdge: .bottom) {
+                        KaraokeIconChooser(shelf: shelf, current: icon, undoManager: undoManager) { chosen in
+                            isChoosing = false
+                            change(chosen)
+                        }
+                    }
+                Button("Import…", systemImage: "square.and.arrow.down") { if let url = KaraokeIconShelf.pickFile() { Task { await read(url) } } }
+                    .help("Draw \(use) as a PNG, WebP, JPEG or SVG picture, in up to \(CompositeVectorIcon.maxLayers) colors. You can also drop the file here")
                 if icon != nil {
                     Button("Remove", systemImage: "trash") { change(nil) }
                         .help("Draw \(use) as a shape of the app again")
@@ -56,14 +68,14 @@ struct KaraokeIconRow: View {
         }
         .controlSize(.small)
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: { $0.pathExtension.lowercased() == "svg" }) else { return false }
+            guard let url = urls.first(where: KaraokeIconFile.accepts) else { return false }
             Task { await read(url) }
             return true
         }
     }
 
-    private func change(_ icon: CompositeVectorIcon?) {
-        (notes, problem) = ([], nil)
+    private func change(_ icon: CompositeVectorIcon?, notes: [String] = []) {
+        (self.notes, problem) = (notes, nil)
         steps.change { set(&$0, icon) }
     }
 
@@ -73,29 +85,47 @@ struct KaraokeIconRow: View {
         steps.change { set(&$0, icon) }
     }
 
-    private func pick() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose an SVG File"
-        panel.allowedContentTypes = [.svg]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await read(url) }
-    }
-
+    /// The icon also goes to My Icons, in the same `⌘Z` step.
     private func read(_ url: URL) async {
         do {
-            let imported = try await BackgroundIO.run { try KaraokeIconFile.read(url) }
-            change(imported.icon)
-            notes = imported.notes
+            try await model.subReviewTools.animations.icons.open(url, for: use, undoManager: undoManager) { icon, notes in change(icon, notes: notes) }
         } catch {
             problem = "Couldn’t use \(url.lastPathComponent). \(error.localizedDescription)"
         }
     }
 }
 
-nonisolated enum KaraokeIconFile {
-    static func read(_ url: URL) throws -> KaraokeSVGImporter.Imported {
-        try KaraokeSVGImporter.icon(from: ZGMFXLocalStore.readRegularFile(url, limit: KaraokeSVGImporter.maxBytes), name: url.deletingPathExtension().lastPathComponent)
+/// 19l: what the ball or the icon does as it lands. Each part is one `⌘Z` step.
+struct KaraokeGuideMotionRow: View {
+    let steps: KaraokeChoiceSteps
+
+    private struct Part {
+        let title: String
+        let help: String
+        let path: WritableKeyPath<KaraokeGuideMotion, Bool>
+    }
+
+    private static let parts = [
+        Part(title: "Push Syllables Down", help: "It stands on each syllable for a moment and presses it down. The syllable springs back as it leaves", path: \.pushesDown),
+        Part(title: "Squash & Stretch", help: "It gives way as it lands and gets tall as it leaves", path: \.squashes),
+        Part(title: "Spin", help: "It turns once on every hop", path: \.spins),
+        Part(title: "Impact Flash", help: "A short white light where it lands", path: \.flashes),
+        Part(title: "Catch Wobble", help: "On the last syllable it rocks from side to side, and three small stars fly up", path: \.wobbles),
+    ]
+
+    var body: some View {
+        WrappingRow(spacing: Space.md) {
+            ForEach(Self.parts, id: \.title) { part in
+                Toggle(part.title, isOn: steps.binding({ $0.animation.guideMotion?[keyPath: part.path] ?? false }, { choice, isOn in
+                    var motion = choice.animation.guideMotion ?? KaraokeGuideMotion()
+                    motion[keyPath: part.path] = isOn
+                    choice.animation.guideMotion = motion.isEmpty ? nil : motion
+                }))
+                .toggleStyle(.checkbox)
+                .help(part.help)
+            }
+        }
+        .controlSize(.small)
     }
 }
 
