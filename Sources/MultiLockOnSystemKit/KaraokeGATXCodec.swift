@@ -279,6 +279,15 @@ public enum KaraokeGATXCodec {
             (layer.primaryHex, layer.accentHex) = (color(layer.primaryHex), color(layer.accentHex))
             copy.backdrop = layer
         }
+        if var guide = copy.guideMotion {
+            guide.trackColorHex = color(guide.trackColorHex)
+            copy.guideMotion = guide
+        }
+        if !copy.foodAnimalFX.isEmpty {
+            copy.foodAnimalFX = copy.foodAnimalFX.map { fx in
+                KaraokeFoodAnimalFX(fx.kind, intensity: fx.intensity, density: fx.density, primaryHex: color(fx.primaryHex), accentHex: color(fx.accentHex))
+            }
+        }
         return copy
     }
 

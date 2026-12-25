@@ -48,7 +48,7 @@ struct KaraokeAnimeGenreTests {
     @Test("Ten genres bring the app to more than 200 presets, each with a name of its own that belongs to nobody else") func names() {
         let genres = KaraokePresetCategory.genres, presets = genres.flatMap(\.presets)
         #expect(genres.count == 10 && Set(genres.map(\.title)).count == 10 && Set(KaraokePresetCategory.allCases.map(\.title)).count == KaraokePresetCategory.allCases.count)
-        #expect(presets.count == 78 && genres.allSatisfy { $0.presets.count >= 7 } && KaraokeAnimationPreset.curated.count == 293)
+        #expect(presets.count == 78 && genres.allSatisfy { $0.presets.count >= 7 } && KaraokeAnimationPreset.curated.count == 319)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
         for name in presets.map(\.name) + genres.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // No two of them look the same.

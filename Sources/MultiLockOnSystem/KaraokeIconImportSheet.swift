@@ -192,25 +192,62 @@ extension CompositeVectorIcon {
 
 /// Every icon there is: the ones that someone imported, and those of the app.
 struct KaraokeIconChooser: View {
+    enum Group: String, CaseIterable, Identifiable {
+        case all = "All"
+        case mine = "My Icons"
+        case icons = "Icons"
+        case anime = "Anime Guides"
+        case food = "Food & Treats"
+        case animals = "Animals & Creatures"
+        case frames = "Frames & Bursts"
+
+        var id: String { rawValue }
+    }
+
     let shelf: KaraokeIconShelf
     /// The one that is in use.
     let current: CompositeVectorIcon?
     let undoManager: UndoManager?
     let choose: (CompositeVectorIcon) -> Void
+    @State private var selectedGroup: Group
+
+    init(
+        shelf: KaraokeIconShelf, current: CompositeVectorIcon?, undoManager: UndoManager?,
+        initialGroup: Group = .all, choose: @escaping (CompositeVectorIcon) -> Void
+    ) {
+        self.shelf = shelf
+        self.current = current
+        self.undoManager = undoManager
+        self.choose = choose
+        self._selectedGroup = State(initialValue: initialGroup)
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                section("My Icons", shelf.saved, isMine: true)
-                section("Icons", CompositeVectorIcon.builtIn)
-                // 19q
-                ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
-                section("Frames & Bursts", CompositeVectorIcon.settings)
+        VStack(alignment: .leading, spacing: Space.sm) {
+            AdaptiveOptionPicker("Category", options: Group.allCases, selection: $selectedGroup, help: "Filter bounce guides and icons by category") { $0.rawValue }
+                .controlSize(.small)
+                .padding(.horizontal, Space.lg)
+                .padding(.top, Space.md)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    if selectedGroup == .all || selectedGroup == .mine { section("My Icons", shelf.saved, isMine: true) }
+                    if selectedGroup == .all || selectedGroup == .icons { section("Icons", CompositeVectorIcon.builtIn) }
+                    // 19q
+                    if selectedGroup == .all || selectedGroup == .anime {
+                        ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
+                    }
+                    // 19w
+                    if selectedGroup == .all || selectedGroup == .food { section(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons) }
+                    if selectedGroup == .all || selectedGroup == .animals { section(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons) }
+                    if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
+                }
+                .padding(.horizontal, Space.lg)
+                .padding(.bottom, Space.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(Space.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: LayoutMetric.karaokeCardsHeight)
         }
-        .frame(width: LayoutMetric.sheetCompact, height: LayoutMetric.karaokeCardsHeight)
+        .frame(width: LayoutMetric.sheetCompact)
         .onAppear { shelf.read() }
     }
 

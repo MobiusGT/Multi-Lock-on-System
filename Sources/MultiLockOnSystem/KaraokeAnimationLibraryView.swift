@@ -138,13 +138,16 @@ private struct KaraokeFilterPills: View {
     private static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
     /// 19n
     private static let signatures = KaraokePresetCategory.signatures.map(KaraokeGallery.Filter.category)
-    /// 19l: the genres are in one menu, so the cards keep their room. 19n: so are the signature effects.
-    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) && !signatures.contains($0) }
+    /// 19w
+    private static let foodAndAnimals = KaraokePresetCategory.foodAndAnimals.map(KaraokeGallery.Filter.category)
+    /// 19l: the genres are in one menu, so the cards keep their room. 19n: so are the signature effects. 19w: so are food & animal packs.
+    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) && !signatures.contains($0) && !foodAndAnimals.contains($0) }
 
     var body: some View {
         WrappingRow(spacing: Space.xs) {
             ForEach(Self.pills, id: \.self) { pill in
                 if pill == .custom {
+                    menu("Food & Animals", Self.foodAndAnimals, help: "Show the presets with food & animal bounce guides, line tracks and impact FX")
                     menu("Signature FX", Self.signatures, help: "Show the presets with ghosts, mist, emblems, handoffs or flowing colors")
                     menu("Anime Genres", Self.genres, help: "Show the presets of one genre, from Mecha & Sci-Fi to Retro OVA & City Pop")
                 }

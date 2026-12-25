@@ -24,17 +24,34 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     public var contactOffsetPx: Double
     /// 19q: colors of its icon by the name of a part, such as `Top Dome`. A part without one keeps its own.
     public var guidePartColorOverrides: [String: ASSColor]
+    /// 19w: optional line track or trail following the guide's parabolic hops. `.none` in everything saved before.
+    public var trackKind: KaraokeGuideTrackKind
+    /// 19w: optional `#RRGGBB` override for the track color. Empty follows the track's palette or line sung color.
+    public var trackColorHex: String
+    /// 19w: opacity of the track (`0.15...1.0`).
+    public var trackOpacity: Double
+    /// 19w: base width of the track in 720p pixels (`1.0...10.0`).
+    public var trackWidthPx: Double
 
     public static let contactOffsetRange = -4.0...8.0
+    public static let trackOpacityRange = 0.15...1.0
+    public static let trackWidthRange = 1.0...10.0
+    public static let defaultTrackOpacity = 0.85
+    public static let defaultTrackWidthPx = 3.0
     /// Nothing of all this, as in everything that was saved before 19l.
     public static let plain = Self(opticalHitboxEnabled: false)
 
     public init(
         squashes: Bool = false, spins: Bool = false, flashes: Bool = false, wobbles: Bool = false, pushesDown: Bool = false, opticalHitboxEnabled: Bool = true, contactOffsetPx: Double = 0,
-        guidePartColorOverrides: [String: ASSColor] = [:]
+        guidePartColorOverrides: [String: ASSColor] = [:], trackKind: KaraokeGuideTrackKind = .none, trackColorHex: String = "", trackOpacity: Double = defaultTrackOpacity,
+        trackWidthPx: Double = defaultTrackWidthPx
     ) {
         (self.squashes, self.spins, self.flashes, self.wobbles, self.pushesDown) = (squashes, spins, flashes, wobbles, pushesDown)
         (self.opticalHitboxEnabled, self.contactOffsetPx, self.guidePartColorOverrides) = (opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides)
+        self.trackKind = trackKind
+        self.trackColorHex = ASSExporter.assColorCode(fromHex: trackColorHex) == nil ? "" : trackColorHex
+        self.trackOpacity = trackOpacity.isFinite ? min(max(trackOpacity, Self.trackOpacityRange.lowerBound), Self.trackOpacityRange.upperBound) : Self.defaultTrackOpacity
+        self.trackWidthPx = trackWidthPx.isFinite ? min(max(trackWidthPx, Self.trackWidthRange.lowerBound), Self.trackWidthRange.upperBound) : Self.defaultTrackWidthPx
     }
 
     public var isEmpty: Bool { self == .plain }
@@ -42,10 +59,16 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     var moves: Bool { squashes || spins || flashes || wobbles || pushesDown }
     /// Also for values from a file that someone edited.
     var contactOffset: Double { contactOffsetPx.isFinite ? min(max(contactOffsetPx, Self.contactOffsetRange.lowerBound), Self.contactOffsetRange.upperBound) : 0 }
+    var safeTrackColorHex: String { ASSExporter.assColorCode(fromHex: trackColorHex) == nil ? "" : trackColorHex }
+    var clampedTrackOpacity: Double { trackOpacity.isFinite ? min(max(trackOpacity, Self.trackOpacityRange.lowerBound), Self.trackOpacityRange.upperBound) : Self.defaultTrackOpacity }
+    var clampedTrackWidth: Double { trackWidthPx.isFinite ? min(max(trackWidthPx, Self.trackWidthRange.lowerBound), Self.trackWidthRange.upperBound) : Self.defaultTrackWidthPx }
 
     // MARK: Storage
 
-    private enum CodingKeys: String, CodingKey { case squashes, spins, flashes, wobbles, pushesDown, opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides }
+    private enum CodingKeys: String, CodingKey {
+        case squashes, spins, flashes, wobbles, pushesDown, opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides
+        case trackKind, trackColorHex, trackOpacity, trackWidthPx
+    }
 
     /// A color that can't be read is left out, and the others stay.
     private struct Readable: Decodable {
@@ -60,15 +83,20 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
         let stored = (try? c.decodeIfPresent([String: Readable].self, forKey: .guidePartColorOverrides)) ?? [:]
         // An icon has no more parts than layers.
         let colors = stored.compactMap { name, value in value.color.map { (KaraokeGATXCodec.cleaned(name, CompositeVectorIcon.maxPartLabel), $0) } }.filter { !$0.0.isEmpty }.sorted { $0.0 < $1.0 }
+        let track = (try? c.decodeIfPresent(String.self, forKey: .trackKind)).flatMap(KaraokeGuideTrackKind.init(rawValue:)) ?? .none
         self.init(
             squashes: has(.squashes), spins: has(.spins), flashes: has(.flashes), wobbles: has(.wobbles), pushesDown: has(.pushesDown), opticalHitboxEnabled: has(.opticalHitboxEnabled),
             contactOffsetPx: (try? c.decodeIfPresent(Double.self, forKey: .contactOffsetPx)) ?? 0,
-            guidePartColorOverrides: Dictionary(colors.prefix(CompositeVectorIcon.maxLayers)) { first, _ in first }
+            guidePartColorOverrides: Dictionary(colors.prefix(CompositeVectorIcon.maxLayers)) { first, _ in first },
+            trackKind: track,
+            trackColorHex: (try? c.decodeIfPresent(String.self, forKey: .trackColorHex)) ?? "",
+            trackOpacity: (try? c.decodeIfPresent(Double.self, forKey: .trackOpacity)) ?? Self.defaultTrackOpacity,
+            trackWidthPx: (try? c.decodeIfPresent(Double.self, forKey: .trackWidthPx)) ?? Self.defaultTrackWidthPx
         )
         contactOffsetPx = contactOffset
     }
 
-    /// What is new since 19q is only there when it is used, so a preset of before is the same file as before.
+    /// What is new since 19q/19w is only there when it is used, so a preset of before is the same file as before.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(squashes, forKey: .squashes)
@@ -79,6 +107,10 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
         if opticalHitboxEnabled { try c.encode(true, forKey: .opticalHitboxEnabled) }
         if contactOffset != 0 { try c.encode(contactOffset, forKey: .contactOffsetPx) }
         if !guidePartColorOverrides.isEmpty { try c.encode(guidePartColorOverrides, forKey: .guidePartColorOverrides) }
+        if trackKind != .none { try c.encode(trackKind, forKey: .trackKind) }
+        if !safeTrackColorHex.isEmpty { try c.encode(safeTrackColorHex, forKey: .trackColorHex) }
+        if abs(clampedTrackOpacity - Self.defaultTrackOpacity) > 1e-6 { try c.encode(clampedTrackOpacity, forKey: .trackOpacity) }
+        if abs(clampedTrackWidth - Self.defaultTrackWidthPx) > 1e-6 { try c.encode(clampedTrackWidth, forKey: .trackWidthPx) }
     }
 }
 
@@ -115,6 +147,18 @@ extension KaraokeAnimation {
 
     public mutating func resetGuideColors() {
         if guideMotion?.guidePartColorOverrides.isEmpty == false { setGuide(\.guidePartColorOverrides, [:]) }
+    }
+
+    /// 19w: sets the optional bounce guide line track; returning to `.none` clears unused track styling so untouched motion stays empty.
+    public mutating func setGuideTrack(_ kind: KaraokeGuideTrackKind) {
+        var motion = guideMotion ?? .plain
+        motion.trackKind = kind
+        if kind == .none {
+            motion.trackColorHex = ""
+            motion.trackOpacity = KaraokeGuideMotion.defaultTrackOpacity
+            motion.trackWidthPx = KaraokeGuideMotion.defaultTrackWidthPx
+        }
+        guideMotion = motion.isEmpty ? nil : motion
     }
 
     /// A guide that someone just chose lands on the ink of the letters. One that nobody changed goes away with its fill.
@@ -236,8 +280,10 @@ extension KaraokeLineAnimator {
         guard !sung.isEmpty else { return [] }
         // One that only hops is as large and as high as without any of this.
         let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
-        // Half of the line is for the guide, and the rest for everything else.
-        let room = max(1, eventLimit / 2), colors = min(icon?.layers.count ?? 1, detail.bands)
+        // Half of the line is for the guide (and its optional 19w track), and the rest for everything else.
+        let totalRoom = max(1, eventLimit / 2)
+        let room = guide.trackKind == .none ? totalRoom : max(1, totalRoom * 2 / 3)
+        let colors = min(icon?.layers.count ?? 1, detail.bands)
         let parts = (detail.bands > 4 && guide.moves ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
         let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? [], rim = icon == nil ? 1.5 * unit : 0
         let layers: [(paint: String, drawing: String)] = icon == nil
@@ -292,10 +338,18 @@ extension KaraokeLineAnimator {
 
         let last = sung.count - 1
         var events = fly(Leg(startCs: max(0, sung[0].startCs - 25), endCs: sung[0].startCs, from: spot(0, 1.5 * height), to: spot(0), fade: "\\fad(100,0)"))
+        var hopArcs: [KaraokeGuideHopArc] = []
         for place in 0..<last {
             events += land(place)
             let (piece, next) = (sung[place], sung[place + 1])
             let start = piece.startCs + contact(piece), length = next.startCs - start, count = min(parts, max(1, length / 4)), (from, to) = (low(place), spot(place + 1))
+            if length > 0 {
+                hopArcs.append(KaraokeGuideHopArc(
+                    hopIndex: place, startCs: start, endCs: next.startCs, from: from, to: to,
+                    contactFrom: above(piece, heights[place]), contactTo: above(next, heights[place + 1]),
+                    apexHeight: height, isVertical: isVertical
+                ))
+            }
             // Forward like a wheel, and back when the next syllable is on a new row. A very short hop has no time for it.
             let turn = guide.spins && length >= 16 ? (isVertical || to.x >= from.x ? -360.0 : 360) : 0
             func way(_ part: Int) -> (cs: Int, point: CGPoint, angle: Double) {
@@ -311,19 +365,38 @@ extension KaraokeLineAnimator {
                 events += fly(leg)
             }
         }
+        if hopArcs.isEmpty, guide.trackKind != .none {
+            // Single-syllable line: trace the entry drop into the syllable so tracks still preview cleanly.
+            let entryStart = max(0, sung[0].startCs - 25)
+            if sung[0].startCs > entryStart {
+                hopArcs.append(KaraokeGuideHopArc(
+                    hopIndex: 0, startCs: entryStart, endCs: sung[0].startCs, from: spot(0, 1.5 * height), to: spot(0),
+                    contactFrom: spot(0, 1.5 * height), contactTo: above(sung[0], heights[0]),
+                    apexHeight: height * 0.5, isVertical: isVertical
+                ))
+            }
+        }
+        let trackEvents: [KaraokeAnimatedEvent]
+        if guide.trackKind != .none {
+            let free = max(0, totalRoom - events.count)
+            let budget = detail.bands <= 1 ? min(free, max(1, hopArcs.count)) : (detail.isThin ? free / 2 : free)
+            trackEvents = guideTrackEvents(hops: hopArcs, guide: guide, look: look, sungColor: sungColor, budget: budget)
+        } else {
+            trackEvents = []
+        }
         events += land(last)
         let start = sung[last].startCs + contact(sung[last]), left = min(durationCs - start, 110)
         guard guide.wobbles, left >= 30 else {
             var leg = Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, height), fade: "\\fad(0,150)")
             if isOptical, isFlat(last) { springs(&leg, over: 120) }
-            return events + fly(leg)
+            return trackEvents + events + fly(leg)
         }
         // Four times to the side and back, as fast as the line allows. 19q: high enough for its lowest corner on both sides.
         let swing = min(120, left * 6 / 50 * 10), lean = 18.0
         var rest = Leg(startCs: start, endCs: start + left, from: low(last), to: spot(last, angles: isOptical ? [0, lean, -lean] : [0]), moveMs: 60, fade: "\\fad(0,150)")
         rest.angles = [lean, -lean, lean, -lean, 0].enumerated().map { ($0.offset * swing, ($0.offset + 1) * swing, $0.element) }
         if isFlat(last) { springs(&rest, over: 60) }
-        return events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
+        return trackEvents + events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
     }
 
     /// A white light that spreads out on the syllable.

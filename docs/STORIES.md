@@ -1727,6 +1727,18 @@ Acceptance:
 - [unit] `Milestone19vAppTests`, `CommandPaletteTests`, golden `ASSExporter` suites: `OnboardingTipRuntime` safely guards `Tips.configure(...)` and `resetDatastoreSafely()` in headless/test runs, registers 6 unique contextual `TipKit` hints, keeps all 9 sidebar tabs and `ExportSheetView.swift` untouched, and preserves golden `ASSExporter` byte-parity.
 Status: done
 
+### S-139: 15 Optional Bounce Guide Line Tracks, 39 Food & Animal Bounce Guides, 13 Food & Animal FX & 26 Curated Presets (`19w`)
+As a karaoke typesetter, I want 15 optional libass-safe vector line tracks/trails behind my bouncing guide (with custom color, opacity, and width, including deterministic `KaraokeEffectVariationEngine` Lightning Tether and `19k` RMS/beat-reactive Heartbeat Waveform Line), 18 Food and 21 Animal bounce guides (including **Black Cat** and **Black Cat Silhouette**, all with named parts for per-part color pickers while leaving all 23 `19l` icons and 31 `19q` guides untouched), and 13 deterministic Food & Animal karaoke impact FX showcased across 26 curated presets — all staying strictly within `KaraokeEventBudget`'s `<= 600` events/line cap and `PlayerRules` for mpv and IINA.
+Checkpoint: `19w`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), **Choose Icon…**
+Depends: S-127, S-129, S-130, S-133
+Acceptance:
+- [unit] `Milestone19wKitTests`, `Milestone19wRenderTests`: all 15 active `KaraokeGuideTrackKind` tracks (Motion & Light, Elemental & Action, Playful & Stylized) emit deterministic `libass`-safe `\p1` events along the guide's parabolic hops within `<= 600` events/line (`0` animated vector `\clip`, `\blur <= 10`), pass `PlayerRules`, `inspectASS`, and `rasterizeASSBitmaps`, support custom color/opacity/width and `.gatx` round-trips, wire `lightningTether` through `KaraokeEffectVariationEngine` and `heartbeatWaveformLine` to `KaraokeSoundEnvelope` with graceful sine fallback, and decode pre-`19w` animations backward-compatibly as `.none`.
+- [unit] `Milestone19wKitTests`, `KaraokeBounceGuideTests`, `KaraokeBuiltInIconTests`: all 23 `19l` icons and 31 `19q` bounce guides remain untouched; 18 Food + 21 Animal bounce guides (`KaraokeFoodAnimalGuideTheme`, including **Black Cat** and **Black Cat Silhouette**) have unique trademark-free names, `3...12` layers, `<= 400` vertices, named `partLabel`s, valid `KaraokeOpticalHitbox` hulls, per-part color override + reset, and `.gatx` round-trip parity.
+- [unit] `Milestone19wKitTests`, `Milestone19wRenderTests`, `KaraokeGalleryTests`: all 13 `KaraokeFoodAnimalFXKind` impact FX (6 Food, 7 Animal) deal custom CC0 silhouettes through `KaraokeEffectVariationEngine` deterministically with zero adjacent repeats; 26 curated presets across **Food & Culinary** (12) and **Animals & Guide Tracks** (14) cover all 15 tracks, all 13 FX, and both Black Cat guides, bringing curated presets to 319 in 29 categories, passing `PlayerRules`, `inspectASS`, `rasterizeASSBitmaps`, and golden `ASSExporter` byte-parity.
+- [unit] `Milestone19wAppTests`, `KaraokeGuideEditorTests`: `KaraokeGuideTrackRow`, `KaraokeFoodAnimalFXRow`, and `KaraokeIconChooser` category filter expose all controls inside `KaraokeGuideEditor` / `KaraokeCustomizerView` with atomic `⌘Z` undo, `CueLockFlags` respect, lazy `KaraokePreviewThumbnailCache` thumbnails, and zero UI state in `Models.swift`.
+Status: done
+
 ---
 
 ## Seed Data

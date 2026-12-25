@@ -81,12 +81,15 @@ extension KaraokeLineAnimator {
         left = detail.isThin ? left - frame.below.count - frame.above.count : left
         let ghosts = ghosts(pieces, rows: layout.rows, look: looks[place], limit: left, escape: escape)
         left = detail.isThin ? left - ghosts.below.count - ghosts.above.count : left
-        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left)
+        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop || !animation.foodAnimalFX.isEmpty) ? left / 2 : left)
         left = detail.isThin ? left - drawn.below.count - drawn.above.count : left
+        // 19w: Food & Animal impact FX share the shape budget fairly.
+        let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left)
+        left = detail.isThin ? left - themed.below.count - themed.above.count : left
         // Both kinds of shapes get their part.
         let behind = backdropEvents(pieces, look: looks[place], limit: detail.isThin && animation.particles != nil ? left / 2 : left)
         left = detail.isThin ? left - behind.count : left
-        events[place] = behind + frame.below + drawn.below + ghosts.below + events[place] + ghosts.above + drawn.above + frame.above
+        events[place] = behind + frame.below + drawn.below + themed.below + ghosts.below + events[place] + ghosts.above + drawn.above + themed.above + frame.above
             + particleEvents(pieces, look: looks[place], limit: min(particleLimit, left))
         return events
     }

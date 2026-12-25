@@ -91,27 +91,65 @@ public struct KaraokeEffectVariationEngine: Equatable, Sendable {
         )
     }
 
+    /// 19w: deals drawings from any keyed deck with the same deterministic SplitMix64 deck-shuffle and zero-adjacent-repeat guarantee.
+    public func draw(key: String, drawings: [String], canMirror: Bool = true, maxTilt: Double = 18, syllable: Int, particle: Int = 0) -> Draw {
+        guard !drawings.isEmpty else {
+            return Draw(variant: 0, drawing: "", isMirrored: false, tilt: 0, scale: 1, spread: 1, speed: 1)
+        }
+        let keySeed = KaraokeDice.seed(key)
+        let variant = (card(of: syllable, in: drawings.count, keySeed: keySeed) + max(0, particle)) % drawings.count
+        var dice = generator(keySeed: keySeed, 0x4A49_5454, syllable, particle)
+        let isMirrored = dice.next() & 1 == 1 && canMirror
+        return Draw(
+            variant: variant, drawing: drawings[variant], isMirrored: isMirrored,
+            tilt: dice.between(-maxTilt, maxTilt),
+            scale: dice.between(Self.scales.lowerBound, Self.scales.upperBound),
+            spread: dice.between(Self.spreads.lowerBound, Self.spreads.upperBound),
+            speed: dice.between(Self.speeds.lowerBound, Self.speeds.upperBound)
+        )
+    }
+
+    /// 19w: deterministic non-repeating sequence index across syllables (and sibling particles) for a keyed effect or track.
+    public func variantIndex(key: String, count: Int, syllable: Int, particle: Int = 0) -> Int {
+        guard count > 1 else { return 0 }
+        return (card(of: syllable, in: count, keySeed: KaraokeDice.seed(key)) + max(0, particle)) % count
+    }
+
+    /// 19w: deterministic value in `low...high` rounded to hundredths for a keyed stream.
+    func sample(key: String, syllable: Int, particle: Int = 0, low: Double, high: Double) -> Double {
+        var dice = generator(keySeed: KaraokeDice.seed(key), 0x534D_504C, syllable, particle)
+        return dice.between(low, high)
+    }
+
     /// The card that a syllable gets.
     func card(of syllable: Int, in count: Int, deck: KaraokeSilhouetteDeck) -> Int {
+        card(of: syllable, in: count, keySeed: KaraokeDice.seed(deck.rawValue))
+    }
+
+    private func card(of syllable: Int, in count: Int, keySeed: UInt64) -> Int {
         let syllable = max(0, syllable)
         guard count > 2 else { return count == 2 ? syllable % 2 : 0 }
-        var cards = round(syllable / count, count, deck)
+        var cards = round(syllable / count, count, keySeed: keySeed)
         // The first card of a round is never the last one of the round before. With three cards or more, changing the first two leaves
         // the last one where it is, so nobody has to deal all the rounds before.
-        if syllable >= count, cards[0] == round(syllable / count - 1, count, deck)[count - 1] { cards.swapAt(0, 1) }
+        if syllable >= count, cards[0] == round(syllable / count - 1, count, keySeed: keySeed)[count - 1] { cards.swapAt(0, 1) }
         return cards[syllable % count]
     }
 
     /// Fisher and Yates.
-    private func round(_ number: Int, _ count: Int, _ deck: KaraokeSilhouetteDeck) -> [Int] {
-        var generator = generator(deck, 0x4445_434B, number, 0), cards = Array(0..<count)
+    private func round(_ number: Int, _ count: Int, keySeed: UInt64) -> [Int] {
+        var generator = generator(keySeed: keySeed, 0x4445_434B, number, 0), cards = Array(0..<count)
         for place in stride(from: count - 1, to: 0, by: -1) { cards.swapAt(place, Int(generator.next() % UInt64(place + 1))) }
         return cards
     }
 
     private func generator(_ deck: KaraokeSilhouetteDeck, _ use: UInt64, _ one: Int, _ other: Int) -> SplitMix64 {
+        generator(keySeed: KaraokeDice.seed(deck.rawValue), use, one, other)
+    }
+
+    private func generator(keySeed: UInt64, _ use: UInt64, _ one: Int, _ other: Int) -> SplitMix64 {
         var generator = SplitMix64(state: lineID)
-        for part in [userSeed, KaraokeDice.seed(deck.rawValue), use, UInt64(truncatingIfNeeded: one), UInt64(truncatingIfNeeded: other)] { generator.state = generator.next() ^ part }
+        for part in [userSeed, keySeed, use, UInt64(truncatingIfNeeded: one), UInt64(truncatingIfNeeded: other)] { generator.state = generator.next() ^ part }
         return generator
     }
 }
@@ -212,7 +250,8 @@ extension KaraokeAnimation {
     public var canVary: Bool {
         if let particles, particles.icon == nil, KaraokeSilhouetteDeck(particles.shape) != nil { return true }
         if let backdrop, backdrop.shownIcon == nil, KaraokeSilhouetteDeck(backdrop) != nil { return true }
-        return signatures.contains { KaraokeSilhouetteDeck($0) != nil } || choreography?.transition?.handoffMode == .slashIntoPieces
+        if fillEffect == .bouncingBallGuide, guideMotion?.trackKind.usesVariation == true { return true }
+        return !foodAnimalFX.isEmpty || signatures.contains { KaraokeSilhouetteDeck($0) != nil } || choreography?.transition?.handoffMode == .slashIntoPieces
     }
 
     /// The usual look of an animation that was just put together: with shapes that take turns, if it has any.

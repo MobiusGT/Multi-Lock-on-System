@@ -54,7 +54,7 @@ struct KaraokeAnimationEffects: View {
         case .choreography: KaraokeChoreographyEditor(steps: steps)
         case .transition: KaraokeTransitionEditor(steps: steps)
         case .paired: KaraokePairedTrackEditor(steps: steps)
-        case .entrance, .exit, .fill, .beat, .signature: groups(browser.groups(of: part), of: part)
+        case .entrance, .exit, .fill, .beat, .signature, .foodAnimal: groups(browser.groups(of: part), of: part)
         case .particles: particles
         case .backdrop: backdrop
         }
@@ -80,11 +80,12 @@ struct KaraokeAnimationEffects: View {
                 choice.animation.guideChanged(from: before)
             }
             if choice.fillMode.category == category { KaraokeSlotNote(choice.fillMode.help + ".") }
-            // 19j
+            // 19j / 19q / 19w
             if choice.fillMode == .bouncingBallGuide, choice.fillMode.category == category {
                 KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps, hasPartColors: true) { $0.animation.setGuideIcon($1) }
                 KaraokeGuideMotionRow(steps: steps)
                 KaraokeGuideContactRow(steps: steps)
+                KaraokeGuideTrackRow(steps: steps)
             }
             if category == .gradients { KaraokeGradientEditor(steps: steps) }
         case .beat(let category):
@@ -108,6 +109,9 @@ struct KaraokeAnimationEffects: View {
         // 19n
         case .signature(let category):
             ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeSignatureRow(kind: $0, steps: steps) }
+        // 19w
+        case .foodAnimal(let category):
+            ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeFoodAnimalFXRow(kind: $0, steps: steps) }
         }
     }
 

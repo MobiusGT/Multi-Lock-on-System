@@ -74,3 +74,131 @@ struct KaraokeVariationRow: View {
         .controlSize(.small)
     }
 }
+
+// MARK: - 19w Bounce guide line track & trail controls
+
+/// Picker and color/opacity/width controls for the 15 optional bounce guide line tracks. Each change is one `⌘Z` step.
+struct KaraokeGuideTrackRow: View {
+    let steps: KaraokeChoiceSteps
+
+    var body: some View {
+        let motion = steps.now.animation.guideMotion ?? .plain
+        let active = motion.trackKind.isActive
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.xs) {
+                AdaptiveOptionPicker(
+                    "Guide Track",
+                    options: KaraokeGuideTrackKind.allCases,
+                    selection: steps.binding({ $0.animation.guideMotion?.trackKind ?? .none }, { $0.animation.setGuideTrack($1) }),
+                    help: "Optional line track or trail following the bouncing guide’s parabolic arc"
+                ) { kind in
+                    if let category = kind.category { "\(category.title) · \(kind.title)" } else { kind.title }
+                }
+                .fixedSize()
+                InfoPopoverButton(
+                    title: "Bounce Guide Tracks",
+                    message: "15 optional libass-safe vector tracks that follow the bouncing guide’s parabolic arc and syllable contact points, strictly throttled within the 600-event line budget."
+                )
+            }
+            if active {
+                KaraokeSlotNote(motion.trackKind.help + ".")
+                Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                    KaraokeSliderRow(
+                        name: "Track Width", title: "Guide Track", value: motion.trackWidthPx, range: KaraokeGuideMotion.trackWidthRange,
+                        help: "Stroke width of the guide track in pixels of a 720p video", format: .amount(.pixels, step: 0.5), steps: steps
+                    ) { steps.choice.wrappedValue.animation.setGuide(\.trackWidthPx, $0) }
+                    KaraokeSliderRow(
+                        name: "Track Opacity", title: "Guide Track", value: motion.trackOpacity, range: KaraokeGuideMotion.trackOpacityRange,
+                        help: "Visibility of the guide track behind the bouncing guide", format: .percent, steps: steps
+                    ) { steps.choice.wrappedValue.animation.setGuide(\.trackOpacity, $0) }
+                }
+                .font(.caption)
+                WrappingRow(spacing: Space.sm) {
+                    HStack(spacing: Space.xs) {
+                        Text("Track Color")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        KaraokeShadeWell(
+                            title: "Guide Track Color",
+                            help: motion.trackColorHex.isEmpty ? "Follows the track palette or line color. Pick a custom color" : "Custom color for the guide track",
+                            hex: motion.trackColorHex.isEmpty ? (steps.now.palette?.sungHex ?? "#5EC8FF") : motion.trackColorHex,
+                            steps: steps
+                        ) { steps.choice.wrappedValue.animation.setGuide(\.trackColorHex, $0) }
+                    }
+                    if !motion.trackColorHex.isEmpty {
+                        Button("Reset Track Color", systemImage: "arrow.counterclockwise") {
+                            steps.change { $0.animation.setGuide(\.trackColorHex, "") }
+                        }
+                        .help("Return the guide track to its default color (undo with ⌘Z)")
+                    }
+                }
+                .font(.caption)
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+// MARK: - 19w Food & Animal Karaoke / Impact FX row
+
+/// Toggle and intensity/density/color controls for one of the 13 Food & Animal impact FX. Each change is one `⌘Z` step.
+struct KaraokeFoodAnimalFXRow: View {
+    let kind: KaraokeFoodAnimalFXKind
+    let steps: KaraokeChoiceSteps
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Toggle(
+                kind.title,
+                isOn: steps.binding({ $0.animation[foodAnimal: kind] != nil }, { $0.animation[foodAnimal: kind] = $1 ? KaraokeFoodAnimalFX(kind) : nil })
+            )
+            .toggleStyle(.checkbox)
+            .help(kind.help)
+            if let effect = steps.now.animation[foodAnimal: kind] {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    KaraokeSlotNote(kind.help + ".")
+                    Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                        KaraokeSliderRow(
+                            name: "Intensity", title: kind.title, value: effect.intensity, range: KaraokeFoodAnimalFX.intensityRange,
+                            help: "How prominent \(kind.title) appears on each syllable", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[foodAnimal: kind]?.intensity = $0 }
+                        KaraokeSliderRow(
+                            name: "Density", title: kind.title, value: effect.density, range: KaraokeFoodAnimalFX.densityRange,
+                            help: "How many shapes \(kind.title) spawns per syllable", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[foodAnimal: kind]?.density = $0 }
+                    }
+                    .font(.caption)
+                    WrappingRow(spacing: Space.sm) {
+                        colorControl("Primary", hex: effect.primaryHex.isEmpty ? kind.defaultHexes.primary : effect.primaryHex) { hex in
+                            steps.choice.wrappedValue.animation[foodAnimal: kind]?.primaryHex = hex
+                        }
+                        colorControl("Accent", hex: effect.accentHex.isEmpty ? kind.defaultHexes.accent : effect.accentHex) { hex in
+                            steps.choice.wrappedValue.animation[foodAnimal: kind]?.accentHex = hex
+                        }
+                        if !effect.primaryHex.isEmpty || !effect.accentHex.isEmpty {
+                            Button("Usual Colors", systemImage: "arrow.counterclockwise") {
+                                steps.change { choice in
+                                    choice.animation[foodAnimal: kind]?.primaryHex = ""
+                                    choice.animation[foodAnimal: kind]?.accentHex = ""
+                                }
+                            }
+                            .help("Restore the default palette of \(kind.title) (undo with ⌘Z)")
+                        }
+                    }
+                    .font(.caption)
+                }
+                .controlSize(.small)
+                .padding(.leading, Space.xl)
+            }
+        }
+    }
+
+    private func colorControl(_ label: String, hex: String, set: @escaping @MainActor (String) -> Void) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            KaraokeShadeWell(title: "\(kind.title) \(label)", help: "\(label) color for \(kind.title)", hex: hex, steps: steps, set: set)
+        }
+    }
+}

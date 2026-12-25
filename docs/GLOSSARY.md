@@ -75,6 +75,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Push Syllables Down | The guide of **Bouncing Ball** presses each syllable down as it lands, and the syllable springs back. **Squash & Stretch**, **Spin**, **Impact Flash** and **Catch Wobble** are next to it | Interactive Mode, Physics |
 | Optical Hitbox | The guide of **Bouncing Ball** lands on what is drawn of each letter, so it goes further down to an “a” than to an “h”. **Contact Offset** leaves a gap of up to 8 pixels, or lets it sink in by up to 4 | Collision, Bounding Box |
 | Part (Icon) | A named piece of a guide, such as its outline, with a color of its own. **Reset Colors** gives all of them the colors that the icon came with | Layer Tint, Sublayer |
+| Guide Track | One of 15 optional vector lines or trails behind the bouncing guide’s parabolic hops, with **Track Width**, **Track Opacity**, and **Track Color** | Bounce Path, Ribbon Mode |
+| Food & Animal FX | 13 themed impact effects (6 **Food FX** and 7 **Animal FX**) with deterministic varied silhouettes, **Intensity**, **Density**, and customizable primary/accent colors | Culinary FX, Critter FX |
 | Varied, Uniform | Whether the shapes of an effect take turns between several drawings, or are the same on every syllable. **Shuffle Seed** deals them in another order, which every export then has | Random, Noise |
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
 | Pack | Some of your own presets with one name for all of them. A pack has a shelf of its own under **Custom** and goes into one file | Collection, Bundle |
