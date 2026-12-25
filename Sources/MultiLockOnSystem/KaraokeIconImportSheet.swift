@@ -203,6 +203,8 @@ struct KaraokeIconChooser: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 section("My Icons", shelf.saved, isMine: true)
                 section("Icons", CompositeVectorIcon.builtIn)
+                // 19q
+                ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
                 section("Frames & Bursts", CompositeVectorIcon.settings)
             }
             .padding(Space.lg)

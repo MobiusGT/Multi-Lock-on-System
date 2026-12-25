@@ -73,6 +73,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | My Icons | The icons that you imported. They stay on this Mac, and a preset that uses one has a copy of it | Library, Assets |
 | Smooth Shapes, Pixel Sprite | How **Import Custom Icon** draws a picture: with smooth outlines, or with every pixel as a sharp square | Vectorize, Trace, 8-Bit Mode |
 | Push Syllables Down | The guide of **Bouncing Ball** presses each syllable down as it lands, and the syllable springs back. **Squash & Stretch**, **Spin**, **Impact Flash** and **Catch Wobble** are next to it | Interactive Mode, Physics |
+| Optical Hitbox | The guide of **Bouncing Ball** lands on what is drawn of each letter, so it goes further down to an “a” than to an “h”. **Contact Offset** leaves a gap of up to 8 pixels, or lets it sink in by up to 4 | Collision, Bounding Box |
+| Part (Icon) | A named piece of a guide, such as its outline, with a color of its own. **Reset Colors** gives all of them the colors that the icon came with | Layer Tint, Sublayer |
+| Varied, Uniform | Whether the shapes of an effect take turns between several drawings, or are the same on every syllable. **Shuffle Seed** deals them in another order, which every export then has | Random, Noise |
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. The filter pills are its categories, and **Custom** has your own | Effect Pack, Theme |
 | Pack | Some of your own presets with one name for all of them. A pack has a shelf of its own under **Custom** and goes into one file | Collection, Bundle |
 | `.gatx` file | One karaoke preset or a pack for other people, from **Export as .gatx…**. **Import .gatx…** shows what is in it before anything is kept | Preset JSON, Theme File |

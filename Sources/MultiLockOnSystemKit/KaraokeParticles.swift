@@ -174,18 +174,21 @@ extension KaraokeLineAnimator {
         let hues = (ASSExporter.assColorCode(fromHex: layer.primaryHex) ?? colors.sung, ASSExporter.assColorCode(fromHex: layer.accentHex) ?? colors.flashOutline)
         if let icon = layer.icon { return iconEvents(icon, layer, sung, gains: gains, counts: counts, hue: hues.0, depth: look.layer + 2, limit: limit) }
         let depth = layer.shape.isBehind ? look.layer : look.layer + 2
-        let events = zip(sung, zip(gains, counts)).flatMap { item, amount in
-            let (place, piece) = item, (gain, count) = amount
+        // 19q: other drawings of the same thing. They change nothing about how many there are and when.
+        let variety = variety, deck = KaraokeSilhouetteDeck(layer.shape)
+        let events = zip(sung.enumerated(), zip(gains, counts)).flatMap { item, amount in
+            let (order, (place, piece)) = item, (gain, count) = amount
             return (0..<count).flatMap { number in
                 var dice = KaraokeDice(seed: seed, syllable: place, particle: number)
-                let isAccent = dice.roll() < 0.4, size = 100 * unit * layer.scale * dice.between(0.6, 1) * gain
-                return flights(layer.path, of: piece, number: number, count: count, dice: &dice, tumbles: layer.shape.tumbles).compactMap { flight -> KaraokeAnimatedEvent? in
+                let draw = deck.flatMap { variety?.draw($0, syllable: order, particle: number) }
+                let isAccent = dice.roll() < 0.4, size = 100 * unit * layer.scale * dice.between(0.6, 1) * gain * (draw?.factor ?? 1)
+                return flights(layer.path, of: piece, number: number, count: count, dice: &dice, tumbles: layer.shape.tumbles, draw: draw).compactMap { flight -> KaraokeAnimatedEvent? in
                     let end = min(durationCs, flight.endCs)
                     // What is left of it would only flash up.
                     guard flight.startCs >= 0, end - flight.startCs >= 6 else { return nil }
                     let head = ["\\an5", flight.place(end - flight.startCs)] + Self.paint(layer.shape, isAccent ? hues.1 : hues.0, unit: unit)
                         + ["\\fscx\(Self.pixels(size))\\fscy\(Self.pixels(size))"] + flight.tags(size)
-                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: depth, text: "{\(head.joined())\\p1}\(Self.fromCorner(layer.shape.drawing)){\\p0}")
+                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: depth, text: "{\(head.joined())\\p1}\(draw?.drawing ?? Self.fromCorner(layer.shape.drawing)){\\p0}")
                 }
             }
         }
@@ -240,7 +243,8 @@ extension KaraokeLineAnimator {
     }
 
     private func flights(
-        _ path: KaraokeParticlePath, of piece: KaraokeLineLayout.Piece, number: Int, count: Int, dice: inout KaraokeDice, tumbles: Bool
+        _ path: KaraokeParticlePath, of piece: KaraokeLineLayout.Piece, number: Int, count: Int, dice: inout KaraokeDice, tumbles: Bool,
+        draw: KaraokeEffectVariationEngine.Draw? = nil
     ) -> [Flight] {
         let px = unit, center = piece.center, half = piece.length / 2, across = fontSize / 2, length = piece.endCs - piece.startCs, share = (Double(number) + 0.5) / Double(count)
         func point(_ x: Double, _ y: Double) -> String { "\(Self.pixels(x)),\(Self.pixels(y))" }
@@ -255,8 +259,10 @@ extension KaraokeLineAnimator {
                 return "\\move(\(point(from.x, from.y)),\(point(from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part)))"
             }
         }
-        let turn = dice.between(-40, 40), sway = dice.between(60, 160) * (dice.roll() < 0.5 ? -1 : 1)
-        let spin = "\\frz\(Self.pixels(turn))\\t(\\frz\(Self.pixels(turn + sway))\(tumbles ? "\\fry\(Self.pixels(sway * 3))" : ""))"
+        // 19q: a turn of its own is a part of the one that the path has. With `\org` a mirror would throw the shape to the other side.
+        let turn = dice.between(-40, 40) + (draw?.tilt ?? 0), sway = dice.between(60, 160) * (dice.roll() < 0.5 ? -1 : 1), flip = draw?.isMirrored == true ? "\\fry180" : "", still = draw?.turn ?? ""
+        let spin = "\(flip)\\frz\(Self.pixels(turn))\\t(\\frz\(Self.pixels(turn + sway))\(tumbles ? "\\fry\(Self.pixels(sway * 3 + (flip.isEmpty ? 0 : 180)))" : ""))"
+        let spread = draw?.spread ?? 1, haste = draw?.speed ?? 1
         switch path {
         case .orbitingAura:
             let away = across + dice.between(6, 14) * px, start = piece.startCs + Int(dice.between(0, 6)), life = min(140, max(48, length + 28))
@@ -274,8 +280,8 @@ extension KaraokeLineAnimator {
             let from = CGPoint(x: center.x + dx, y: center.y - 34 * px + (isVertical ? dice.between(-half, half) : 0))
             return [Flight(startCs: start, endCs: start + life, place: move(from, CGPoint(x: from.x + 18 * px, y: from.y + 62 * px), life)) { _ in ["\\fad(100,200)", spin] }]
         case .radialBurst:
-            let start = piece.startCs + Int(dice.between(0, 4)), life = Int(dice.between(30, 55)), angle = 2 * .pi * share + dice.between(-0.2, 0.2)
-            let reach = min(half, 60 * px) + dice.between(24, 44) * px
+            let start = piece.startCs + Int(dice.between(0, 4)), life = Int(dice.between(30, 55) / haste), angle = 2 * .pi * share + dice.between(-0.2, 0.2)
+            let reach = min(half, 60 * px) + dice.between(24, 44) * px * spread
             return [Flight(startCs: start, endCs: start + life, place: move(center, CGPoint(x: center.x + cos(angle) * reach, y: center.y + sin(angle) * reach), life)) { _ in
                 ["\\fad(0,\(life * 5))", spin]
             }]
@@ -283,7 +289,7 @@ extension KaraokeLineAnimator {
             let start = piece.startCs + Int(Double(length) * share), life = Int(dice.between(35, 65)), from = beside(half * (2 * share - 1), dice.between(-0.8, 0.8) * across)
             let to = isVertical ? CGPoint(x: from.x, y: from.y - 14 * px) : CGPoint(x: from.x - 14 * px, y: from.y + dice.between(-6, 10) * px)
             return [Flight(startCs: start, endCs: start + life, place: move(from, to, life)) { size in
-                ["\\fad(40,\(life * 6))", "\\frz\(Self.pixels(turn))\\t(\\fscx\(Self.pixels(size * 0.4))\\fscy\(Self.pixels(size * 0.4)))"]
+                ["\\fad(40,\(life * 6))", "\(flip)\\frz\(Self.pixels(turn))\\t(\\fscx\(Self.pixels(size * 0.4))\\fscy\(Self.pixels(size * 0.4)))"]
             }]
         case .sineRibbon:
             let step = max(10, (length + 30) / 3), start = piece.startCs + Int(Double(length) * share / 2), side = number.isMultiple(of: 2) ? 1.0 : -1, reach = half + 10 * px
@@ -291,7 +297,7 @@ extension KaraokeLineAnimator {
             return (0..<3).map { leg in
                 let from = beside(-reach + 2 * reach * Double(leg) / 3, base + heights[leg]), to = beside(-reach + 2 * reach * Double(leg + 1) / 3, base + heights[leg + 1])
                 return Flight(startCs: start + leg * step, endCs: start + (leg + 1) * step, place: move(from, to, step)) { _ in
-                    ["\\fad(\(leg == 0 ? 100 : 0),\(leg == 2 ? 160 : 0))"]
+                    ["\\fad(\(leg == 0 ? 100 : 0),\(leg == 2 ? 160 : 0))\(still)"]
                 }
             }
         case .twinkleHalo:
@@ -299,7 +305,7 @@ extension KaraokeLineAnimator {
             let start = piece.startCs + Int(Double(min(length, 40)) * dice.between(0, 0.6)), middle = life * 5
             return [Flight(startCs: start, endCs: start + life, place: { _ in "\\pos(\(point(place.x, place.y)))" }) { size in
                 func grown(_ part: Double) -> String { "\\fscx\(Self.pixels(size * part))\\fscy\(Self.pixels(size * part))" }
-                return ["\(Self.blurTag(2 * px))\\fad(80,160)\\t(0,\(middle),\(grown(1.35)))\\t(\(middle),\(life * 10),\(grown(0.6)))"]
+                return ["\(still)\(Self.blurTag(2 * px))\\fad(80,160)\\t(0,\(middle),\(grown(1.35)))\\t(\(middle),\(life * 10),\(grown(0.6)))"]
             }]
         case .fireworksBurst:
             let top = CGPoint(x: center.x, y: center.y - 30 * px), rise = 18
@@ -310,7 +316,7 @@ extension KaraokeLineAnimator {
                 }]
             }
             // A move is straight. Turned around a point far above, it bends down like a spark.
-            let angle = 2 * .pi * Double(number) / Double(max(1, count - 1)) + dice.between(-0.25, 0.25), reach = dice.between(30, 52) * px, life = Int(dice.between(45, 70))
+            let angle = 2 * .pi * Double(number) / Double(max(1, count - 1)) + dice.between(-0.25, 0.25), reach = dice.between(30, 52) * px * spread, life = Int(dice.between(45, 70) / haste)
             let end = CGPoint(x: top.x + cos(angle) * reach, y: top.y + sin(angle) * reach + 6 * px), bend = cos(angle) < 0 ? 5.0 : -5, start = piece.startCs + rise
             return [Flight(startCs: start, endCs: start + life, place: { left in
                 "\(move(top, end, life)(left))\\org(\(point(top.x, top.y - 90 * px)))"
@@ -321,7 +327,7 @@ extension KaraokeLineAnimator {
             let start = piece.startCs + Int(Double(length) * dice.between(0, 0.7)), life = Int(dice.between(120, 180)), dx = dice.between(-1, 1) * (isVertical ? across : half)
             let from = CGPoint(x: center.x + dx, y: center.y - 30 * px + (isVertical ? dice.between(-half, half) : 0))
             return [Flight(startCs: start, endCs: start + life, place: move(from, CGPoint(x: from.x + 12 * px, y: from.y + 48 * px), life)) { _ in
-                ["\\fad(200,400)\\frz\(Self.pixels(turn))\\t(\\frz\(Self.pixels(turn + sway / 2)))"]
+                ["\\fad(200,400)\(flip)\\frz\(Self.pixels(turn))\\t(\\frz\(Self.pixels(turn + sway / 2)))"]
             }]
         case .cometStreak:
             let start = piece.startCs + Int(Double(length) * 0.6 * share), life = Int(dice.between(28, 42)), away = min(half, 80 * px) + 30 * px, high = dice.between(16, 34) * px

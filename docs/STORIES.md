@@ -1689,6 +1689,21 @@ Acceptance:
 - [unit] `V130PipelineAndSubRoformerTests` & `V130AppWiringTests`: `LocalModelSpec.vocalAndAlignmentCatalog` exposes all 8 v1.3.0 vocal/alignment models (with license/runtime badges, MUSDB18-HQ non-commercial dataset notice on `archimickey/SubRoformer`, and `allow_patterns` Core ML package download), `VocalSeparationShootoutSheetView` / `VocalShootoutController` benchmark Core ML + MLX models with instant A/B audition, `EngineShootoutEngine` + `EngineShootoutSheetView` surface 3-state verdicts (`clearWinner`, `tie`, `inconclusive` / partial), and `ASSExporter` stays byte-identical.
 Status: done
 
+### S-133 Guides that touch the letters, shapes that take turns, and 31 more guides with colors for their parts
+As a typesetter, I want the bouncing guide to land on what is really drawn of each letter, the shapes of an effect to differ from syllable to syllable without ever changing between two exports, and more guides whose parts I can color, so a song looks made by hand in mpv and IINA.
+Checkpoint: `19q`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), Song Blocks
+Depends: S-124, S-129, S-130
+Acceptance:
+- [unit] `KaraokeOpticalHitboxTests`, `KaraokeOpticalGuideRenderTests`: with **Optical Hitbox** the lowest painted point of a guide, also when it is turned or flat, lands on the ink of each syllable and its outline: further down on `a`, `e` and `o` than on `h`, `d`, `K` or a kanji. libass draws no gap between them, and with a **Contact Offset** of 8 a gap of 8 pixels. A syllable of only punctuation or spaces keeps the height between its neighbors.
+- [unit] `KaraokeOpticalHitboxTests`: empty edges of a transparent picture are cut off before it is traced, so its icon ends where its paint ends.
+- [unit] `KaraokeEffectVariationTests`: nine families have 15 decks of three to five CC0 drawings. No two neighbors in 100 syllables get the same one, and each has its turn. The words of the line, the number of the syllable and the seed decide everything, so an export is the same to the last byte. Turns, mirrors, sizes from 85 to 118 % and the way of a burst stay in safe limits, and a note is never mirrored.
+- [unit] `KaraokeEffectVariationTests`: particles, backdrops, **Drop & Collide**, **Turn to Mist**, **Drive Surge** and a slashed handoff take turns without one event more, by the rules of mpv and IINA. An icon is always drawn as it is.
+- [unit] `KaraokeBounceGuideTests`, `KaraokeAnimeGenreRenderTests`: 31 guides in five themes with 3 to 12 layers, at most 400 vertices, a name for each part and no name that belongs to somebody. The 23 icons of `S-129` are what they were. The colors of parts reach every layer of a part, travel in a `.gatx` file, and go back with **Reset Colors**.
+- [unit] `KaraokeGuideEditorTests`: **Optical Hitbox**, **Reset Colors** and **Shuffle Seed** are one `⌘Z` step each, and lines with locked text keep their look.
+- [unit] `KaraokeBouncingGuideTests`, `KaraokeGATXCodecTests`, golden `ASSExporter` suites: what was saved before has the guide of before and the same shape on every syllable, to the last byte.
+Status: done
+
 ### S-135: MOSS `[Sxx]` Speaker Mapping, Pre-Export & Karaoke QC Gate, SRT/VTT Dedup, SwiftData Backup & Recovery, Archive Flush, Sheet `⌘Z` & Helium Badge (`19s`)
 As a subtitler finishing an episode, I want to map canonical MOSS `[S01]`, `[S02]`, … speaker tags to Character Sheet entries or custom names across cues and Song Block vocalists in one atomic `⌘Z` step while preserving raw `[Sxx]` tags, audit Karaoke & `libass` parity and strict font attachments (`allowSystemFontFallback: false`) in a unified Pre-Export QC Gate card inside Export, export clean deduplicated `.srt`/`.vtt` files while keeping `ASSExporter` byte-identical, protect my SwiftData store with rotating pre-open backups and quarantine recovery outside `Cache/`, flush all pending debounced saves before `.stts` archive export, use `⌘Z` / `⇧⌘Z` reliably inside modal editing sheets without breaking text field undo, see the **Helium** tier badge consistently alongside model tier indicators, and keep `docs/reference/` gitignored without deleting local files.
 Checkpoint: `19s`

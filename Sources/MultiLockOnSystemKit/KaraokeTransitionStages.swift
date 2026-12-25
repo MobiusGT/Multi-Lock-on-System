@@ -287,9 +287,11 @@ extension KaraokeLineAnimator {
                 // A blade of light, and a soft glow around it. It is a diamond of 200 by 6 pixels.
                 let isForward = handoff.config.knockOffDirection.vector.dx >= 0, lean = isForward ? 14 : -14, long = 0.5 * (isVertical ? frame.height : frame.width) + 30 * px
                 let blade = window.lowerBound..<(window.lowerBound + max(120, at(0.8))), cut = blade.count * 3 / 100 * 10
+                // 19q: another blade for another line. A player turns it first and mirrors it then, so the angle is the other way around.
+                let draw = variety?.draw(.blades, syllable: 0), isFlipped = draw?.isMirrored == true, angle = lean - (isVertical ? 90 : 0)
                 for (wide, blur, alpha) in [(3.0, 6.0, "70"), (1, 1.5, "00")] {
-                    if let light = shape(blade, "\\pos(\(point(middle)))", "\\1c\(alpha == "00" ? "&HFFFFFF&" : colors.flashOutline)\\1a&H\(alpha)&\(Self.blurTag(blur * px))\\frz\(lean - (isVertical ? 90 : 0))\\fscx0\\fscy\(Self.pixels(100 * wide * px))\\t(0,\(cut),0.6,\\fscx\(Self.pixels(long)))\\t(\(cut),\(blade.count),\\1a&HFF&\\fscy0)",
-                                         "m 0 3 l 100 0 l 200 3 l 100 6", layer: top) { above.append(light) }
+                    if let light = shape(blade, "\\pos(\(point(middle)))", "\\1c\(alpha == "00" ? "&HFFFFFF&" : colors.flashOutline)\\1a&H\(alpha)&\(Self.blurTag(blur * px))\(isFlipped ? "\\fry180" : "")\\frz\(isFlipped ? -angle : angle)\\fscx0\\fscy\(Self.pixels(100 * wide * px))\\t(0,\(cut),0.6,\\fscx\(Self.pixels(long)))\\t(\(cut),\(blade.count),\\1a&HFF&\\fscy0)",
+                                         draw?.drawing ?? "m 0 3 l 100 0 l 200 3 l 100 6", layer: top) { above.append(light) }
                 }
             default: break
             }

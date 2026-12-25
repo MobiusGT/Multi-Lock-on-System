@@ -313,7 +313,7 @@ struct KaraokeSungLine {
     func box(at look: KaraokeStyledLine) -> CGRect { layout(at: look, times: Array(repeating: 0..<0, count: karaoke.syllables.count), hasLetters: false).box }
 
     /// - Parameter times: Of every syllable of the line, in hundredths of a second.
-    private func layout(at look: KaraokeStyledLine, times: [Range<Int>], hasLetters: Bool) -> Layout {
+    private func layout(at look: KaraokeStyledLine, times: [Range<Int>], hasLetters: Bool, hasInk: Bool = false) -> Layout {
         /// Kanji are sung until the last of their syllables ends.
         func end(of syllable: Int) -> Int {
             var last = syllable
@@ -330,7 +330,7 @@ struct KaraokeSungLine {
         }
         let (point, span) = look.room, configs = entries.map { look.config(parts[$0.part].font) }
         var layout = KaraokeLineLayout.horizontal(
-            texts, config: configs.first ?? look.config(look.style.text), alignment: look.alignment, span: span, y: point.y, wraps: look.position == nil, hasLetters: hasLetters, configs: configs
+            texts, config: configs.first ?? look.config(look.style.text), alignment: look.alignment, span: span, y: point.y, wraps: look.position == nil, hasLetters: hasLetters, hasInk: hasInk, configs: configs
         )
         guard hasRuby else { return Layout(letters: layout, box: layout.box) }
         return addRuby(to: &layout, look: look, times: times)
@@ -407,7 +407,7 @@ struct KaraokeSungLine {
             animation.choreography = choreography
             return animation
         }
-        let layout = layout(at: look, times: timeline, hasLetters: parts.contains { moving($0).needsLetters })
+        let layout = layout(at: look, times: timeline, hasLetters: parts.contains { moving($0).needsLetters }, hasInk: parts.contains(where: \.animation.needsInk))
         /// - Parameter limits: Of all events, and of the shapes among them.
         func draw(_ part: KaraokeSungLook, _ pieces: [KaraokeLineLayout.Piece], isWhole: Bool, isFirst: Bool = false, limits: (all: Int, shapes: Int)) -> [(style: String, event: KaraokeAnimatedEvent)] {
             guard !pieces.isEmpty else { return [] }

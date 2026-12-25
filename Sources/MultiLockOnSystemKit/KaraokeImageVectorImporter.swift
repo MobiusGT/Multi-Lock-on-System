@@ -31,6 +31,8 @@ public enum KaraokeImageVectorImporter {
     static let canvasSides = 64.0...128.0
     /// How much of a picture is read, before its empty edges are cut off.
     static let readSide = 256
+    /// 19q: the most that is read of a picture with wide empty edges. 16 MB for a moment.
+    static let maxReadSide = 2_048
 
     public enum Mode: String, CaseIterable, Codable, Sendable { case smooth, pixel }
 
@@ -95,9 +97,20 @@ public enum KaraokeImageVectorImporter {
             ] as CFDictionary)
         }
         guard let picture = image(readSide).flatMap({ Raster($0) }) else { throw KaraokeImageError.unsupported }
+        let isOpaque = picture.isOpaque
         // Pixel art is often shared at many times its size. Only its own size shows where the squares are.
         let sprite = max(width, height) <= 1_024 ? image(max(width, height)).flatMap { Raster($0) }?.atOwnSize() : nil
-        return Source(name: name, width: width, height: height, isOpaque: picture.isOpaque, sprite: sprite ?? picture, picture: picture)
+        return Source(name: name, width: width, height: height, isOpaque: isOpaque, sprite: sprite ?? picture, picture: withoutPadding(picture, of: max(width, height)) { image($0).flatMap { Raster($0) } })
+    }
+
+    /// 19q: a small subject in the middle of a large transparent picture would have only a few pixels left. So its empty edges are cut off
+    /// first, and what is left is read again as large as any other picture. Its icon then ends where its paint ends, which is what a guide
+    /// lands with.
+    private static func withoutPadding(_ picture: Raster, of side: Int, read: (Int) -> Raster?) -> Raster {
+        guard let cut = picture.trimmed(), max(cut.width, cut.height) < max(picture.width, picture.height) else { return picture }
+        let share = Double(max(cut.width, cut.height)) / Double(max(picture.width, picture.height)), wanted = min(side, maxReadSide, Int((Double(readSide) / share).rounded(.up)))
+        guard wanted > readSide, let large = read(wanted)?.trimmed() else { return cut }
+        return large
     }
 
     // MARK: Converting

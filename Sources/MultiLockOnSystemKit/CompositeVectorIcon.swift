@@ -16,6 +16,8 @@ public struct CompositeVectorIcon: Codable, Equatable, Hashable, Sendable {
     /// of a drawing are whole numbers.
     public static let side = 200
     static let sizeFactor = Double(side) / 20
+    /// 19q: letters of the name of a part.
+    static let maxPartLabel = 40
 
     /// One color of an icon.
     public struct Layer: Codable, Equatable, Hashable, Sendable {
@@ -24,25 +26,30 @@ public struct CompositeVectorIcon: Codable, Equatable, Hashable, Sendable {
         /// `#RRGGBB`. Empty follows the color that the line has at this place.
         public var colorHex: String
         public var opacity: Double
+        /// 19q: what this layer is of the picture, such as `Top Dome`. Layers of one part share a color. Nil for a picture that someone
+        /// imported, and for everything that was saved before.
+        public private(set) var partLabel: String?
 
         /// Nil for a drawing without an area.
-        public init?(drawing: String, colorHex: String, opacity: Double = 1) {
-            self.init(VectorOutline(drawing: drawing), colorHex: colorHex, opacity: opacity)
+        public init?(drawing: String, colorHex: String, opacity: Double = 1, partLabel: String? = nil) {
+            self.init(VectorOutline(drawing: drawing), colorHex: colorHex, opacity: opacity, partLabel: partLabel)
         }
 
-        init?(_ outline: VectorOutline, colorHex: String, opacity: Double) {
+        init?(_ outline: VectorOutline, colorHex: String, opacity: Double, partLabel: String? = nil) {
             let outline = outline.rounded(within: CompositeVectorIcon.side / 2)
             guard !outline.contours.isEmpty else { return nil }
             drawing = outline.drawing
             self.colorHex = ASSExporter.assColorCode(fromHex: colorHex) == nil ? "" : "#" + colorHex.filter(\.isHexDigit).uppercased()
             self.opacity = opacity.isFinite ? min(max(opacity, 0.05), 1) : 1
+            let label = KaraokeGATXCodec.cleaned(partLabel ?? "", CompositeVectorIcon.maxPartLabel)
+            self.partLabel = label.isEmpty ? nil : label
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             guard let layer = Self(
                 drawing: try c.decode(String.self, forKey: .drawing), colorHex: (try? c.decodeIfPresent(String.self, forKey: .colorHex)) ?? "",
-                opacity: (try? c.decodeIfPresent(Double.self, forKey: .opacity)) ?? 1
+                opacity: (try? c.decodeIfPresent(Double.self, forKey: .opacity)) ?? 1, partLabel: try? c.decodeIfPresent(String.self, forKey: .partLabel)
             ) else { throw DecodingError.dataCorruptedError(forKey: .drawing, in: c, debugDescription: "This drawing has no area.") }
             self = layer
         }
@@ -67,7 +74,7 @@ public struct CompositeVectorIcon: Codable, Equatable, Hashable, Sendable {
         var room = Self.maxVertices, kept: [Layer] = []
         for layer in layers.prefix(Self.maxLayers) {
             let outline = layer.outline.first(vertices: room)
-            guard let cut = Layer(outline, colorHex: layer.colorHex, opacity: layer.opacity) else { continue }
+            guard let cut = Layer(outline, colorHex: layer.colorHex, opacity: layer.opacity, partLabel: layer.partLabel) else { continue }
             room -= cut.vertexCount
             kept.append(cut)
         }
@@ -94,6 +101,40 @@ public struct CompositeVectorIcon: Codable, Equatable, Hashable, Sendable {
     public mutating func setColor(_ hex: String, ofLayer place: Int) {
         guard layers.indices.contains(place), hex.isEmpty || ASSExporter.assColorCode(fromHex: hex) != nil else { return }
         layers[place].colorHex = hex.isEmpty ? "" : "#" + hex.filter(\.isHexDigit).uppercased()
+    }
+
+    // MARK: 19q Parts
+
+    /// Layers that change their color together.
+    public struct Part: Identifiable, Equatable, Sendable {
+        public var label: String
+        /// Of its lowest layer. Empty follows the line.
+        public var colorHex: String
+        public var id: String { label }
+    }
+
+    /// The name of a layer. One without a label is counted, so an imported picture has parts too.
+    public func partLabel(ofLayer place: Int) -> String { (layers.indices.contains(place) ? layers[place].partLabel : nil) ?? "Layer \(place + 1)" }
+
+    /// Each part once, from the bottom up.
+    public var parts: [Part] {
+        layers.indices.reduce(into: []) { parts, place in
+            let label = partLabel(ofLayer: place)
+            if !parts.contains(where: { $0.label == label }) { parts.append(Part(label: label, colorHex: layers[place].colorHex)) }
+        }
+    }
+
+    /// The same icon with other colors for some of its parts. A layer that can be seen through stays that way, and a color that can be
+    /// seen through makes it more so. A name that the icon does not have changes nothing.
+    public func painted(_ colors: [String: ASSColor]) -> Self {
+        guard !colors.isEmpty else { return self }
+        var icon = self
+        for place in layers.indices {
+            guard let color = colors[partLabel(ofLayer: place)] else { continue }
+            icon.layers[place].colorHex = CharacterDialogueStyleOverride.hexString(from: ASSColor(red: color.red, green: color.green, blue: color.blue)).uppercased()
+            icon.layers[place].opacity *= 1 - Double(color.alpha) / 255
+        }
+        return icon
     }
 
     // MARK: For `\p1`
@@ -203,7 +244,7 @@ extension CompositeVectorIcon {
         }
         return layers.enumerated().compactMap { layer, item in
             let contours = item.outline.contours.enumerated().filter { kept.contains([layer, $0.offset]) }.map(\.element)
-            return Layer(VectorOutline(contours: contours), colorHex: item.colorHex, opacity: item.opacity)
+            return Layer(VectorOutline(contours: contours), colorHex: item.colorHex, opacity: item.opacity, partLabel: item.partLabel)
         }
     }
 }

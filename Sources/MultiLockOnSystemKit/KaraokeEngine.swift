@@ -984,7 +984,7 @@ extension KaraokeEngine {
         let animation = part.isSung ? config.animation : part.companion.map { KaraokeAnimation(choreography: $0) } ?? config.animation.unsung
         let left = Double(margins?.left ?? m.marginX), right = max(left + 1, Double(m.width - (margins?.right ?? m.marginX)))
         func row(_ alignment: Int, _ x: Double, _ y: Double, _ span: ClosedRange<Double>, wraps: Bool) -> (KaraokeLineLayout, CGPoint) {
-            (.horizontal(syllables, config: measure, alignment: alignment, span: span, y: y, wraps: wraps, hasLetters: animation.needsLetters), CGPoint(x: x, y: y))
+            (.horizontal(syllables, config: measure, alignment: alignment, span: span, y: y, wraps: wraps, hasLetters: animation.needsLetters, hasInk: animation.needsInk), CGPoint(x: x, y: y))
         }
         let layout: KaraokeLineLayout, point: CGPoint, alignment: String
         var isFixed = true, isVertical = false
@@ -998,13 +998,13 @@ extension KaraokeEngine {
         case .column(let x, let top):
             isVertical = true
             (layout, point, alignment) = (
-                .vertical(syllables, config: measure, x: Double(x), top: Double(top), hasLetters: animation.needsLetters), CGPoint(x: x, y: top), "\\an4"
+                .vertical(syllables, config: measure, x: Double(x), top: Double(top), hasLetters: animation.needsLetters, hasInk: animation.needsInk), CGPoint(x: x, y: top), "\\an4"
             )
         case .columnCenter(let x, let y):
             isVertical = true
             let length = KaraokeLineLayout.vertical(syllables, config: measure, x: Double(x), top: 0).box.height
             (layout, point) = (
-                .vertical(syllables, config: measure, x: Double(x), top: Double(y) - length / 2, hasLetters: animation.needsLetters), CGPoint(x: x, y: y)
+                .vertical(syllables, config: measure, x: Double(x), top: Double(y) - length / 2, hasLetters: animation.needsLetters, hasInk: animation.needsInk), CGPoint(x: x, y: y)
             )
             alignment = "\\an5"
         }

@@ -55,9 +55,17 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     /// 19n: the ones with signature effects, another group of the gallery.
     public static let signatures: [KaraokePresetCategory] = [.signatureKinetics, .multiGhost, .mistAndEmblems, .lineHandoffs, .flowingGradients]
 
-    public var presets: [KaraokeAnimationPreset] {
-        KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? KaraokeAnimationPreset.animeGenres[self] ?? KaraokeAnimationPreset.signature[self] ?? []
-    }
+    public var presets: [KaraokeAnimationPreset] { Self.shelves[self] ?? [] }
+
+    /// 19q: their shapes take turns.
+    private static let shelves = Dictionary(uniqueKeysWithValues: allCases.map { category in
+        let own = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category] ?? KaraokeAnimationPreset.signature[category] ?? []
+        return (category, own.map { preset in
+            var preset = preset
+            preset.animation = preset.animation.varied
+            return preset
+        })
+    })
 
     /// Nil for a preset that is not one of the gallery.
     public init?(of name: String) {

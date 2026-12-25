@@ -135,6 +135,8 @@ struct KaraokeLineLayout: Equatable {
         var space = ""
         /// 19j: which of the syllables it is of.
         var syllable = 0
+        /// 19q: how far its letters reach from the middle toward a guide. Nil without letters, and when nobody asked.
+        var inkReach: Double?
 
         func edges(isVertical: Bool) -> [Double] {
             let start = (isVertical ? center.y : center.x) - length / 2, count = text.count
@@ -163,10 +165,11 @@ struct KaraokeLineLayout: Equatable {
     ///   - y: The edge or middle that the alignment names.
     ///   - wraps: Whether a line that is too long goes on in another row, as with `WrapStyle: 0`.
     ///   - hasLetters: 19g: whether to measure single letters too.
+    ///   - hasInk: 19q: whether to measure what the letters paint.
     ///   - configs: 19j: one for each syllable, for a line that several vocalists share. Nil for one font.
     static func horizontal(
         _ syllables: [KaraokeTimedText], config: RenderedWidthMeasureConfig, alignment: Int, span: ClosedRange<Double>, y: Double, wraps: Bool = true,
-        hasLetters: Bool = false, configs: [RenderedWidthMeasureConfig]? = nil
+        hasLetters: Bool = false, hasInk: Bool = false, configs: [RenderedWidthMeasureConfig]? = nil
     ) -> Self {
         // A line break inside a syllable divides it. Both parts are sung at the same time.
         var parts: [KaraokeTimedText] = [], hardBreaks: Set<Int> = [], owners: [Int] = []
@@ -183,6 +186,10 @@ struct KaraokeLineLayout: Equatable {
         let sizes = configs == nil ? RenderedWidthMeasureEngine.measureSyllables(parts.map(\.text), config: config) : parts.indices.chunked { font($0) == font($1) }.flatMap { run in
             RenderedWidthMeasureEngine.measureSyllables(run.map { parts[$0].text }, config: font(run[0]))
         }
+        let inks: [Double?] = !hasInk ? [] : configs == nil ? KaraokeOpticalHitbox.reaches(sizes, config: config) : parts.indices.chunked { font($0) == font($1) }.flatMap { run in
+            KaraokeOpticalHitbox.reaches(run.map { sizes[$0] }, config: font(run[0]))
+        }
+        let reaches = KaraokeOpticalHitbox.leveled(inks, sizes)
         let rows = rows(of: sizes, hardBreaks: hardBreaks, width: wraps ? span.upperBound - span.lowerBound : nil)
         let heights = rows.map { row in (ascent: sizes[row].map(\.ascent).max() ?? 0, descent: sizes[row].map(\.descent).max() ?? 0) }
         let height = heights.reduce(0) { $0 + $1.ascent + $1.descent }
@@ -206,7 +213,7 @@ struct KaraokeLineLayout: Equatable {
                         text: size.text, startCs: parts[place].startCs, endCs: parts[place].endCs,
                         center: CGPoint(x: x + size.glyphWidth / 2, y: top + extent.ascent + (size.descent - size.ascent) / 2), length: size.glyphWidth,
                         letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: font(place)) : [],
-                        space: place > start ? space(between: parts[place - 1].text, and: parts[place].text) : "", syllable: owners[place]
+                        space: place > start ? space(between: parts[place - 1].text, and: parts[place].text) : "", syllable: owners[place], inkReach: hasInk ? reaches[place] : nil
                     ))
                 }
                 x += size.glyphWidth + size.postspaceWidth
@@ -217,8 +224,9 @@ struct KaraokeLineLayout: Equatable {
     }
 
     /// A column that `\frz-90` turns: it starts at the top and its middle is at `x`.
-    static func vertical(_ syllables: [KaraokeTimedText], config: RenderedWidthMeasureConfig, x: Double, top: Double, hasLetters: Bool = false) -> Self {
+    static func vertical(_ syllables: [KaraokeTimedText], config: RenderedWidthMeasureConfig, x: Double, top: Double, hasLetters: Bool = false, hasInk: Bool = false) -> Self {
         let sizes = RenderedWidthMeasureEngine.measureSyllables(syllables.map(\.text), config: config)
+        let reaches = hasInk ? KaraokeOpticalHitbox.reaches(sizes, config: config, isVertical: true) : []
         var layout = Self(), y = top
         for (place, (syllable, size)) in zip(syllables, sizes).enumerated() {
             y += size.prespaceWidth
@@ -226,7 +234,7 @@ struct KaraokeLineLayout: Equatable {
                 layout.pieces.append(Piece(
                     text: size.text, startCs: syllable.startCs, endCs: syllable.endCs, center: CGPoint(x: x, y: y + size.glyphWidth / 2), length: size.glyphWidth,
                     letters: hasLetters ? letters(of: size.text, length: size.glyphWidth, config: config) : [],
-                    space: place > 0 ? space(between: syllables[place - 1].text, and: syllable.text) : "", syllable: place
+                    space: place > 0 ? space(between: syllables[place - 1].text, and: syllable.text) : "", syllable: place, inkReach: hasInk ? reaches[place] : nil
                 ))
             }
             y += size.glyphWidth + size.postspaceWidth

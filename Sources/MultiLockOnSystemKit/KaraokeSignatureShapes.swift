@@ -72,6 +72,8 @@ extension KaraokeLineAnimator {
         func code(_ hex: String) -> String { ASSExporter.assColorCode(fromHex: hex) ?? "&HFFFFFF&" }
         /// In pixels of a 720p video. A drawing has a box of 20 by 20.
         func size(_ wide: Double) -> String { "\\fscx\(Self.pixels(5 * wide * px))\\fscy\(Self.pixels(5 * wide * px))" }
+        /// 19q: the drawing that a shape gets, with its place among those of this syllable. Nil draws the one of the effect.
+        func dealt(_ deck: KaraokeSilhouetteDeck?, _ place: Int) -> KaraokeEffectVariationEngine.Draw? { deck.flatMap { variety?.draw($0, syllable: number, particle: place) } }
         /// Along the direction of reading, and away from the line.
         func beside(_ along: Double, _ away: Double) -> CGPoint { isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away) }
         func each(_ count: Int, _ make: (Int, inout KaraokeDice) -> [Spark]) -> [Spark] {
@@ -99,37 +101,42 @@ extension KaraokeLineAnimator {
             // Heavy things fall, and light ones rise.
             let falls = option == .sakura || option == .frost || option == .water, begins = start + length * 4 / 100 * 10
             return each(max(2, Int((effect.value(.density) / 100 * 12).rounded()))) { place, dice in
-                let from = begins + Int(dice.between(0, 18)) * 10, life = Int(dice.between(45, 85)) * 10, wide = option == .vapor ? dice.between(18, 30) : dice.between(7, 14)
+                let draw = dealt(KaraokeSilhouetteDeck(mist.shape), place), factor = draw?.factor ?? 1
+                let from = begins + Int(dice.between(0, 18)) * 10, life = Int(dice.between(45, 85) / (draw?.speed ?? 1)) * 10, wide = (option == .vapor ? dice.between(18, 30) : dice.between(7, 14)) * factor
                 let first = beside(dice.between(-0.5, 0.5) * piece.length, dice.between(-0.3, 0.3) * fontSize)
                 let drift = effect.isOn ? -dice.between(28, 60) * px : dice.between(-18, 18) * px, high = dice.between(18, 46) * px * (effect.isOn ? 0.5 : 1)
                 let last = CGPoint(x: first.x + drift, y: first.y + (falls ? high : -high))
-                let color = code(place.isMultiple(of: 2) ? mist.hexes.0 : mist.hexes.1), turn = option == .vapor || option == .water ? "" : "\\t(\\frz\(Self.pixels(dice.between(-220, 220))))"
+                let color = code(place.isMultiple(of: 2) ? mist.hexes.0 : mist.hexes.1), turn = (draw?.turn ?? "") + (option == .vapor || option == .water ? "" : "\\t(\\frz\(Self.pixels(dice.between(-220, 220))))")
                 let alpha = option == .vapor ? "90" : "20", grows = option == .vapor ? 1.7 : 0.6
                 return [Spark(
                     window: from..<(from + life), from: first, to: last,
-                    tags: "\\bord0\\1c\(color)\\1a&H\(alpha)&\(Self.blurTag((option == .vapor ? 6 : 0.7) * px))\(size(wide))\(turn)\\t(\(life / 30 * 10),\(life),\\1a&HFF&\(size(grows * wide)))", drawing: Self.fromCorner(mist.shape.drawing)
+                    tags: "\\bord0\\1c\(color)\\1a&H\(alpha)&\(Self.blurTag((option == .vapor ? 6 : 0.7) * px))\(size(wide))\(turn)\\t(\(life / 30 * 10),\(life),\\1a&HFF&\(size(grows * wide)))", drawing: draw?.drawing ?? Self.fromCorner(mist.shape.drawing)
                 )]
             }
         case .driveParticleSurge:
             let hexes = effect.option?.driveHexes, high = effect.value(.height) * px
             let hues = hexes.map { (code($0.0), code($0.1)) } ?? (effect.color() ?? colors.flashOutline, "&HFFFFFF&")
             return each(12) { place, dice in
-                let isUp = place.isMultiple(of: 2), from = start + Int(dice.roll() * Double(max(length - 100, 100)) / 10) * 10, life = Int(dice.between(40, 70)) * 10, wide = dice.between(9, 22)
+                // 19q: puffs of light, and a glint in the lighter color between them.
+                let draw = dealt(place % 3 == 0 ? .glints : .puffs, place), factor = draw?.factor ?? 1
+                let isUp = place.isMultiple(of: 2), from = start + Int(dice.roll() * Double(max(length - 100, 100)) / 10) * 10, life = Int(dice.between(40, 70) / (draw?.speed ?? 1)) * 10, wide = dice.between(9, 22) * factor
                 let along = dice.between(-0.55, 0.55) * max(piece.length, 0.8 * fontSize), first = beside(along, (isUp ? 0.1 : -0.1) * fontSize), last = beside(along * dice.between(0.9, 1.25), (isUp ? 1 : -1) * high * dice.between(0.65, 1.1))
                 let color = place % 3 == 0 ? hues.1 : hues.0
                 return [Spark(
                     window: from..<(from + life), from: first, to: last, isAbove: place % 4 == 0,
-                    tags: "\\1c\(color)\\3c\(hues.0)\\bord\(Self.pixels(1.5 * px))\\1a&H50&\\3a&HA0&\(Self.blurTag(3.5 * px))\(size(wide))\\t(\(life / 20 * 10),\(life),\\1a&HFF&\\3a&HFF&)\\t(\(size(0.45 * wide)))",
-                    drawing: Self.fromCorner(KaraokeParticleShape.bokeh.drawing)
+                    tags: "\\1c\(color)\\3c\(hues.0)\\bord\(Self.pixels(1.5 * px))\\1a&H50&\\3a&HA0&\(Self.blurTag(3.5 * px))\(size(wide))\(draw?.turn ?? "")\\t(\(life / 20 * 10),\(life),\\1a&HFF&\\3a&HFF&)\\t(\(size(0.45 * wide)))",
+                    drawing: draw?.drawing ?? Self.fromCorner(KaraokeParticleShape.bokeh.drawing)
                 )]
             }
         case .dropInCollisionExplode:
             let count = Int(effect.value(.sparks)), color = effect.color() ?? colors.flashOutline
             return each(count) { place, dice in
-                let angle = 2 * .pi * (Double(place) + dice.between(-0.3, 0.3)) / Double(max(1, count)), far = dice.between(36, 66) * px, wide = dice.between(8, 15), life = Int(dice.between(26, 40)) * 10
+                let draw = dealt(.blasts, place)
+                let angle = 2 * .pi * (Double(place) + dice.between(-0.3, 0.3)) / Double(max(1, count)), far = dice.between(36, 66) * px * (draw?.spread ?? 1), wide = dice.between(8, 15) * (draw?.factor ?? 1)
+                let life = Int(dice.between(26, 40) / (draw?.speed ?? 1)) * 10
                 return [Spark(
                     window: start..<(start + life), from: center, to: CGPoint(x: center.x + cos(angle) * far, y: center.y + sin(angle) * far),
-                    tags: "\\bord0\\1c\(place.isMultiple(of: 2) ? "&HFFFFFF&" : color)\(Self.blurTag(0.8 * px))\(size(wide))\\t(0.7,\\1a&HFF&\(size(0.3 * wide)))", drawing: Self.fromCorner(KaraokeParticleShape.sparkle.drawing)
+                    tags: "\\bord0\\1c\(place.isMultiple(of: 2) ? "&HFFFFFF&" : color)\(Self.blurTag(0.8 * px))\(size(wide))\(draw?.turn ?? "")\\t(0.7,\\1a&HFF&\(size(0.3 * wide)))", drawing: draw?.drawing ?? Self.fromCorner(KaraokeParticleShape.sparkle.drawing)
                 )]
             }
         default: return []

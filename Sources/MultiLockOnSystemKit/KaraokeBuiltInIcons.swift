@@ -3,6 +3,8 @@ import Foundation
 
 // MARK: - 19l The icons of the app
 
+private typealias Art = KaraokeIconArt
+
 extension CompositeVectorIcon {
     /// Original drawings in several colors for guides, particles and the shapes behind syllables, CC0. None of them is the sign of a
     /// series, a game or a brand. A layer without a color follows the one of the line, so a penlight has the color of its singer.
@@ -268,11 +270,12 @@ extension CompositeVectorIcon {
 
 /// Contours for the icons above, in units of an icon. Angles are degrees from the top, clockwise. All contours run the same way, so two
 /// of one layer never cut a hole into each other, and holes run the other way.
-private enum Art {
+/// 19q: the bounce guides and the shapes that take turns are made of them too.
+enum KaraokeIconArt {
     typealias Contour = VectorOutline.Contour
-    typealias Draft = (hex: String, contours: [Contour], opacity: Double)
+    typealias Draft = (hex: String, contours: [Contour], opacity: Double, part: String?)
 
-    static func layer(_ hex: String, _ contours: [Contour], opacity: Double = 1) -> Draft { (hex, contours, opacity) }
+    static func layer(_ hex: String, _ contours: [Contour], opacity: Double = 1) -> Draft { (hex, contours, opacity, nil) }
 
     /// Puts a drawing into the middle of the box and makes it as large as the box.
     /// - Parameter fits: False for squares that have to stay whole numbers.
@@ -283,7 +286,7 @@ private enum Art {
         }
         let box = turned.reduce(CGRect.null) { $0.union($1.path.boundingBoxOfPath) }, scale = fits ? Double(CompositeVectorIcon.side) / max(box.width, box.height) : 1
         let drawn = zip(turned, layers).compactMap { outline, layer in
-            CompositeVectorIcon.Layer(outline.map { CGPoint(x: ($0.x - box.midX) * scale, y: ($0.y - box.midY) * scale) }, colorHex: layer.hex, opacity: layer.opacity)
+            CompositeVectorIcon.Layer(outline.map { CGPoint(x: ($0.x - box.midX) * scale, y: ($0.y - box.midY) * scale) }, colorHex: layer.hex, opacity: layer.opacity, partLabel: layer.part)
         }
         guard let icon = CompositeVectorIcon(name: name, layers: drawn) else { preconditionFailure("The icon \(name) has no layers.") }
         return icon

@@ -20,6 +20,8 @@ struct KaraokeAnimationEffects: View {
             ForEach(parts, id: \.self) { part in
                 row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
             }
+            // 19q
+            if choice.animation.canVary { KaraokeVariationRow(steps: steps) }
             if browser.showsSound {
                 row(
                     .sound, title: KaraokeAudioReactiveEditor.title, used: choice.animation.audioReactive.map { [$0.driver.title] } ?? [], help: KaraokeAudioReactiveEditor.help,
@@ -72,12 +74,17 @@ struct KaraokeAnimationEffects: View {
         case .entrance(let category): lineEffects(category, group, part, isExit: false, \.entrances)
         case .exit(let category): lineEffects(category, group, part, isExit: true, \.exits)
         case .fill(let category):
-            pills(category.modes, in: group, of: part, title: \.title, help: \.help, chosen: choice.fillMode) { choice, mode in choice.fillMode = mode }
+            pills(category.modes, in: group, of: part, title: \.title, help: \.help, chosen: choice.fillMode) { choice, mode in
+                let before = choice.animation.fillEffect
+                choice.fillMode = mode
+                choice.animation.guideChanged(from: before)
+            }
             if choice.fillMode.category == category { KaraokeSlotNote(choice.fillMode.help + ".") }
             // 19j
             if choice.fillMode == .bouncingBallGuide, choice.fillMode.category == category {
-                KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps) { $0.animation.guideIcon = $1 }
+                KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps, hasPartColors: true) { $0.animation.setGuideIcon($1) }
                 KaraokeGuideMotionRow(steps: steps)
+                KaraokeGuideContactRow(steps: steps)
             }
             if category == .gradients { KaraokeGradientEditor(steps: steps) }
         case .beat(let category):

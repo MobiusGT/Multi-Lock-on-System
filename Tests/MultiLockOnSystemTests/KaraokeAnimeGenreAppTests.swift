@@ -72,7 +72,7 @@ struct KaraokeAnimeGenreRenderTests {
     }
 
     @Test("Each icon of the app is drawn in the middle, with every color that it has") func icons() async throws {
-        for icon in CompositeVectorIcon.builtIn + CompositeVectorIcon.settings {
+        for icon in CompositeVectorIcon.builtIn + CompositeVectorIcon.settings + CompositeVectorIcon.bounceGuides {
             let picture = try await KaraokeIconRenderer.picture(of: icon), data = try #require(picture.dataProvider?.data as Data?), side = CompositeVectorIcon.previewSide
             #expect(picture.width == side && picture.height == side)
             var (left, right, top, bottom) = (side, 0, side, 0), found: Set<String> = []
@@ -269,7 +269,7 @@ struct KaraokeIconImportTests {
         KaraokeLibraryUITests.shoot(page.window.contentView, "icon-row")
         func press(_ title: String) { _ = page.buttons(title, role: .checkBox)[0].perform(NSSelectorFromString("accessibilityPerformPress")) }
         press("Push Syllables Down")
-        #expect(choice.animation.guideMotion == .init(pushesDown: true) && settled == 1)
+        #expect(choice.animation.guideMotion == .init(pushesDown: true, opticalHitboxEnabled: false) && settled == 1)
         choice.animation.guideMotion = nil
         try await page.press("Remove") { choice.animation.guideIcon == nil }
     }

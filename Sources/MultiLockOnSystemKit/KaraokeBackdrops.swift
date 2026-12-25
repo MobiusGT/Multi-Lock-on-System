@@ -187,12 +187,15 @@ extension KaraokeLineAnimator {
             }
             return events
         }
-        let events = sung.flatMap { place, piece in
-            shapes(own(piece), behind: piece, number: place, count: each, colors: hues, settled: settled).compactMap { shape -> KaraokeAnimatedEvent? in
+        // 19q: another drawing of the same thing behind the next syllable.
+        let variety = variety, deck = KaraokeSilhouetteDeck(backdrop)
+        let events = sung.enumerated().flatMap { order, item in
+            let (place, piece) = item, draw = deck.flatMap { variety?.draw($0, syllable: order) }
+            return shapes(own(piece), behind: piece, number: place, count: each, colors: hues, settled: settled, draw: draw).compactMap { shape -> KaraokeAnimatedEvent? in
                 let end = min(durationCs, shape.endCs)
                 guard shape.startCs >= 0, end - shape.startCs >= 6 else { return nil }
                 return KaraokeAnimatedEvent(
-                    startCs: shape.startCs, endCs: end, layer: Self.backdropLayer, text: "{\\an\(shape.alignment)\(shape.place)\\shad0\(shape.tags)\\p1}\(Self.fromCorner(shape.drawing)){\\p0}"
+                    startCs: shape.startCs, endCs: end, layer: Self.backdropLayer, text: "{\\an\(shape.alignment)\(shape.place)\\shad0\(shape.tags)\\p1}\(draw?.drawing ?? Self.fromCorner(shape.drawing)){\\p0}"
                 )
             }
         }
@@ -201,12 +204,14 @@ extension KaraokeLineAnimator {
 
     private func shapes(
         _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String), settled: Range<Int>,
-        ink: CompositeVectorIcon.Ink? = nil
+        ink: CompositeVectorIcon.Ink? = nil, draw: KaraokeEffectVariationEngine.Draw? = nil
     ) -> [Shape] {
         let px = unit, center = piece.center, start = piece.startCs, length = piece.endCs - piece.startCs, sung = max(30, length)
         // A shape is 20 pixels wide. At this size it is as high as the text, or a little wider for a long syllable.
-        let usual = 5 * min(1.5 * fontSize, max(fontSize, 0.9 * piece.length)) * backdrop.scale / (ink == nil ? 1 : CompositeVectorIcon.sizeFactor)
-        func time(_ cs: Double) -> Int { max(6, Int((cs / backdrop.speed).rounded())) }
+        let usual = 5 * min(1.5 * fontSize, max(fontSize, 0.9 * piece.length)) * backdrop.scale / (ink == nil ? 1 : CompositeVectorIcon.sizeFactor) * (draw?.factor ?? 1)
+        func time(_ cs: Double) -> Int { max(6, Int((cs / backdrop.speed / (draw?.speed ?? 1)).rounded())) }
+        // 19q: how it stands, and how far it spreads out.
+        let turn = draw?.turn ?? "", tilt = draw?.tilt ?? 0, spread = draw?.spread ?? 1
         func point(_ x: Double, _ y: Double) -> String { "\(Self.pixels(x)),\(Self.pixels(y))" }
         /// Along the direction of reading, and away from the line.
         func beside(_ along: Double, _ away: Double) -> CGPoint { isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away) }
@@ -230,30 +235,30 @@ extension KaraokeLineAnimator {
             let life = time(65), step = min(time(14), max(6, sung / count))
             return (0..<count).map { ring in
                 Shape(startCs: start + ring * step, endCs: start + ring * step + life, place: still(center),
-                      tags: "\(paint(ring.isMultiple(of: 2) ? colors.primary : colors.accent, isHollow: true, width: 1.8))\(blur(0.6))\(size(0.1))\\t(\(size(2))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
+                      tags: "\(paint(ring.isMultiple(of: 2) ? colors.primary : colors.accent, isHollow: true, width: 1.8))\(turn)\(blur(0.6))\(size(0.1))\\t(\(size(2 * spread))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
             }
         case .doubleRingShockwave:
             let life = time(50)
             return (0..<count).map { ring in
                 Shape(startCs: start + 9 * ring, endCs: start + 9 * ring + life, place: still(center),
-                      tags: "\(paint(ring == 0 ? colors.primary : colors.accent, isHollow: true, width: 2.5))\(blur(1.5))\(size(0.2))\\t(0,\(life * 10),0.6,\(size(2.2))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
+                      tags: "\(paint(ring == 0 ? colors.primary : colors.accent, isHollow: true, width: 2.5))\(turn)\(blur(1.5))\(size(0.2))\\t(0,\(life * 10),0.6,\(size(2.2 * spread))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
             }
         case .solidStampPop:
             let life = time(Double(min(90, max(45, length + 20)))), hit = life * 2
             return [Shape(startCs: start, endCs: start + life, place: still(center),
-                          tags: "\(paint(colors.primary, isHollow: false))\(blur(0.8))\(size(0.05))\\t(0,\(hit),\(size(1.35)))\\t(\(hit),\(hit * 2),\(size(1.1)))\\t(\(life * 6),\(life * 10),\(gone(isHollow: false)))", drawing: drawing)]
+                          tags: "\(paint(colors.primary, isHollow: false))\(turn)\(blur(0.8))\(size(0.05))\\t(0,\(hit),\(size(1.35)))\\t(\(hit),\(hit * 2),\(size(1.1)))\\t(\(life * 6),\(life * 10),\(gone(isHollow: false)))", drawing: drawing)]
         case .rotatingShapeBloom:
             let life = time(Double(min(110, max(50, length + 25)))), way = number.isMultiple(of: 2) ? 120 : -120
             return [Shape(startCs: start, endCs: start + life, place: still(center),
-                          tags: "\(paint(colors.primary, isHollow: false))\(blur(1.2))\(size(0.2))\\frz0\\t(\(size(1.8))\\frz\(way)\(gone(isHollow: false)))", drawing: drawing)]
+                          tags: "\(paint(colors.primary, isHollow: false))\(blur(1.2))\(size(0.2))\(draw?.isMirrored == true ? "\\fry180" : "")\\frz\(Self.pixels(tilt))\\t(\(size(1.8 * spread))\\frz\(Self.pixels(Double(way) + tilt))\(gone(isHollow: false)))", drawing: drawing)]
         case .popAndHold:
             let end = max(piece.endCs, settled.upperBound / 10), hit = 10 * time(9)
             return [Shape(startCs: start, endCs: end, place: still(center),
-                          tags: "\(paint(colors.primary, isHollow: false))\(blur(0.8))\(size(0.05))\\fad(0,200)\\t(0,\(hit),\(size(1.3)))\\t(\(hit),\(hit * 2),\(size(1.05)))", drawing: drawing)]
+                          tags: "\(paint(colors.primary, isHollow: false))\(turn)\(blur(0.8))\(size(0.05))\\fad(0,200)\\t(0,\(hit),\(size(1.3)))\\t(\(hit),\(hit * 2),\(size(1.05)))", drawing: drawing)]
         case .preSyllableAnticipation:
             let early = min(start, time(15)), stays = time(16)
             return [Shape(startCs: start - early, endCs: start + stays, place: still(center),
-                          tags: "\(paint(colors.primary, isHollow: true, width: 2.2))\(blur(0.8))\(size(2.4))\\fad(\(early * 6),\(stays * 8))\\t(0,\(max(10, early * 10)),\(size(0.9)))\\t(\(max(10, early * 10)),\((early + stays) * 10),\(size(1.1)))", drawing: drawing)] // grid: ok a line width in the script
+                          tags: "\(paint(colors.primary, isHollow: true, width: 2.2))\(turn)\(blur(0.8))\(size(2.4))\\fad(\(early * 6),\(stays * 8))\\t(0,\(max(10, early * 10)),\(size(0.9)))\\t(\(max(10, early * 10)),\((early + stays) * 10),\(size(1.1)))", drawing: drawing)] // grid: ok a line width in the script
         case .glowingUnderlineBar:
             let wide = Self.pixels(5 * piece.length), high = Self.pixels(150 * px * backdrop.scale), turned = isVertical ? "\\frz-90" : ""
             return [Shape(startCs: start, endCs: start + max(length, sweep) + 20, place: still(beside(0, -0.56 * fontSize)),
@@ -267,13 +272,14 @@ extension KaraokeLineAnimator {
                 return isVertical ? "\\clip(\(c),\(a),\(d),\(b))" : "\\clip(\(a),\(c),\(b),\(d))"
             }
             // The drawing is 28 pixels wide and 9 high.
+            let stroke = draw.map { KaraokeSilhouetteDeck.size(of: $0.drawing) } ?? CGSize(width: 28, height: 9) // grid: ok the size of the drawing of a brushstroke
             return [Shape(startCs: start, endCs: start + life, place: still(center),
-                          tags: "\\1c\(colors.primary)\\1a\(opaque)\\bord0\(blur(0.8))\(isVertical ? "\\frz-90" : "")\\fscx\(Self.pixels(100 * 2 * half / 28))\\fscy\(Self.pixels(100 * high / 9))\\fad(0,250)\(clip(0))\\t(0,\(max(60, drawn)),\(clip(1)))",
+                          tags: "\\1c\(colors.primary)\\1a\(opaque)\\bord0\(blur(0.8))\(draw?.isMirrored == true ? "\\fry180" : "")\(draw == nil && !isVertical ? "" : "\\frz\(Self.pixels(tilt - (isVertical ? 90 : 0)))")\\fscx\(Self.pixels(100 * 2 * half / stroke.width))\\fscy\(Self.pixels(100 * high / stroke.height))\\fad(0,250)\(clip(0))\\t(0,\(max(60, drawn)),\(clip(1)))",
                           drawing: KaraokeBackdropShape.brushstroke.drawing)]
         case .lensFlareGlint:
             let life = time(38), middle = life * 4, corner = beside(0.42 * piece.length, 0.34 * fontSize), large = 0.75
             return [Shape(startCs: start, endCs: start + life, place: still(corner),
-                          tags: "\\1c&HFFFFFF&\\1a\(opaque)\\3c\(colors.primary)\\3a\(alpha(backdrop.opacity / 2))\\bord\(Self.pixels(1.5 * px))\(blur(3))\(size(0.1))\\frz0\\t(0,\(middle),\(size(large)))\\t(\(middle),\(life * 10),\(size(0.1)))\\t(\\frz45)",
+                          tags: "\\1c&HFFFFFF&\\1a\(opaque)\\3c\(colors.primary)\\3a\(alpha(backdrop.opacity / 2))\\bord\(Self.pixels(1.5 * px))\(blur(3))\(size(0.1))\\frz\(Self.pixels(tilt))\\t(0,\(middle),\(size(large)))\\t(\(middle),\(life * 10),\(size(0.1)))\\t(\\frz\(Self.pixels(45 + tilt)))",
                           drawing: KaraokeBackdropShape.lensFlare.drawing)]
         case .equalizerBars:
             // They stand on the foot of the text and go up and down, each in its own way.
@@ -299,7 +305,7 @@ extension KaraokeLineAnimator {
                 "\\t(\(beat * step),\((beat + 1) * step),\\fscx\(Self.pixels(usual * dice.between(1.1, 1.45)))\\fscy\(Self.pixels(usual * dice.between(1.25, 1.85))))"
             }.joined()
             return [Shape(startCs: start, endCs: start + life, place: still(center),
-                          tags: "\(paint(colors.primary, isHollow: false))\(blur(4))\(size(0.8))\\fad(100,250)\(flicker)", drawing: drawing)]
+                          tags: "\(paint(colors.primary, isHollow: false))\(turn)\(blur(4))\(size(0.8))\\fad(100,250)\(flicker)", drawing: drawing)]
         }
     }
 }

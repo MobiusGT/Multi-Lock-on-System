@@ -16,6 +16,8 @@ struct KaraokeChoiceSteps {
         let before = now
         var new = before
         make(&new)
+        // 19q
+        new.animation = new.animation.varied(since: before.animation)
         guard new != before else { return }
         choice.wrappedValue = new
         settle(before)

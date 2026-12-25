@@ -17,23 +17,111 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     /// It stands on a syllable for a moment and presses it down. The syllable springs back as the guide leaves.
     public var pushesDown: Bool
 
-    public init(squashes: Bool = false, spins: Bool = false, flashes: Bool = false, wobbles: Bool = false, pushesDown: Bool = false) {
+    /// 19q: its lowest painted point lands on the ink of each syllable, so it goes further down to an `a` than to an `h`. Off in
+    /// everything that was saved before, which lands at one height for the whole line.
+    public var opticalHitboxEnabled: Bool
+    /// 19q: a gap between the two, in pixels of a 720p video. Below 0 it sinks in.
+    public var contactOffsetPx: Double
+    /// 19q: colors of its icon by the name of a part, such as `Top Dome`. A part without one keeps its own.
+    public var guidePartColorOverrides: [String: ASSColor]
+
+    public static let contactOffsetRange = -4.0...8.0
+    /// Nothing of all this, as in everything that was saved before 19l.
+    public static let plain = Self(opticalHitboxEnabled: false)
+
+    public init(
+        squashes: Bool = false, spins: Bool = false, flashes: Bool = false, wobbles: Bool = false, pushesDown: Bool = false, opticalHitboxEnabled: Bool = true, contactOffsetPx: Double = 0,
+        guidePartColorOverrides: [String: ASSColor] = [:]
+    ) {
         (self.squashes, self.spins, self.flashes, self.wobbles, self.pushesDown) = (squashes, spins, flashes, wobbles, pushesDown)
+        (self.opticalHitboxEnabled, self.contactOffsetPx, self.guidePartColorOverrides) = (opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides)
     }
 
-    public var isEmpty: Bool { self == Self() }
+    public var isEmpty: Bool { self == .plain }
+    /// Whether it does anything but hop.
+    var moves: Bool { squashes || spins || flashes || wobbles || pushesDown }
+    /// Also for values from a file that someone edited.
+    var contactOffset: Double { contactOffsetPx.isFinite ? min(max(contactOffsetPx, Self.contactOffsetRange.lowerBound), Self.contactOffsetRange.upperBound) : 0 }
+
+    // MARK: Storage
+
+    private enum CodingKeys: String, CodingKey { case squashes, spins, flashes, wobbles, pushesDown, opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides }
+
+    /// A color that can't be read is left out, and the others stay.
+    private struct Readable: Decodable {
+        var color: ASSColor?
+        init(from decoder: Decoder) { color = try? ASSColor(from: decoder) }
+    }
 
     /// A part that a file does not have is off.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func has(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) == true }
-        self.init(squashes: has(.squashes), spins: has(.spins), flashes: has(.flashes), wobbles: has(.wobbles), pushesDown: has(.pushesDown))
+        let stored = (try? c.decodeIfPresent([String: Readable].self, forKey: .guidePartColorOverrides)) ?? [:]
+        // An icon has no more parts than layers.
+        let colors = stored.compactMap { name, value in value.color.map { (KaraokeGATXCodec.cleaned(name, CompositeVectorIcon.maxPartLabel), $0) } }.filter { !$0.0.isEmpty }.sorted { $0.0 < $1.0 }
+        self.init(
+            squashes: has(.squashes), spins: has(.spins), flashes: has(.flashes), wobbles: has(.wobbles), pushesDown: has(.pushesDown), opticalHitboxEnabled: has(.opticalHitboxEnabled),
+            contactOffsetPx: (try? c.decodeIfPresent(Double.self, forKey: .contactOffsetPx)) ?? 0,
+            guidePartColorOverrides: Dictionary(colors.prefix(CompositeVectorIcon.maxLayers)) { first, _ in first }
+        )
+        contactOffsetPx = contactOffset
+    }
+
+    /// What is new since 19q is only there when it is used, so a preset of before is the same file as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(squashes, forKey: .squashes)
+        try c.encode(spins, forKey: .spins)
+        try c.encode(flashes, forKey: .flashes)
+        try c.encode(wobbles, forKey: .wobbles)
+        try c.encode(pushesDown, forKey: .pushesDown)
+        if opticalHitboxEnabled { try c.encode(true, forKey: .opticalHitboxEnabled) }
+        if contactOffset != 0 { try c.encode(contactOffset, forKey: .contactOffsetPx) }
+        if !guidePartColorOverrides.isEmpty { try c.encode(guidePartColorOverrides, forKey: .guidePartColorOverrides) }
     }
 }
 
 extension KaraokeAnimation {
     /// Whether the syllables move below the guide, so each needs events of its own.
     var pushesDown: Bool { fillEffect == .bouncingBallGuide && guideMotion?.pushesDown == true }
+    /// 19q: whether the ink of the letters counts.
+    var needsInk: Bool { fillEffect == .bouncingBallGuide && guideMotion?.opticalHitboxEnabled == true }
+    /// 19q: the icon of the guide in the colors that were chosen for its parts.
+    public var paintedGuide: CompositeVectorIcon? { guideIcon?.painted(guideMotion?.guidePartColorOverrides ?? [:]) }
+
+    // MARK: 19q Changes
+
+    /// Changes one thing about the guide. One without anything left is the guide of before again.
+    public mutating func setGuide<Value>(_ part: WritableKeyPath<KaraokeGuideMotion, Value>, _ value: Value) {
+        var motion = guideMotion ?? .plain
+        motion[keyPath: part] = value
+        guideMotion = motion.isEmpty ? nil : motion
+    }
+
+    /// Another icon has other parts, so it comes in its own colors.
+    public mutating func setGuideIcon(_ icon: CompositeVectorIcon?) {
+        guideIcon = icon
+        resetGuideColors()
+    }
+
+    /// The color that a part had before is no change.
+    public mutating func setGuideColor(_ hex: String, ofPart label: String) {
+        guard let part = guideIcon?.parts.first(where: { $0.label == label }), let color = CharacterDialogueStyleOverride.parseColor(hex) else { return }
+        var colors = guideMotion?.guidePartColorOverrides ?? [:]
+        colors[label] = CharacterDialogueStyleOverride.parseColor(part.colorHex) == color ? nil : color
+        setGuide(\.guidePartColorOverrides, colors)
+    }
+
+    public mutating func resetGuideColors() {
+        if guideMotion?.guidePartColorOverrides.isEmpty == false { setGuide(\.guidePartColorOverrides, [:]) }
+    }
+
+    /// A guide that someone just chose lands on the ink of the letters. One that nobody changed goes away with its fill.
+    public mutating func guideChanged(from before: KaraokeFillEffect?) {
+        if fillEffect == .bouncingBallGuide, before != .bouncingBallGuide, guideMotion == nil { guideMotion = KaraokeGuideMotion() }
+        if fillEffect != .bouncingBallGuide, before == .bouncingBallGuide, guideMotion == KaraokeGuideMotion() { guideMotion = nil }
+    }
 }
 
 // MARK: - The syllable below it
@@ -142,13 +230,16 @@ extension KaraokeLineAnimator {
 
     /// 19l: the guide with what its landings do. It flies along a parabola that is cut into straight parts, two for a line with many
     /// syllables or colors and up to four for the others.
+    ///
+    /// 19q: with an optical hitbox it lands on the ink of each syllable with its own lowest painted point.
     private func bounces(_ sung: [KaraokeLineLayout.Piece], _ guide: KaraokeGuideMotion, look: Look, sungColor: String) -> [KaraokeAnimatedEvent] {
-        guard let first = sung.first, let last = sung.last else { return [] }
-        let icon = animation.guideIcon, radius = (icon == nil ? 7 : 13) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
+        guard !sung.isEmpty else { return [] }
+        // One that only hops is as large and as high as without any of this.
+        let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
         // Half of the line is for the guide, and the rest for everything else.
         let room = max(1, eventLimit / 2), colors = min(icon?.layers.count ?? 1, detail.bands)
-        let parts = (detail.bands > 4 ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
-        let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? []
+        let parts = (detail.bands > 4 && guide.moves ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
+        let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? [], rim = icon == nil ? 1.5 * unit : 0
         let layers: [(paint: String, drawing: String)] = icon == nil
             ? [("\\1c\(sungColor)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
             : inks.map { ("\\1c\($0.color ?? sungColor)\($0.opacity < 1 ? "\\1a\($0.alpha())" : "")\\bord0\\shad0", $0.drawing) }
@@ -168,23 +259,43 @@ extension KaraokeLineAnimator {
             }
         }
 
-        let height = 22 * unit, squashed = CGSize(width: 1.22, height: 0.78), tall = CGSize(width: 0.94, height: 1.08), whole = CGSize(width: 1, height: 1) // grid: ok shares of the size of a drawing
-        func spot(_ piece: KaraokeLineLayout.Piece, _ height: Double = 0) -> CGPoint { above(piece, 0.42 * fontSize + radius + height) }
-        /// Where it leaves from: lower when the syllable gives way, and when it is flat itself.
-        func low(_ piece: KaraokeLineLayout.Piece) -> CGPoint {
-            contact(piece) == 0 ? spot(piece) : spot(piece, -(guide.pushesDown ? pressDepth : 0) - (guide.squashes ? 0.15 * radius : 0))
+        let height = (guide.moves ? 22 : 16) * unit, squashed = CGSize(width: 1.22, height: 0.78), tall = CGSize(width: 0.94, height: 1.08), whole = CGSize(width: 1, height: 1) // grid: ok shares of the size of a drawing
+        // What touches: the paint of the guide, and the letters with their outline. Beside a column it is the left edge of the guide.
+        let isOptical = guide.opticalHitboxEnabled, hitbox = !isOptical ? nil : icon == nil ? KaraokeOpticalHitbox.ball : icon.flatMap { KaraokeOpticalHitbox($0) }
+        let heights: [Double] = !isOptical ? Array(repeating: 0.42 * fontSize, count: sung.count)
+            : KaraokeOpticalHitbox.smooth(sung.map { $0.inkReach.map { $0 * (isVertical ? fontScale.width : fontScale.height) + look.outline } }, usual: 0.42 * fontSize)
+        func reach(_ size: CGSize, _ angles: [Double]) -> Double {
+            guard let hitbox else { return radius }
+            let side = isVertical ? CGVector(dx: -1, dy: 0) : CGVector(dx: 0, dy: 1)
+            return (angles.map { hitbox.extent(toward: side, at: $0, scale: size) }.max() ?? 0) * usual / 100 + rim + guide.contactOffset * unit
         }
-        func land(_ piece: KaraokeLineLayout.Piece) -> [KaraokeAnimatedEvent] {
-            let stays = contact(piece), half = stays / 2 * 10
-            var leg = Leg(startCs: piece.startCs, endCs: piece.startCs + stays, from: spot(piece), to: low(piece), moveMs: half)
-            if guide.squashes { leg.sizes = [(0, half, squashed), (half, stays * 10, tall)] }
-            return (guide.flashes ? [light(at: above(piece, 0.42 * fontSize), piece.startCs, look: look)].compactMap(\.self) : []) + (stays > 0 ? fly(leg) : [])
+        func spot(_ place: Int, _ height: Double = 0, _ size: CGSize = whole, angles: [Double] = [0]) -> CGPoint { above(sung[place], heights[place] + reach(size, angles) + height) }
+        func isFlat(_ place: Int) -> Bool { guide.squashes && contact(sung[place]) > 0 }
+        /// Where it leaves from: lower when the syllable gives way, and when it is flat itself.
+        func low(_ place: Int) -> CGPoint {
+            guard contact(sung[place]) > 0 else { return spot(place) }
+            let press = guide.pushesDown ? pressDepth : 0
+            return isOptical ? spot(place, -press, isFlat(place) ? squashed : whole) : spot(place, -press - (guide.squashes ? 0.15 * radius : 0))
+        }
+        func land(_ place: Int) -> [KaraokeAnimatedEvent] {
+            let piece = sung[place], stays = contact(piece), half = stays / 2 * 10
+            var leg = Leg(startCs: piece.startCs, endCs: piece.startCs + stays, from: spot(place), to: low(place), moveMs: half)
+            // An event moves only once. A guide that would get tall while it still stands there would sink into the letters.
+            if guide.squashes { leg.sizes = [(0, half, squashed)] + (isOptical ? [] : [(half, stays * 10, tall)]) }
+            return (guide.flashes ? [light(at: above(piece, heights[place]), piece.startCs, look: look)].compactMap(\.self) : []) + (stays > 0 ? fly(leg) : [])
+        }
+        /// Out of its flat shape as it leaves.
+        func springs(_ leg: inout Leg, over ms: Int) {
+            leg.size = isOptical ? squashed : tall
+            leg.sizes = isOptical ? [(0, ms / 2, tall), (ms / 2, ms, whole)] : [(0, ms, whole)]
         }
 
-        var events = fly(Leg(startCs: max(0, first.startCs - 25), endCs: first.startCs, from: spot(first, 1.5 * height), to: spot(first), fade: "\\fad(100,0)"))
-        for (piece, next) in zip(sung, sung.dropFirst()) {
-            events += land(piece)
-            let start = piece.startCs + contact(piece), length = next.startCs - start, count = min(parts, max(1, length / 4)), (from, to) = (low(piece), spot(next))
+        let last = sung.count - 1
+        var events = fly(Leg(startCs: max(0, sung[0].startCs - 25), endCs: sung[0].startCs, from: spot(0, 1.5 * height), to: spot(0), fade: "\\fad(100,0)"))
+        for place in 0..<last {
+            events += land(place)
+            let (piece, next) = (sung[place], sung[place + 1])
+            let start = piece.startCs + contact(piece), length = next.startCs - start, count = min(parts, max(1, length / 4)), (from, to) = (low(place), spot(place + 1))
             // Forward like a wheel, and back when the next syllable is on a new row. A very short hop has no time for it.
             let turn = guide.spins && length >= 16 ? (isVertical || to.x >= from.x ? -360.0 : 360) : 0
             func way(_ part: Int) -> (cs: Int, point: CGPoint, angle: Double) {
@@ -196,20 +307,22 @@ extension KaraokeLineAnimator {
                 let (one, other) = (way(part), way(part + 1)), life = (other.cs - one.cs) * 10
                 var leg = Leg(startCs: one.cs, endCs: other.cs, from: one.point, to: other.point, angle: one.angle)
                 if turn != 0 { leg.angles = [(0, life, other.angle)] }
-                if part == 0, guide.squashes, contact(piece) > 0 { (leg.size, leg.sizes) = (tall, [(0, life, whole)]) }
+                if part == 0, isFlat(place) { springs(&leg, over: life) }
                 events += fly(leg)
             }
         }
         events += land(last)
-        let start = last.startCs + contact(last), left = min(durationCs - start, 110)
+        let start = sung[last].startCs + contact(sung[last]), left = min(durationCs - start, 110)
         guard guide.wobbles, left >= 30 else {
-            return events + fly(Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, height), fade: "\\fad(0,150)"))
+            var leg = Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, height), fade: "\\fad(0,150)")
+            if isOptical, isFlat(last) { springs(&leg, over: 120) }
+            return events + fly(leg)
         }
-        // Four times to the side and back, as fast as the line allows.
-        let swing = min(120, left * 6 / 50 * 10)
-        var rest = Leg(startCs: start, endCs: start + left, from: low(last), to: spot(last), moveMs: 60, fade: "\\fad(0,150)")
-        rest.angles = [18.0, -18, 18, -18, 0].enumerated().map { ($0.offset * swing, ($0.offset + 1) * swing, $0.element) }
-        if guide.squashes, contact(last) > 0 { (rest.size, rest.sizes) = (tall, [(0, 60, whole)]) }
+        // Four times to the side and back, as fast as the line allows. 19q: high enough for its lowest corner on both sides.
+        let swing = min(120, left * 6 / 50 * 10), lean = 18.0
+        var rest = Leg(startCs: start, endCs: start + left, from: low(last), to: spot(last, angles: isOptical ? [0, lean, -lean] : [0]), moveMs: 60, fade: "\\fad(0,150)")
+        rest.angles = [lean, -lean, lean, -lean, 0].enumerated().map { ($0.offset * swing, ($0.offset + 1) * swing, $0.element) }
+        if isFlat(last) { springs(&rest, over: 60) }
         return events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
     }
 

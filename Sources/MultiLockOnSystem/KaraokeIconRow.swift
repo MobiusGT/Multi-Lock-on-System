@@ -12,17 +12,19 @@ struct KaraokeIconRow: View {
     let use: String
     let icon: CompositeVectorIcon?
     let steps: KaraokeChoiceSteps
+    /// 19q: whether parts with names keep their colors beside the icon, as the guide does.
+    var hasPartColors = false
     let set: (inout KaraokeAnimationChoice, CompositeVectorIcon?) -> Void
     @State private var notes: [String] = []
     @State private var problem: String?
     @State private var isChoosing = false
 
     var body: some View {
-        let shelf = model.subReviewTools.animations.icons
+        let shelf = model.subReviewTools.animations.icons, paintsParts = hasPartColors && icon?.layers.contains { $0.partLabel != nil } == true
         VStack(alignment: .leading, spacing: Space.xs) {
             WrappingRow(spacing: Space.sm) {
                 if let icon {
-                    KaraokeIconPicture(icon: icon)
+                    KaraokeIconPicture(icon: paintsParts ? steps.now.animation.paintedGuide ?? icon : icon)
                         .frame(width: Space.section, height: Space.section)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(icon.name.isEmpty ? "Custom Icon" : icon.name)
@@ -53,10 +55,13 @@ struct KaraokeIconRow: View {
                 tip: OnboardingTips.karaokeCustomIcon,
                 guideChapter: .karaokeStudio
             )
-            if let icon {
+            if let icon, paintsParts {
+                KaraokeGuidePartColors(icon: icon, steps: steps)
+            } else if let icon {
                 WrappingRow(spacing: Space.xs) {
                     ForEach(Array(icon.layers.enumerated()), id: \.offset) { place, layer in
-                        KaraokeShadePicker(title: "Layer \(place + 1)", hex: layer.colorHex.isEmpty ? "#FFFFFF" : layer.colorHex, help: layer.colorHex.isEmpty ? "Layer \(place + 1) has the color of the line. Choose one of its own" : "The color of layer \(place + 1)") { hex in
+                        let name = icon.partLabel(ofLayer: place)
+                        KaraokeShadePicker(title: name, hex: layer.colorHex.isEmpty ? "#FFFFFF" : layer.colorHex, help: layer.colorHex.isEmpty ? "\(name) has the color of the line. Choose one of its own" : "The color of \(name)") { hex in
                             recolor { $0.setColor(hex, ofLayer: place) }
                         }
                         .labelsHidden()
@@ -120,11 +125,7 @@ struct KaraokeGuideMotionRow: View {
     var body: some View {
         WrappingRow(spacing: Space.md) {
             ForEach(Self.parts, id: \.title) { part in
-                Toggle(part.title, isOn: steps.binding({ $0.animation.guideMotion?[keyPath: part.path] ?? false }, { choice, isOn in
-                    var motion = choice.animation.guideMotion ?? KaraokeGuideMotion()
-                    motion[keyPath: part.path] = isOn
-                    choice.animation.guideMotion = motion.isEmpty ? nil : motion
-                }))
+                Toggle(part.title, isOn: steps.binding({ $0.animation.guideMotion?[keyPath: part.path] ?? false }, { $0.animation.setGuide(part.path, $1) }))
                 .toggleStyle(.checkbox)
                 .help(part.help)
             }

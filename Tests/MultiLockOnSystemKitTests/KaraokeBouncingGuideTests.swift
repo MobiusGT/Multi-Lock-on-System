@@ -56,7 +56,7 @@ struct KaraokeBouncingGuideTests {
     }
 
     @Test("Without an option the guide is what it was, and only a guide presses syllables down") func off() {
-        for icon in [nil, CompositeVectorIcon.catPaw] { #expect(events(nil, icon: icon) == events(.init(), icon: icon)) }
+        for icon in [nil, CompositeVectorIcon.catPaw] { #expect(events(nil, icon: icon) == events(.plain, icon: icon)) }
         #expect(!animation(nil).splitsSyllables && !animation(.init(squashes: true)).splitsSyllables && animation(.init(pushesDown: true)).splitsSyllables)
         var other = KaraokeAnimation.none
         other.guideMotion = Self.everything
@@ -103,7 +103,7 @@ struct KaraokeBouncingGuideTests {
     }
 
     @Test("The guide flies along a curve that is highest in the middle, with all layers of its icon at one place") func way() throws {
-        let icon = CompositeVectorIcon.catPaw, shapes = events(.init(spins: true), icon: icon).filter(\.isShape)
+        let icon = CompositeVectorIcon.catPaw, shapes = events(.init(spins: true, opticalHitboxEnabled: false), icon: icon).filter(\.isShape)
         #expect(shapes.count.isMultiple(of: icon.layers.count))
         let moves = shapes.compactMap { $0.numbers("move").first?.prefix(4) }, first = stride(from: 0, to: moves.count, by: icon.layers.count).map { Array(moves[$0]) }
         #expect(moves.count == shapes.count && first.flatMap { move in Array(repeating: move, count: icon.layers.count) } == moves.map(Array.init))
@@ -131,7 +131,7 @@ struct KaraokeBouncingGuideTests {
         #expect(try JSONDecoder().decode(KaraokeAnimation.self, from: data) == animation)
         let older = try JSONEncoder().encode(self.animation(nil)), read = try JSONDecoder().decode(KaraokeAnimation.self, from: older)
         #expect(!String(decoding: older, as: UTF8.self).contains("guideMotion") && read.guideMotion == nil)
-        #expect(try JSONDecoder().decode(KaraokeGuideMotion.self, from: Data("{\"spins\": true, \"flashes\": 4}".utf8)) == .init(spins: true))
+        #expect(try JSONDecoder().decode(KaraokeGuideMotion.self, from: Data("{\"spins\": true, \"flashes\": 4}".utf8)) == .init(spins: true, opticalHitboxEnabled: false))
         let preset = KaraokeAnimationPreset(name: "Mine", fill: .kf, animation: animation), file = try KaraokeGATXCodec.encode(.init(preset))
         #expect(try KaraokeGATXCodec.decode(file).presets.first?.animation == animation)
     }

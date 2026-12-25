@@ -357,7 +357,7 @@ struct CueKaraokeStyles {
         let y = isCentered ? canvas.height / 2 : isTop ? Double(marginV) + away : canvas.height - Double(marginV) - away
         let layout = KaraokeLineLayout.horizontal(
             syllables, config: config, alignment: isCentered ? 5 : isTop ? 8 : 2, span: Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), y: y,
-            hasLetters: karaoke.animation.needsLetters
+            hasLetters: karaoke.animation.needsLetters, hasInk: karaoke.animation.needsInk
         )
         let outline = Self.pixels(style.outlineWidth, scale), hasGlow = style.hasGlow
         var looks = [KaraokeLineAnimator.Look(

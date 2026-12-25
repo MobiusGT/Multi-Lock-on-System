@@ -78,9 +78,9 @@ struct KaraokeStyledLine {
     }
 
     /// Where the line is, and the point that its place is counted from.
-    func layout(_ syllables: [KaraokeTimedText], hasLetters: Bool = false) -> (layout: KaraokeLineLayout, point: CGPoint) {
+    func layout(_ syllables: [KaraokeTimedText], hasLetters: Bool = false, hasInk: Bool = false) -> (layout: KaraokeLineLayout, point: CGPoint) {
         let (point, span) = room
-        let layout = KaraokeLineLayout.horizontal(syllables, config: config(style.text), alignment: alignment, span: span, y: point.y, wraps: position == nil, hasLetters: hasLetters)
+        let layout = KaraokeLineLayout.horizontal(syllables, config: config(style.text), alignment: alignment, span: span, y: point.y, wraps: position == nil, hasLetters: hasLetters, hasInk: hasInk)
         return (layout, point)
     }
 
@@ -94,7 +94,7 @@ struct KaraokeStyledLine {
         _ syllables: [KaraokeTimedText], plainText: String? = nil, fill: KaraokeTagStyle, animation: KaraokeAnimation, place: KaraokeLinePlace, durationCs: Int, isFixed: Bool,
         escape: (String) -> String
     ) -> [KaraokeAnimatedEvent] {
-        let (layout, point) = layout(syllables, hasLetters: animation.needsLetters), look = style.text
+        let (layout, point) = layout(syllables, hasLetters: animation.needsLetters, hasInk: animation.needsInk), look = style.text
         var animator = KaraokeLineAnimator(
             animation: animation, fill: fill, durationCs: durationCs, box: layout.box, canvas: canvas, fontSize: look.fontSize, tags: tags, alignment: alignment == style.alignment ? "" : "\\an\(alignment)",
             seed: KaraokeDice.seed(syllables.map(\.text).joined()), splits: KaraokeLineAnimator.splits(animation, layout), place: place
