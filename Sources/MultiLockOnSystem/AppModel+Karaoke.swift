@@ -136,7 +136,9 @@ extension AppModel {
     // MARK: Media & Song Span
 
     func karaokeMediaJobs() -> [ExtractionJob] {
-        orderedQueueJobs().filter(\.hasAudioMedia)
+        orderedQueueJobs().filter { job in
+            job.hasAudioMedia || !karaokeSongs(of: job.uid).isEmpty || job.uid == karaokeJobUID
+        }
     }
 
     /// Opening and Ending chapters offered as one-click song span presets.
@@ -186,13 +188,19 @@ extension AppModel {
         karaokeStateRestoreTask?.cancel()
         isKaraokePersistenceSuspended = true
         karaokeJobUID = uid
-        guard let uid, let job = fetchJob(uid: uid), job.hasAudioMedia else {
+        guard let uid, let job = fetchJob(uid: uid) else {
+            configureKaraokeMedia(url: nil, title: "", width: 1920, height: 1080, chapters: [])
+            isKaraokePersistenceSuspended = false
+            return
+        }
+        let hasOfflineSongs = !karaokeSongs(of: uid).isEmpty || job.videoCodec == "offline"
+        guard job.hasAudioMedia || hasOfflineSongs else {
             configureKaraokeMedia(url: nil, title: "", width: 1920, height: 1080, chapters: [])
             isKaraokePersistenceSuspended = false
             return
         }
         configureKaraokeMedia(
-            url: URL(fileURLWithPath: job.effectiveMediaPath),
+            url: job.hasAudioMedia ? URL(fileURLWithPath: job.effectiveMediaPath) : nil,
             title: job.title,
             width: job.videoWidth,
             height: job.videoHeight,

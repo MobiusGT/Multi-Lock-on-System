@@ -268,6 +268,12 @@ private struct KaraokeSongDetails: View {
         } else {
             let groups = song.pairedLines, hasStyles = Set(song.lines.map(\.event.style)).count > 1
             FullRowDisclosure("Lyrics (\(groups.count))", help: "Edit the words and syllables of the song", isExpanded: $showsLyrics) {
+                if song.lines.contains(where: \.isTimed) {
+                    OnboardingInlineTipView(
+                        tip: OnboardingTips.karaokeKanjiTimer,
+                        guideChapter: .karaokeStudio
+                    )
+                }
                 LazyVStack(alignment: .leading, spacing: Space.sm) {
                     ForEach(groups, id: \.first?.id) { group in
                         KaraokeSongLyrics(song: song.id, episode: episode, lines: group, showsStyle: hasStyles)

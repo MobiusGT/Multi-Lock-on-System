@@ -30,6 +30,10 @@ struct KaraokeTimingStrip: View {
         VStack(alignment: .leading, spacing: Space.sm) {
             KaraokeTimingBar(session: session, line: line)
             KaraokeTapStatus(session: session, track: track)
+            OnboardingInlineTipView(
+                tip: OnboardingTips.karaokeTapTiming,
+                guideChapter: .karaokeStudio
+            )
             AudioWaveformStripView(
                 window: window, activeStartMs: track.startMs, activeEndMs: track.endMs, playheadMs: -1, sceneCutMs: model.karaokeSceneCutMs, neighborSpans: [],
                 isLoading: window == nil && failure == nil, errorMessage: failure, onSeek: seek,

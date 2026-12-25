@@ -62,6 +62,11 @@ struct MOSSSpeakerMappingSection: View {
                     )
                 }
 
+                OnboardingInlineTipView(
+                    tip: OnboardingTips.mossSpeakerMapping,
+                    guideChapter: .reviewTimingAndMOSS
+                )
+
                 if let statusMessage {
                     HStack(spacing: Space.sm) {
                         Image(systemName: statusIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")

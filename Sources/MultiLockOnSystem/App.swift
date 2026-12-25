@@ -30,6 +30,7 @@ struct MultiLockOnSystemApp: App {
 
     init() {
         signal(SIGPIPE, SIG_IGN)
+        OnboardingTipRuntime.configureAtLaunch()
     }
 
     var body: some Scene {
@@ -521,23 +522,38 @@ struct AppViewHelpCommandSet: Commands {
         }
 
         CommandGroup(after: .help) {
+            Group {
+                Button("MLS Field Guide") {
+                    model.openMLSFieldGuide()
+                }
+                Button("Welcome to Multi-Lock-on System…") {
+                    model.openOnboardingWelcome()
+                }
+                Button("Reset Onboarding Tips") {
+                    Task { await model.resetOnboardingAndTips() }
+                }
+            }
+
             Divider()
+
             Button("Keyboard Shortcuts…") {
                 model.toggleKeyboardShortcuts()
             }
             .keyboardShortcut("/", modifiers: [.command])
 
             Divider()
-            Button("Open Logs Folder") {
-                AppDiagnostics.openLogsFolder()
-            }
-            Button("Reveal Database Backups Folder") {
-                let dir = SwiftDataBackupManager.defaultBackupsDirectory(for: Store.url)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                NSWorkspace.shared.activateFileViewerSelecting([dir])
-            }
-            Button("Copy Diagnostic Report") {
-                Task { await model.copyDiagnosticReport() }
+            Group {
+                Button("Open Logs Folder") {
+                    AppDiagnostics.openLogsFolder()
+                }
+                Button("Reveal Database Backups Folder") {
+                    let dir = SwiftDataBackupManager.defaultBackupsDirectory(for: Store.url)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.activateFileViewerSelecting([dir])
+                }
+                Button("Copy Diagnostic Report") {
+                    Task { await model.copyDiagnosticReport() }
+                }
             }
 
             Divider()

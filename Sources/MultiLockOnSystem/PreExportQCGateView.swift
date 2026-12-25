@@ -63,6 +63,10 @@ struct PreExportQCGateCard: View {
         let infoCount = report.infoCount
 
         VStack(alignment: .leading, spacing: Space.sm) {
+            OnboardingInlineTipView(
+                tip: OnboardingTips.preExportQCGate,
+                guideChapter: .preExportQCArchivesBackups
+            )
             if report.isClean && !isScanning {
                 HStack(spacing: Space.sm) {
                     StatusBadge(

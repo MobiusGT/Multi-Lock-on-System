@@ -23,6 +23,7 @@ public enum CommandPaletteCommandID: String, CaseIterable, Sendable, Hashable, I
     case rawSigns, translateCC, translateForeignSubs, translateUsingTranscript
     case export = "file.export", seasonAutoMaster, exportCSV, exportXLSX, importSpreadsheet
     case exportArchive, restoreArchive, sampleProject, relinkMedia
+    case onboardingWelcome, mlsFieldGuide, resetOnboardingTips
 
     public var id: Self { self }
 
@@ -105,7 +106,8 @@ public enum CommandPaletteEngine {
         let busy = CommandPaletteAvailability.unavailable(reason: "Wait for export to finish")
         switch id {
         case .captureQueue, .bitmapSubs, .flaggedReview, .sttCompare, .presetsGlossary, .subCompare,
-             .timingFixer, .aiDrafts, .karaoke, .keyboardShortcuts, .sampleProject:
+             .timingFixer, .aiDrafts, .karaoke, .keyboardShortcuts, .sampleProject,
+             .onboardingWelcome, .mlsFieldGuide, .resetOnboardingTips:
             return .available
         case .popOutMonitor: return c.isPopOutMonitorOpen ? .available : video
         case .theaterQC:
@@ -196,6 +198,9 @@ public enum CommandPaletteEngine {
             case .restoreArchive: return item(.projectAndUtilities, "Restore Project Archive…", "Verify a .stts before restoring", ["backup"])
             case .sampleProject: return item(.projectAndUtilities, "Open CC0 Sample Project", "Explore a bundled offline episode", ["demo"])
             case .relinkMedia: return item(.projectAndUtilities, "Relink Missing Media…", "Locate a moved or renamed source", ["offline"])
+            case .onboardingWelcome: return item(.projectAndUtilities, "Welcome to Multi-Lock-on System…", "Replay the welcome sheet or load Rooftop Signal", ["onboarding", "welcome", "rooftop"])
+            case .mlsFieldGuide: return item(.projectAndUtilities, "MLS Field Guide…", "Browse the searchable guide to pipelines, review, karaoke and export", ["help", "guide", "manual", "onboarding"])
+            case .resetOnboardingTips: return item(.projectAndUtilities, "Reset Onboarding Tips", "Restore contextual tips and replay welcome state", ["tipkit", "tips", "onboarding", "reset"])
             }
         }
     }

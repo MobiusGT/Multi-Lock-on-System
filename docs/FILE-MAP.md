@@ -37,6 +37,7 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 | Projects and checkpoints | `AppModel+ProjectArchive`, `AppModel+ZGMFX` · [App](file-maps/app.md) | `ProjectArchiveEngine`, `ZGMFXBundle`, `EpisodeCheckpointEngine` · [Kit](file-maps/kit.md) |
 | Player and zoom | `PsychoFramePlayerController`, `VideoZoom` · [App](file-maps/app.md) | `VideoFrameTimeline` · [Kit](file-maps/kit.md) |
 | Settings, engines and worker | `SettingsView`, `EngineManager` · [App](file-maps/app.md) | `WorkerProtocol`, `EngineRegistry` · [Kit](file-maps/kit.md) |
+| Onboarding and Field Guide | `OnboardingController`, `OnboardingWelcomeSheetView`, `MLSFieldGuideSheetView`, `OnboardingTips` · [App](file-maps/app.md) | `OnboardingSampleProjectFactory`, `OnboardingFieldGuideCatalog` · [Kit](file-maps/kit.md) |
 | Tokens and shared controls | `UI/`, `DesignKit/` · [App](file-maps/app.md) | `ClassicWorkspaceLayoutSolver` · [Kit](file-maps/kit.md) |
 | Command line | `Sources/MLSCLI/MLSCLIMain.swift` | `MLSCLICommandEngine` · [Kit](file-maps/kit.md) |
 

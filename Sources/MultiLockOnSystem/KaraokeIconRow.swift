@@ -49,6 +49,10 @@ struct KaraokeIconRow: View {
                         .help("Draw \(use) as a shape of the app again")
                 }
             }
+            OnboardingInlineTipView(
+                tip: OnboardingTips.karaokeCustomIcon,
+                guideChapter: .karaokeStudio
+            )
             if let icon {
                 WrappingRow(spacing: Space.xs) {
                     ForEach(Array(icon.layers.enumerated()), id: \.offset) { place, layer in

@@ -1701,6 +1701,17 @@ Acceptance:
 - [unit] `Milestone19sKitTests`, `Milestone19sAppTests`: `SheetUndoRouter` + `SheetUndoKeyBridge` route `⌘Z` / `⇧⌘Z` inside modal sheets without breaking focused `NSTextView` undo; `ModelTierBadges` and `HostedModelDescriptor` display the **Helium** tier badge consistently; `docs/reference/` is gitignored while preserved on disk.
 Status: done
 
+### S-138: 3-Layer Skippable & Replayable Onboarding (`19v`)
+As a new or returning user, I want an optional first-launch Welcome Sheet with the offline CC0 *Rooftop Signal* sample episode (bilingual MOSS `[S01]`/`[S02]` cues, Character Sheet profiles, flagged QC lines, and a timed Romaji + Japanese Karaoke Song Block), a searchable 6-chapter **MLS Field Guide** with quick-jump buttons and live keyboard shortcuts synced from `KeyboardShortcutsCatalog`, and concise dismissible contextual `TipKit` hints at key discovery points — all 100% skippable, replayable from **Help** and the **Command Palette**, and resettable at any time without blocking existing users or automated tests.
+Checkpoint: `19v`
+Screens: **Welcome to Multi-Lock-on System…**, **MLS Field Guide**, **Capture & Queue**, **Assign Episode Speakers**, **Karaoke**, **Pre-Export QC Gate**
+Acceptance:
+- [unit] `Milestone19vKitTests`, `Milestone19vAppTests`: `OnboardingSampleProjectFactory` deterministically generates the offline CC0 *Rooftop Signal* sample episode with 12 bilingual cues, canonical MOSS `[S01]`/`[S02]` speaker tags, 2 Character Sheet profiles, flagged QC lines, and 1 timed Romaji + Japanese Song Block passing Pre-Export Karaoke QC; `openOnboardingSampleEpisode` is idempotent and leaves existing projects untouched.
+- [unit] `Milestone19vKitTests`, `Milestone19vAppTests`: `OnboardingLaunchPolicy` and `OnboardingController` auto-present the Welcome Sheet only on fresh interactive launches with zero existing projects and zero prior dismissal, persist **Skip** cleanly across launches, and support on-demand **Replay Welcome** and **Reset Onboarding Tips** via **Help** and `⌘K`.
+- [unit] `Milestone19vKitTests`, `Milestone19vAppTests`: `OnboardingFieldGuideCatalog` covers all 6 chapters with accurate keyword search, live shortcut sync against `KeyboardShortcutsCatalog.allEntries`, and working workspace/Settings/Export/Shortcuts quick jumps.
+- [unit] `Milestone19vAppTests`, `CommandPaletteTests`, golden `ASSExporter` suites: `OnboardingTipRuntime` safely guards `Tips.configure(...)` and `resetDatastoreSafely()` in headless/test runs, registers 6 unique contextual `TipKit` hints, keeps all 9 sidebar tabs and `ExportSheetView.swift` untouched, and preserves golden `ASSExporter` byte-parity.
+Status: done
+
 ---
 
 ## Seed Data

@@ -57,6 +57,20 @@ struct ContentView: View {
                             .padding(.horizontal, Space.lg)
                             .padding(.top, Space.sm)
                         }
+                        if let notice = model.onboarding.statusNotice, !model.onboarding.isFieldGuidePresented {
+                            InlineBanner(
+                                symbol: "checkmark.circle.fill",
+                                title: notice,
+                                detail: nil,
+                                tone: .ready,
+                                actionTitle: "Dismiss",
+                                actionHelp: "Dismiss this onboarding notice"
+                            ) {
+                                model.onboarding.dismissStatusNotice()
+                            }
+                            .padding(.horizontal, Space.lg)
+                            .padding(.top, Space.sm)
+                        }
                         detailWorkspace
                     }
                     .workspaceCanvas()
@@ -250,6 +264,7 @@ struct ContentView: View {
                 .presentationSizing(.fitted)
                 .sheetCanvas()
         }
+        .modifier(OnboardingSheetsModifier(windowSize: windowSize, onboarding: model.onboarding))
         .sheet(
             item: Binding(
                 get: { model.bdmvPickerRequest },
@@ -348,6 +363,7 @@ struct ContentView: View {
             model.restoreInterruptedBatchStateIfNeeded()
             model.restoreLastSubCompareSessionIfNeeded()
             model.refreshAllJobMediaStatuses()
+            model.evaluateOnboardingOnLaunch()
             model.workerSync.syncSourcesOnLaunch()
             await model.dependencies.probeAll()
             await model.modelCache.refreshAsync()
@@ -392,5 +408,33 @@ struct ContentView: View {
         case .karaoke:
             KaraokePage()
         }
+    }
+}
+
+/// Presents the Layer 1 Welcome Sheet and Layer 2 MLS Field Guide cleanly outside `ContentView.body`.
+private struct OnboardingSheetsModifier: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let windowSize: CGSize
+    @Bindable var onboarding: OnboardingController
+
+    private var fieldGuideSheetHeight: CGFloat {
+        max(LayoutMetric.sheetRegular, min(windowSize.height, LayoutMetric.windowDefaultHeight) - Space.section * 4)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $onboarding.isWelcomeSheetPresented) {
+                OnboardingWelcomeSheetView()
+                    .environment(model)
+                    .presentationSizing(.fitted)
+                    .sheetCanvas()
+            }
+            .sheet(isPresented: $onboarding.isFieldGuidePresented) {
+                MLSFieldGuideSheetView()
+                    .environment(model)
+                    .frame(width: LayoutMetric.sheetSeries, height: fieldGuideSheetHeight)
+                    .presentationSizing(.fitted)
+                    .sheetCanvas()
+            }
     }
 }

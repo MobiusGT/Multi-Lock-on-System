@@ -12,7 +12,7 @@ extension AppModel {
     }
 
     var hasPresentedCommandSheet: Bool {
-        workspaceSheet != nil || showKeyboardShortcuts || episodeCheckpoints != nil
+        workspaceSheet != nil || showKeyboardShortcuts || onboarding.isWelcomeSheetPresented || onboarding.isFieldGuidePresented || episodeCheckpoints != nil
             || isTheaterQCEmbedded || isFindReplacePresented || animeCastImport != nil || seriesSetup != nil || seasonThemeSheet != nil || seasonAutoMasterSession != nil
             || spreadsheetImportSession != nil || projectArchiveExportSession != nil || projectArchiveRestoreSession != nil
             || dialoguePolisherSession != nil || zgmfxImportSession != nil || bdmvPickerRequest != nil
@@ -184,6 +184,9 @@ extension AppModel {
             sidebar = .captureQueue
             presentRestoreProjectArchivePanel()
         case .sampleProject: _ = openBundledCC0SampleProject()
+        case .onboardingWelcome: openOnboardingWelcome()
+        case .mlsFieldGuide: openMLSFieldGuide()
+        case .resetOnboardingTips: Task { await resetOnboardingAndTips() }
         case .relinkMedia:
             if sidebar == .subCompare { presentLocateMediaPanel(for: .subCompare, undoManager: undoManager) }
             else if let job = target.job { presentLocateMediaPanel(for: .job(job.uid), undoManager: undoManager) }

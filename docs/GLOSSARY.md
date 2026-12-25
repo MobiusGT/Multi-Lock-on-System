@@ -115,6 +115,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Vision + Text | A local model that reads subtitle pictures and also works as a Local LLM. It is listed once, with this badge | Multimodal, VLM |
 | (Not Installed) | A saved local model that is no longer on this Mac. The choice stays until another model is picked | Missing, Invalid |
 | GPU Wired Cap | How much memory macOS lets the GPU keep in use (`iogpu.wired_limit_mb`, 0 is the macOS default). Experimental Mode raises it only while a job needs it | VRAM limit, Metal hack |
+| Rooftop Signal | The bundled, 100% original CC0 offline sample episode with bilingual MOSS `[S01]`/`[S02]` cues, Character Sheet profiles, flagged QC lines, and a timed Romaji + Japanese Karaoke Song Block | tutorial video, demo file |
+| MLS Field Guide | The searchable 6-chapter in-app guide (**Help ▸ MLS Field Guide**) with workspace quick-jumps and live keyboard shortcuts synced with `KeyboardShortcutsCatalog` | help docs, wiki, manual |
 
 ## Actions
 
@@ -134,6 +136,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |
 | Copy Details / Open Log | On an error banner: copy the error with its stage, model and last log lines, or open its log | Report Bug, Debug Info |
 | Open Logs Folder / Copy Diagnostic Report | In Help and Settings: show `app.log` and `worker.log`, or copy the app version, chosen engines and the end of both logs, without API keys | Export Logs, Support Bundle |
+| Welcome to Multi-Lock-on System… / Reset Onboarding Tips | In Help and the Command Palette: replay the first-launch Welcome Sheet, or reset Welcome state and contextual `TipKit` hints so they can appear again | Restart Tutorial, Clear Tips |
 | Copy Command | Copy the Terminal command that sets the GPU Wired Cap by hand | Run in Terminal |
 | Reset to Default (0) | Give the GPU Wired Cap back to macOS. Asks for an administrator | Undo, Turn Off |
 | Capture Style Sample | Save the current cropped subtitle frame as a Target Style Sample on the active Show Preset | Snapshot Style, Grab Ref |

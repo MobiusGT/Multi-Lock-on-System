@@ -460,6 +460,8 @@ final class AppModel {
     let subReviewTools: SubReviewTools
     /// 19p Capture & Queue stepper, EWMA ETA, pause-after-stage & orphan cleanup state.
     let capturePipeline = CaptureQueuePipelineController()
+    /// 19v: 3-layer skippable & replayable onboarding state (Welcome Sheet, MLS Field Guide, TipKit reset).
+    let onboarding: OnboardingController
     /// The line that a jump asked for. STT Compare scrolls to it once. Selecting or editing a line never sets it.
     var cueToReveal: CueReveal?
     /// Changes with every **Clear All**, so the page starts over with no filter, picture or open sheet of the old project.
@@ -1213,6 +1215,7 @@ final class AppModel {
         let sttCompareDefaults: UserDefaults? = isEphemeralTestStore ? nil : .standard
         self.sttCompareDefaults = sttCompareDefaults
         subReviewTools = SubReviewTools(defaults: sttCompareDefaults)
+        onboarding = OnboardingController(defaults: sttCompareDefaults)
         subReviewTools.animations.previews = KaraokePreviewThumbnailCache(layout: ProjectStorageLayout(baseURL: cacheBase))
         // 19j: a test without a folder of its own keeps nothing.
         if !isEphemeralTestStore || assetsRootOverride != nil {

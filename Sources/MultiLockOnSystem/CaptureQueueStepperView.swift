@@ -31,6 +31,10 @@ struct CaptureQueueStepperCard: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 headerRow(stepper: stepper, isRunningThisJob: isRunningThisJob)
                 stepperStrip(stepper: stepper)
+                OnboardingInlineTipView(
+                    tip: OnboardingTips.capturePipelineStepper,
+                    guideChapter: .captureAndQueue
+                )
 
                 if isRunningThisJob {
                     liveProgressRow(pipeline: pipeline)
