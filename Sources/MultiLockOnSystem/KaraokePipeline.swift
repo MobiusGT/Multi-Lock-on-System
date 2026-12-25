@@ -62,11 +62,12 @@ extension AppModel {
     var karaokePipeline: KaraokePipelineConfiguration { subReviewTools.pipeline.configuration }
 
     /// The voice of an episode, while **Dry Vocals in Waveform and Spectrogram** is on and there is one. Nil shows the sound as it is.
-    func dryVocalStem(of jobUID: UUID) async -> URL? {
-        let pipeline = karaokePipeline
-        guard pipeline.showsDryStem else { return nil }
-        let folder = stageCache.stage15VocalIsolatedDirectory(for: jobUID, create: false)
-        return await BackgroundIO.run { DryVocalStem.url(in: folder, pipelineFile: pipeline.dryStemFileName) }
+    func dryVocalStem(of jobUID: UUID) async -> URL? { karaokePipeline.showsDryStem ? await vocalStem(of: jobUID) : nil }
+
+    /// The voice of an episode when a worker took it out of the sound.
+    func vocalStem(of jobUID: UUID) async -> URL? {
+        let file = karaokePipeline.dryStemFileName, folder = stageCache.stage15VocalIsolatedDirectory(for: jobUID, create: false)
+        return await BackgroundIO.run { DryVocalStem.url(in: folder, pipelineFile: file) }
     }
 
     /// The sound that the strips of a line show.

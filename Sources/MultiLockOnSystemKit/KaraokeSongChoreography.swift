@@ -37,9 +37,9 @@ extension ImportedKaraokeBlock {
 extension ImportedKaraokeBlockEngine {
     /// The rows of a song in the styles of its script, with the choreography of the song and of single lines.
     @concurrent
-    static func choreographed(_ block: ImportedKaraokeBlock) async throws -> Reapplied {
+    static func choreographed(_ block: ImportedKaraokeBlock, sound: KaraokeSoundEnvelope? = nil) async throws -> Reapplied {
         var block = block
-        let drawn = drawnRows(block)
+        let drawn = drawnRows(block, sound: sound)
         guard !drawn.rows.isEmpty else { throw ImportedKaraokeError.noEffect([]) }
         block.takeDrawn(drawn.rows, styles: drawn.styles)
         return Reapplied(block: block, missingFonts: missingFonts(of: block), notes: [])
@@ -64,10 +64,12 @@ extension ImportedKaraokeBlockEngine {
 
     static func choreographedRows(_ block: ImportedKaraokeBlock) -> [KaraokeScriptEvent] { drawnRows(block).rows }
 
-    /// - Parameter elsewhere: 19j: lines that a template draws.
+    /// - Parameters:
+    ///   - elsewhere: 19j: lines that a template draws.
+    ///   - sound: 19k: of the song, in times of the video, for vocalists whose effects follow it.
     /// - Returns: The rows, the styles that they need besides those of the script, and how far the lines of a template have to stay away
     ///   from the edge.
-    static func drawnRows(_ block: ImportedKaraokeBlock, elsewhere: Set<UUID> = []) -> (rows: [KaraokeScriptEvent], styles: [String], away: [UUID: Double]) {
+    static func drawnRows(_ block: ImportedKaraokeBlock, elsewhere: Set<UUID> = [], sound: KaraokeSoundEnvelope? = nil) -> (rows: [KaraokeScriptEvent], styles: [String], away: [UUID: Double]) {
         let resolution = block.resolution, canvas = CGSize(width: resolution.playRes.x, height: resolution.playRes.y)
         let styles = Dictionary(block.styles.compactMap { KaraokeScriptStyle(line: $0) }.map { ($0.name, $0) }) { first, _ in first }
         guard let fallback = styles["Default"] ?? KaraokeScriptStyle(line: "Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,16,16,24,1") else { return ([], [], [:]) }
@@ -152,7 +154,8 @@ extension ImportedKaraokeBlockEngine {
                 let start = startCs - leads.inMs / 10, total = endCs + leads.outMs / 10 - start
                 if !isInLane, choreography?.lane(at: place) == 1 { look.away += step(look) }
                 for style in sung.styles { extra[style.name] = style.line }
-                return sung.events(at: look, choreography: choreography, place: place, leadCs: leads.inMs / 10, durationCs: total, isFixed: isInLane || choreography?.hasLanes == true, escape: escape).map {
+                return sung.events(at: look, choreography: choreography, place: place, leadCs: leads.inMs / 10, durationCs: total, isFixed: isInLane || choreography?.hasLanes == true,
+                                   sound: sound?.from(start * 10), escape: escape).map {
                     var row = row(start + $0.event.startCs, start + $0.event.endCs, $0.event.layer, $0.event.text)
                     row.style = $0.style
                     if $0.style != event.style { (row.marginL, row.marginR, row.marginV) = (String(Int(look.margins.left)), String(Int(look.margins.right)), String(Int(look.margins.vertical))) }

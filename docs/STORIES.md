@@ -1623,6 +1623,20 @@ Acceptance:
 - [unit] `KaraokePresetSharingTests`, `TranslatorNotesSpreadsheetAndArchiveTests`: project archives are `.stts` files, from export to restore and `mls-cli verify-archive`. No other extension is read, and no code or guide names the one of before.
 Status: done
 
+### S-127 Tap timing, beats, notes and effects that follow the sound
+As a typesetter, I time a song by holding Space while it plays at half speed, check it against the beat and the notes of the voice, and let effects get stronger where the singer does, without a line of code.
+Checkpoint: `19k`
+Screens: Karaoke, Sub Review (**Karaoke Animation**)
+Depends: S-121, S-124, S-126
+Acceptance:
+- [unit] `KaraokeTapRecorderTests`, `KaraokeTimingSessionTests`: holding Space stamps the start and end of each syllable in hundredths of a second, and a short tap lasts until the next one. Nothing changes before the take ends, and all of it is one `⌘Z` step. Esc leaves the line alone, Delete takes one tap back, and locked timing refuses a take, also in a Song Block.
+- [unit] `KaraokeTimingKeyTests`, `KaraokeTimingStripTests`: 0.5×, 0.75× and 1× keep the pitch. `S` plays the syllable, `R` the line, `Q` and `W` 300 ms before and after the divider, `Z` and `X` choose one, `←` and `→` move it by 10 ms and with Shift by 50 ms, `A` and `F` scroll, `G` or `Return` keeps it and goes on. Text boxes keep their keys.
+- [unit] `KaraokeBeatGridTests`, `KaraokeSoundAppTests`: the tempo of click tracks from 90 to 174 BPM and their first beat are found, noise has none, and three taps or more make a grid too. Beats can be moved, halved, doubled and divided, are saved with the song and never draw anything in the export.
+- [unit] `KaraokePitchTests`: steady notes from 82 to 880 Hz are found within a quarter of a semitone, a melisma is followed from note to note, and noise and silence have none. All of it runs off the main thread, can be canceled and is kept for the next time.
+- [unit] `KaraokeAudioReactiveTests`, `KaraokeSoundEnvelopeTests`: glows, jumps, particles and backdrops follow the loudness of the voice or the hits of the music, between a floor and a ceiling, and the same line always gets the same events, 600 at most. The line keeps its sound, so an export needs no audio. Without a sound it follows an example curve. Animations, lines, presets and projects of before read and write byte for byte as they did.
+- [unit] `ASSNumberFormatTests`: `ASSNumber.format` writes the same bytes as before without `String(format:)`, also next to a half.
+Status: done
+
 ### S-131 MLX vocal separation, de-reverb, forced alignment, 30s shootout and Stage 3 `[Sxx]` injection
 As a typesetter, the local Python worker isolates and de-reverbs vocals in pure MLX with single-model unified-memory discipline, aligns Japanese and multilingual karaoke syllables with `mms-300m` and `Qwen3-ForcedAligner`, benchmarks vocal separators over a 30-second window, and carries MOSS `[Sxx]` speaker tags cleanly through Stage 3 without adding any Python dependencies.
 Checkpoint: `19o`
@@ -1648,7 +1662,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-126` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-127` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

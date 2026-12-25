@@ -62,6 +62,10 @@ nonisolated struct KeyDown: Sendable {
     let flags: NSEvent.ModifierFlags
     let isRepeat: Bool
     let windowNumber: Int
+    /// 19k: whether the key was let go, for a view that asks for that too.
+    let isUp: Bool
+    /// When it happened, in seconds since the Mac started.
+    let uptime: TimeInterval
 
     init(_ event: NSEvent) {
         code = event.keyCode
@@ -69,6 +73,7 @@ nonisolated struct KeyDown: Sendable {
         flags = event.modifierFlags.intersection([.shift, .control, .command, .option])
         isRepeat = event.isARepeat
         windowNumber = event.windowNumber
+        (isUp, uptime) = (event.type == .keyUp, event.timestamp)
     }
 }
 
@@ -76,6 +81,9 @@ nonisolated struct KeyDown: Sendable {
 /// goes no further, so nothing else acts on it and macOS plays no alert sound for it.
 class KeyMonitorView: NSView {
     private var token: Any?
+
+    /// What it sees. Without another answer, keys that go down.
+    var events: NSEvent.EventTypeMask { .keyDown }
 
     /// Whether this view used the key. `isEditingText` is true while a text box has the focus.
     func consumes(_ press: KeyDown, isEditingText: Bool) -> Bool { false }
@@ -91,7 +99,7 @@ class KeyMonitorView: NSView {
         super.viewDidMoveToWindow()
         stop()
         guard window != nil else { return }
-        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        token = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             let press = KeyDown(event)
             return MainActor.assumeIsolated { self?.receives(press) == true } ? nil : event
         }

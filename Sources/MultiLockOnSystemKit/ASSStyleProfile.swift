@@ -740,9 +740,46 @@ extension CharacterDialogueStyleOverride: Codable {
 
 /// Locale-independent ASS number formatting: at most two decimals, no trailing zeros (`2.4`, `48`).
 public enum ASSNumber {
+    private static let powers: [Double] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000]
+
+    /// 19k: an animated line has thousands of these, so the digits are written straight into the text. It is what `String(format:locale:)`
+    /// writes, to the last byte. With a locale that is not what `printf` does: it rounds the shortest decimal of the number, and a half of
+    /// that goes to the even digit, so 0.015 is 0.02 and 0.005 is 0.
     public static func format(_ value: Double, maxFractionDigits: Int = 2) -> String {
         guard value.isFinite else { return "0" }
-        let fixed = String(format: "%.\(max(0, maxFractionDigits))f", locale: Locale(identifier: "en_US_POSIX"), value)
+        let digits = max(0, maxFractionDigits)
+        guard digits < powers.count else { return printed(value, digits) }
+        let power = powers[digits], scaled = value.magnitude * power
+        // Up to here a half has 15 digits, and no other decimal of that length is the same number.
+        guard scaled < 1e14 else { return printed(value, digits) }
+        var whole = scaled.rounded(.down)
+        // The division gives the number that is closest to the half, so this is the half itself, or on the same side of it.
+        let half = (whole * 10 + 5) / (power * 10)
+        if value.magnitude > half || value.magnitude == half && !whole.truncatingRemainder(dividingBy: 2).isZero { whole += 1 }
+        var number = UInt64(whole), places = digits
+        guard number != 0 else { return "0" }
+        while places > 0, number.isMultiple(of: 10) { (number, places) = (number / 10, places - 1) }
+        return String(unsafeUninitializedCapacity: 24) { text in
+            // From the last digit to the first one, and then to the start of the text.
+            var start = 24, written = 0
+            func add(_ byte: UInt8) {
+                start -= 1
+                text[start] = byte
+            }
+            while number > 0 || written <= places {
+                if written == places, places > 0 { add(UInt8(ascii: ".")) }
+                add(UInt8(ascii: "0") + UInt8(number % 10))
+                (number, written) = (number / 10, written + 1)
+            }
+            if value < 0 { add(UInt8(ascii: "-")) }
+            for place in start..<24 { text[place - start] = text[place] }
+            return 24 - start
+        }
+    }
+
+    /// The long way, as it was before 19k. Numbers that no script has still go here.
+    static func printed(_ value: Double, _ digits: Int) -> String {
+        let fixed = String(format: "%.\(digits)f", locale: Locale(identifier: "en_US_POSIX"), value)
         guard fixed.contains(".") else { return fixed == "-0" ? "0" : fixed }
         var trimmed = Substring(fixed)
         while trimmed.last == "0" { trimmed = trimmed.dropLast() }

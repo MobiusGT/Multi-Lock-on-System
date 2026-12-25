@@ -164,16 +164,18 @@ public enum ImportedKaraokeBlockEngine {
     }
 
     /// Makes the effect of a song again from its lyrics. The old rows of this song go, and nothing else changes.
-    /// - Parameter fonts: The attachments of the video or the font files of the project.
+    /// - Parameters:
+    ///   - fonts: The attachments of the video or the font files of the project.
+    ///   - sound: 19k: how loud the song is, in times of the video, for vocalists whose effects follow it. The rows keep what they made of it.
     public static func reapply(
-        _ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = [], video: KaraokeVideoShape = .init(), limits: KaraokeLuaLimits = .song
+        _ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = [], video: KaraokeVideoShape = .init(), sound: KaraokeSoundEnvelope? = nil, limits: KaraokeLuaLimits = .song
     ) async throws -> Reapplied {
         guard !block.templates.isEmpty || block.choreography != nil || block.hasVocalists else { throw ImportedKaraokeError.noTemplates }
         guard !block.lines.isEmpty else { throw ImportedKaraokeError.noLines }
         // 19j: some lines are drawn by the app and others by a template.
-        if block.hasVocalists { return try await staged(block, fonts: fonts, video: video, limits: limits) }
+        if block.hasVocalists { return try await staged(block, fonts: fonts, video: video, sound: sound, limits: limits) }
         // 19i: no script has to run for it.
-        if block.choreography != nil { return try await choreographed(block) }
+        if block.choreography != nil { return try await choreographed(block, sound: sound) }
         var block = block
         block.wakeTemplate()
         // As Aegisub does: the source stays in the script as a comment.

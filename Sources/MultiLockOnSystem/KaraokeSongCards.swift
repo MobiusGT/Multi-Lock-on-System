@@ -373,7 +373,7 @@ private struct KaraokeSongLyrics: View {
                 }
             }
             if let shown {
-                strip(shown)
+                if let line = model.studioLine(shown, in: song, of: episode, undoManager: undoManager) { KaraokeTimingStrip(line: line) }
                 KaraokeSyllableSingers(song: song, episode: episode, line: shown)
             }
         }
@@ -411,19 +411,6 @@ private struct KaraokeSongLyrics: View {
             .labelStyle(.iconOnly)
             .controlSize(.small)
             .help("Show the sound of this line with its syllables to drag, play, split and merge")
-        }
-    }
-
-    private func strip(_ line: ImportedKaraokeLine) -> some View {
-        let locks = model.subReviewTools.songs.locks[line.id] ?? []
-        return KaraokeLineStrip(
-            track: SyllableTrack(line: line.id, karaoke: line.karaoke, startMs: line.startMs, endMs: line.endMs, isLocked: locks.isTimingLocked)
-        ) { new, old, name in
-            // The line can have changed since the strip was drawn.
-            guard model.karaokeSong(song, of: episode)?.lines.first(where: { $0.id == line.id })?.karaoke == old else { return }
-            model.setSongSyllables(new, line: line.id, in: song, of: episode, name: name, undoManager: undoManager)
-        } setTimes: { start, end in
-            model.setSongLineTimes(startMs: start, endMs: end, line: line.id, in: song, of: episode, undoManager: undoManager)
         }
     }
 
@@ -486,85 +473,6 @@ private struct KaraokeSongSwatch: View {
             if !Task.isCancelled { replace(draft) }
         }
         .onChange(of: swatch.hex) { draft = nil }
-    }
-}
-
-// MARK: - The sound of a line
-
-/// A line of the Karaoke page on its waveform, with its syllables to drag and play.
-struct KaraokeLineStrip: View {
-    @Environment(AppModel.self) private var model
-    let track: SyllableTrack
-    let commit: @MainActor (_ new: CueKaraoke, _ old: CueKaraoke, _ name: String) -> Void
-    let setTimes: @MainActor (Int, Int) -> Void
-    @State private var window: AudioWaveformWindow?
-    @State private var failure: String?
-    @State private var drag = SyllableDrag()
-    @State private var cache = AudioWaveformWindowCache(capacity: 4)
-
-    private struct Request: Equatable {
-        let startMs: Int
-        let endMs: Int
-        let video: URL?
-        let revision: Int
-        let isDry: Bool
-    }
-
-    private static let height: CGFloat = 80
-
-    var body: some View {
-        let actions = SyllableActions(play: play, commit: commit)
-        AudioWaveformStripView(
-            window: window, activeStartMs: track.startMs, activeEndMs: track.endMs, playheadMs: -1, sceneCutMs: model.karaokeSceneCutMs, neighborSpans: [],
-            isLoading: window == nil && failure == nil, errorMessage: failure,
-            onSeek: { ms in
-                model.ensureKaraokeVideoLoaded()
-                model.karaokePreviewPlayer.seek(toMs: ms)
-            },
-            onCommitTiming: { if !track.isLocked { setTimes($0, $1) } },
-            playbackController: model.karaokePreviewPlayer, stripHeight: Self.height
-        )
-        .overlay(alignment: .top) {
-            if let window {
-                SyllableOverlay(
-                    track: track, viewport: WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs), drag: drag, actions: actions,
-                    keepsLineHandles: true
-                )
-                .frame(height: Self.height)
-            }
-        }
-        .task(id: Request(
-            startMs: track.startMs, endMs: track.endMs, video: model.karaokeVideoURL, revision: model.cacheRevision, isDry: model.karaokePipeline.showsDryStem
-        )) { await load() }
-    }
-
-    private func play(_ span: ClosedRange<Int>) {
-        model.ensureKaraokeVideoLoaded()
-        model.karaokePreviewPlayer.playRange(startMs: span.lowerBound, endMs: span.upperBound, preRollMs: 0)
-    }
-
-    private func load() async {
-        failure = nil
-        let start = track.startMs, end = max(track.startMs + 1, track.endMs)
-        guard !Store.isOverridden else {
-            let range = AudioWaveformExtractor.computeWindowRange(cueStartMs: start, cueEndMs: end, mediaDurationMs: nil)
-            window = AudioWaveformWindow.syntheticPreview(windowStartMs: range.startMs, windowEndMs: range.endMs)
-            return
-        }
-        guard model.karaokeVideoURL != nil else {
-            (window, failure) = (nil, "Attach a video to see the sound of this line")
-            return
-        }
-        let sound = if let job = model.karaokeJobUID { await model.shownSound(of: job) } else { model.karaokePCMSource }
-        do {
-            let loaded = try await cache.loadWindow(
-                cachedWavURL: sound.cachedWavURL, videoURL: sound.videoURL, audioTrackIndex: sound.audioTrackIndex, ffmpegPath: sound.ffmpegPath,
-                cueStartMs: start, cueEndMs: end
-            )
-            if !Task.isCancelled { window = loaded }
-        } catch {
-            if !Task.isCancelled { (window, failure) = (nil, error.localizedDescription) }
-        }
     }
 }
 
@@ -654,6 +562,18 @@ struct KaraokeSongBadges: View {
 }
 
 extension AppModel {
+    /// 19k: plays the next line of the same style, or with -1 the one before.
+    func showSongLine(_ step: Int, after line: UUID, in id: UUID, of episode: UUID) {
+        guard let song = karaokeSong(id, of: episode), let style = song.lines.first(where: { $0.id == line })?.event.style else { return }
+        let lines = song.lines.filter { $0.event.style == style }.sorted { $0.startMs < $1.startMs }
+        guard let place = lines.firstIndex(where: { $0.id == line }), lines.indices.contains(place + step) else { return }
+        let next = lines[place + step]
+        subReviewTools.songs.selected = .init(song: id, line: next.id)
+        karaokeSound.jump = song.pairedLines.first { $0.contains { $0.id == next.id } }?.first.map { .group($0.id) }
+        ensureKaraokeVideoLoaded()
+        karaokePreviewPlayer.playRange(startMs: next.startMs, endMs: next.endMs, preRollMs: 500)
+    }
+
     func openKaraokeSong(_ song: UUID, of episode: UUID) {
         guard flushPendingCueEdits() else { return }
         if karaokeJobUID != episode { selectKaraokeJob(episode) }

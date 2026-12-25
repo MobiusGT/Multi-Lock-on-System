@@ -22,9 +22,8 @@ extension KaraokeLineAnimator {
     /// Everything that is a blurred or faint copy of a sung syllable, around its middle.
     func echoes(_ pieces: [KaraokeLineLayout.Piece], look: Look, escape: (String) -> String) -> [KaraokeAnimatedEvent] {
         let ghost = animation.beats[.ghostAfterimage]?.safe, hasGlow = animation.fillEffect == .dualLayerGlow, stays = settled(pieces)
-        let ink = animation.beats[.inkBleedBloom]?.safe, ribbon = animation.beats[.motionEchoRibbon]?.safe
-        let halo = animation.popReturn?.kind == .popGlowHalo ? animation.popReturn?.amount.safe : nil
-        guard let colors = look.colors, hasGlow || [ghost, ink, ribbon, halo].contains(where: { $0 != nil }) else { return [] }
+        let ribbon = animation.beats[.motionEchoRibbon]?.safe, hasInk = animation.beats[.inkBleedBloom] != nil, hasHalo = animation.popReturn?.kind == .popGlowHalo
+        guard let colors = look.colors, hasGlow || hasInk || hasHalo || ghost != nil || ribbon != nil else { return [] }
         let shared = tags.joined() + (isVertical ? "\\frz-90" : "")
         func event(_ piece: KaraokeLineLayout.Piece, _ window: Range<Int>, from offset: Double = 0, _ tags: (Int) -> String) -> KaraokeAnimatedEvent? {
             let start = max(window.lowerBound, stays.lowerBound), end = min(window.upperBound, stays.upperBound), center = piece.center
@@ -38,9 +37,10 @@ extension KaraokeLineAnimator {
         func blur(_ size: Double) -> String { "\\blur\(Self.pixels(size * unit))" }
         func glow(_ piece: KaraokeLineLayout.Piece) -> KaraokeAnimatedEvent? {
             event(piece, (piece.startCs * 10)..<(piece.endCs * 10 + 200)) { length in
-                let color = colors.flashOutline, half = length / 2
-                return "\\1c\(color)\\3c\(color)\\1a&H80&\\3a&H80&\\shad0\\bord\(Self.pixels(look.outline + 2 * unit))\(blur(4))"
-                    + "\\t(0,\(half),\\3a&H40&\(blur(7)))\\t(\(half),\(length),\\1a&HFF&\\3a&HFF&\(blur(4)))"
+                // 19k: a loud syllable glows wider and brighter.
+                let color = colors.flashOutline, half = length / 2, gain = gain(.glow, of: piece), peak = String(format: "&H%02X&", 255 - Int(min(255, 191 * gain).rounded()))
+                return "\\1c\(color)\\3c\(color)\\1a&H80&\\3a&H80&\\shad0\\bord\(Self.pixels(look.outline + 2 * unit * gain))\(blur(4 * gain))"
+                    + "\\t(0,\(half),\\3a\(peak)\(blur(7 * gain)))\\t(\(half),\(length),\\1a&HFF&\\3a&HFF&\(blur(4 * gain)))"
             }
         }
         /// A copy that grows and goes away, for as long as the syllable is sung.
@@ -58,7 +58,8 @@ extension KaraokeLineAnimator {
             }
         }
         return pieces.filter { $0.endCs > $0.startCs }.flatMap { piece in
-            let accent = "\\1c\(colors.flashOutline)\\3c\(colors.flashOutline)\\shad0"
+            let accent = "\\1c\(colors.flashOutline)\\3c\(colors.flashOutline)\\shad0", own = reacting(to: piece).animation
+            let ink = own.beats[.inkBleedBloom]?.safe, halo = hasHalo ? own.popReturn?.amount.safe : nil
             return ([
                 hasGlow ? glow(piece) : nil, ghost.flatMap { echo(piece, $0, grows: 30, "\\1c\(colors.sung)\\3c\(colors.flashOutline)\\shad0\\alpha&H90&\(blur(2))") },
                 ink.flatMap { echo(piece, $0, grows: 15, "\(accent)\\alpha&H50&\\blur0", blur(8)) },

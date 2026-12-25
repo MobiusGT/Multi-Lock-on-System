@@ -288,6 +288,8 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
     public var document: KaraokeDocument?
     /// 19d-3a: songs of imported scripts and songs with an effect of the app. Nil without any, so older projects stay as they were.
     public var importedBlocks: [ImportedKaraokeBlock]?
+    /// 19k: the beats of the song in `document`. Nil until someone looks for them.
+    public var beatGrid: KaraokeBeatGrid?
 
     public init(
         rawLyrics: String,
@@ -297,8 +299,10 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
         songEndMs: Int,
         renderConfig: KaraokeRenderConfig = KaraokeRenderConfig(),
         document: KaraokeDocument? = nil,
-        importedBlocks: [ImportedKaraokeBlock]? = nil
+        importedBlocks: [ImportedKaraokeBlock]? = nil,
+        beatGrid: KaraokeBeatGrid? = nil
     ) {
+        self.beatGrid = beatGrid
         self.rawLyrics = rawLyrics
         self.rawTranslation = rawTranslation
         self.requestedCutMode = requestedCutMode

@@ -297,6 +297,13 @@ public struct KaraokeVocalistCast: Codable, Equatable, Sendable {
     /// Keeps the singers at their moments of a line whose syllables were divided, joined or typed anew.
     mutating func follow(_ old: CueKaraoke, _ new: CueKaraoke, line: UUID) {
         guard var own = assignments[line], !own.syllables.isEmpty, old.syllables.count != new.syllables.count else { return }
+        // 19k: only the pauses are others, as after a take, so every syllable is still the same one at another time.
+        let places = (old.syllables.indices.filter { !old.syllables[$0].isPause }, new.syllables.indices.filter { !new.syllables[$0].isPause })
+        if places.0.map({ old.syllables[$0].text }) == places.1.map({ new.syllables[$0].text }) {
+            own.syllables = Dictionary(uniqueKeysWithValues: zip(places.0, places.1).compactMap { source, place in own.syllables[source].map { (place, $0) } })
+            assignments[line] = own.isEmpty ? nil : own
+            return
+        }
         let before = old.boundaries, after = new.boundaries
         own.syllables = Dictionary(uniqueKeysWithValues: new.syllables.indices.compactMap { place in
             // The middle of the new syllable, in the times of the old ones.

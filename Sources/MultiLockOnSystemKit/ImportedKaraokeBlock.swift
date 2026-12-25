@@ -111,6 +111,8 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
     public internal(set) var placement: KaraokeBlockPlacement?
     /// Styles that were made for the vocalists, by name.
     var castStyles: [String] = []
+    /// 19k: the beats of the song, for the strips of its lines. It draws nothing on the video.
+    public var beatGrid: KaraokeBeatGrid?
 
     public struct Resting: Codable, Equatable, Sendable {
         var effects: [KaraokeScriptEvent]
@@ -134,7 +136,7 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
         (self.choreography, self.lineChoreographyOverrides, self.cast) = (choreography, lineChoreographyOverrides, cast)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, section, scriptInfo, styles, templates, lines, effects, mutedLayers, needsReapply, choreography, lineChoreographyOverrides, resting, cast, placement, castStyles }
+    private enum CodingKeys: String, CodingKey { case id, name, section, scriptInfo, styles, templates, lines, effects, mutedLayers, needsReapply, choreography, lineChoreographyOverrides, resting, cast, placement, castStyles, beatGrid }
 
     /// A field that is missing or that a newer version writes in another way is empty, so the rest of the project still opens.
     public init(from decoder: Decoder) throws {
@@ -151,6 +153,7 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
         )
         resting = try? c.decodeIfPresent(Resting.self, forKey: .resting)
         (placement, castStyles) = (try? c.decodeIfPresent(KaraokeBlockPlacement.self, forKey: .placement), list(.castStyles))
+        beatGrid = try? c.decodeIfPresent(KaraokeBeatGrid.self, forKey: .beatGrid)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -175,6 +178,8 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
         try c.encodeIfPresent(cast, forKey: .cast)
         try c.encodeIfPresent(placement, forKey: .placement)
         if !castStyles.isEmpty { try c.encode(castStyles, forKey: .castStyles) }
+        // 19k
+        try c.encodeIfPresent(beatGrid, forKey: .beatGrid)
     }
 
     // MARK: What it is
@@ -235,6 +240,7 @@ public struct ImportedKaraokeBlock: Identifiable, Codable, Equatable, Sendable {
             }
             resting = waiting
         }
+        beatGrid = beatGrid?.moved(byMs: Double(delta))
         // The rows moved along, so they still belong to the lines.
         needsReapply = reapply
         return delta

@@ -171,6 +171,8 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
     public var style: KaraokeStyle
     /// 19d-3a: the tags of an imported line before its first syllable. Nil without any.
     public var leadTags: String?
+    /// 19k: how loud the line is, from its start, for an animation that follows it. Nil without one.
+    public var sound: KaraokeSoundEnvelope?
 
     public init(leadCs: Int = 0, syllables: [Syllable], tagStyle: KaraokeTagStyle = .kf, style: KaraokeStyle = KaraokeStyle()) {
         (self.leadCs, self.syllables, self.tagStyle, self.style) = (max(0, leadCs), syllables, tagStyle, style)
@@ -224,6 +226,7 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
             lead += taken
         }
         copy.leadCs = max(0, lead)
+        copy.sound = sound?.from(delta)
         return copy
     }
 
@@ -252,6 +255,7 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
         guard !first.text.isEmpty, !second.text.isEmpty else { return nil }
         second.leadTags = nil
         second.leadCs = 0
+        second.sound = sound?.from(time * 10)
         return (first, second.moved(startByMs: (cut - time) * 10))
     }
 
@@ -364,11 +368,12 @@ struct CueKaraokeStyles {
             looks.insert(.init(outline: outline + Self.pixels(style.glowSize, scale) / 2, shadow: 0, blur: Self.pixels(style.glowSize, scale), layer: 0), at: 0)
         }
         let splits = KaraokeLineAnimator.splits(karaoke.animation, layout)
-        let animator = KaraokeLineAnimator(
+        var animator = KaraokeLineAnimator(
             animation: karaoke.animation, fill: karaoke.tagStyle, durationCs: total, box: layout.box, canvas: canvas, fontSize: Double(font.size),
             tags: isItalic ? ["\\i1"] : [], alignment: isCentered ? "\\an5" : isTop ? "\\an8" : "", seed: KaraokeDice.seed(karaoke.text), splits: splits,
             place: place
         )
+        animator.sound = karaoke.sound?.from(-leads.inMs)
         let events = animator.events(
             syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered || away > 0 || choreography?.hasLanes == true), looks: looks, escape: escape
         )

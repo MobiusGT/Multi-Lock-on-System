@@ -19,6 +19,7 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 | Karaoke: page and styles | `KaraokeView`, `KaraokeAnimations` · [App](file-maps/app.md) | `KaraokeEngine`, `KaraokeStyling` · [Kit](file-maps/kit.md) |
 | Karaoke: effects library | `KaraokeAnimationLibraryView`, `KaraokeCustomizerView`, `KaraokeSlotEditors` · [App](file-maps/app.md) | `KaraokeCuratedPresets`, `KaraokeAnimationLibrary`, `KaraokeLineAnimator`, `KaraokeEventBudget` · [Kit](file-maps/kit.md) |
 | Karaoke: Song Blocks and templates | `KaraokeSongs`, `KaraokeSongCards` · [App](file-maps/app.md) | `ImportedKaraokeBlockEngine`, `KaraokeTemplatePreset`, `KaraokeLuaRuntime` · [Kit](file-maps/kit.md) |
+| Karaoke: tap timing, beats, notes and effects that follow the sound | `KaraokeTimingStrip`, `KaraokeTimingSession`, `KaraokeSound` · [App](file-maps/app.md) | `KaraokeTapRecorder`, `KaraokeAudioAnalysis`, `KaraokeAudioReactive` · [Kit](file-maps/kit.md) |
 | Karaoke: vocalists, kanji, placement and `.gatx` presets | `KaraokeVocalists`, `KaraokeKanjiTimerSheet`, `KaraokePresetSharing` · [App](file-maps/app.md) | `KaraokeVocalistStyling`, `KaraokeKanjiTimer`, `KaraokeGATXCodec` · [Kit](file-maps/kit.md) |
 | Karaoke: syllables and the Karaoke Pipeline | `SyllableDividers`, `AppModel+SyllableTiming`, `KaraokePipeline` · [App](file-maps/app.md) | `KaraokeSyllableEditing`, `KaraokePipelineConfiguration`, `WorkerProtocol+V130` · [Kit](file-maps/kit.md) |
 | Flagged Review | `FlaggedReviewView` · [App](file-maps/app.md) | `ShowNoiseRules` · [Kit](file-maps/kit.md) |

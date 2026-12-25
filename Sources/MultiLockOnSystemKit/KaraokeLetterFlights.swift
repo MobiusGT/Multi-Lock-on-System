@@ -231,6 +231,7 @@ extension KaraokeLineAnimator {
     ) -> (cells: [Cell], end: Int)? {
         guard animation.movesSungLetters, detail.hasLetters, piece.endCs > piece.startCs, !reach.edges.isEmpty else { return nil }
         let start = piece.startCs * 10, length = (piece.endCs - piece.startCs) * 10, letters = singles(piece, reach: reach, shares: shares)
+        let animation = reacting(to: piece).animation
         let ripple = animation.beats[.waveRipple]?.safe, pop = animation.popReturn?.kind == .perCharacterWavePop ? animation.popReturn?.amount.safe : nil
         let speed = max(ripple?.speed ?? 0, pop?.speed ?? 0), rise = max(20, Int(100 / speed / 10) * 10), step = min(50 / speed, 0.6 * Double(length) / Double(max(1, letters.count)))
         var end = start + length, gone = 0.0, left = (isVertical ? piece.center.y : piece.center.x) - piece.length / 2

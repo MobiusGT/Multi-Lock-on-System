@@ -809,6 +809,8 @@ final class AppModel {
             persistKaraokeState()
         }
     }
+    /// 19k: the beats of the song in `karaokeDocument`.
+    var karaokeBeatGrid: KaraokeBeatGrid? { didSet { if karaokeBeatGrid != oldValue { persistKaraokeState() } } }
     /// Media path the current `karaokeDocument` was timed against.
     var karaokeDocumentMediaPath: String? = nil
     var karaokeWarnings: [String] = []

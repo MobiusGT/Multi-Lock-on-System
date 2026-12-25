@@ -161,12 +161,19 @@ extension KaraokeLineAnimator {
         let each = min(backdrop.variant.eventsEach, max(1, limit / max(1, sung.count * max(1, inks.count))))
         let hues = (ASSExporter.assColorCode(fromHex: backdrop.primaryHex) ?? colors.flashOutline, ASSExporter.assColorCode(fromHex: backdrop.accentHex) ?? colors.sung)
         let settled = settled(pieces)
+        /// 19k: a loud syllable has a larger and clearer shape behind it.
+        func own(_ piece: KaraokeLineLayout.Piece) -> BehindSyllableBackdrop {
+            var copy = backdrop
+            let gain = gain(.backdrop, of: piece)
+            (copy.scale, copy.opacity) = (backdrop.scale * gain, min(1, backdrop.opacity * gain))
+            return copy
+        }
         guard inks.isEmpty else {
             // 19j: the layers of an icon one after the other, so each one is on top of the one before it.
             var events: [KaraokeAnimatedEvent] = []
             let step = max(1, Int((Double(sung.count * each * inks.count) / Double(limit)).rounded(.up)))
             for (number, item) in sung.enumerated() where number.isMultiple(of: step) {
-                let layers = inks.map { shapes(backdrop, behind: item.element, number: item.offset, count: each, colors: hues, settled: settled, ink: $0) }
+                let layers = inks.map { shapes(own(item.element), behind: item.element, number: item.offset, count: each, colors: hues, settled: settled, ink: $0) }
                 for place in layers[0].indices {
                     let end = min(durationCs, layers[0][place].endCs)
                     guard layers[0][place].startCs >= 0, end - layers[0][place].startCs >= 6, events.count + layers.count <= limit else { continue }
@@ -181,7 +188,7 @@ extension KaraokeLineAnimator {
             return events
         }
         let events = sung.flatMap { place, piece in
-            shapes(backdrop, behind: piece, number: place, count: each, colors: hues, settled: settled).compactMap { shape -> KaraokeAnimatedEvent? in
+            shapes(own(piece), behind: piece, number: place, count: each, colors: hues, settled: settled).compactMap { shape -> KaraokeAnimatedEvent? in
                 let end = min(durationCs, shape.endCs)
                 guard shape.startCs >= 0, end - shape.startCs >= 6 else { return nil }
                 return KaraokeAnimatedEvent(

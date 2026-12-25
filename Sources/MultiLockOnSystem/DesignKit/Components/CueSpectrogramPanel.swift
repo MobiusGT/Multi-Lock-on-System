@@ -73,6 +73,7 @@ struct CueSpectrogramPanel: View {
         // The live video of Gallery and Classic. The other views have none.
         let player = model.isGalleryVideoReady && model.galleryVideo?.jobUID == cue.jobUID ? model.galleryPlayer : nil
         let cuts = model.sceneCuts(of: cue.jobUID).filter { $0 > view.startMs && $0 < view.endMs }
+        let seek: @MainActor (Int) -> Void = { [model] in model.scrubGalleryVideo(toMs: $0, isFinal: true) }
         return SpectrogramPicture(
             viewport: view, tiles: shown.tiles, line: cue.startMs...max(cue.startMs, cue.endMs), neighbors: neighbors, sceneCutMs: cuts
         )
@@ -85,7 +86,7 @@ struct CueSpectrogramPanel: View {
             .allowsHitTesting(false)
         }
         .overlay(alignment: .leading) { SpectrogramScale().allowsHitTesting(false) }
-        .overlay { SpectrogramPointer(viewport: view, canSeek: player != nil) }
+        .overlay { SpectrogramPointer(viewport: view, seek: player == nil ? nil : seek) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Spectrogram")
         .accessibilityValue("0 to 8 kilohertz, \(cuts.count) scene \(cuts.count == 1 ? "cut" : "cuts")")
@@ -129,7 +130,7 @@ struct CueSpectrogramPanel: View {
 }
 
 /// The tiles, the line, its neighbors and the scene cuts. It is drawn again only when one of them changes.
-private struct SpectrogramPicture: View, Equatable {
+struct SpectrogramPicture: View, Equatable {
     let viewport: WaveformViewport
     let tiles: [SpectrogramTimeTile]
     let line: ClosedRange<Int>
@@ -166,7 +167,7 @@ private struct SpectrogramPicture: View, Equatable {
 }
 
 /// The frequencies at the left edge.
-private struct SpectrogramScale: View {
+struct SpectrogramScale: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("8 kHz")
@@ -183,10 +184,10 @@ private struct SpectrogramScale: View {
 }
 
 /// The time and frequency under the pointer. A click moves the video there. Only this view follows the pointer.
-private struct SpectrogramPointer: View {
-    @Environment(AppModel.self) private var model
+struct SpectrogramPointer: View {
     let viewport: WaveformViewport
-    let canSeek: Bool
+    /// Nil without a video.
+    let seek: (@MainActor (Int) -> Void)?
     @State private var pointer: CGPoint?
 
     var body: some View {
@@ -197,7 +198,7 @@ private struct SpectrogramPointer: View {
                 .onContinuousHover { phase in
                     if case .active(let point) = phase { pointer = point } else { pointer = nil }
                 }
-                .onTapGesture { if canSeek { model.scrubGalleryVideo(toMs: ms(at: $0, in: size), isFinal: true) } }
+                .onTapGesture { seek?(ms(at: $0, in: size)) }
                 .overlay(alignment: .topTrailing) {
                     if let pointer {
                         Text(verbatim: "\(ClassicTimeField.text(ms(at: pointer, in: size))) · \(frequency(at: pointer, in: size))")
@@ -211,7 +212,7 @@ private struct SpectrogramPointer: View {
                     }
                 }
         }
-        .help("The frequencies of the sound. Brighter is louder" + (canSeek ? ". Click to move the video there" : ""))
+        .help("The frequencies of the sound. Brighter is louder" + (seek == nil ? "" : ". Click to move the video there"))
     }
 
     private func ms(at point: CGPoint, in size: CGSize) -> Int {

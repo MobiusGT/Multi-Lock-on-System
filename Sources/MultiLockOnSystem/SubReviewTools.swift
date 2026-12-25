@@ -77,6 +77,8 @@ final class SubReviewTools {
     let songs = KaraokeSongShelf()
     /// 19d-3b: how syllables are timed.
     let pipeline: KaraokePipelineSettings
+    /// 19k: what karaoke hears.
+    let sound: KaraokeSoundShelf
 
     /// Keeps a style under its name. One with the same name goes.
     func save(_ style: KaraokeStyle) {
@@ -111,6 +113,7 @@ final class SubReviewTools {
         self.defaults = defaults
         animations = KaraokeAnimationShelf(defaults: defaults)
         pipeline = KaraokePipelineSettings(defaults: defaults)
+        sound = KaraokeSoundShelf(defaults: defaults)
         showsSpectrogram = defaults?.bool(forKey: Self.spectrogramKey) ?? false
         savedStyles = defaults?.data(forKey: Self.stylesKey).flatMap { try? JSONDecoder().decode([KaraokeStyle].self, from: $0) } ?? []
         self.style = style(Self.styleKey) ?? KaraokeStyle()

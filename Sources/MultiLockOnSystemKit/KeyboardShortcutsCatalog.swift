@@ -4,7 +4,7 @@ import Foundation
 //
 // Every entry mirrors a binding that exists in the app today: `App.swift` menu commands, the
 // `ReviewKey` monitor (Flagged Review, STT Compare, Sub Compare, Timing Fixer), `TheaterQCKey`,
-// view-level `.keyboardShortcut`/`.onKeyPress` handlers (Capture & Queue, Flagged Review, Karaoke,
+// `KaraokeTimingKey`, view-level `.keyboardShortcut`/`.onKeyPress` handlers (Capture & Queue, Flagged Review, Karaoke,
 // `VideoCropOverlay`) and `MagneticTimelineView` drag modifiers. Update an entry whenever its binding changes.
 
 /// Where a shortcut works. `.global` works from every workspace.
@@ -433,6 +433,75 @@ public enum KeyboardShortcutsCatalog {
         ShortcutEntry(
             id: "timingfixer.ab", title: "Toggle Original/Suggested", detail: "Switch the preview between Original and Suggested timing.",
             keyCaps: ["A"], category: .playbackAndWaveform, scopes: [.timingFixer]
+        ),
+        // 19k: `KaraokeTimingKey`, for the line whose sound is open on the Karaoke page.
+        ShortcutEntry(
+            id: "karaoke.tap", title: "Tap Timing", detail: "Play the line and time its syllables: hold Space while a syllable is sung. Return keeps the take, Esc drops it.",
+            keyCaps: ["T"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.tap-syllable", title: "Time a Syllable", detail: "While Tap Timing records: press when the syllable starts and let go when it ends.",
+            keyCaps: ["Space"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.tap-back", title: "Take Back a Tap", detail: "While Tap Timing records: time the last syllable again.",
+            keyCaps: ["⌫"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.play-syllable", title: "Play Syllable", detail: "Play the chosen syllable at the chosen speed.",
+            keyCaps: ["S"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.play-line", title: "Play Karaoke Line", detail: "Play all of the line at the chosen speed.",
+            keyCaps: ["R"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.play-before", title: "Play Before Divider", detail: "Play the 300 ms before the start of the chosen syllable.",
+            keyCaps: ["Q"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.play-after", title: "Play After Divider", detail: "Play the 300 ms after the start of the chosen syllable.",
+            keyCaps: ["W"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.previous-syllable", title: "Previous Syllable", detail: "Choose the syllable before this one.",
+            keyCaps: ["Z"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.next-syllable", title: "Next Syllable", detail: "Choose the syllable after this one.",
+            keyCaps: ["X"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.scroll-left", title: "Scroll Sound Left", detail: "Show the sound before what is in view.",
+            keyCaps: ["A"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.scroll-right", title: "Scroll Sound Right", detail: "Show the sound after what is in view.",
+            keyCaps: ["F"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.nudge-back", title: "Divider 10 ms Earlier", detail: "Move the start of the chosen syllable. With ⇧ it moves 50 ms.",
+            keyCaps: ["←"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.nudge-forward", title: "Divider 10 ms Later", detail: "Move the start of the chosen syllable. With ⇧ it moves 50 ms.",
+            keyCaps: ["→"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.nudge-back-more", title: "Divider 50 ms Earlier", detail: "Move the start of the chosen syllable in a larger step.",
+            keyCaps: ["⇧", "←"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.nudge-forward-more", title: "Divider 50 ms Later", detail: "Move the start of the chosen syllable in a larger step.",
+            keyCaps: ["⇧", "→"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.next-line", title: "Keep and Next Line", detail: "Keep the changes, open the next line and play it. Return does the same.",
+            keyCaps: ["G"], category: .playbackAndWaveform, scopes: [.karaoke]
+        ),
+        ShortcutEntry(
+            id: "karaoke.previous-line", title: "Previous Karaoke Line", detail: "Keep the changes and open the line before this one. ⇧Return does the same.",
+            keyCaps: ["⇧", "G"], category: .playbackAndWaveform, scopes: [.karaoke]
         ),
     ]
 

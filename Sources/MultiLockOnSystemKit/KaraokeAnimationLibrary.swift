@@ -304,20 +304,28 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var choreography: KaraokeLineChoreography?
     /// 19j: what bounces from syllable to syllable with `KaraokeFillEffect.bouncingBallGuide`. Nil for the ball.
     public var guideIcon: CompositeVectorIcon?
+    /// 19k: which effects follow the voice or the beat. Nil for none, as in everything that was saved before.
+    public var audioReactive: KaraokeAudioReactiveConfig?
 
     public init(
         entrances: [KaraokeLineEffect: KaraokeEffectAmount] = [:], exits: [KaraokeLineEffect: KaraokeEffectAmount] = [:],
         beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
         popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
-        guideIcon: CompositeVectorIcon? = nil
+        guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
-        (self.choreography, self.guideIcon) = (choreography, guideIcon)
+        (self.choreography, self.guideIcon, self.audioReactive) = (choreography, guideIcon, audioReactive)
     }
 
-    public var isEmpty: Bool { self == .none }
+    /// 19k: a sound to follow does nothing without an effect.
+    public var isEmpty: Bool {
+        guard audioReactive != nil else { return self == .none }
+        var own = self
+        own.audioReactive = nil
+        return own == .none
+    }
 
     /// A beat belongs to one syllable, so each syllable needs events of its own. Effects of the whole line fit into one event, and
     /// what is drawn around it is an event of its own.
@@ -355,7 +363,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -370,7 +378,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
             fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
             gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop),
-            choreography: one(.choreography), guideIcon: one(.guideIcon)
+            choreography: one(.choreography), guideIcon: one(.guideIcon), audioReactive: one(.audioReactive)
         )
     }
 
@@ -391,6 +399,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(backdrop, forKey: .backdrop)
         try c.encodeIfPresent(choreography, forKey: .choreography)
         try c.encodeIfPresent(guideIcon, forKey: .guideIcon)
+        try c.encodeIfPresent(audioReactive, forKey: .audioReactive)
     }
 }
 

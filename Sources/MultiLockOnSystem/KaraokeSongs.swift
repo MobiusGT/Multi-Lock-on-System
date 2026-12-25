@@ -350,6 +350,16 @@ extension AppModel {
         changeSongLine(line, in: song, of: episode, name: name, needed: .timing, undoManager: undoManager) { $0.setSyllables(karaoke) }
     }
 
+    /// 19k: all times of a line in one step.
+    /// - Parameter old: What the take was made from. A line that has other times by now keeps those.
+    @discardableResult
+    func setSongTake(_ take: KaraokeLineTake, from old: KaraokeLineTake, line: UUID, in song: UUID, of episode: UUID, name: String, undoManager: UndoManager?) -> Bool {
+        guard let now = karaokeSong(song, of: episode)?.lines.first(where: { $0.id == line }), now.take == old, take != old else { return false }
+        return changeSongLine(line, in: song, of: episode, name: name, needed: .timing, undoManager: undoManager) {
+            (($0.event.startMs, $0.event.endMs), $0.karaoke) = ((take.startMs, take.endMs), take.karaoke)
+        }
+    }
+
     @discardableResult
     func setSongLineTimes(startMs: Int, endMs: Int, line: UUID, in song: UUID, of episode: UUID, undoManager: UndoManager?) -> Bool {
         changeSongLine(line, in: song, of: episode, name: "Adjust Lyric Timing", needed: .timing, undoManager: undoManager) {
@@ -480,9 +490,10 @@ extension AppModel {
         shelf.run(draft.id) { [weak self, weak undoManager] in
             do {
                 let fonts = await BackgroundIO.run { SongFonts.read(folders) }
-                let made = try await ImportedKaraokeBlockEngine.reapply(draft, fonts: fonts, video: video)
-                try Task.checkCancellation()
                 guard let self else { return }
+                let sound = await karaokeSound(for: draft, of: episode)
+                let made = try await ImportedKaraokeBlockEngine.reapply(draft, fonts: fonts, video: video, sound: sound)
+                try Task.checkCancellation()
                 var songs = karaokeSongs(of: episode), block = made.block
                 if let place = songs.firstIndex(where: { $0.id == draft.id }) {
                     // An undo step can change the song while the template runs.
@@ -614,4 +625,9 @@ extension AppModel {
         }
         subReviewTools.songs.message = .init(text: "\(song.name) is in \(places.count) more \(places.count == 1 ? "episode" : "episodes") now.")
     }
+}
+
+extension ImportedKaraokeLine {
+    /// 19k
+    var take: KaraokeLineTake { KaraokeLineTake(startMs: startMs, endMs: endMs, karaoke: karaoke) }
 }

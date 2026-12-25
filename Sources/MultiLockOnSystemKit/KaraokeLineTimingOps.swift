@@ -12,6 +12,7 @@ extension CueKaraoke {
         var first = self, second = self
         first.syllables = Array(syllables[..<index])
         (second.syllables, second.leadCs) = (Array(syllables[index...]), 0)
+        second.sound = sound?.from(offset)
         // Nothing before it is left to be sung on.
         second.syllables[0].joinsLast = nil
         // The space at the cut belongs to neither line.
@@ -40,6 +41,7 @@ extension CueKaraoke {
         other.changeTags { KaraokeTagTimes.mapped($0, time: { $0 + Double(offsetMs) }, fade: { ($0, $1) }) }
         if let last = merged.syllables.lastIndex(where: { !$0.text.isEmpty }) { merged.syllables[last].text += separator }
         if pause > 0 { merged.syllables.append(Syllable(text: "", durationCs: pause)) }
+        if let sound, let second = next.sound { merged.sound = sound.joined(with: second.from(-offsetMs)) }
         merged.syllables += other.syllables.map { syllable in
             var syllable = syllable
             let tag = syllable.tagStyle ?? next.tagStyle
@@ -150,6 +152,11 @@ public struct KaraokeResync: Equatable, Hashable, Sendable {
         KaraokeTagTimes.mapped(text, time: { place($0, from: startMs, to: newStartMs) }, fade: { ($0 * ratio, $1 * ratio) })
     }
 
+    /// 19k: the beats at the speed of the new video.
+    func grid(_ grid: KaraokeBeatGrid) -> KaraokeBeatGrid {
+        KaraokeBeatGrid(bpm: grid.bpm / ratio, offsetMs: scaled(grid.offsetMs), subdivision: grid.subdivision)
+    }
+
     /// A row of a script with all times in it. A script counts in hundredths of a second.
     func event(_ event: KaraokeScriptEvent) -> KaraokeScriptEvent {
         var copy = event
@@ -173,6 +180,7 @@ extension ImportedKaraokeBlock {
             waiting.effects = waiting.effects.map(resync.event)
             resting = waiting
         }
+        beatGrid = beatGrid.map(resync.grid)
         // The rows changed with the lyrics, so they still belong together.
         needsReapply = isStale
     }

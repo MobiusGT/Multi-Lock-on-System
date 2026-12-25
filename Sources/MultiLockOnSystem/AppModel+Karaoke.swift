@@ -231,7 +231,8 @@ extension AppModel {
             songEndMs: karaokeSongEndMs,
             renderConfig: karaokeRenderConfig,
             document: karaokeDocument,
-            importedBlocks: karaokeSongs(of: karaokeSongEpisode).isEmpty ? nil : karaokeSongs(of: karaokeSongEpisode)
+            importedBlocks: karaokeSongs(of: karaokeSongEpisode).isEmpty ? nil : karaokeSongs(of: karaokeSongEpisode),
+            beatGrid: karaokeBeatGrid
         )
     }
 
@@ -244,6 +245,7 @@ extension AppModel {
         // 19d-3b: songs that came from Sub Review have no span, so the one of the opening stays.
         if state.songEndMs > 0 || state.importedBlocks == nil { setKaraokeSongSpan(startMs: state.songStartMs, endMs: state.songEndMs) }
         karaokeRenderConfig = state.renderConfig
+        karaokeBeatGrid = state.beatGrid
         subReviewTools.songs.install(state.importedBlocks ?? [], for: karaokeSongEpisode)
         if let document = state.document {
             applyKaraokeDocument(document, mediaPath: karaokeVideoURL?.path)
@@ -311,6 +313,7 @@ extension AppModel {
         karaokeChapters = chapters
         guard changed else { return }
 
+        karaokeBeatGrid = nil
         applyDefaultKaraokeSongSpan()
         if karaokeDocument != nil, karaokeDocumentMediaPath != url?.path {
             karaokeStatusMessage = "Media changed. Click Align & Synthesize to time the lyrics against this song."
@@ -526,6 +529,7 @@ extension AppModel {
 
     /// Debounced off-main re-render of the standalone script, pushed into the `.primary` live slot.
     func refreshKaraokeRender() {
+        refreshKaraokeSound()
         karaokeRenderTask?.cancel()
         karaokeRenderGeneration &+= 1
         let document = karaokeDocument, songs = karaokeSongs(of: karaokeSongEpisode)

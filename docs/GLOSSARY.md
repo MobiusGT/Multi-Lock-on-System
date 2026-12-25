@@ -157,6 +157,11 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
 | Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
+| Tap Timing | Play a karaoke line and hold Space while each syllable is sung. A short tap lasts until the next one. **Finish Take** keeps all of it in one `⌘Z` step, and **Cancel** leaves the line as it was | Live Record, Recording Mode |
+| Take | What was tapped in one go, for one line | Recording, Pass |
+| Beats | Thin lines over the sound of a song at its tempo. **Detect Tempo** listens for it, **Tap Tempo** takes your clicks, and **Snap Taps to Beats** pulls a tapped syllable to a line close by | Metronome, BPM Grid |
+| Pitch | The notes of the voice as a curve over the spectrogram | F0, Melody Line |
+| Follow the Sound | Effects of a Karaoke Animation that are stronger on loud syllables (**Voice Loudness**) or on hits of the music (**Beat Accents**), with **Sensitivity**, **Floor** and **Ceiling** | Audio-Reactive, Modulation |
 | Kanji Timer | Links the syllables of a timed lyric to its kanji, with their readings above them. **Link Suggestions** links all that is left | Furigana Editor, Ruby Mode |
 | Split Syllable / Merge with Next / Merge with Previous | In the menu of a syllable below the waveform. The line keeps its length. A click plays the syllable, and dragging its divider moves where the next one starts | Cut, Join |
 | Split Line Here / Split Line Before / Merge with Next Karaoke Line | Make two karaoke lines of one before a syllable, or one of two. Every syllable stays at its time | Cut Line, Join Lines |

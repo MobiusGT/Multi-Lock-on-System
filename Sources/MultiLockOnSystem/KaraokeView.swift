@@ -61,17 +61,28 @@ struct KaraokePage: View {
 
             SubReviewToolBanner()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.lg) {
-                    lyricsCard
-                    previewCard
-                    KaraokeSongsCard()
-                    if model.karaokeIsAligning {
-                        alignmentProgressCard
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.lg) {
+                        lyricsCard
+                        previewCard
+                        KaraokeSongsCard()
+                        if model.karaokeIsAligning {
+                            alignmentProgressCard
+                        }
+                        linesSection
                     }
-                    linesSection
+                    .padding(Space.margin)
                 }
-                .padding(Space.margin)
+                // 19k: the next line of the timing studio.
+                .onChange(of: model.karaokeSound.jump) { _, jump in
+                    switch jump {
+                    case .line(let index): reader.scrollTo(index, anchor: .center)
+                    case .group(let id): reader.scrollTo(Optional(id), anchor: .center)
+                    case nil: return
+                    }
+                    model.karaokeSound.jump = nil
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1287,20 +1298,13 @@ private struct KaraokeLineRow: View {
     }
 }
 
-// MARK: - 19d-3b The sound of a line
-
+/// Reads the page on its own, so the other rows are left alone.
 private struct KaraokeDocumentLineStrip: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let line: KaraokeLine
 
-    var body: some View {
-        KaraokeLineStrip(track: AppModel.syllableTrack(of: line)) { new, old, _ in
-            model.setKaraokeLineSyllables(new, from: old, line: line.index, undoManager: undoManager)
-        } setTimes: { start, end in
-            model.updateKaraokeLineTiming(line.index, startMs: start, endMs: end, undoManager: undoManager)
-        }
-    }
+    var body: some View { KaraokeTimingStrip(line: model.studioLine(line, undoManager: undoManager)) }
 }
 
 // MARK: - Commit Fields

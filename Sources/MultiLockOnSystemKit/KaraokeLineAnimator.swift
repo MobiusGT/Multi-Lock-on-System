@@ -74,6 +74,8 @@ struct KaraokeLineAnimator {
     /// False for a text without syllables, such as a translation. It has only one color, and `plainText` is all of it.
     var isSung = true
     var plainText: String?
+    /// 19k: what effects with `audioReactive` listen to, in times of the line. Nil when nobody has read it.
+    var sound: KaraokeSoundEnvelope?
 
     /// Text that is typed over two rows needs a clip for each syllable, because one for the line would open both rows at once.
     static func splits(_ animation: KaraokeAnimation, _ layout: KaraokeLineLayout) -> Bool {
@@ -231,7 +233,10 @@ struct KaraokeLineAnimator {
         return KaraokeTrack([(start, 0), (start + half, usual * amount.intensity), (start + 2 * half, 0)])
     }
 
-    func motion(of piece: KaraokeLineLayout.Piece, on line: Motion) -> Motion {
+    /// 19k: as strong as the syllable is sung, when the animation listens.
+    func motion(of piece: KaraokeLineLayout.Piece, on line: Motion) -> Motion { reacting(to: piece).sungMotion(of: piece, on: line) }
+
+    private func sungMotion(of piece: KaraokeLineLayout.Piece, on line: Motion) -> Motion {
         let syllable = (piece.startCs * 10)..<(piece.endCs * 10)
         var motion = line
         if let pop = beat(.pop, syllable, 0.22) { motion.scale = line.scale.merged(with: pop) { $0 * (1 + $1) } }

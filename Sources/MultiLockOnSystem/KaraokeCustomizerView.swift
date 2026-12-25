@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - 19g The slots
 
 /// Every effect to switch on and mix, with its strength and speed: how the line comes and goes, how its syllables fill, what a sung
-/// syllable does, the shapes around it, and (19h) the ones behind it. 19i: each part has its effects in categories, with a search.
+/// syllable does, the shapes around it, and (19h) the ones behind it. 19i: each part has its effects in categories, with a search. 19k: below them, what follows the sound.
 struct KaraokeAnimationEffects: View {
     private typealias Browser = KaraokeEffectBrowser
 
@@ -20,7 +20,13 @@ struct KaraokeAnimationEffects: View {
             ForEach(parts, id: \.self) { part in
                 row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
             }
-            if parts.isEmpty {
+            if browser.showsSound {
+                row(
+                    .sound, title: KaraokeAudioReactiveEditor.title, used: choice.animation.audioReactive.map { [$0.driver.title] } ?? [], help: KaraokeAudioReactiveEditor.help,
+                    none: "Off"
+                ) { KaraokeAudioReactiveEditor(steps: steps) }
+            }
+            if parts.isEmpty, !browser.showsSound {
                 Label("No effect matches “\(browser.search)”.", systemImage: "magnifyingglass")
                     .foregroundStyle(.secondary)
             }

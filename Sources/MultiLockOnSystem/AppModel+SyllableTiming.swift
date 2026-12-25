@@ -84,7 +84,9 @@ extension AppModel {
         }
         let language = fetchJob(uid: jobUID).flatMap { resolvedPreset(for: $0)?.sourceLanguage }
         timeSyllables(requests, language: language, episode: jobUID, launchOverride: launchOverride) { [weak self] in
-            await self?.episodeSound(of: jobUID)
+            // 19k: a look that follows the sound is there with the times, in the same step.
+            if let self, newKaraokeLook.style.animation.audioReactive != nil { await readKaraokeSound(for: lines) }
+            return await self?.episodeSound(of: jobUID)
         } then: { [weak self, weak undoManager] found in
             guard let self else { return }
             let asked = Dictionary(uniqueKeysWithValues: requests.map { ($0.target, $0) })
@@ -98,7 +100,7 @@ extension AppModel {
                 cue.karaoke = CueKaraoke(
                     leadCs: timing.leadCs, syllables: zip(request.syllables, timing.durations).map { .init(text: $0, durationCs: $1) },
                     tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
-                )
+                ).following(cue.karaoke?.sound ?? knownKaraokeSound(of: cue))
             }.changed
             lastBatchSkippedLockedCount = locked
             let result = CueToolResult(changed: changed, skippedLocked: locked, leftAlone: open.count - changed)
@@ -222,7 +224,7 @@ extension AppModel {
             let even = CueKaraoke(
                 evenly: cue.editedText, durationMs: cue.endMs - cue.startMs, tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
             )
-            if let even { cue.karaoke = even }
+            if let even { cue.karaoke = even.following(cue.karaoke?.sound ?? knownKaraokeSound(of: cue)) }
         }
     }
 
@@ -247,22 +249,31 @@ extension AppModel {
     /// 19d-2: how a line moves stays, unless the style brings an animation of its own.
     func setKaraokeStyle(_ style: KaraokeStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
         subReviewTools.style = style.replacing(subReviewTools.style)
-        restyle(lines, name: "Karaoke Style", undoManager) { $0.style = style.replacing($0.style) }
+        restyle(lines, name: "Karaoke Style", undoManager) { karaoke, _ in karaoke.style = style.replacing(karaoke.style) }
     }
 
     func setKaraokeTag(_ tag: KaraokeTagStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
         subReviewTools.tagStyle = tag
-        restyle(lines, name: "Karaoke Tag", undoManager) { $0.tagStyle = tag }
+        restyle(lines, name: "Karaoke Tag", undoManager) { karaoke, _ in karaoke.tagStyle = tag }
     }
 
-    func restyle(_ lines: Set<UUID>, name: String, _ undoManager: UndoManager?, _ change: (inout CueKaraoke) -> Void) {
+    func restyle(_ lines: Set<UUID>, name: String, _ undoManager: UndoManager?, _ change: (inout CueKaraoke, SubtitleCue) -> Void) {
         let timed = lines.filter { fetchCue(uid: $0)?.karaokeRaw.isEmpty == false }
         guard !timed.isEmpty else { return reportTool("Used for the next timed line", on: lines) }
         let result = changeCues(timed, name: name, undoManager: undoManager) { cue in
             guard var karaoke = cue.karaoke else { return }
-            change(&karaoke)
+            change(&karaoke, cue)
             cue.karaoke = karaoke
         }
         if let message = result.message { reportTool(message, on: lines) }
+    }
+}
+
+private extension CueKaraoke {
+    /// 19k: with the sound of its line when its animation follows one.
+    func following(_ sound: KaraokeSoundEnvelope?) -> Self {
+        var copy = self
+        copy.sound = animation.audioReactive == nil ? nil : sound
+        return copy
     }
 }

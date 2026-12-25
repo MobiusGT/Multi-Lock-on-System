@@ -149,6 +149,8 @@ public struct KaraokeDocument: Equatable, Codable, Sendable {
     public var romanizationBackend: String
     public var warnings: [String]
     public var lines: [KaraokeLine]
+    /// 19k: how loud the song is, in times of the video, for an animation that follows it. Nil until something does.
+    public var sound: KaraokeSoundEnvelope?
 
     public init(
         requestedCutMode: KaraokeCutMode = .auto,
@@ -380,6 +382,7 @@ public enum KaraokeEngine: Sendable {
             func emit(_ part: Part, _ margins: (left: Int, right: Int)? = nil) {
                 guard !config.animation.isEmpty else { return emit(part.layer, part.style, part.text(config.tagStyle), margins) }
                 var part = part
+                if config.animation.audioReactive != nil { part.sound = document.sound?.from(centiseconds(start) * 10) }
                 if let choreography { part.stage(choreography, at: places[n], startMs: centiseconds(start) * 10, hasLanes: hasLanes, metrics: m, hasRuby: rubyLane) }
                 parts.append((part, margins))
             }
@@ -738,6 +741,8 @@ extension KaraokeEngine {
         var linePlace = KaraokeLinePlace.alone
         /// Of a translation that comes and goes with the line.
         var companion: KaraokeLineChoreography?
+        /// 19k: of the line, from its start.
+        var sound: KaraokeSoundEnvelope?
         /// Pixels to the other row, and whether there is one.
         var laneShift = 0.0
         var hasLanes = false
@@ -1007,6 +1012,7 @@ extension KaraokeEngine {
             particleLimit: particleLimit, eventLimit: eventLimit, splits: splits, place: part.linePlace
         )
         if part.companion != nil { (animator.isSung, animator.plainText) = (false, text) }
+        animator.sound = part.sound?.from(-part.leads.inCs * 10)
         let events = animator.events(
             part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: point, isFixed: isFixed), looks: looks
         )

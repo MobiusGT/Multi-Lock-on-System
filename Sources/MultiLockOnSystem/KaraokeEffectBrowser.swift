@@ -162,7 +162,11 @@ final class KaraokeEffectBrowser {
         init(_ slot: KaraokeAnimationEffects.Slot) { self.init(slot.rawValue, slot.help) }
     }
 
-    enum Row: Hashable { case part(Part), group(Group) }
+    enum Row: Hashable {
+        case part(Part), group(Group)
+        /// 19k: what follows the sound. It is not a slot of its own but changes the others.
+        case sound
+    }
 
     var search = "" { didSet { if search != oldValue { folded = [] } } }
     private var open: Set<Row> = []
@@ -192,6 +196,9 @@ final class KaraokeEffectBrowser {
         guard isSearching else { return Part.allCases }
         return Part.allCases.filter { !groups(of: $0).isEmpty || ($0 == .choreography && findsChoreography) || ($0 == .backdrop && findsBackdropShape) }
     }
+
+    /// 19k
+    var showsSound: Bool { !isSearching || KaraokeAudioReactiveEditor.options.contains { finds($0) } }
 
     /// The controls of the whole line stay together, so one of them brings all of them.
     private var findsChoreography: Bool {
@@ -224,6 +231,7 @@ final class KaraokeEffectBrowser {
         close()
         let slots = KaraokeAnimationEffects.Slot.inUse(by: choice.animation)
         for part in Part.allCases where !slots.isDisjoint(with: part.slots) { set(.part(part), isOpen: true, for: choice) }
+        if choice.animation.audioReactive != nil { set(.sound, isOpen: true, for: choice) }
         if choice.animation.isEmpty { open.insert(.group(.entrance(.fades))) }
     }
 

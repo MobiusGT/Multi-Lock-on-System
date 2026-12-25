@@ -127,8 +127,9 @@ public struct KaraokeParticleLayer: Codable, Equatable, Hashable, Sendable {
     }
 
     /// How many shapes each syllable has. A line with very many syllables has fewer on each, so all of them get some.
-    func count(syllables: Int, limit: Int) -> Int {
-        let wanted = min(Self.maxPerSyllable, max(1, Int((Double(path.usualCount) * safe.density).rounded())))
+    /// - Parameter gain: 19k: how many more of them a loud syllable gets. The limits stay.
+    func count(syllables: Int, limit: Int, gain: Double = 1) -> Int {
+        let wanted = min(Self.maxPerSyllable, max(1, Int((Double(path.usualCount) * safe.density * gain).rounded())))
         return min(wanted, max(1, limit / max(1, syllables * path.eventsEach * (icon?.layers.count ?? 1))))
     }
 }
@@ -167,14 +168,17 @@ extension KaraokeLineAnimator {
     /// - Parameter limit: 19h: how many events they may have.
     func particleEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> [KaraokeAnimatedEvent] {
         guard let layer = animation.particles?.safe, let colors = look.colors, limit > 0 else { return [] }
-        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, count = layer.count(syllables: sung.count, limit: limit)
+        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }
+        // 19k: a loud syllable has more and larger ones.
+        let gains = sung.map { gain(.particles, of: $0.element) }, counts = gains.map { layer.count(syllables: sung.count, limit: limit, gain: $0) }
         let hues = (ASSExporter.assColorCode(fromHex: layer.primaryHex) ?? colors.sung, ASSExporter.assColorCode(fromHex: layer.accentHex) ?? colors.flashOutline)
-        if let icon = layer.icon { return iconEvents(icon, layer, sung, count: count, hue: hues.0, depth: look.layer + 2, limit: limit) }
+        if let icon = layer.icon { return iconEvents(icon, layer, sung, gains: gains, counts: counts, hue: hues.0, depth: look.layer + 2, limit: limit) }
         let depth = layer.shape.isBehind ? look.layer : look.layer + 2
-        let events = sung.flatMap { place, piece in
-            (0..<count).flatMap { number in
+        let events = zip(sung, zip(gains, counts)).flatMap { item, amount in
+            let (place, piece) = item, (gain, count) = amount
+            return (0..<count).flatMap { number in
                 var dice = KaraokeDice(seed: seed, syllable: place, particle: number)
-                let isAccent = dice.roll() < 0.4, size = 100 * unit * layer.scale * dice.between(0.6, 1)
+                let isAccent = dice.roll() < 0.4, size = 100 * unit * layer.scale * dice.between(0.6, 1) * gain
                 return flights(layer.path, of: piece, number: number, count: count, dice: &dice, tumbles: layer.shape.tumbles).compactMap { flight -> KaraokeAnimatedEvent? in
                     let end = min(durationCs, flight.endCs)
                     // What is left of it would only flash up.
@@ -190,17 +194,19 @@ extension KaraokeLineAnimator {
 
     /// 19j: the same flights with an icon. Each of its colors is an event, so an icon is there with all of them or not at all.
     private func iconEvents(
-        _ icon: CompositeVectorIcon, _ layer: KaraokeParticleLayer, _ sung: [(offset: Int, element: KaraokeLineLayout.Piece)], count: Int, hue: String, depth: Int, limit: Int
+        _ icon: CompositeVectorIcon, _ layer: KaraokeParticleLayer, _ sung: [(offset: Int, element: KaraokeLineLayout.Piece)], gains: [Double], counts: [Int], hue: String,
+        depth: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        let inks = icon.inks(), each = max(1, count * layer.path.eventsEach * inks.count)
+        let inks = icon.inks(), each = max(1, (counts.max() ?? 1) * layer.path.eventsEach * inks.count)
         // When not even one on each syllable fits, some syllables in between have none.
         let step = max(1, Int((Double(sung.count * each) / Double(limit)).rounded(.up)))
         var events: [KaraokeAnimatedEvent] = []
         for (number, item) in sung.enumerated() where number.isMultiple(of: step) {
+            let count = counts[number]
             for particle in 0..<count {
                 var dice = KaraokeDice(seed: seed, syllable: item.offset, particle: particle)
                 _ = dice.roll()
-                let size = 100 * unit * layer.scale * dice.between(0.6, 1) / CompositeVectorIcon.sizeFactor
+                let size = 100 * unit * layer.scale * dice.between(0.6, 1) * gains[number] / CompositeVectorIcon.sizeFactor
                 for flight in flights(layer.path, of: item.element, number: particle, count: count, dice: &dice, tumbles: false) {
                     let end = min(durationCs, flight.endCs)
                     guard flight.startCs >= 0, end - flight.startCs >= 6, events.count + inks.count <= limit else { continue }

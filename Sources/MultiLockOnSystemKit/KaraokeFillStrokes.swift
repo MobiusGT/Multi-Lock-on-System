@@ -73,8 +73,9 @@ extension KaraokeLineAnimator {
             }
             return [ghost("&HFFFF00&", -1), ghost("&HFF00FF&", 1), .usual]
         case .dualBorderNeonTube:
+            let halo = gain(.glow, of: cell.piece)
             return [
-                Stroke(paint: .solid(colors.flashOutline), tags: "\\1a&HFF&\\3a&H60&\\shad0\\bord\(pixels(6))\\blur\(pixels(5))"),
+                Stroke(paint: .solid(colors.flashOutline), tags: "\\1a&HFF&\\3a&H60&\\shad0\\bord\(pixels(6 * halo))\\blur\(pixels(5 * halo))"),
                 Stroke(tags: "\\3c&HFFFFFF&\\bord\(pixels(1.5))"),
             ]
         case .spotlightCutout:

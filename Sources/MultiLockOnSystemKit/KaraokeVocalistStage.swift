@@ -128,7 +128,7 @@ extension ImportedKaraokeBlockEngine {
     /// A song with vocalists: the app draws most of its lines, a template of a vocalist the lines of this one, and the template of the
     /// song those that nobody has.
     @concurrent
-    static func staged(_ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile], video: KaraokeVideoShape, limits: KaraokeLuaLimits) async throws -> Reapplied {
+    static func staged(_ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile], video: KaraokeVideoShape, sound: KaraokeSoundEnvelope? = nil, limits: KaraokeLuaLimits) async throws -> Reapplied {
         guard let cast = block.cast else { throw ImportedKaraokeError.noTemplates }
         var elsewhere: Set<UUID> = [], runs: [(templates: [KaraokeScriptEvent], lines: [(id: UUID, event: KaraokeScriptEvent)])] = [], styles: [String: String] = [:]
         let known = Dictionary(block.styles.compactMap { KaraokeScriptStyle(line: $0) }.map { ($0.name, $0) }) { first, _ in first }, scale = Double(block.resolution.playRes.y) / 1080
@@ -164,7 +164,7 @@ extension ImportedKaraokeBlockEngine {
                 elsewhere.formUnion(lines.map(\.id))
             }
         }
-        var drawn = drawnRows(block, elsewhere: elsewhere), missing: Set<String> = [], notes: [String] = []
+        var drawn = drawnRows(block, elsewhere: elsewhere, sound: sound), missing: Set<String> = [], notes: [String] = []
         for style in drawn.styles { if let name = KaraokeScriptStyle(line: style)?.name { styles[name] = style } }
         for run in runs {
             try Task.checkCancellation()
@@ -398,7 +398,8 @@ struct KaraokeSungLine {
 
     /// Everything that the line shows, with the style of each row. All parts together stay within the limit of a line.
     func events(
-        at look: KaraokeStyledLine, choreography: KaraokeLineChoreography?, place: KaraokeLinePlace, leadCs: Int, durationCs: Int, isFixed: Bool, escape: (String) -> String
+        at look: KaraokeStyledLine, choreography: KaraokeLineChoreography?, place: KaraokeLinePlace, leadCs: Int, durationCs: Int, isFixed: Bool,
+        sound: KaraokeSoundEnvelope? = nil, escape: (String) -> String
     ) -> [(style: String, event: KaraokeAnimatedEvent)] {
         let timeline = KaraokeTimedText.timeline(karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: karaoke.leadCs + leadCs, totalCs: durationCs).map { $0.startCs..<$0.endCs }
         func moving(_ part: KaraokeSungLook) -> KaraokeAnimation {
@@ -422,6 +423,7 @@ struct KaraokeSungLine {
                 eventLimit: limits.all, splits: isWhole ? KaraokeLineAnimator.splits(animation, own) : true, place: place
             )
             (animator.fontScale, animator.fontSpacing) = (CGSize(width: part.font.scaleX / 100, height: part.font.scaleY / 100), part.font.spacing)
+            animator.sound = sound
             let anchor = isWhole ? look.room.point : CGPoint(x: own.box.midX, y: own.box.midY)
             // The whole line as the player lays it out itself, with every syllable of it.
             let sung = isWhole ? zip(entries, times(of: layout.letters, timeline)).map { KaraokeTimedText(text: $0.text, startCs: $1.lowerBound, endCs: $1.upperBound) } : texts
