@@ -79,11 +79,6 @@ actor CueStillLoader {
         crops.object(forKey: part.key(for: descriptor))
     }
 
-    /// The whole frame of a line that was read a moment ago, at once.
-    nonisolated func cachedStill(for descriptor: CueStillDescriptor) -> CGImage? {
-        stills.object(forKey: descriptor.cacheKey as NSString)
-    }
-
     /// Keeps a picture from another source, such as the saved crop of a line whose video is away.
     func keep(_ image: CGImage, as part: Part, for descriptor: CueStillDescriptor) -> CGImage {
         let image = part.fitted(image) ?? image

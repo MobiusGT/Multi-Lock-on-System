@@ -1,5 +1,7 @@
-import Foundation
+import AppKit
+import AVFoundation
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftData
 import SwiftUI
 import Testing
@@ -109,7 +111,7 @@ struct STTGalleryVideoTests {
         await model.teardownAllPlaybackControllers()
     }
 
-    @Test("Without its file the gallery shows still frames, and it finds the video when the file is back", .timeLimit(.minutes(1)))
+    @Test("Without its file the gallery says Media Offline and shows no still frame, and it finds the video when the file is back", .timeLimit(.minutes(1)))
     func missingFile() async throws {
         let clip = try await makeClip(), away = clip.appendingPathExtension("away")
         defer { for url in [clip, away] { try? FileManager.default.removeItem(at: url) } }
@@ -119,8 +121,9 @@ struct STTGalleryVideoTests {
         page.model.sttCompareViewMode = .gallery
         try await page.wait("The video is missing") { page.model.galleryVideo?.state == .missing }
         #expect(page.model.galleryPlayer.loadedSource == nil)
+        try await page.wait("Media Offline") { page.describes("Media Offline. Source video unavailable. \(clip.lastPathComponent)") }
         page.press(.right)
-        #expect(page.model.selectedCueUID == page.cues[1].uid)
+        #expect(page.model.selectedCueUID == page.cues[1].uid && !page.describes("Video frame of line 2"))
         try FileManager.default.moveItem(at: away, to: clip)
         page.press(.right)
         try await waitForPause(page, at: 2, "The file is back")
@@ -165,10 +168,10 @@ struct STTGalleryVideoTests {
         defer { page.close() }
         _ = openSheet(page, at: 1)
         try await page.wait("The sheet asks for the video") { model.galleryVideo != nil }
-        #expect(model.galleryVideo?.isAtLine == false, "The still frame shows until the player is there")
+        #expect(model.galleryVideo?.isAtLine == false, "The picture is dark until the player is there")
         try await waitForPause(page, at: 1, "It opens there")
-        try await page.wait("The player takes over from the still frame") { model.galleryVideo?.isAtLine == true }
-        try await page.wait("The still frame is gone") { !page.describes("Video frame of line 2") }
+        try await page.wait("The video shows") { model.galleryVideo?.isAtLine == true && page.describes("Video at line 2") }
+        #expect(!page.describes("Video frame of line 2"), "No still frame stands in for it")
 
         page.press(.right)
         try await waitForPause(page, at: 2, "→")
@@ -244,28 +247,181 @@ struct STTGalleryVideoTests {
         try await page.wait("The next line") { model.selectedCueUID == page.cues[2].uid }
     }
 
-    @Test("A frame that was read before covers the video at once on the way to its line")
-    func coversWithStill() async throws {
+    @Test("Only the live video shows: no still frame is read, and on the way to a line the last picture is out of sight", .timeLimit(.minutes(1)))
+    func showsOnlyLiveVideo() async throws {
         let clip = try await makeClip()
         defer { try? FileManager.default.removeItem(at: clip) }
         let page = try Page(lines: 3, mode: .detailed, video: clip), model = page.model
         defer { page.close() }
-        let still = model.stillDescriptor(for: page.cues[1])
-        #expect(model.cueStills.cachedStill(for: still) == nil)
-        _ = await model.loadFullFrame(for: page.cues[1])
-        let image = try #require(model.cueStills.cachedStill(for: still))
-        #expect(image.width == 320 && image.height == 240)
-        #expect(model.cueStills.cachedStill(for: model.stillDescriptor(for: page.cues[2])) == nil, "Only its own line")
+        let decodes = Decodes()
+        model.cueStills = CueStillLoader { _, _, _ in
+            decodes.count += 1
+            return nil
+        }
+        page.show(Text("No list, which has pictures of its own"))
         _ = openSheet(page)
         try await page.wait("The player is there") { model.galleryVideo?.isAtLine == true }
-        // The still frame counts until the player has arrived at the new line.
-        model.showGalleryVideo(for: page.cues[1], owner: try #require(model.galleryVideo?.owner))
-        #expect(model.galleryVideo?.isAtLine == false)
-        try await page.wait("The player is there again") { model.galleryVideo?.isAtLine == true }
-        #expect(abs(model.galleryPlayer.currentPlayheadMs() - 2_000) <= 2)
+        for line in [1, 2, 0] {
+            model.showGalleryVideo(for: page.cues[line], owner: try #require(model.galleryVideo?.owner))
+            #expect(model.galleryVideo?.isAtLine == false, "The picture of the last line is out of sight at once")
+            try await page.wait("The player is there again") { model.galleryVideo?.isAtLine == true }
+            #expect(abs(model.galleryPlayer.currentPlayheadMs() - page.cues[line].startMs) <= 2, "It shows at the exact start of the line")
+        }
+        try await page.settle()
+        #expect(decodes.count == 0 && !page.describes("Video frame of line 1"))
+        try await closeSheet(page)
+    }
+
+    private nonisolated final class Decodes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    private func closeSheet(_ page: Page) async throws {
         page.show(Text("Closed"))
-        try await page.wait("Closed") { model.galleryVideo == nil }
-        await model.galleryTeardownTask?.value
+        try await page.wait("Closed") { page.model.galleryVideo == nil }
+        await page.model.galleryTeardownTask?.value
+    }
+
+    @Test("Frame steps of Sub Review are silent, and those of Theater QC and every other player keep their sound")
+    func stepsInSilence() throws {
+        let page = try Page(lines: 1, mode: .detailed), model = page.model
+        defer { page.close() }
+        #expect(!model.galleryPlayer.engine.configuration.isEnabled(.frameStepAudioBurst))
+        #expect(model.theaterQCPlayer.engine.configuration.isEnabled(.frameStepAudioBurst))
+        for player in model.playbackControllers where player !== model.galleryPlayer {
+            #expect(player.engine.configuration.isEnabled(.frameStepAudioBurst))
+        }
+        let video = model.galleryPlayer.engine.configuration
+        #expect(video.embeddedSubtitlePolicy == .off && video.decoderPolicy == .automatic && video.hdrOutputEnabled == model.theaterQCPlayer.engine.configuration.hdrOutputEnabled)
+    }
+
+    // MARK: - 19c Zoom and the subtitle on the video
+
+    /// The layers of the open video: its picture and the subtitles on it.
+    private func layers(_ page: Page) -> (picture: CGRect, subtitles: CGRect)? {
+        func find(_ view: NSView) -> (CGRect, CGRect)? {
+            if let layers = view.layer?.sublayers, let video = layers.firstIndex(where: { $0 is AVSampleBufferDisplayLayer }), video + 1 < layers.count {
+                return (layers[video].frame, layers[video + 1].frame)
+            }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return page.window.contentView.flatMap(find)
+    }
+
+    @Test("A pinch, the scroll wheel and a drag move the picture and the subtitle on it together, and Reset or another line shows all of it", .timeLimit(.minutes(1)))
+    func zooms() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 3, mode: .detailed, video: clip), model = page.model, engine = model.galleryPlayer.engine
+        defer { page.close() }
+        _ = openSheet(page)
+        try await waitForPause(page, at: 0)
+        let surface = try #require(page.views(VideoZoomSurface.Surface.self, in: page.window.contentView).first), zoom = try #require(surface.zoom)
+        try await page.wait("The line is on the video") { engine.renderedSubtitleRects.count == 1 }
+        #expect(engine.viewportTransform == .identity && page.buttons("Reset Zoom").isEmpty, "Nothing to reset")
+        let whole = try #require(layers(page))
+        #expect(whole.picture == whole.subtitles && abs(whole.picture.width - surface.bounds.width) < 1)
+
+        zoom.magnify(by: 3, at: CGPoint(x: 20, y: 30))
+        try await page.wait("Reset is there") { page.buttons("Reset Zoom").count == 1 }
+        let near = try #require(layers(page))
+        #expect(near.picture == near.subtitles && abs(near.picture.width - whole.picture.width * 3) < 0.01, "In lockstep")
+        #expect(abs(near.picture.minX - (20 - 20 * 3)) < 0.01 && abs(near.picture.minY - (30 - 30 * 3)) < 0.01, "What was at the pointer stays there")
+
+        func drag(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: surface.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: page.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )!
+        }
+        surface.mouseDown(with: drag(.leftMouseDown, 100, 100))
+        surface.mouseDragged(with: drag(.leftMouseDragged, 90, 95))
+        var moved = try #require(layers(page))
+        #expect(moved.picture == moved.subtitles && abs(moved.picture.minX - near.picture.minX + 10) < 0.01 && abs(moved.picture.minY - near.picture.minY + 5) < 0.01)
+        surface.mouseDragged(with: drag(.leftMouseDragged, 9_000, 9_000))
+        moved = try #require(layers(page))
+        #expect(moved.picture.minX == 0 && moved.picture.minY == 0 && moved.picture == moved.subtitles, "It stops at the edge of the picture")
+        surface.mouseUp(with: drag(.leftMouseUp, 9_000, 9_000))
+
+        try await page.press("Reset Zoom") { engine.viewportTransform == .identity }
+        #expect(layers(page)?.picture == whole.picture && layers(page)?.subtitles == whole.picture)
+        try await page.wait("Reset is gone") { page.buttons("Reset Zoom").isEmpty }
+        surface.mouseDown(with: drag(.leftMouseDown, 100, 100))
+        surface.mouseDragged(with: drag(.leftMouseDragged, 200, 200))
+        #expect(engine.viewportTransform == .identity, "The whole picture has nowhere to go")
+
+        zoom.magnify(by: 100)
+        #expect(engine.viewportTransform.zoom == 8)
+        page.press(.right)
+        try await page.wait("Another line opens with the whole picture") { engine.viewportTransform == .identity && !zoom.isChanged }
+        try await waitForPause(page, at: 1)
+        zoom.magnify(by: 2)
+        try await closeSheet(page)
+        #expect(engine.viewportTransform == .identity, "The zoom goes with the view")
+    }
+
+    @Test("The line on the video follows its text, its tags and its times at once, and can be turned off", .timeLimit(.minutes(1)))
+    func drawsLine() async throws {
+        let clip = try await makeClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let page = try Page(lines: 3, mode: .detailed, video: clip), model = page.model, engine = model.galleryPlayer.engine
+        defer {
+            UserDefaults.standard.removeObject(forKey: LineSubtitles.storageKey)
+            page.close()
+        }
+        // In the middle of a frame. The video waits at the start of that frame, and the line has to be there.
+        page.cues[0].startMs = 1_030
+        _ = openSheet(page)
+        try await waitForPause(page, at: 0)
+        func rects() -> [RenderedSubtitleRect] { engine.renderedSubtitleRects }
+        try await page.wait("The line") { rects().count == 1 }
+        let short = try #require(rects().first).normalizedRect
+        #expect(short.minY > 0.5, "At the bottom of the picture")
+        page.cues[0].editedText = "A line that is a lot longer than it was"
+        try await page.wait("Its text") { (rects().first?.normalizedRect.width ?? 0) > short.width * 2 }
+        page.cues[0].zoneRaw = ZoneKind.top.rawValue
+        try await page.wait("At the top") { (rects().first?.normalizedRect.maxY ?? 1) < 0.5 }
+        page.cues[0].isNoise = true
+        try await page.wait("Noise is not exported") { rects().isEmpty }
+        page.cues[0].isNoise = false
+        try await page.wait("Back") { rects().count == 1 }
+        UserDefaults.standard.set(false, forKey: LineSubtitles.storageKey)
+        try await page.wait("Turned off") { rects().isEmpty }
+        UserDefaults.standard.set(true, forKey: LineSubtitles.storageKey)
+        try await page.wait("Turned on") { rects().count == 1 }
+        page.press(.comma)
+        try await page.wait("One frame before the line, there is no line") { model.galleryPlayer.currentPlayheadMs() < 1_020 && rects().isEmpty }
+        page.press(.right)
+        try await waitForPause(page, at: 1)
+        try await page.wait("The next line") { rects().count == 1 }
+        try await closeSheet(page)
+    }
+
+    @Test("A line on its video looks as its export does, and brings the karaoke of the video along")
+    func rendersAsExport() async throws {
+        let page = try Page(lines: 2, mode: .detailed, video: URL(filePath: "/tmp/mls-19c.mkv")), model = page.model, cue = page.cues[0]
+        defer { page.close() }
+        cue.song = SongTag(section: .op, isKaraoke: true)
+        let times = model.lineSubtitleTimes(of: cue)
+        #expect(times.lowerBound <= cue.startMs && times.lowerBound >= cue.startMs - 52 && times.lowerBound % 10 == 0 && times.upperBound == cue.endMs)
+        let options = try #require(model.lineSubtitleOptions(of: cue.jobUID)), exported = ExportableSubtitleCue(record: cue)
+        let style = try #require(cue.song.label)
+        let script = try #require(await LineSubtitle(cue: exported, options: options).script())
+        #expect(script == ASSExporter.render([exported], options: options) && script.contains(",\(style),") && script.contains("Line 1"))
+        #expect(options.assStyle.globalTimingOffsetMs == 0 && model.lineKaraoke(of: cue.jobUID) == nil)
+        var silent = exported
+        silent.text = "  "
+        #expect(await LineSubtitle(cue: silent, options: options).script() == nil)
+        var sung = options
+        sung.assStyleMerge = ASSMergeInput(package: ASSNonDialoguePackage(
+            rawStyleLines: ["Style: Karaoke Romaji,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1"], events: []
+        ))
+        #expect(await LineSubtitle(cue: silent, options: sung).script() != nil, "Karaoke shows without a line")
     }
 
     @Test("A held arrow key seeks to the line where it stops and to none on the way, and Space then plays from there", .timeLimit(.minutes(1)))

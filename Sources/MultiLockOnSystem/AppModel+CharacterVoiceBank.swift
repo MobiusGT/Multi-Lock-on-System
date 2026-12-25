@@ -505,12 +505,10 @@ extension AppModel {
         return merged
     }
 
-    func hasDiarizedSpeakers(for jobUID: UUID) -> Bool {
+    /// The index knows whether a line has a speaker, so a page that is drawn again does not have to fetch every line.
+    func hasDiarizedSpeakers(for jobUID: UUID, in index: CueReviewIndex) -> Bool {
         guard let job = fetchJob(uid: jobUID) else { return false }
-        if !job.speakerCentroids.isEmpty { return true }
-        return fetchCues(for: jobUID).contains {
-            !$0.isNoise && !$0.isSign && !$0.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        return index.spokenEpisodes.contains(jobUID) || !job.speakerCentroids.isEmpty
     }
 
     /// Resolves a playable `PsychoFrame.MediaSource` + audio track ordinal for one job, or `nil` when offline.

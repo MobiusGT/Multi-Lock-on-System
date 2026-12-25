@@ -1373,10 +1373,10 @@ Screens: stt-compare
 Depends: S-025, S-097, S-098, S-100, S-104, S-107
 Acceptance:
 - [unit] `STTCompareViewModeTests`: the older pair of choices becomes one mode, once. The mode survives a restart, and an unknown one opens Detailed.
-- [unit] `ClassicWorkspaceLayoutSolverTests`: the top gets 53 % of the height and the video 48 % of the width until a divider is dragged. No pane gets smaller than its minimum at 880×560, 1160×760 or on a large display, a double-click resets one divider, and the picture keeps its shape above its controls.
+- [unit] `ClassicWorkspaceLayoutSolverTests`: the top gets 48 % of the height until a divider is dragged, and the video as much width as its shape needs. No pane gets smaller than its minimum at 880×560, 1160×760 or on a large display, and a double-click on either divider puts both back (one until `19c`).
 - [unit] `STTCompareClassicTests`: going through all four modes keeps the line, the filter, the search and what was typed, without a beep. A click, `↑` or `↓` shows the line in the video, the waveform and the editor, and the list moves only when the line is out of sight.
 - [unit] `STTCompareClassicTests`: typed times, text, **Karaoke**, **Trash**, **Combine with Next** and **Combine Selected** are one `⌘Z` step each and show in the list at once. A locked time cannot be typed over. **Media Offline** leaves the line editable.
-- [unit] `STTCompareClassicTests`: all of a row selects with `⇧` and `⌘`, drags and opens its menu, and a double-click opens **Frame & Subtitle**. 400 lines scroll without a new row or a dictionary lookup.
+- [unit] `STTCompareClassicTests`: all of a row selects with `⇧` and `⌘`, drags and opens its menu, and a double-click edits the text in the row (it opened **Frame & Subtitle** until `19c`). 400 lines scroll without a new row or a dictionary lookup.
 - [unit] `STTCompareClassicTests`: with either divider at either end, at 880×560 and 1160×760, for 16:9 and 4:3, no button, time or text box is cut off. Only the notes and the list scroll.
 - [snap] `stt-classic` in Light and Dark at 880×560 and 1160×760. `stt-scroll` keeps the 95th percentile of a frame in Classic below 8.33 ms.
 Status: done
@@ -1427,6 +1427,69 @@ Acceptance:
 - [unit] `STTCompareFramesTests`: the picker, **Time | Frames**, **Display**, **Fix Formatting** and **Clear All** share one row at 880×560 and 1160×760, also after a fix.
 - [unit] `DarkPaletteTests`: OP is indigo, ED pink and Karaoke teal, readable in Light and Dark and unlike blue, green, amber and red.
 - [snap] `stt-classic` and `theme-lyrics` in Light and Dark at 880×560 and 1160×760.
+Status: done
+
+### S-114 Worker that keeps its streams, resumes a stage and says what failed
+As a reviewer, a long extraction survives a dropped connection, and a failed one tells me why.
+Checkpoint: `19a-1`
+Screens: capture-queue
+Depends: S-064, S-106
+Acceptance:
+- [unit] `test_worker_reliability.py`: provider requests go through `httpx2`, a failed stream keeps its HTTP status and closes cleanly, and no key reaches a log.
+- [unit] `test_worker_reliability.py`: a stopped job goes on with the stage it was in, and a damaged record of one stage never throws away the others. A stale heartbeat gives no wrong time left.
+- [unit] `test_worker_reliability.py`: Gemini Helium gets the request that its two backends expect.
+Status: done
+
+### S-115 Sub Compare without leftover lines, growing Reference Lyrics & Gemini Helium
+As the user, I can delete every line of a comparison, read whole lyrics at once and pick the current Gemini model.
+Checkpoint: `19e-1`
+Screens: sub-compare, presets-glossary, settings
+Depends: S-045, S-110
+Acceptance:
+- [unit] `SubCompareEmptyComparisonTests`: the leftover **Original line** can be deleted, stays away after a restart or an import, and `⌘Z` restores it. A locked line says why it stays, and an empty comparison writes no file.
+- [unit] `SeasonThemeLyricsTests`: any mix of TV-size and full-size sheets corrects the same lines, and equal line numbers alone never link two sheets.
+- [unit] `PresetSavingTests`: Reference Lyrics are as tall as their text, without a scroll view of their own.
+- [unit] `GeminiModelCatalogTests`: saved settings with Gemini 4 Hydrogen open with Gemini Helium in every stage, with its prices and limits, and it is listed once.
+Status: done
+
+### S-116 Flagged Review that goes on by itself & Show Noise
+As a reviewer, I decide one line after another without picking the next one, and a channel logo is noise only once per show.
+Checkpoint: `19e-2`
+Screens: flagged-review, presets-glossary
+Depends: S-020, S-097
+Acceptance:
+- [unit] `FlaggedReviewFlowTests`: every decision goes on to the next line of the filtered list, or at its end to the last one. `⌘Z` selects the line again. A locked line is neither deleted nor marked.
+- [unit] `FlaggedReviewFlowTests`: **Sign** tags a line in place, in one `⌘Z` step.
+- [unit] `FlaggedReviewFlowTests`, `ShowNoiseRulesTests`: noise in one episode hides the same text in the next ones of its Show Preset, also with other case, width or punctuation. **Undo** restores the cue and removes the rule. Rules can be edited and deleted, and travel with copies, bundles and archives.
+Status: done
+
+### S-117 App log, error banners that name the cause & the ? sheet
+As the user, I see what went wrong and can copy it, and `?` shows every shortcut.
+Checkpoint: `19f-1`
+Screens: main, settings
+Depends: S-064, S-114
+Acceptance:
+- [unit] `DiagnosticsTests`: `app.log` rotates and keeps five old files. No key, address or home folder reaches the log, a banner or the report.
+- [unit] `DiagnosticsTests`: a red banner names the provider, the status and the reason, also when the worker ends early or sends an old or damaged error. **Copy Details** has the stage, the model and the status.
+- [unit] `ShortcutCheatSheetTests`: `?` opens and closes the list, but never while text is edited or another sheet is open. A banner with its buttons fits a narrow page.
+Status: done
+
+### S-118 Live video at the exact line, zoom and pan, typing in Classic & smoother scrolling
+As a reviewer, I see the real video at the first frame of each line, look closer with the trackpad, and correct text right in the list of Classic.
+Checkpoint: `19c`
+Screens: stt-compare
+Depends: S-107, S-109, S-112, S-113
+Acceptance:
+- [unit] `STTGalleryVideoTests`: in Classic, Gallery and **Frame & Subtitle** the player shows live video only. Until it waits at the exact start of a line, the picture is dark, without a still or a frame of the line before. The filmstrip keeps its stills, and **Media Offline** stays.
+- [unit] `STTGalleryVideoTests`: frame steps are silent in Sub Review. Theater QC keeps its burst of sound.
+- [unit] `STTGalleryVideoTests`: pinching or scrolling zooms from 1× to 8× around the pointer, and dragging moves the picture, never past its edge. The live subtitle and karaoke move with it. **Reset** shows only while zoomed or moved, and another line resets both.
+- [unit] `ClassicWorkspaceLayoutSolverTests`: the video pane has the shape of the video, so 16:9 and 4:3 leave no bars at any window size, and the transport stays below the picture.
+- [unit] `ClassicInlineEditTests`: `Return` or a double-click edits the text in its row, in step with the editor above, as one `⌘Z` step. `Return` keeps it, `Esc` puts it back, and `⌥Return` adds a line break. Locked text never opens. A letter takes less than 40 ms with 400 lines in a debug build.
+- [unit] `ClassicInlineEditTests`: a text that is cut off shows all of it under the pointer.
+- [unit] `DarkPaletteTests`: Sign is magenta and OP indigo, at least 35° of hue apart and readable in Light, Dark and Increase Contrast.
+- [unit] `EpisodeLinesTests`: a letter reads no line again, and lines that come, go or come back with `⌘Z` show right away.
+- [unit] `STTCompareScrollTests`: a step of a row draws only its own part, and a row keeps its size until it is ready.
+- [snap] `stt-scroll` in a release build: the 95th percentile of a frame stays below 8.33 ms while scrolling in Detailed, Compact and Classic, and in a hard flick in Detailed (7.9 ms, before 14.0). Still just above it: a hard flick in Compact with 8.6 to 8.8 ms (before 10.5), one back up in Classic with 8.6 ms, and a letter in a row of Classic with 10 ms (before 115).
 Status: done
 
 ---

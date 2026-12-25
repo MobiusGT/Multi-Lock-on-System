@@ -1,0 +1,126 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 19c The subtitle on the video
+
+/// What the video of a line shows on its picture: the line as the `.ass` export writes it, with the styles of its Show Preset, and
+/// the karaoke that was aligned to the same video.
+nonisolated struct LineSubtitle: Equatable, Sendable {
+    var cue: ExportableSubtitleCue
+    var options: SubtitleExportOptions
+
+    /// Nil when there is nothing to show, as for noise or a line without text.
+    @concurrent
+    func script() async -> String? {
+        let isShown = !cue.isNoise && !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return isShown || options.assStyleMerge != nil ? ASSExporter.render(isShown ? [cue] : [], options: options) : nil
+    }
+}
+
+extension AppModel {
+    /// The times of a line as its video counts them. The player waits at the frame that is on screen when the line starts, so the
+    /// line shows from the start of that frame on, and at none before it.
+    func lineSubtitleTimes(of cue: SubtitleCue) -> ClosedRange<Int> {
+        let timeline = episodeFrames(of: cue.jobUID).timeline
+        let start = min(cue.startMs, timeline.startMs(ofFrame: timeline.frameIndex(atMs: cue.startMs)))
+        // `.ass` counts hundredths of a second, and the frame may have started a part of a millisecond before its rounded time.
+        let shown = max(0, (timeline.playerMs(forMs: start) - 1) / 10 * 10)
+        return shown...max(shown + 10, timeline.playerMs(forMs: cue.endMs))
+    }
+
+    /// How the lines of an episode look in the export. The global timing offset of a Show Preset is for another release, so it is
+    /// left out.
+    func lineSubtitleOptions(of jobUID: UUID) -> SubtitleExportOptions? {
+        guard let job = fetchJob(uid: jobUID) else { return nil }
+        let preset = resolvedPreset(for: job), speakers = preset?.characterSheet.speakerDialogueStyleOverrides ?? [:]
+        var style = preset?.assStyleOptions ?? .default
+        style.globalTimingOffsetMs = 0
+        return SubtitleExportOptions(
+            videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title, assStyle: style,
+            assStyleProfile: preset?.assStyleProfile, speakerStyleOverrides: speakers.isEmpty ? nil : speakers
+        )
+    }
+
+    /// The karaoke of the video of an episode, if it was aligned.
+    func lineKaraoke(of jobUID: UUID) -> KaraokeMergeSnapshot? {
+        guard let karaoke = karaokeMergeSnapshot(), let job = fetchJob(uid: jobUID), karaoke.matches(mediaPath: job.effectiveMediaPath)
+        else { return nil }
+        return karaoke
+    }
+}
+
+/// Keeps the line in view on its video while someone types, tags or moves it. The engine draws it in a layer on the picture, with
+/// the same zoom and place. This is a view of its own, because it follows every key press and the video does not have to.
+struct LineSubtitles: View {
+    /// On until someone turns it off in **Display**, for a video that has the subtitles in its picture already.
+    static let storageKey = "sttCompare.showsSubtitleOnVideo"
+
+    @Environment(AppModel.self) private var model
+    @AppStorage(Self.storageKey) private var isOn = true
+    let cue: SubtitleCue
+    @State private var look = Look()
+
+    /// What stays the same while the text of a line changes.
+    private final class Look {
+        var line: UUID?
+        var options: SubtitleExportOptions?
+        var karaoke: KaraokeMergeSnapshot?
+        var package: ASSMergeInput?
+    }
+
+    private struct Shown: Equatable {
+        let line: UUID
+        let jobUID: UUID
+        let cue: ExportableSubtitleCue
+    }
+
+    var body: some View {
+        let shown = shown
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: shown) { await draw(shown) }
+            .onDisappear { model.galleryPlayer.clearLiveASSScript() }
+    }
+
+    /// Nil while there is no video to draw on.
+    private var shown: Shown? {
+        guard isOn, model.isGalleryVideoReady else { return nil }
+        let times = model.lineSubtitleTimes(of: cue)
+        var line = ExportableSubtitleCue(record: cue)
+        (line.startMs, line.endMs, line.frameTiming) = (times.lowerBound, times.upperBound, nil)
+        return Shown(line: cue.uid, jobUID: cue.jobUID, cue: line)
+    }
+
+    private func draw(_ shown: Shown?) async {
+        let player = model.galleryPlayer
+        guard let shown else {
+            look.line = nil
+            return player.clearLiveASSScript()
+        }
+        let isNew = look.line != shown.line
+        // While someone types, the picture follows a moment later, in a frame of its own.
+        if isNew { await readLook(of: shown) } else { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !Task.isCancelled, let options = look.options else { return }
+        let script = await LineSubtitle(cue: shown.cue, options: options).script()
+        guard !Task.isCancelled else { return }
+        if let script { player.setLiveASSScript(script, findsFonts: isNew) } else { player.clearLiveASSScript() }
+        look.line = shown.line
+    }
+
+    private func readLook(of shown: Shown) async {
+        look.options = model.lineSubtitleOptions(of: shown.jobUID)
+        let karaoke = model.lineKaraoke(of: shown.jobUID)
+        if karaoke != look.karaoke || karaoke == nil {
+            look.package = nil
+            look.karaoke = nil
+            if let karaoke, let options = look.options {
+                let package = await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                guard !Task.isCancelled else { return }
+                let offset = Int((model.episodeFrames(of: shown.jobUID).timeline.playerOffset * 1_000).rounded())
+                (look.karaoke, look.package) = (karaoke, package.isEmpty ? nil : ASSMergeInput(package: package, trackOffsetMs: -offset))
+            }
+        }
+        look.options?.assStyleMerge = look.package
+    }
+}

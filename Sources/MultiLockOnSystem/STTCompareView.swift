@@ -11,7 +11,7 @@ struct STTComparePage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        STTCompareWorkspace(jobID: model.selectedJobUID, dictionary: model.spellingDictionary)
+        STTCompareWorkspace(jobID: model.selectedJobUID, model: model)
             .id(Workspace(jobUID: model.selectedJobUID, session: model.sttCompareSession))
     }
 
@@ -95,12 +95,92 @@ private struct ClearAllButton: View {
     }
 }
 
+/// 19c: what follows a change inside of a line. The page around it does not read `index.revision`, so it is not drawn again for
+/// every letter that someone types.
+private struct LineChangeFollower: View {
+    @Environment(AppModel.self) private var model
+    let list: STTCompareList
+    let cues: [SubtitleCue]
+    /// Reads the lines again for the filters, the counts and the order.
+    let refresh: @MainActor () -> Void
+
+    /// Lines that come or go, and any change inside one, call for a new hygiene check.
+    private struct HygieneKey: Equatable {
+        let cues: [SubtitleCue]
+        let revision: Int
+    }
+
+    /// The line that someone types in, until the index has read it again.
+    private var typed: SubtitleCue? {
+        (list.inline.cueUID ?? list.focusedCueUID).flatMap { uid in cues.first { $0.uid == uid } }.flatMap { list.index.isBehind($0) ? $0 : nil }
+    }
+
+    var body: some View {
+        let revision = list.index.revision
+        Color.clear
+            .onChange(of: revision) { if typed == nil { refresh() } }
+            .task(id: revision) {
+                // Reading every line again takes longer than a frame, so it waits for a pause in the typing.
+                guard var text = typed?.editedText else { return }
+                while let cue = typed {
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    if cue.editedText == text { break }
+                    text = cue.editedText
+                }
+                refresh()
+            }
+            .task(id: HygieneKey(cues: cues, revision: revision)) {
+                // While someone types, a new warning waits for a pause. Anything else shows at once.
+                if list.focusedCueUID != nil || list.inline.cueUID != nil {
+                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                }
+                list.widths.readStyles(of: Set(list.index.cuesByEpisode.keys), model: model)
+                await list.hygiene.refresh(cues)
+                await list.widths.refresh(cues)
+                await list.spelling.refresh(cues, model: model)
+            }
+    }
+}
+
+/// What earlier episodes say for the selected line. Nothing shows when none of them has a line like it. The page around it does not
+/// read the text of the line, so it is not drawn again for every letter either.
+private struct SeasonMemory: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue?
+    let cues: [SubtitleCue]
+    /// Across the page above the list, instead of between the notes of an editor.
+    let isBar: Bool
+
+    var body: some View {
+        if let cue, let hit = model.seasonMemoryLookup(for: cue, in: cues) {
+            let card = SeasonMemorySuggestionCard(
+                lookup: hit.result, currentText: cue.editedText,
+                onApply: { model.applySeasonTranslationMemorySuggestion($0, toCueUID: cue.uid, undoManager: undoManager) },
+                onDismiss: {
+                    model.dismissTranslationMemorySuggestion(
+                        sourceText: hit.query.sourceText, translatedText: $0.entry.translatedText, for: hit.presetUID, undoManager: undoManager
+                    )
+                }
+            )
+            if isBar {
+                card
+                    .padding(.horizontal, Space.margin)
+                    .padding(.vertical, Space.sm)
+                    .overlay(alignment: .bottom) { Divider() }
+            } else {
+                card
+            }
+        }
+    }
+}
+
 private struct STTCompareWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openWindow) private var openWindow
-    @Query private var activeJobCues: [SubtitleCue]
     @Query private var presets: [ShowPreset]
+    @State private var lines: EpisodeLines
     @State private var list: STTCompareList
     @State private var track = HonorificTrack.enm
     @State private var chip: ReviewChip?
@@ -111,19 +191,9 @@ private struct STTCompareWorkspace: View {
     @State private var hygieneResult: HygieneFixResult?
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
-    init(jobID: UUID?, dictionary: SpellingDictionary) {
-        _list = State(initialValue: STTCompareList(dictionary: dictionary))
-        if let jobID {
-            _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
-        } else {
-            _activeJobCues = Query(sort: \SubtitleCue.index)
-        }
-    }
-
-    /// Lines that come or go, and any change inside one, call for a new hygiene check.
-    private struct HygieneKey: Equatable {
-        let cues: [SubtitleCue]
-        let revision: Int
+    init(jobID: UUID?, model: AppModel) {
+        _list = State(initialValue: STTCompareList(dictionary: model.spellingDictionary))
+        _lines = State(initialValue: EpisodeLines(jobUID: jobID, container: model.container))
     }
 
     /// What decides which words are correct and how wide a line is. A new term clears its underlines in every row at once.
@@ -147,6 +217,7 @@ private struct STTCompareWorkspace: View {
     @State private var headerWidth: CGFloat = 0
 
     private var index: CueReviewIndex { list.index }
+    private var activeJobCues: [SubtitleCue] { lines.cues }
     private var alignedCues: [SubtitleCue] { index.visible }
     private var selectedCue: SubtitleCue? { index.selected(model.selectedCueUID) }
     private var rewrapJobUID: UUID? { list.episode(model) }
@@ -298,12 +369,7 @@ private struct STTCompareWorkspace: View {
                 }
             }
 
-            if mode != .classic, let memory = seasonMemory {
-                memory
-                    .padding(.horizontal, Space.margin)
-                    .padding(.vertical, Space.sm)
-                    .overlay(alignment: .bottom) { Divider() }
-            }
+            if mode != .classic { SeasonMemory(cue: selectedCue, cues: activeJobCues, isBar: true) }
 
             if alignedCues.isEmpty {
                 emptyStateView
@@ -324,7 +390,6 @@ private struct STTCompareWorkspace: View {
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
-        .onChange(of: index.revision) { list.reorder.whileLanding { refresh(rebuild: true) } }
         .onChange(of: PresetTerms(presets), initial: true) {
             list.spelling.readPresets(of: Set(index.cuesByEpisode.keys), model: model)
             list.widths.readStyles(of: Set(index.cuesByEpisode.keys), model: model)
@@ -336,16 +401,7 @@ private struct STTCompareWorkspace: View {
             // Every mode opens at the line that the one before showed. The filter, the search and the selection stay as they are.
             if mode.hasRows { model.goToCue(model.selectedCueUID) }
         }
-        .task(id: HygieneKey(cues: activeJobCues, revision: index.revision)) {
-            // While someone types, a new warning waits for a pause. Anything else shows at once.
-            if list.focusedCueUID != nil {
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            }
-            list.widths.readStyles(of: Set(index.cuesByEpisode.keys), model: model)
-            await list.hygiene.refresh(activeJobCues)
-            await list.widths.refresh(activeJobCues)
-            await list.spelling.refresh(activeJobCues, model: model)
-        }
+        .background { LineChangeFollower(list: list, cues: activeJobCues) { list.reorder.whileLanding { refresh(rebuild: true) } } }
         .onGeometryChange(for: CGSize.self) { proxy in
             let frame = proxy.frame(in: .global)
             return CGSize(width: frame.maxX, height: frame.maxY)
@@ -420,7 +476,7 @@ private struct STTCompareWorkspace: View {
                     .help("Replace what OCR read of the opening or ending with the clean lines of another episode")
                 }
 
-                if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
+                if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID, in: index) {
                     EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
                         model.flushPendingCueEdits()
                         speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)
@@ -610,7 +666,7 @@ private struct STTCompareWorkspace: View {
         if let cue = selectedCue {
             let picked = model.lineSelection.ids
             STTCompareGallery(
-                cue: cue, rows: alignedCues, layers: STTLayerVisibility(model), warning: list.hygiene.warning(for: cue), track: $track,
+                cue: cue, rows: alignedCues, layers: STTLayerVisibility(model), hygiene: list.hygiene, track: $track,
                 focus: $list.focusedCueUID, spelling: list.spelling, picked: picked, notices: editorNotices,
                 click: { list.click($0, STTCompareGallery.heldKeys(), model) },
                 step: step, lineActions: lineActions(for: cue)
@@ -641,25 +697,9 @@ private struct STTCompareWorkspace: View {
             STTCompareClassic(
                 cue: cue, list: list, layers: STTLayerVisibility(model), track: $track, notices: editorNotices,
                 lineActions: lineActions(for: cue)
-            ) { seasonMemory }
+            ) { SeasonMemory(cue: cue, cues: activeJobCues, isBar: false) }
             .padding(.top, Space.xs)
         }
-    }
-
-    // MARK: - Season Translation Memory
-
-    /// Nil when no earlier episode has a line like this one.
-    private var seasonMemory: SeasonMemorySuggestionCard? {
-        guard let cue = selectedCue, let hit = model.seasonMemoryLookup(for: cue, in: activeJobCues) else { return nil }
-        return SeasonMemorySuggestionCard(
-            lookup: hit.result, currentText: cue.editedText,
-            onApply: { model.applySeasonTranslationMemorySuggestion($0, toCueUID: cue.uid, undoManager: undoManager) },
-            onDismiss: {
-                model.dismissTranslationMemorySuggestion(
-                    sourceText: hit.query.sourceText, translatedText: $0.entry.translatedText, for: hit.presetUID, undoManager: undoManager
-                )
-            }
-        )
     }
 
     // MARK: - Empty State
@@ -711,6 +751,7 @@ private struct STTCompareWorkspace: View {
         case .timing:
             if !cue.userApprovedTiming { model.toggleCueTimingApproval(uid: cue.uid, undoManager: undoManager) }
         case .bookmark: model.toggleCueBookmark(uid: cue.uid, undoManager: undoManager)
+        case .edit where mode == .classic: return list.editInRow(cue, model, undoManager)
         case .edit: list.focusedCueUID = cue.uid
         case .verify: list.verifyAndJumpNext(cue, model, undoManager)
         default: return false
@@ -761,6 +802,7 @@ struct STTDisplayMenu: View {
 
 struct STTDisplayMenuItems: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
     /// Whether lines were moved by hand.
     let isMoved: Bool
     /// How many warnings of the episode were dismissed.
@@ -777,6 +819,10 @@ struct STTDisplayMenuItems: View {
                 .help("Show or hide phonetic Romaji / Pinyin / RR row")
             Toggle("English STT", systemImage: "sparkles", isOn: $model.showSTTEnglish)
                 .help("Show or hide English translation of Audio STT row")
+        }
+        Section("Video") {
+            Toggle("Subtitle on Video", systemImage: "captions.bubble", isOn: $showsSubtitleOnVideo)
+                .help("Draw the line on its video as the .ass export will show it. Turn it off for a video that has the subtitles in its picture")
         }
         Section("Sort") {
             Button("Sort by Time", systemImage: "arrow.up.arrow.down", action: sort)

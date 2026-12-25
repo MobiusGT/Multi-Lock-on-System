@@ -8,7 +8,7 @@ struct GalleryVideo: Equatable {
         /// Looks for the file, and waits for a player that is still closing.
         case opening
         case opened
-        /// The episode has no video, or its drive is not connected. The view shows still frames.
+        /// The episode has no video, or its drive is not connected. The view says **Media Offline**.
         case missing
     }
 
@@ -19,7 +19,7 @@ struct GalleryVideo: Equatable {
     var state: State
     /// Where it waits, which is the start of the line in view until someone moves the video.
     var cueMs: Int
-    /// 18k: the player shows that line. Until then the still frame of the line covers the picture of the last one.
+    /// 18k: the player shows that line. Until then its picture is the one of the last line, which 19c keeps out of sight.
     var isAtLine = false
     /// Play was pressed on the way to the line.
     var playsAtLine = false
@@ -40,6 +40,11 @@ extension AppModel {
         return Double(size.width) / Double(size.height)
     }
 
+    /// 19c: the shape of the video of a line. Until it is open, or without one, what is known about the file decides.
+    func lineVideoAspectRatio(of cue: SubtitleCue?) -> Double {
+        galleryAspectRatio ?? cue.flatMap { fetchJob(uid: $0.jobUID) }?.probedMediaInfo.displayAspectRatioValue ?? 16 / 9
+    }
+
     /// Opens the video of a line, or pauses the open one at the line's start.
     func showGalleryVideo(for cue: SubtitleCue, owner: UUID) {
         let source = theaterQCMediaSource(for: .job(cue.jobUID)), ms = galleryRange(of: cue).lowerBound
@@ -55,7 +60,7 @@ extension AppModel {
         galleryVideo = GalleryVideo(
             owner: owner, source: source, jobUID: cue.jobUID, state: source == nil ? .missing : .opening, cueMs: ms
         )
-        // The video of the last episode must not play on behind a still frame.
+        // The video of the last episode must not play on out of sight.
         if galleryPlayer.loadedSource != nil { teardownGalleryPlayer() }
         galleryOpenTask?.cancel()
         galleryHoldTask?.cancel()

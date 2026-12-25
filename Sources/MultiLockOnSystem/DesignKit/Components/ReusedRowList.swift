@@ -102,7 +102,29 @@ struct SteadyPart<Value: Equatable, Content: View>: View {
 @Observable
 final class RowSteps {
     static let count = 9
-    fileprivate(set) var done = count
+    @ObservationIgnored fileprivate var done = count
+    private let gates = (0...count).map { _ in Gate() }
+
+    /// One for each step. With a single number, every step would draw all parts of the row again.
+    @Observable
+    fileprivate final class Gate { var isOpen = true }
+
+    fileprivate func isDone(_ step: Int) -> Bool { gates[step].isOpen }
+
+    func start(with first: Int) {
+        done = first
+        for (step, gate) in gates.enumerated() where gate.isOpen != (step <= first) { gate.isOpen = step <= first }
+    }
+
+    func takeNext() {
+        guard done < Self.count else { return }
+        done += 1
+        gates[done].isOpen = true
+    }
+
+    /// About how much work each step is, as measured with the cards of **Detailed**. The fifth one has the text box.
+    static let costs = [3, 3, 1, 1, 4, 3, 3, 3, 3]
+    static let totalCost = costs.reduce(0, +)
 }
 
 /// What a part of a row showed last. Changing it draws nothing.
@@ -128,7 +150,7 @@ struct RowPart<Content: View>: View {
     }
 
     var body: some View {
-        if last.value == nil || steps.map({ $0.done >= step }) ?? true {
+        if last.value == nil || steps?.isDone(step) ?? true {
             last.value = content
             last.version += 1
         }
@@ -166,7 +188,7 @@ struct KeptPart<Value: Equatable, Content: View>: View {
     /// Takes no room for a line without the part. The part itself keeps its size, so there is nothing to do when it comes back.
     ///
     /// The size says so, and not a layout value for the stack around it: SwiftUI arranges a stack again only for a new size.
-    private nonisolated struct Place: Layout {
+    private nonisolated struct Place: PlainLayout {
         let isAbsent: Bool
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -184,8 +206,22 @@ nonisolated extension LayoutSubview {
     func placeOutOfSight(_ proposal: ProposedViewSize) { place(at: CGPoint(x: -10_000, y: 0), proposal: proposal) }
 }
 
+/// A layout without lines of its own to align with. Otherwise, SwiftUI asks every view in it for them, through all of its levels and
+/// several times for each change of a row.
+nonisolated protocol PlainLayout: Layout {}
+
+nonisolated extension PlainLayout {
+    func explicitAlignment(
+        of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
+    ) -> CGFloat? { nil }
+
+    func explicitAlignment(
+        of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
+    ) -> CGFloat? { nil }
+}
+
 /// A `VStack` with a leading edge that has no gap for a view without a height, such as a `KeptPart` without a value.
-nonisolated struct KeptStack: Layout {
+nonisolated struct KeptStack: PlainLayout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -209,7 +245,7 @@ nonisolated struct KeptStack: Layout {
 
 /// Rounds the height of a row up to whole points, so a row that makes room for a dragged one moves exactly as far as the next row
 /// is away.
-nonisolated struct WholeHeight: Layout {
+nonisolated struct WholeHeight: PlainLayout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let size = subviews.first?.sizeThatFits(proposal) ?? .zero
         return CGSize(width: size.width, height: size.height.rounded(.up))
@@ -233,6 +269,8 @@ nonisolated struct RowShape: OptionSet {
     static let verified = RowShape(rawValue: 1 << 6)
     static let reasons = RowShape(rawValue: 1 << 7)
     static let speaker = RowShape(rawValue: 1 << 8)
+    /// A row that already is as tall as the next line needs keeps its size, which saves a layout.
+    static let twoLines = RowShape(rawValue: 1 << 9)
 
     private static let large: RowShape = [.warning, .review, .sign, .transcripts]
 
@@ -255,6 +293,7 @@ protocol ReusedRow: AnyObject {
     func show(_ line: SubtitleCue, width: CGFloat, inSteps: Bool)
     /// Takes the next step and returns whether it was the last one.
     func takeStep() -> Bool
+    var stepsDone: Int { get }
 }
 
 private final class HostedRow<Content: View>: ReusedRow {
@@ -298,17 +337,17 @@ private final class HostedRow<Content: View>: ReusedRow {
     }
 
     var view: NSView { host }
+    var stepsDone: Int { steps.done }
     var height: CGFloat { host.intrinsicContentSize.height.rounded(.up) }
 
     func show(_ line: SubtitleCue, width: CGFloat, inSteps: Bool) {
         self.line = line
-        let first = inSteps ? 1 : RowSteps.count
-        if steps.done != first { steps.done = first }
+        steps.start(with: inSteps ? 1 : RowSteps.count)
         host.rootView = Line(line: line, width: width, steps: steps, content: content, resized: report)
     }
 
     func takeStep() -> Bool {
-        if steps.done < RowSteps.count { steps.done += 1 }
+        steps.takeNext()
         return steps.done == RowSteps.count
     }
 }
@@ -363,6 +402,8 @@ final class ReusedRows: NSView {
     private var pending: CueReveal?
     /// The row that is on its way to its next line.
     private var changing: (any ReusedRow)?
+    /// What the last frame had left for the next one, because a step can't be divided.
+    private var saved = 0
     private var isBusy = false
     private var lastOffset: CGFloat = 0
     private var isScrollingUp = false
@@ -515,18 +556,18 @@ final class ReusedRows: NSView {
         return shown[uid] == nil || stale.contains(uid)
     }
 
-    /// Takes as few steps in this frame as the speed of the scrolling allows.
+    /// Takes as few steps in this frame as the speed of the scrolling allows, so every frame has about the same work.
     private func prepareRows(for distance: CGFloat) {
-        let needed = max(1, Int((distance / averageHeight * CGFloat(RowSteps.count)).rounded(.up)))
+        let needed = max(1, Int((distance / averageHeight * CGFloat(RowSteps.totalCost)).rounded(.up)))
         // A flick slows down soon, so the rows that are ready bridge it if they can.
-        let steps = hasLead ? min(needed, 2) : needed
-        if steps <= 3 {
-            for _ in 0..<steps where !prepareRow() { break }
-        } else if let changing {
-            finish(changing) // Many steps cost more than all of them at once.
-        } else {
-            prepareRow(inSteps: false)
+        let budget = needed - (hasLead ? needed / 4 : 0) + saved
+        var spent = 0
+        while true {
+            let cost = RowSteps.costs[changing?.stepsDone ?? 0]
+            guard spent == 0 || spent + cost <= budget, prepareRow() else { break }
+            spent += cost
         }
+        saved = max(0, min(budget - spent, 2))
     }
 
     /// Whether the rows for the next half of a page are ready.
@@ -711,7 +752,10 @@ final class ReusedRows: NSView {
         header?.view.frame = CGRect(x: Space.margin, y: topMargin, width: rowWidth, height: max(0, headerHeight - spacing))
         for (uid, row) in shown {
             guard let place = places[uid] else { continue }
-            let frame = CGRect(x: Space.margin, y: stack.top(of: place), width: rowWidth, height: stack.heights[place])
+            // Another size makes SwiftUI lay the whole row out again. One that is not ready yet waits for its true height, which often is
+            // the one that it has.
+            let height = row === changing ? row.view.frame.height : stack.heights[place]
+            let frame = CGRect(x: Space.margin, y: stack.top(of: place), width: rowWidth, height: height)
             if row.view.frame != frame { row.view.frame = frame }
         }
         if GridProbes.enabled { updateProbe() }

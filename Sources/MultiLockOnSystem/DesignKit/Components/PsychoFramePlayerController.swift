@@ -313,20 +313,24 @@ final class PsychoFramePlayerController: AudioTransport {
     private static let silentVolume: Float = 0.001
     @ObservationIgnored private var lastAudibleVolume: Float = 1
 
-    static func makeConfiguration(audioOutputEnabled: Bool, hdrOutputEnabled: Bool) -> PsychoFrameConfiguration {
-        PsychoFrameConfiguration(
-            enabledCapabilities: [
-                .inMemoryLibassHotReload,
-                .subtitleBoundingRects,
-                .boundedRangePlayback,
-                .frameStepAudioBurst,
-                .packetIndex,
-                .gopRingBuffer,
-                .exactPTSAudioPeaks,
-                .offClockFrameCapture,
-                .bdmvCatalog,
-                .assBatchInspection,
-            ],
+    /// 19c: `stepsWithSound` is off for the video of Sub Review, whose frame steps are silent.
+    static func makeConfiguration(
+        audioOutputEnabled: Bool, hdrOutputEnabled: Bool, stepsWithSound: Bool = true
+    ) -> PsychoFrameConfiguration {
+        var capabilities: Set<PsychoFrameCapability> = [
+            .inMemoryLibassHotReload,
+            .subtitleBoundingRects,
+            .boundedRangePlayback,
+            .packetIndex,
+            .gopRingBuffer,
+            .exactPTSAudioPeaks,
+            .offClockFrameCapture,
+            .bdmvCatalog,
+            .assBatchInspection,
+        ]
+        if stepsWithSound { capabilities.insert(.frameStepAudioBurst) }
+        return PsychoFrameConfiguration(
+            enabledCapabilities: capabilities,
             decoderPolicy: .automatic,
             audioOutputEnabled: audioOutputEnabled,
             frameStepAudioBurstDuration: .milliseconds(60),
@@ -410,13 +414,14 @@ final class PsychoFramePlayerController: AudioTransport {
     init(
         audioOutputEnabled: Bool = !Store.isOverridden,
         hdrOutputEnabled: Bool = true,
+        stepsWithSound: Bool = true,
         packetIndexCache: PacketIndexCache? = nil
     ) {
         self.audioOutputEnabled = audioOutputEnabled
         self.packetIndexCache = packetIndexCache
         self.engine = PsychoFrameController(
             configuration: Self.makeConfiguration(
-                audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled
+                audioOutputEnabled: audioOutputEnabled, hdrOutputEnabled: hdrOutputEnabled, stepsWithSound: stepsWithSound
             )
         )
     }
@@ -1156,11 +1161,13 @@ final class PsychoFramePlayerController: AudioTransport {
 
     /// Installs a complete `.ass` script (for example a standalone S-057 karaoke script) into a live
     /// slot via `setLiveASSOverride`. Scripts set before media loads are applied once it opens.
+    /// `findsFonts` is off for a script with the styles of the one before, whose fonts are there already.
     func setLiveASSScript(
         _ assText: String,
         slot: LiveASSSlot = .primary,
         activate: Bool = true,
-        projectFontDirectories: [URL] = []
+        projectFontDirectories: [URL] = [],
+        findsFonts: Bool = true
     ) {
         if slot == .primary {
             activeASSMatrixHeader = Self.parseASSYCbCrMatrix(from: assText)
@@ -1196,7 +1203,7 @@ final class PsychoFramePlayerController: AudioTransport {
         }
 
         // Inspect ASS fonts and register validated local/project font URLs in-memory.
-        if slot == .primary {
+        if slot == .primary, findsFonts {
             scheduleFontRegistration(assText: assText, generation: generation)
         }
     }

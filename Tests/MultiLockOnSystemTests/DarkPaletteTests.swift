@@ -144,6 +144,32 @@ struct DarkPaletteTests {
         }
     }
 
+    @Test("19c: a sign is a violet as far from the indigo of OP as from the pink of ED", arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func signs(_ name: NSAppearance.Name) throws {
+        /// Where a color is for the eye (CIELAB). From 25 on, two small marks are told apart at a glance.
+        func lab(_ color: Color) throws -> [Double] {
+            let color = try resolve(color, name)
+            let (r, g, b) = (linear(color.red), linear(color.green), linear(color.blue))
+            let white = [(0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505, 0.2126 * r + 0.7152 * g + 0.0722 * b, (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.0888]
+            let part = white.map { $0 > 0.008856 ? cbrt($0) : 7.787 * $0 + 16.0 / 116 }
+            return [116 * part[1] - 16, 500 * (part[0] - part[1]), 200 * (part[1] - part[2])]
+        }
+        func linear(_ part: Double) -> Double { part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4) }
+        func distance(_ one: Color, _ other: Color) throws -> Double {
+            sqrt(zip(try lab(one), try lab(other)).map { ($0 - $1) * ($0 - $1) }.reduce(0, +))
+        }
+        #expect(LineMark.sign(comment: "").tone == .sign)
+        for other in [Surface.opening, Surface.ending, Surface.karaoke, Surface.info, Surface.danger] {
+            let apart = try distance(Surface.sign, other)
+            #expect(apart >= 25, "\(apart)")
+        }
+        #expect(try distance(Surface.track4Ink, Surface.opening) < 25, "The violet that signs had was too close")
+        for ground in try grounds(name) {
+            let ink = try resolve(Surface.sign, name), badge = try resolve(Surface.signFill, name).over(ground.color)
+            #expect(ink.contrast(on: ground.color) >= 4.5 && ink.contrast(on: badge) >= 4.5, "\(ground.name): \(ink.contrast(on: badge))")
+        }
+    }
+
     @Test("Pages and sheets get their canvas in Dark Mode only")
     func canvas() throws {
         func corner(_ scheme: ColorScheme, isSheet: Bool = false) throws -> NSColor {

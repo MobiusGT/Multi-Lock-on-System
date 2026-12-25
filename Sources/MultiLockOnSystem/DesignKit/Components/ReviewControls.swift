@@ -17,7 +17,7 @@ enum ReviewKey {
     case clearSelection
 
     static let legend = "J/K next or previous · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. Shortcuts pause while typing."
-    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line. In Classic: ↓/↑ next or previous line · double-click a line for Frame & Subtitle. In both: Space play or pause the video · ,/. one frame back or forward · [/] start or end the line at the frame of the video. Shortcuts pause while typing."
+    static let sttCompareLegend = "J/K next or previous · ⌥⌘↓/↑ next or previous mismatch · ⌥⌘[/] move the line up or down · ⇧-click or ⌘-click select several lines · Esc select one line again · Space preview with 1.5 s pre-roll · T approve text · M approve timing · B bookmark · Return edit. In Gallery: ←/→ next or previous line. In Classic: ↓/↑ next or previous line · Return or a double-click edits the text in the row, Return keeps it, Esc does not. In both: Space play or pause the video · ,/. one frame back or forward · [/] start or end the line at the frame of the video. Shortcuts pause while typing."
     static let subCompareLegend = "J/K next or previous · Space play audio clip · ⇧Space play audio & video section · T approve text · M approve timing · B bookmark · 1–4 pick a track · Return edit. Shortcuts pause while typing."
     static let timingFixerLegend = "J/K next or previous issue · Space preview with 1.5 s pre-roll · A toggle Original/Suggested A/B · M approve timing · B bookmark. Shortcuts pause while typing."
 
@@ -401,7 +401,8 @@ final class CueReviewIndex {
     private(set) var episodes: [UUID] = []
     /// The lines of each one by number, also those that a filter hides. Only for a list that follows its own order.
     private(set) var cuesByEpisode: [UUID: [SubtitleCue]] = [:]
-    private(set) var textsByJob: [UUID: [String]] = [:]
+    /// The episodes with a line that somebody was heard to say.
+    private(set) var spokenEpisodes: Set<UUID> = []
     private(set) var counts: [ReviewChip: Int] = [:]
     private(set) var buckets: [ReviewFilter: Int] = [:]
     private(set) var verified = 0
@@ -411,6 +412,8 @@ final class CueReviewIndex {
     private(set) var revision = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var entries: [Entry] = []
+    /// The text of every line at the last `rebuild`.
+    @ObservationIgnored private var texts: [UUID: String] = [:]
     /// STT Compare shows the lines in the order they were dragged into. Neighbors in time stay neighbors.
     @ObservationIgnored private let followsListOrder: Bool
 
@@ -432,7 +435,7 @@ final class CueReviewIndex {
     func rebuild(_ cues: [SubtitleCue]) {
         generation &+= 1
         let stamp = generation
-        var texts: [UUID: [String]] = [:]
+        var texts: [UUID: String] = [:], spoken: Set<UUID> = [], known: Set<UUID> = []
         var found: [UUID] = []
         var byFilter: [ReviewFilter: Int] = [:]
         var adjacent: [UUID: [WaveformNeighborSpan]] = [:]
@@ -440,9 +443,10 @@ final class CueReviewIndex {
         entries = withObservationTracking {
             cues.map { cue in
                 let text = cue.editedText
-                if texts[cue.jobUID] == nil { found.append(cue.jobUID) }
-                texts[cue.jobUID, default: []].append(text)
+                if known.insert(cue.jobUID).inserted { found.append(cue.jobUID) }
+                texts[cue.uid] = text
                 let sign = cue.reviewSignReason != nil
+                if !cue.isNoise, !cue.isSign, cue.sttSpeakerLabel.contains(where: { !$0.isWhitespace }) { spoken.insert(cue.jobUID) }
                 if !cue.isNoise && !sign {
                     let span = WaveformNeighborSpan(id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, label: "#\(cue.index)")
                     if let prior = previous.updateValue(span, forKey: cue.jobUID) {
@@ -472,18 +476,25 @@ final class CueReviewIndex {
                 self.revision &+= 1
             }
         }
-        episodes = episodes.filter { texts[$0] != nil } + found.filter { !episodes.contains($0) }
+        // SwiftUI draws again what reads one of these, also when it gets the same value. Most typing changes none of them.
+        let episodes = self.episodes.filter(known.contains) + found.filter { !self.episodes.contains($0) }
+        if episodes != self.episodes { self.episodes = episodes }
         if followsListOrder {
             // Every episode has cue numbers and an order of its own. While none is selected, they follow each other.
             let byID = Dictionary(entries.map { ($0.cue.uid, $0) }, uniquingKeysWith: { first, _ in first })
             let groups = Dictionary(grouping: entries, by: \.cue.jobUID)
-            cuesByEpisode = groups.mapValues { $0.map(\.cue) }
+            let cues = groups.mapValues { $0.map(\.cue) }
+            if cues != cuesByEpisode { cuesByEpisode = cues }
             entries = episodes.flatMap { CueListOrderEngine.ordered(groups[$0, default: []].compactMap(\.place)) }.compactMap { byID[$0] }
         }
-        textsByJob = texts
-        neighbors = adjacent
-        buckets = byFilter
+        self.texts = texts
+        if spoken != spokenEpisodes { spokenEpisodes = spoken }
+        if adjacent != neighbors { neighbors = adjacent }
+        if byFilter != buckets { buckets = byFilter }
     }
+
+    /// Whether someone typed in a line since the last `rebuild`.
+    func isBehind(_ cue: SubtitleCue) -> Bool { texts[cue.uid].map { $0 != cue.editedText } ?? false }
 
     /// Compares neighboring cues off the main actor. Returns true when the result changed and needs a `refresh`.
     func findNearDuplicates(in cues: [SubtitleCue]) async -> Bool {
@@ -516,9 +527,11 @@ final class CueReviewIndex {
             if filter == nil && entry.verified { verifiedCount += 1 }
             rows.append(entry.cue)
         }
-        shown = (rows, Dictionary(rows.enumerated().map { ($0.element.uid, $0.offset) }, uniquingKeysWith: { first, _ in first }))
-        counts = totals
-        verified = verifiedCount
+        if rows != shown.cues || rows.count != shown.positions.count {
+            shown = (rows, Dictionary(rows.enumerated().map { ($0.element.uid, $0.offset) }, uniquingKeysWith: { first, _ in first }))
+        }
+        if totals != counts { counts = totals }
+        if verifiedCount != verified { verified = verifiedCount }
     }
 
     func selected(_ id: UUID?) -> SubtitleCue? {

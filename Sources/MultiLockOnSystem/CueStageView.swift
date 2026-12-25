@@ -9,7 +9,7 @@ struct CueStageView<Picture: View>: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let warning: CueHygieneIndex.Warning?
+    let hygiene: CueHygieneIndex
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -40,7 +40,7 @@ struct CueStageView<Picture: View>: View {
             }
             .frame(width: size.pictureWidth)
             CueStageEditor(
-                cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, warning: warning, track: $track,
+                cue: cue, rows: rows, layers: size.panelHeight > 0 ? .none : layers, hygiene: hygiene, track: $track,
                 focus: $focus, spelling: spelling, step: step, hasHeading: !size.hasCaption,
                 isTight: size.editor.height < LayoutMetric.stageEditorRoomyHeight, lineActions: lineActions, notices: notices
             )
@@ -114,63 +114,6 @@ struct MissingFramePanel: View {
         .background(Surface.videoCanvas)
         .environment(\.colorScheme, .dark)
         .help(frame.path)
-    }
-}
-
-/// The still frame at the middle of a cue. It comes from the loader that also cuts the pictures of the rows, so they always
-/// show the same moment. The caller gives it the shape of the video.
-struct CueStillFrame: View {
-    @Environment(AppModel.self) private var model
-    let cue: SubtitleCue
-    let next: SubtitleCue?
-    /// 18k: a video is behind it. Then a frame that is still being read leaves the video in sight instead of a black box.
-    var isCover = false
-    /// Width divided by height of the loaded frame. A file that was never probed has no other source for it.
-    let onAspectRatio: @MainActor (Double) -> Void
-    @State private var loaded: (request: ReviewFrameRequest, image: CGImage)?
-    @State private var missing: (request: ReviewFrameRequest, frame: MissingFrame)?
-
-    var body: some View {
-        let request = ReviewFrameRequest(cue)
-        ZStack {
-            // Another cue's frame never stands in for this one.
-            if let image = image(for: request) {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-            } else if isCover {
-                Color.clear
-            } else if let missing, missing.request == request {
-                MissingFramePanel(frame: missing.frame)
-            } else {
-                Surface.videoCanvas
-                ProgressView("Loading full frame…")
-                    .controlSize(.small)
-                    .environment(\.colorScheme, .dark)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(missing?.request == request ? missing?.frame.summary ?? "" : "Video frame of line \(cue.index)")
-        .task(id: request) {
-            // Lines that only pass by while an arrow key is held never start a decode.
-            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-            guard let image = await model.loadFullFrame(for: cue) else {
-                let frame = await model.missingFrame(for: cue)
-                if !Task.isCancelled { missing = (request, frame) }
-                return
-            }
-            guard !Task.isCancelled else { return }
-            if image.height > 0 { onAspectRatio(Double(image.width) / Double(image.height)) }
-            loaded = (request, image)
-            // Reads the next frame ahead, so stepping forward shows it at once.
-            if let next { _ = await model.loadFullFrame(for: next) }
-        }
-    }
-
-    /// A frame that was read before is there with the first draw.
-    private func image(for request: ReviewFrameRequest) -> CGImage? {
-        if let loaded, loaded.request == request { return loaded.image }
-        return missing?.request == request ? nil : model.cueStills.cachedStill(for: model.stillDescriptor(for: cue))
     }
 }
 
@@ -354,7 +297,7 @@ private struct CueStageEditor: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let warning: CueHygieneIndex.Warning?
+    let hygiene: CueHygieneIndex
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -370,7 +313,9 @@ private struct CueStageEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: isTight ? Space.xs : Space.sm) {
                     if hasHeading { CueLineHeading(cue: cue, rows: rows, step: step) }
-                    CueStageText(cue: cue, warning: warning, track: $track, focus: $focus, spelling: spelling, isTight: isTight)
+                    CueStageText(
+                        cue: cue, warning: hygiene.warning(for: cue), track: $track, focus: $focus, spelling: spelling, isTight: isTight
+                    )
                     if !CueSpeech.isEmpty(cue, layers) {
                         CueSpeech(cue: cue, layers: layers, isTight: isTight)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
@@ -491,12 +436,11 @@ struct CueStageText: View {
     var isCompact = false
     /// **Classic** shows the warning below the text with everything else that is about the line.
     var showsWarning = true
-    @State private var draft = ""
-    /// The draft that was saved last, and the text it became. Any other stored text came from outside, such as ⌘Z or **Fix**.
-    @State private var saved = ""
-    @State private var stored: String?
-    /// The line before the typing started. What is typed over `eng` is stored by comparing with it.
+    /// What was typed over `eng`, and the text that the line got from it. Any other text came from outside, such as ⌘Z or **Fix**.
+    @State private var typed: (eng: String, stored: String)?
+    /// The line before the typing started, and its text. What is typed over `eng` is stored by comparing with it.
     @State private var line: HonorificLine?
+    @State private var lineText: String?
 
     var body: some View {
         let isLocked = !cue.cueLocks.canMutateText
@@ -523,15 +467,20 @@ struct CueStageText: View {
         .stagePart(.status)
 
         SpelledTextField(
-            title: "Subtitle text", text: $draft, cue: cue, spelling: spelling, style: isCompact ? .body : .title3, lines: isTight && isLocked ? 1...5 : 2...5,
+            title: "Subtitle text", text: Binding(get: { text }, set: edit), cue: cue, spelling: spelling, style: isCompact ? .body : .title3, lines: isTight && isLocked ? 1...5 : 2...5,
+            help: isLocked ? "Text is locked. Unlock it to edit this line" : "Edit the subtitle while looking at its frame (undo with ⌘Z)",
             focus: $focus, eng: track == .eng ? line : nil
         )
         .disabled(isLocked)
-        .help(isLocked ? "Text is locked. Unlock it to edit this line" : "Edit the subtitle while looking at its frame (undo with ⌘Z)")
-        .onChange(of: cue.editedText, initial: true) { if cue.editedText != stored { load() } }
-        .onChange(of: track) { load() }
-        .onChange(of: focus) { if focus != cue.uid { load() } }
-        .onChange(of: draft) { save() }
+        .onChange(of: track, initial: true) { readLine() }
+        .onChange(of: focus) { if focus != cue.uid { readLine() } }
+        .onChange(of: cue.editedText) { if track == .eng, typed?.stored != cue.editedText { readLine() } }
+        .task(id: cue.editedText) {
+            // Whether both tracks are the same can wait for a pause while someone types in the row of the line.
+            guard track != .eng, focus != cue.uid, lineText != cue.editedText else { return }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            readLine()
+        }
         .stagePart(.text)
 
         if showsWarning, let callout = HygieneCallout(warning, of: cue, model: model, undoManager: undoManager, isTight: isTight) {
@@ -539,20 +488,20 @@ struct CueStageText: View {
         }
     }
 
-    private func load() {
-        line = model.honorificLine(for: cue)
-        stored = cue.editedText
-        saved = track == .eng ? line?.eng ?? cue.editedText : cue.editedText
-        draft = saved
+    private var text: String {
+        guard track == .eng else { return cue.editedText }
+        if let typed, typed.stored == cue.editedText { return typed.eng }
+        return line?.eng ?? cue.editedText
     }
 
-    private func save() {
-        guard draft != saved else { return }
-        guard model.editLine(draft, uid: cue.uid, eng: track == .eng ? line : nil, undoManager: undoManager) else {
-            draft = saved
-            return
-        }
-        saved = draft
-        stored = cue.editedText
+    private func readLine() {
+        line = model.honorificLine(for: cue)
+        lineText = cue.editedText
+        typed = nil
+    }
+
+    private func edit(_ text: String) {
+        guard text != self.text, model.editLine(text, of: cue, eng: track == .eng ? line : nil, undoManager: undoManager) else { return }
+        if track == .eng { typed = (text, cue.editedText) }
     }
 }

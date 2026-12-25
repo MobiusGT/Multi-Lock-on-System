@@ -5,13 +5,15 @@ import SwiftUI
 
 // MARK: - 18m Classic
 
-/// STT Compare as three panes, like Aegisub: the video of the active line at the top left, its waveform and editor at the top
-/// right, and every line in a dense list across the page below them. Both dividers can be dragged.
+/// Sub Review as three panes, like Aegisub: the video of the active line at the top left, its waveform and editor at the top
+/// right, and every line in a dense list across the page below them. Both dividers can be dragged. In a narrow page the waveform
+/// goes below the controls of the video.
 ///
 /// The parts are those of the other modes: the video and the editor of the Gallery, the waveform of the review pages, and the
 /// list that also shows the cards and the table.
 struct STTCompareClassic<Memory: View>: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     @Bindable var list: STTCompareList
     let layers: STTLayerVisibility
@@ -21,49 +23,38 @@ struct STTCompareClassic<Memory: View>: View {
     let lineActions: CueLineActions
     /// What earlier episodes say for this line.
     @ViewBuilder let memory: Memory
-    @State private var stillAspect: Double?
     /// The panes when the drag of a divider began.
     @State private var dragStart: ClassicWorkspaceLayoutSolver?
-
-    /// The shape of the open video. Until it is open, or without one, the still frame decides.
-    private var aspectRatio: Double {
-        model.galleryAspectRatio ?? stillAspect ?? model.fetchJob(uid: cue.jobUID)?.probedMediaInfo.displayAspectRatioValue ?? 16 / 9
-    }
 
     var body: some View {
         GeometryReader { proxy in
             let solver = ClassicWorkspaceLayoutSolver(
-                containerSize: CGSize(width: proxy.size.width - 2 * Space.margin, height: proxy.size.height), splits: model.classicSplits
+                containerSize: CGSize(width: proxy.size.width - 2 * Space.margin, height: proxy.size.height),
+                aspectRatio: model.lineVideoAspectRatio(of: cue), controlsHeight: LayoutMetric.galleryTransportHeight, splits: model.classicSplits
             )
             let layout = solver.layout
-            VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
-                    video(size: solver.picture(aspectRatio: aspectRatio, controlsHeight: LayoutMetric.galleryTransportHeight))
-                        .frame(width: layout.video.width, height: layout.video.height, alignment: .top)
-                        .gridProbe("classic-video", area: "page")
-                    divider(.editor, solver)
-                        .frame(width: layout.editorDivider.width, height: layout.editorDivider.height)
-                    editor(height: layout.editor.height)
-                        .frame(width: layout.editor.width, height: layout.editor.height, alignment: .top)
-                        .gridProbe("classic-editor", area: "page", edge: "classic-editor")
-                }
-                .padding(.horizontal, Space.margin)
-                divider(.list, solver)
-                    .frame(width: layout.listDivider.width, height: layout.listDivider.height)
-                // As wide as the page, so its scroll bar is at the edge of the window.
+            // Every pane keeps its place in the tree, so the waveform keeps its sound when it moves from one side to the other.
+            ClassicPanes(layout: layout, margin: Space.margin) {
+                LineVideoView(cue: cue, size: layout.picture, probe: "classic-picture", area: "page")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .gridProbe("classic-video", area: "page")
+                    .classicPane(\.video)
+                divider(.editor, solver).classicPane(\.editorDivider)
+                waveform(height: layout.waveform.height).classicPane(\.waveform)
+                editor(height: layout.editor.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .gridProbe("classic-editor", area: "page", edge: "classic-editor")
+                    .classicPane(\.editor)
+                divider(.list, solver).classicPane(\.listDivider)
                 STTCompareRowList(list: list)
-                    .frame(width: proxy.size.width, height: layout.list.height)
                     .background { Color.clear.gridProbe("stt-classic-list", area: "page").padding(.horizontal, Space.margin) }
+                    .classicPane(\.list, isFullWidth: true)
             }
         }
         // The sheet of the full frame takes the player, and gives it back when it closes.
         .modifier(LineVideoOwner(cue: list.showsFrame ? nil : cue))
-    }
-
-    private func video(size: CGSize) -> some View {
-        LineVideoView(cue: cue, next: list.index.visible.element(after: cue), size: size, probe: "classic-picture", area: "page") {
-            stillAspect = $0
-        }
+        // Next and Previous below the video leave the row that someone typed in.
+        .onChange(of: cue.uid) { if list.inline.cueUID != cue.uid { list.inline.end(model, undoManager) } }
     }
 
     // MARK: The dividers
@@ -81,7 +72,7 @@ struct STTCompareClassic<Memory: View>: View {
             model.saveClassicSplits()
         } reset: {
             dragStart = nil
-            model.classicSplits = solver.splits(resetting: divider)
+            model.classicSplits = ClassicWorkspaceLayoutSolver.usualSplits
             model.saveClassicSplits()
         }
         .gridProbe(divider == .list ? "classic-list-divider" : "classic-editor-divider", area: "", edge: divider == .list ? "=classic-list-divider" : "=classic-editor-divider")
@@ -89,29 +80,58 @@ struct STTCompareClassic<Memory: View>: View {
 
     // MARK: The waveform and the editor
 
-    private func editor(height: CGFloat) -> some View {
-        let isTight = height < LayoutMetric.classicRoomyEditorHeight, spacing = isTight ? Space.xs : Space.sm
+    private func waveform(height: CGFloat) -> some View {
         let canSeek = model.isGalleryVideoReady
         let seek: @MainActor (Int) -> Void = { [model] in model.scrubGalleryVideo(toMs: $0, isFinal: true) }
-        return VStack(alignment: .leading, spacing: spacing) {
-            // It stays when the line changes, and with it the sound that it read already.
-            CueWaveformPanel(
-                cue: cue, neighbors: list.index.neighbors[cue.uid] ?? [], stripHeight: Self.waveformHeight(in: height), showsPreview: false,
-                showsFrames: true, player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil
-            )
-            .gridProbe("classic-waveform", area: "", edge: "=classic-waveform")
-            ClassicLineEditor(
-                cue: cue, layers: layers, warning: list.hygiene.warning(for: cue), track: $track, focus: $list.focusedCueUID,
-                spelling: list.spelling, notices: notices, lineActions: lineActions, isTight: isTight, spacing: spacing
-            ) { memory }
-            // A new line starts with its own text. Nothing typed over the last one can reach it.
-            .id(cue.uid)
-        }
+        // It stays when the line changes, and with it the sound that it read already.
+        return CueWaveformPanel(
+            cue: cue, neighbors: list.index.neighbors[cue.uid] ?? [], stripHeight: height, showsPreview: false,
+            showsFrames: true, player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil
+        )
+        .gridProbe("classic-waveform", area: "", edge: "=classic-waveform")
     }
 
-    static func waveformHeight(in height: CGFloat) -> CGFloat {
-        let share = (height * 0.2 / 4).rounded() * 4
-        return min(max(share, LayoutMetric.classicWaveformMinHeight), LayoutMetric.classicWaveformMaxHeight)
+    private func editor(height: CGFloat) -> some View {
+        let isTight = height < LayoutMetric.classicRoomyEditorHeight
+        return ClassicLineEditor(
+            cue: cue, layers: layers, hygiene: list.hygiene, track: $track, focus: $list.focusedCueUID,
+            spelling: list.spelling, notices: notices, lineActions: lineActions, isTight: isTight, spacing: isTight ? Space.xs : Space.sm
+        ) { memory }
+        // A new line starts with its own text. Nothing typed over the last one can reach it.
+        .id(cue.uid)
+    }
+}
+
+// MARK: - 19c The places of the panes
+
+/// Puts every pane where the solver has it. Only the list goes to both edges of the page, where its scroll bar belongs.
+private struct ClassicPanes: Layout {
+    typealias Place = KeyPath<ClassicWorkspaceLayoutSolver.Layout, CGRect> & Sendable
+
+    struct Pane: LayoutValueKey {
+        static let defaultValue: (place: Place, isFullWidth: Bool)? = nil
+    }
+
+    let layout: ClassicWorkspaceLayoutSolver.Layout
+    let margin: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews {
+            guard let pane = view[Pane.self] else { continue }
+            var frame = layout[keyPath: pane.place]
+            if pane.isFullWidth { (frame.origin.x, frame.size.width) = (-margin, bounds.width) }
+            view.place(
+                at: CGPoint(x: bounds.minX + margin + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading, proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+}
+
+private extension View {
+    func classicPane(_ place: ClassicPanes.Place, isFullWidth: Bool = false) -> some View {
+        layoutValue(key: ClassicPanes.Pane.self, value: (place, isFullWidth))
     }
 }
 
@@ -129,7 +149,7 @@ private struct ClassicLineEditor<Memory: View>: View {
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let layers: STTLayerVisibility
-    let warning: CueHygieneIndex.Warning?
+    let hygiene: CueHygieneIndex
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -144,14 +164,14 @@ private struct ClassicLineEditor<Memory: View>: View {
             ClassicTimingBar(cue: cue)
                 .gridProbe("classic-timing", area: "", edge: "=classic-timing")
             CueStageText(
-                cue: cue, warning: warning, track: $track, focus: $focus, spelling: spelling, isTight: isTight, isCompact: isTight,
+                cue: cue, warning: nil, track: $track, focus: $focus, spelling: spelling, isTight: isTight, isCompact: isTight,
                 showsWarning: false
             )
             // The text box never gives way to the notes.
             .layoutPriority(1)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    HygieneCallout(warning, of: cue, model: model, undoManager: undoManager, isTight: isTight)
+                    HygieneCallout(hygiene.warning(for: cue), of: cue, model: model, undoManager: undoManager, isTight: isTight)
                     let sign = SignTag(cue, model: model, undoManager: undoManager)
                     if sign.isSign { SignCommentField(tag: sign) }
                     if !notices.isEmpty { EpisodeNoticeCard(notices: notices) }
@@ -181,8 +201,7 @@ private struct ClassicTimingBar: View {
 
     var body: some View {
         let length = max(0, cue.endMs - cue.startMs)
-        let speed = DialogueContextClipper.charactersPerSecond(text: cue.editedText, durationMs: length)
-        let isFast = !cue.isSign && speed > SubtitleQCLinter.warningCPSThreshold, showsFrames = model.sttCompareTimingDisplay == .frames
+        let showsFrames = model.sttCompareTimingDisplay == .frames
         HStack(spacing: Space.xs) {
             Text(cue.numberLabel)
                 .font(.callout.weight(.semibold))
@@ -211,9 +230,7 @@ private struct ClassicTimingBar: View {
                         .accessibilityLabel("Duration")
                         .accessibilityValue(Text(verbatim: String(format: "%.2f seconds", Double(length) / 1_000)))
                 }
-                Text(verbatim: String(format: "%.0f CPS", speed))
-                    .foregroundStyle(isFast ? Surface.warning : .secondary)
-                    .help(isFast ? "Characters per second. More than \(Int(SubtitleQCLinter.warningCPSThreshold)) is hard to read in time" : "Characters per second")
+                ClassicReadingSpeed(cue: cue)
             }
             .font(.caption)
             .monospacedDigit()
@@ -230,6 +247,19 @@ private struct ClassicTimingBar: View {
         ) { [uid = cue.uid] delta in
             model.nudgeCueTiming(uid: uid, deltaStartMs: isEnd ? 0 : delta, deltaEndMs: isEnd ? delta : 0, undoManager: undoManager)
         }
+    }
+}
+
+/// The only part of the bar that follows each letter.
+private struct ClassicReadingSpeed: View {
+    let cue: SubtitleCue
+
+    var body: some View {
+        let speed = DialogueContextClipper.charactersPerSecond(text: cue.editedText, durationMs: max(0, cue.endMs - cue.startMs))
+        let isFast = !cue.isSign && speed > SubtitleQCLinter.warningCPSThreshold
+        Text(verbatim: String(format: "%.0f CPS", speed))
+            .foregroundStyle(isFast ? Surface.warning : .secondary)
+            .help(isFast ? "Characters per second. More than \(Int(SubtitleQCLinter.warningCPSThreshold)) is hard to read in time" : "Characters per second")
     }
 }
 
@@ -354,11 +384,15 @@ private struct ClassicColumns<Handle: View, Number: View, Start: View, End: View
             .allowsHitTesting(false)
             tags.frame(width: LayoutMetric.classicTagsWidth, alignment: .leading)
             line.frame(maxWidth: .infinity, alignment: .leading)
-                .allowsHitTesting(false)
         }
         .lineLimit(1)
         .padding(.horizontal, Space.xs)
     }
+}
+
+private extension LayoutMetric {
+    /// Where the text of a row starts, after the other five columns.
+    static let classicTextInset = Space.xs + Space.xxl + classicNumberWidth + 2 * classicTimeWidth + classicTagsWidth + 5 * Space.sm
 }
 
 struct ClassicHeader: View {
@@ -405,18 +439,23 @@ struct ClassicRow: View {
         } end: {
             time(line.times.end)
         } tags: {
-            ClassicTags(line: line, handle: handle) { [actions] in actions.openFrame() }
+            ClassicTags(line: line, handle: handle) { [actions] in actions.editInRow() }
         } line: {
-            ClassicText(cue: cue, spelling: list.spelling)
+            ClassicLine(cue: cue, list: list)
         }
         .frame(height: LayoutMetric.classicRowHeight)
-        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its frame. 18p: the grip
+        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its text box. 18p: the grip
         // is behind the tags, because no help shows through it.
-        .background { RowGrip(handle: handle) { [actions] in actions.openFrame() } }
+        .background {
+            RowGrip(handle: handle, cutOff: .init(inset: LayoutMetric.classicTextInset) { [actions] in actions.cutOffText(in: $0 - Space.xs) }) { [actions] in
+                actions.editInRow()
+            }
+        }
         .background { SteadyPart(line.uid, actions) { _, actions in Ground(isActive: actions.isActive, isSelected: actions.isSelected) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: "Line \(line.index)"))
         .accessibilityAction(named: "Select") { [actions] in actions.click([]) }
+        .accessibilityAction(named: "Edit Text") { [actions] in actions.editInRow() }
         .accessibilityAction(named: "Open Frame & Subtitle") { [actions] in actions.openFrame() }
     }
 
@@ -457,7 +496,14 @@ struct ClassicText: View {
             .font(cue.isItalic ? .callout.italic() : .callout)
             .foregroundStyle(cue.isNoise ? .secondary : .primary)
             .truncationMode(.tail)
-            .help(Text(verbatim: text))
+    }
+
+    /// Whether a row with so much room cuts the text off.
+    static func isCutOff(_ text: String, isItalic: Bool, in width: CGFloat) -> Bool {
+        let line = NSAttributedString(
+            string: text.replacingOccurrences(of: "\n", with: " "), attributes: [.font: SubtitleTextField.font(.callout, isItalic: isItalic)]
+        )
+        return line.size().width.rounded(.up) > width
     }
 
     static func marked(_ text: String, with marks: [SubtitleSquiggle]) -> AttributedString {

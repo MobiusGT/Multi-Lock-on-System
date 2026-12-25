@@ -450,7 +450,7 @@ final class Page {
     }
 
     enum Key: CaseIterable {
-        case left, right, j, k, space, comma, period, leftBracket, rightBracket, escape, up, down, x, t, b
+        case left, right, j, k, space, comma, period, leftBracket, rightBracket, escape, up, down, x, t, b, enter
 
         var code: UInt16 {
             switch self {
@@ -469,6 +469,7 @@ final class Page {
             case .x: 7
             case .t: 17
             case .b: 11
+            case .enter: 36
             }
         }
         var characters: String {
@@ -488,6 +489,7 @@ final class Page {
             case .x: "x"
             case .t: "t"
             case .b: "b"
+            case .enter: "\r"
             }
         }
     }

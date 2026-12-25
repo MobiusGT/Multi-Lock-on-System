@@ -39,6 +39,7 @@ struct CompareLine: Equatable {
     var width: RenderedCueWidthReport? = nil
     var warning: CueHygieneIndex.Warning? = nil
     var review: KitCueReviewControls.Values? = nil
+    var hasTwoLines = false
 
     /// 18o: the times as the rows show them. Made once for a line, so a row that scrolls into sight formats nothing.
     var labels: Times? = nil
@@ -417,16 +418,17 @@ struct STTCompareCard: View {
             Group {
                 if let source {
                     SpelledTextField(
-                        title: "Edit subtitle text", text: $text, cue: source.cue, spelling: source.spelling, focus: source.focus,
+                        title: "Edit subtitle text", text: $text, cue: source.cue, spelling: source.spelling, help: Self.help, focus: source.focus,
                         onClick: { [actions] in actions.click($0) }
                     )
                 } else {
-                    SubtitleTextField(title: "Edit subtitle text", text: $text, isItalic: line.isItalic)
+                    SubtitleTextField(title: "Edit subtitle text", text: $text, isItalic: line.isItalic, help: Self.help)
                 }
             }
-            .help("Edit OCR subtitle text directly inline (⌘↓ / ⌘↑ move between cue editors; ⌥Space plays audio)")
             .kitConfidenceOutline(line.review?.confidence, radius: Radius.xs)
         }
+
+        private static let help = "Edit OCR subtitle text directly inline (⌘↓ / ⌘↑ move between cue editors; ⌥Space plays audio)"
     }
 
     private struct Tags: View {
@@ -580,7 +582,7 @@ private extension STTLayerVisibility {
 
 /// The picture, the times, the buttons and the badges of a card, if it has any. Narrow cards move the buttons under the times, so
 /// neither is ever squeezed. 18h: `ViewThatFits` would build and update every button once for each of the two.
-private nonisolated struct CardHeader: Layout {
+private nonisolated struct CardHeader: PlainLayout {
     private struct Parts {
         let picture: CGSize
         let times: CGSize

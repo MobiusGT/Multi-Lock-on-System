@@ -69,10 +69,7 @@ enum LayoutMetric {
     static let classicTimeWidth: CGFloat = 80
     static let classicTagsWidth: CGFloat = 132
     /// An editor pane lower than this has smaller buttons and text, so all of its parts stay in sight.
-    static let classicRoomyEditorHeight: CGFloat = 360
-    /// The waveform above the editor takes a share of the pane between these.
-    static let classicWaveformMinHeight: CGFloat = 44
-    static let classicWaveformMaxHeight: CGFloat = 120
+    static let classicRoomyEditorHeight: CGFloat = 284
     static let classicTimeFieldWidth: CGFloat = 72
     /// 18o: six digits, enough for a film at 60 frames per second.
     static let frameFieldWidth: CGFloat = 52

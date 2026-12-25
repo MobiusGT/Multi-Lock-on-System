@@ -327,7 +327,7 @@ public enum KeyboardShortcutsCatalog {
             keyCaps: ["B"], category: .reviewAndTriage, scopes: reviewTabs
         ),
         ShortcutEntry(
-            id: "review.edit", title: "Edit Cue Text", detail: "Focus the text editor for the selected line.",
+            id: "review.edit", title: "Edit Cue Text", detail: "Type in the text of the selected line. Classic opens it in its row.",
             keyCaps: ["Return"], category: .reviewAndTriage, scopes: [.flaggedReview, .sttCompare, .subCompare]
         ),
         ShortcutEntry(

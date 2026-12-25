@@ -151,23 +151,39 @@ enum Surface {
         highContrastDarkAlpha: 0.28
     )
 
-    /// Lines tagged as signs. Never the blue of the Top badge, which says where a line sits.
-    static let sign = track4Ink
-    static let signFill = track4Fill
+    /// Lines tagged as signs. Never the blue of the Top badge, which says where a line sits. 19c: a red violet, so it is as far from
+    /// the indigo of an opening as from the pink of an ending. Track 4 of Sub Compare keeps the violet between them.
+    static let sign = Color(
+        light: 0x9318BD,
+        dark: 0xE38CFF,
+        highContrastLight: 0x641082,
+        highContrastDark: 0xF3CCFF
+    )
+
+    static let signFill = Color(
+        light: 0xA21CCF,
+        dark: 0xC026D3,
+        highContrastLight: 0x86198F,
+        highContrastDark: 0xD946EF,
+        lightAlpha: 0.12,
+        darkAlpha: 0.18,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.28
+    )
 
     /// 18q: the opening is indigo, the ending pink and karaoke teal, wherever a line, a song or a button names one of them. None of
     /// them comes near the blue of a selection and of **Top**, the green, amber and red of a status, or each other.
     static let opening = Color(
-        light: 0x4C35C9,
-        dark: 0xA79EFF,
-        highContrastLight: 0x312E81,
-        highContrastDark: 0xD6D3FF
+        light: 0x3B34CF,
+        dark: 0x9C9BFF,
+        highContrastLight: 0x25257F,
+        highContrastDark: 0xCBCBFF
     )
 
     static let openingFill = Color(
-        light: 0x6366F1,
-        dark: 0x6D5CF6,
-        highContrastLight: 0x4F46E5,
+        light: 0x4F5BEF,
+        dark: 0x5B5CF6,
+        highContrastLight: 0x4338CA,
         highContrastDark: 0x818CF8,
         lightAlpha: 0.12,
         darkAlpha: 0.18,

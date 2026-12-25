@@ -103,22 +103,33 @@ struct CueStillImage<Placeholder: View>: View {
     }
 
     var body: some View {
-        Group {
-            if let image {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-            } else {
-                placeholder()
-            }
+        let image = image
+        // Both stay, because SwiftUI needs longer to build a picture than to show another one in it.
+        ZStack {
+            placeholder()
+                .opacity(image == nil ? 1 : 0)
+            Image(decorative: image ?? emptyStill, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .opacity(image == nil ? 0 : 1)
         }
         .task(id: descriptor) {
             guard image == nil else { return }
             // Rows that only pass by during a fast scroll never start a decode.
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             guard let image = await model.loadStillCrop(part, for: descriptor), !Task.isCancelled else { return }
             loaded = (descriptor, image)
         }
     }
 }
+
+/// One clear pixel, for a row whose picture is not there yet.
+private let emptyStill: CGImage = {
+    let context = CGContext(
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )
+    guard let image = context?.makeImage() else { preconditionFailure("A bitmap of one pixel has always room") }
+    return image
+}()

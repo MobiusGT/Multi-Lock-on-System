@@ -17,12 +17,16 @@ struct SubtitleTextField: NSViewRepresentable {
     var isItalic = false
     var lines = 1...4
     var squiggles: [SubtitleSquiggle] = []
+    /// 19c: what the pointer gets while it rests on the box. Where the box cuts its text off, it gets all of the text.
+    var help = ""
     /// The line that has the focus. The box takes it when this becomes `id`, and gives it back when this becomes another one.
     var focus: Binding<UUID?>? = nil
     var id: UUID? = nil
     /// A click on a box without the focus, with the keys that were held. ⇧ and ⌘ pick lines, so they never start typing.
     var onClick: (@MainActor (NSEvent.ModifierFlags) -> Void)? = nil
     var menu: (@MainActor (SubtitleSquiggle) -> NSMenu?)? = nil
+    /// 19c: a key of the text editor, such as Return. Returns whether the key is done with.
+    var onCommand: (@MainActor (Selector, NSTextView) -> Bool)? = nil
 
     func makeNSView(context: Context) -> SubtitleField { SubtitleField() }
 
@@ -41,7 +45,7 @@ struct SubtitleTextField: NSViewRepresentable {
     }
 }
 
-final class SubtitleField: NSTextField, NSTextViewDelegate {
+final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate, NSViewToolTipOwner {
     private var content: SubtitleTextField?
     /// What the label or the editor shows now, to leave it alone when nothing changed.
     private var shown: (text: String, marks: [SubtitleSquiggle])?
@@ -97,8 +101,15 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
         if previous?.style != content.style || previous?.isItalic != content.isItalic || previous?.lines != content.lines {
             font = SubtitleTextField.font(content.style, isItalic: content.isItalic)
             maximumNumberOfLines = content.lines.upperBound
+            // A box with one line scrolls sideways while someone types.
+            let isRow = content.lines.upperBound == 1
+            usesSingleLineMode = isRow
+            cell?.wraps = !isRow
+            cell?.isScrollable = isRow
             (measured, shown) = (nil, nil)
         }
+        if previous?.help != content.help { setAccessibilityHelp(content.help) }
+        delegate = content.onCommand == nil ? nil : self
         showText()
         let hasFocus = content.id != nil && content.focus?.wrappedValue == content.id
         if hasFocus != hadFocus {
@@ -171,6 +182,7 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
         let text = editor.map(\.string) ?? content?.text ?? ""
         if let measured, measured.text == text, measured.width == width { return measured.height }
         let lines = content?.lines ?? 1...4, font = font ?? .preferredFont(forTextStyle: .body)
+        if lines.upperBound == 1 { return Self.room(for: 1, font: font) }
         let height = min(
             max(Self.height(of: text, font: font, width: width), Self.room(for: lines.lowerBound, font: font)),
             Self.room(for: lines.upperBound, font: font)
@@ -191,6 +203,25 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
         let room = height(of: Array(repeating: "X", count: lines).joined(separator: "\n"), font: font, width: 10_000)
         rooms[font, default: [:]][lines] = room
         return room
+    }
+
+    /// `sizeThatFits` answers for the box. AppKit would measure the text once more for its constraints.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+
+    // MARK: Help
+
+    /// One area for the whole box. What it says is made only when the pointer rests on it, so a list that scrolls measures nothing.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        removeAllToolTips()
+        addToolTip(bounds, owner: self, userData: nil)
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        guard let content else { return "" }
+        let font = font ?? .preferredFont(forTextStyle: .body)
+        let isCutOff = editor == nil && Self.height(of: content.text, font: font, width: bounds.width) > Self.room(for: content.lines.upperBound, font: font)
+        return isCutOff ? content.text : content.help
     }
 
     // MARK: Focus
@@ -259,12 +290,21 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
 
     override func textDidChange(_ notification: Notification) {
         super.textDidChange(notification)
+        storeTyping()
+    }
+
+    private func storeTyping() {
         guard let content, let editor, !editor.hasMarkedText() else { return }
         typedEnd = editor.selectedRange().location
         content.text = editor.string
         // A locked line takes no text.
         if content.text != editor.string { showText() }
         invalidateIntrinsicContentSize()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // Return and Esc belong to the Japanese input first.
+        !textView.hasMarkedText() && content?.onCommand?(commandSelector, textView) == true
     }
 
     @objc private func selectionChanged() {
@@ -275,6 +315,8 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
 
     func undoManager(for view: NSTextView) -> UndoManager? {
         typing.window = window?.undoManager
+        // The text editor reports typing that is taken back to nobody, and the line would then put it into the box again.
+        typing.changed = { [weak self] in self?.storeTyping() }
         return typing
     }
 
@@ -323,9 +365,17 @@ final class SubtitleField: NSTextField, NSTextViewDelegate {
 /// Takes back the typing first, and then what the window did before, such as a correction from a menu.
 private final class TypingUndoManager: UndoManager {
     weak var window: UndoManager?
+    /// Runs after a step of the typing was taken back or done again.
+    var changed: (() -> Void)?
 
     override var canUndo: Bool { super.canUndo || window?.canUndo == true }
     override var canRedo: Bool { super.canRedo || window?.canRedo == true }
-    override func undo() { if super.canUndo { super.undo() } else { window?.undo() } }
-    override func redo() { if super.canRedo { super.redo() } else { window?.redo() } }
+    override func undo() { step(super.canUndo) { super.undo() } orElse: { window?.undo() } }
+    override func redo() { step(super.canRedo) { super.redo() } orElse: { window?.redo() } }
+
+    private func step(_ isTyping: Bool, _ typed: () -> Void, orElse other: () -> Void) {
+        guard isTyping else { return other() }
+        typed()
+        changed?()
+    }
 }

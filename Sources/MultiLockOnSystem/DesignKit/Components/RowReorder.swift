@@ -312,19 +312,34 @@ struct RowHandle: View {
         }
     }
 
-    final class HandleView: NSView {
+    final class HandleView: NSView, NSViewToolTipOwner {
         fileprivate var handle: RowHandle?
         /// What a double-click does. Only a grip over a whole row has it.
         fileprivate var open: (@MainActor () -> Void)?
         fileprivate var hasHand = true
+        /// 19c: text that the row cuts off to a width, from this distance to the left edge of the row on.
+        fileprivate var cutOff: RowGrip.CutOff?
         var rowID: UUID? { handle?.id }
         /// The events of a drag in tests, where AppKit's own event loop cannot run.
         var events: (() -> NSEvent?)?
 
         override func mouseDown(with event: NSEvent) { handle?.mouseDown(event, in: self, open: open) }
+        /// Does what a double-click does, for snapshots.
+        func openForTests() { open?() }
         override func resetCursorRects() {
             guard hasHand else { return }
             addCursorRect(open == nil ? bounds : CGRect(x: 0, y: 0, width: Space.xxl + Space.sm, height: bounds.height), cursor: .openHand)
+        }
+        /// The text is looked up and measured only when the pointer rests on it, so a list that scrolls does nothing for it.
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            removeAllToolTips()
+            if let cutOff, bounds.width > cutOff.inset {
+                addToolTip(CGRect(x: cutOff.inset, y: 0, width: bounds.width - cutOff.inset, height: bounds.height), owner: self, userData: nil)
+            }
+        }
+        func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+            cutOff.flatMap { $0.text(bounds.width - $0.inset) } ?? ""
         }
         /// The menu belongs to the row below.
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -339,10 +354,21 @@ struct RowGrip: NSViewRepresentable {
     let handle: RowHandle
     /// 18p: whether the pointer turns into a hand over it. Over a symbol inside of a row it does not.
     var hasHand = true
+    /// 19c: the text column of a row. `text` gets its width, and answers with all of the text where the row cuts it off.
+    var cutOff: CutOff? = nil
     /// What a double-click on the row does.
     var open: (@MainActor () -> Void)? = nil
 
-    func makeNSView(context: Context) -> RowHandle.HandleView { RowHandle.HandleView() }
+    struct CutOff {
+        let inset: CGFloat
+        let text: @MainActor (_ width: CGFloat) -> String?
+    }
+
+    func makeNSView(context: Context) -> RowHandle.HandleView {
+        let view = RowHandle.HandleView()
+        view.cutOff = cutOff
+        return view
+    }
     func updateNSView(_ view: RowHandle.HandleView, context: Context) { (view.handle, view.open, view.hasHand) = (handle, open, hasHand) }
 }
 

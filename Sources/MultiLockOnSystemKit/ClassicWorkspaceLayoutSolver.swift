@@ -7,6 +7,11 @@ import Foundation
 /// them. Two dividers can be dragged: one between the top and the list, and one between the video and the editor. Both keep
 /// their share when the window changes its size, and no pane gets smaller than its minimum. A page too small for the minimums of
 /// both sides shares its room between them in that proportion, so nothing overlaps or leaves the page.
+///
+/// 19c: both shares are the most that the video may take, and its pane is never larger than its picture with the controls right
+/// below it. What the picture leaves goes to the editor and the list. In a narrow page, where the top would stay taller than the
+/// picture, the waveform moves from above the editor to below the controls and fills that place. A drag of one divider takes the
+/// other one along, because the shape of the picture ties the height of its pane to the width.
 public struct ClassicWorkspaceLayoutSolver: Equatable, Sendable {
     /// The shares that the dividers were dragged to.
     public struct Splits: Equatable, Sendable {
@@ -19,8 +24,9 @@ public struct ClassicWorkspaceLayoutSolver: Equatable, Sendable {
             (self.top, self.video) = (Self.usable(top, or: Self.defaultTop), Self.usable(video, or: Self.defaultVideo))
         }
 
-        public static let defaultTop = 0.53
-        public static let defaultVideo = 0.48
+        public static let defaultTop = 0.48
+        /// More than a usual video needs at that height, so the height decides.
+        public static let defaultVideo = 0.6
 
         private static func usable(_ share: Double, or fallback: Double) -> Double { share > 0 && share < 1 ? share : fallback }
     }
@@ -33,11 +39,17 @@ public struct ClassicWorkspaceLayoutSolver: Equatable, Sendable {
     }
 
     public struct Layout: Equatable, Sendable {
+        /// The picture with its controls.
         public var video: CGRect
+        /// How large the picture is. It is never cut off or distorted.
+        public var picture: CGSize
+        public var waveform: CGRect
         public var editor: CGRect
         public var list: CGRect
         public var editorDivider: CGRect
         public var listDivider: CGRect
+
+        public var isWaveformBelowVideo: Bool { waveform.minX < editor.minX }
     }
 
     public static let minTopHeight: CGFloat = 240
@@ -46,65 +58,111 @@ public struct ClassicWorkspaceLayoutSolver: Equatable, Sendable {
     public static let minVideoWidth: CGFloat = 272
     public static let minEditorWidth: CGFloat = 340
     public static let dividerThickness: CGFloat = 8
+    /// The waveform above the editor takes a share of the height between these.
+    public static let waveformHeights: ClosedRange<CGFloat> = 44...120
+    /// Between the controls of the video and the waveform below them.
+    public static let waveformGap: CGFloat = 8
+    /// Too little to see. The picture then keeps its size instead of giving way to the waveform.
+    private static let slack: CGFloat = 8
 
     public var containerSize: CGSize
     public var splits: Splits
+    /// Width divided by height of the video.
+    public var aspectRatio: Double
+    /// The controls below the picture with the space above them.
+    public var controlsHeight: CGFloat
 
-    public init(containerSize: CGSize, splits: Splits = Splits()) {
+    public init(containerSize: CGSize, aspectRatio: Double = 16 / 9, controlsHeight: CGFloat = 32, splits: Splits = Splits()) {
         self.containerSize = CGSize(width: max(0, containerSize.width), height: max(0, containerSize.height))
+        self.aspectRatio = FrameLightboxLayoutSolver.usable(aspectRatio)
+        self.controlsHeight = controlsHeight
         self.splits = splits
     }
 
     public var layout: Layout {
-        let thickness = Self.dividerThickness, width = containerSize.width, height = containerSize.height
-        let top = Self.leading(of: height, share: splits.top, least: (Self.minTopHeight, Self.minListHeight))
-        let video = Self.leading(of: width, share: splits.video, least: (Self.minVideoWidth, Self.minEditorWidth))
-        let listTop = min(height, top + thickness), editorLeft = min(width, video + thickness)
+        let width = containerSize.width, height = containerSize.height
+        let most = Self.leading(of: height, share: splits.top, least: (Self.minTopHeight, Self.minListHeight))
+        let widest = Self.leading(of: width, share: splits.video, least: (Self.minVideoWidth, Self.minEditorWidth))
+        let least = min(most, Self.minTopHeight), below = Self.waveformGap + Self.waveformHeights.lowerBound
+        let whole = picture(in: CGSize(width: widest, height: most)), room = most - pane(whole)
+
+        var picture = whole, top = min(most, max(pane(whole), least)), isBelow = room >= below
+        if !isBelow, pane(whole) < least - Self.slack {
+            // The editor needs more height than the picture has. The waveform fills the place if the picture gives it a little more.
+            let smaller = self.picture(in: CGSize(width: widest, height: most - below))
+            if smaller.width >= Self.minVideoWidth { (picture, isBelow) = (smaller, true) }
+        }
+        let video = CGRect(x: 0, y: 0, width: max(picture.width, min(widest, Self.minVideoWidth)), height: min(most, pane(picture)))
+        let left = min(width, video.width + Self.dividerThickness)
+        var waveform = CGRect.zero, editor = CGRect(x: left, y: 0, width: width - left, height: 0)
+        if isBelow {
+            let strip = min(most - video.height - Self.waveformGap, Self.waveformHeights.upperBound)
+            waveform = CGRect(x: 0, y: video.height + Self.waveformGap, width: video.width, height: strip)
+            top = waveform.maxY
+            editor.size.height = top
+        } else {
+            let share = FrameLightboxLayoutSolver.grid(top * 0.2, .toNearestOrAwayFromZero), gap = min(top, top < 360 ? 4 : 8)
+            let strip = min(max(share, Self.waveformHeights.lowerBound), Self.waveformHeights.upperBound, top - gap)
+            waveform = CGRect(x: left, y: 0, width: width - left, height: strip)
+            editor = CGRect(x: left, y: strip + gap, width: width - left, height: top - strip - gap)
+        }
+        let listTop = min(height, top + Self.dividerThickness)
         return Layout(
-            video: CGRect(x: 0, y: 0, width: video, height: top),
-            editor: CGRect(x: editorLeft, y: 0, width: width - editorLeft, height: top),
+            video: video, picture: picture, waveform: waveform, editor: editor,
             list: CGRect(x: 0, y: listTop, width: width, height: height - listTop),
-            editorDivider: CGRect(x: video, y: 0, width: editorLeft - video, height: top),
+            editorDivider: CGRect(x: video.width, y: 0, width: left - video.width, height: top),
             listDivider: CGRect(x: 0, y: top, width: width, height: listTop - top)
         )
     }
 
-    /// The largest picture of a shape that fits above the controls of the video pane. It is never cut off or distorted.
-    public func picture(aspectRatio: Double, controlsHeight: CGFloat) -> CGSize {
-        let pane = layout.video
-        return FrameLightboxLayoutSolver.fitted(
-            FrameLightboxLayoutSolver.usable(aspectRatio), in: CGSize(width: pane.width, height: max(0, pane.height - controlsHeight))
-        )
+    /// The largest picture with its controls that fits.
+    private func picture(in room: CGSize) -> CGSize {
+        FrameLightboxLayoutSolver.fitted(aspectRatio, in: CGSize(width: room.width, height: max(0, room.height - controlsHeight)))
     }
+
+    /// The height of a picture with its controls, on the grid.
+    private func pane(_ picture: CGSize) -> CGFloat { FrameLightboxLayoutSolver.grid(picture.height + controlsHeight, .up) }
 
     // MARK: Dragging
 
     /// The shares after a divider was dragged by `distance` from where this layout has it. It stops at the minimums, so a drag
     /// that went too far starts to come back at once.
     public func splits(moving divider: Divider, by distance: CGFloat) -> Splits {
+        let now = layout, below = Self.waveformGap + Self.waveformHeights.lowerBound
         var splits = splits
+        func moveTop(to top: CGFloat) {
+            splits.top = Self.share(of: containerSize.height, leading: top, least: (Self.minTopHeight, Self.minListHeight)) ?? splits.top
+        }
+        func moveVideo(to width: CGFloat) {
+            splits.video = Self.share(of: containerSize.width, leading: width, least: (Self.minVideoWidth, Self.minEditorWidth)) ?? splits.video
+        }
         switch divider {
         case .list:
-            splits.top = Self.share(
-                of: containerSize.height, leading: layout.video.height + distance, least: (Self.minTopHeight, Self.minListHeight)
-            ) ?? splits.top
+            let top = now.listDivider.minY + distance
+            moveTop(to: top)
+            // The picture grows with its pane, as far as the editor leaves it room.
+            let taken = now.isWaveformBelowVideo ? controlsHeight + Self.waveformGap + Self.waveformHeights.upperBound : controlsHeight
+            let wanted = FrameLightboxLayoutSolver.grid((top - taken) * aspectRatio, .up)
+            if wanted > Self.leading(of: containerSize.width, share: splits.video, least: (Self.minVideoWidth, Self.minEditorWidth)) {
+                moveVideo(to: wanted)
+            }
         case .editor:
-            splits.video = Self.share(
-                of: containerSize.width, leading: layout.video.width + distance, least: (Self.minVideoWidth, Self.minEditorWidth)
-            ) ?? splits.video
+            let room = containerSize.width - Self.dividerThickness - Self.minEditorWidth
+            guard room > Self.minVideoWidth else { return splits }
+            let width = FrameLightboxLayoutSolver.grid(min(max(now.video.width + distance, Self.minVideoWidth), room), .toNearestOrAwayFromZero)
+            moveVideo(to: width)
+            let height = pane(CGSize(width: width, height: width / aspectRatio))
+            if now.isWaveformBelowVideo {
+                moveTop(to: max(now.listDivider.minY, height + below))
+            } else {
+                moveTop(to: height < Self.minTopHeight - Self.slack ? height + below : height)
+            }
         }
         return splits
     }
 
-    /// The shares with one divider back where it was at first.
-    public func splits(resetting divider: Divider) -> Splits {
-        var splits = splits
-        switch divider {
-        case .list: splits.top = Splits.defaultTop
-        case .editor: splits.video = Splits.defaultVideo
-        }
-        return splits
-    }
+    /// The shares as they were at first. The picture ties both dividers together, so a double-click on one puts back both.
+    public static let usualSplits = Splits()
 
     /// How large the first of two panes is.
     private static func leading(of length: CGFloat, share: Double, least: (CGFloat, CGFloat)) -> CGFloat {

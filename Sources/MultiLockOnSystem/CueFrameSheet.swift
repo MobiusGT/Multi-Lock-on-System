@@ -6,7 +6,7 @@ import SwiftUI
 /// The sheet behind a row's thumbnail: the video at its line, the line to edit, and the lines before and after it.
 ///
 /// 18k: the picture is the player of the gallery. It opens paused at the start of the line and follows every step to another one.
-/// Until it is there, and for a video that is away, the still frame of the line or **Media Offline** takes its place.
+/// 19c: only the live video shows, and **Media Offline** for one that is away.
 ///
 /// 18h: the editor is a strip below the frame or a column beside it, wherever it shows all of the line without scrolling and
 /// the frame gets larger. The sheet is only as large as the two of them.
@@ -24,8 +24,8 @@ struct CueFrameSheet: View {
     /// Hands over the undo history of the sheet, which would otherwise be gone with it.
     let keepHistory: @MainActor (UndoManager?) -> Void
     @State private var focus: UUID?
-    /// The shape of the loaded frame.
-    @State private var stillAspect: Double?
+    /// The shape of the video while it is not open. Without one, what is known about the file decides.
+    let aspect: Double?
 
     init(
         index: CueReviewIndex, hygiene: CueHygieneIndex, spelling: SpellcheckIndex, layers: STTLayerVisibility, window: CGSize,
@@ -34,20 +34,19 @@ struct CueFrameSheet: View {
         self.keepHistory = keepHistory
         (self.index, self.hygiene, self.spelling, self.layers, self.window) = (index, hygiene, spelling, layers, window)
         _track = track
-        _stillAspect = State(initialValue: aspect)
+        self.aspect = aspect
     }
 
     var body: some View {
         let cue = shownCue
-        let probed = cue.flatMap { model.fetchJob(uid: $0.jobUID) }?.probedMediaInfo.displayAspectRatioValue
-        let aspect = model.galleryAspectRatio ?? stillAspect ?? probed ?? 16 / 9
+        let aspect = model.galleryAspectRatio ?? aspect ?? model.lineVideoAspectRatio(of: cue)
         let solver = Self.solver(in: window, aspectRatio: aspect), isTight = solver.containerSize.height < Self.roomyHeight
         FrameStageLayout(solver: solver, gap: isTight ? Space.xs : Space.sm) {
             header(cue)
                 .gridProbe("frame-header", area: "frame-sheet")
                 .stagePart(.header)
             if let cue {
-                LineVideoView(cue: cue, next: index.visible.element(after: cue), probe: "frame-picture", area: "frame-sheet") { stillAspect = $0 }
+                LineVideoView(cue: cue, probe: "frame-picture", area: "frame-sheet")
                     .stagePart(.picture)
                 // A new line starts with its own text. Nothing typed over the last one can reach it.
                 ForEach([cue], id: \.uid) { cue in

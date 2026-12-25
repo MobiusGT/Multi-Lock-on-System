@@ -229,15 +229,23 @@ extension AppModel {
     /// Types over a line in the gallery or below its full frame. What is typed over `eng` is stored with the honorifics that
     /// track hides, so `enm` keeps them. Refused while the text is locked.
     @discardableResult
-    func editLine(_ text: String, uid: UUID, eng line: HonorificLine? = nil, undoManager: UndoManager? = nil) -> Bool {
-        guard let cue = fetchCue(uid: uid) else { return false }
+    func editLine(
+        _ text: String, uid: UUID, eng line: HonorificLine? = nil, isOneStep: Bool = false, undoManager: UndoManager? = nil
+    ) -> Bool {
+        fetchCue(uid: uid).map { editLine(text, of: $0, eng: line, isOneStep: isOneStep, undoManager: undoManager) } ?? false
+    }
+
+    @discardableResult
+    func editLine(
+        _ text: String, of cue: SubtitleCue, in episode: ExtractionJob? = nil, eng line: HonorificLine? = nil, isOneStep: Bool = false, undoManager: UndoManager? = nil
+    ) -> Bool {
         guard cue.cueLocks.canMutateText else {
             lastBatchSkippedLockedCount = 1
             return false
         }
-        updateCueText(
-            uid: uid, newText: line.map { $0.engine.sourceText(forEditedPlain: text, of: $0.source) } ?? text,
-            logReleaseNoteIfTracked: true, rationale: "Inline Sub Review edit", undoManager: undoManager
+        updateText(
+            of: cue, in: episode, newText: line.map { $0.engine.sourceText(forEditedPlain: text, of: $0.source) } ?? text,
+            logReleaseNoteIfTracked: true, rationale: "Inline Sub Review edit", isOneStep: isOneStep, undoManager: undoManager
         )
         return true
     }

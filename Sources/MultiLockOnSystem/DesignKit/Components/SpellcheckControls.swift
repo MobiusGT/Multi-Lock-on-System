@@ -198,6 +198,8 @@ struct SpelledTextField: View {
     let spelling: SpellcheckIndex
     var style = NSFont.TextStyle.body
     var lines = 1...4
+    /// For the pointer. Text that the box cuts off shows instead.
+    var help = ""
     let focus: Binding<UUID?>
     /// The line that `text` is the `eng` track of.
     var eng: HonorificLine? = nil
@@ -208,7 +210,7 @@ struct SpelledTextField: View {
         _ = focus.wrappedValue
         return SubtitleTextField(
             title: title, text: $text, style: style, isItalic: cue.isItalic, lines: lines,
-            squiggles: spelling.squiggles(in: text, of: cue), focus: focus, id: cue.uid, onClick: onClick
+            squiggles: spelling.squiggles(in: text, of: cue), help: help, focus: focus, id: cue.uid, onClick: onClick
         ) { [text] squiggle in
             SquiggleMenu(cue: cue, spelling: spelling, model: model, undoManager: undoManager, text: text) { corrected, name in
                 model.correctLine(corrected, uid: cue.uid, eng: eng, name: name, undoManager: undoManager)

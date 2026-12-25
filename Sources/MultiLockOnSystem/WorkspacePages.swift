@@ -48,7 +48,6 @@ struct InspectorPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @Query(sort: \ExtractionJob.createdAt, order: .reverse) private var jobs: [ExtractionJob]
-    @Query private var cues: [SubtitleCue]
 
     private var selectedJob: ExtractionJob? {
         if let uid = model.selectedJobUID, let match = jobs.first(where: { $0.uid == uid }) {
@@ -64,7 +63,7 @@ struct InspectorPanel: View {
             Section("Workspace") {
                 LabeledContent("Active Page", value: (model.sidebar ?? .captureQueue).title)
                 LabeledContent("Queued Jobs", value: "\(jobs.count)")
-                LabeledContent("Loaded Cues", value: "\(cues.count)")
+                LoadedLineCount()
             }
 
             if let job = selectedJob {

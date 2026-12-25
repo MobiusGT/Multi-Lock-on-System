@@ -426,7 +426,7 @@ private struct FlaggedReviewWorkspace: View {
 
     @ViewBuilder
     private var moreTools: some View {
-        if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID) {
+        if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID, in: index) {
             EpisodeSpeakersToolbarButton(isDisabled: activeJobCues.isEmpty) {
                 model.flushPendingCueEdits()
                 speakerAssignmentRequest = EpisodeSpeakerAssignmentRequest(jobUID: jobUID)

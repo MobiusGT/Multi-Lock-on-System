@@ -1,6 +1,7 @@
 import AppKit
 import MultiLockOnSystemKit
 import SwiftData
+import SwiftUI
 import Testing
 @testable import MultiLockOnSystem
 
@@ -85,7 +86,8 @@ struct STTCompareScrollTests {
                 let rows = rows(list, page), sight = list.scrollView.contentView.bounds
                 try #require(!rows.isEmpty)
                 #expect(rows.map(\.line) == Array(rows[0].line..<rows[0].line + rows.count), "No line is missing or twice")
-                #expect(rows.allSatisfy { $0.texts.first == page.cues[$0.line].editedText }, "A row in sight shows its own text")
+                let wrong = rows.filter { $0.texts.first != page.cues[$0.line].editedText }
+                #expect(wrong.isEmpty, "A row in sight shows its own text, not \(wrong) at \(sight) after \(step)")
                 #expect(rows.allSatisfy { row in
                     row.texts.dropFirst().filter { $0.hasPrefix("Sign:") } == (page.cues[row.line].isSignMarked ? [page.cues[row.line].signComment] : [])
                 }, "And its own note")
@@ -134,6 +136,77 @@ struct STTCompareScrollTests {
         try await page.wait("The line is one further down") { model.sttCompareRows == next }
         try await page.settle()
         #expect(rows(list, page).allSatisfy { $0.texts.first == model.fetchCue(uid: next[$0.line])?.editedText || $0.line == 40 || $0.line == 41 })
+    }
+
+    /// Counts how often the parts of a row are drawn.
+    @MainActor
+    private final class Drawn { var parts = [Int](repeating: 0, count: RowSteps.count + 1) }
+
+    private struct SteppedRow: View {
+        let text: String
+        let drawn: Drawn
+
+        private struct Part: View {
+            let step: Int
+            let text: String
+            let drawn: Drawn
+
+            var body: some View {
+                let _ = drawn.parts[step] += 1
+                Text("\(text) \(step)")
+            }
+        }
+
+        var body: some View {
+            VStack { ForEach(1..<RowSteps.count + 1, id: \.self) { step in RowPart(step: step) { Part(step: step, text: text, drawn: drawn) } } }
+        }
+    }
+
+    @Test("19c: each step of a row draws its own part and no other")
+    func stepsDrawTheirPart() throws {
+        let steps = RowSteps(), drawn = Drawn()
+        func root(_ text: String) -> some View { SteppedRow(text: text, drawn: drawn).environment(steps) }
+        let host = NSHostingView(rootView: root("One")), window = NSWindow(contentRect: CGRect(x: -5_000, y: -5_000, width: 200, height: 300), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        #expect(drawn.parts.dropFirst().allSatisfy { $0 == 1 })
+
+        steps.start(with: 1)
+        host.rootView = root("Two")
+        host.layoutSubtreeIfNeeded()
+        #expect(drawn.parts.dropFirst() == [2, 1, 1, 1, 1, 1, 1, 1, 1], "The others still show the line before")
+        for step in 2...RowSteps.count {
+            let before = drawn.parts
+            steps.takeNext()
+            host.layoutSubtreeIfNeeded()
+            let changed = drawn.parts.indices.filter { drawn.parts[$0] != before[$0] }
+            #expect(changed == [step], "Step \(step) drew \(changed)")
+        }
+    }
+
+    @Test("19c: a row keeps its size until it is ready for its next line", arguments: Page.editableModes)
+    func keepsSize(mode: STTCompareViewMode) async throws {
+        let page = try page(Dictionary(), mode: mode)
+        defer { page.close() }
+        let list = try await page.list(), document = try #require(list.scrollView.documentView)
+        try await page.settle()
+        func frames() -> [ObjectIdentifier: CGRect] { document.subviews.reduce(into: [:]) { $0[ObjectIdentifier($1)] = $1.frame } }
+        var lines = 0, sizes = 0
+        for _ in 0..<240 {
+            let before = frames()
+            scroll(list, to: list.offset + 24)
+            for (row, frame) in frames() {
+                guard let old = before[row] else { continue }
+                // Rows come from the other end of the list.
+                if abs(frame.minY - old.minY) > 300 { lines += 1 }
+                if frame.size != old.size { sizes += 1 }
+            }
+        }
+        // Another size makes SwiftUI lay out the whole row, which takes half a frame.
+        #expect(lines > 8, "\(lines) rows went on to another line")
+        #expect(sizes <= lines, "\(sizes) other sizes for \(lines) lines")
     }
 
     @Test("Parts that a line does not have leave no gap, whether the row had them before or not")

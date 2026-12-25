@@ -1,8 +1,13 @@
+<!-- PROJECT_ID: multi-lock-on-system | REPO: Multi-Lock-on-System -->
+Guardrail (Coding Prompts Only): Every coding or implementation prompt (any prompt that edits files, writes code, or runs builds/tests) must begin with a matching `PROJECT_ID: multi-lock-on-system` on Line 1. If a coding prompt is missing `PROJECT_ID` or it does not match `multi-lock-on-system`, STOP IMMEDIATELY without reading files, editing code, or running commands, and reply ONLY with: `WRONG PROJECT: Prompt targets <X>, but this workspace is multi-lock-on-system.` (Do NOT trigger this guardrail on pure planning, brainstorming, or Q&A prompts.)
+
 # Multi Lock-on System
 
 @AGENTS.md
 
 `AGENTS.md` is the single source of truth for project rules, invariants, verification and commit policy. This file keeps only Claude-specific quick references.
+
+Read [docs/FILE-MAP.md](docs/FILE-MAP.md) first to find a file or symbol, and update it whenever you add, move, rename or remove a file. Link to it and never copy its contents here. Use `swift-lsp` for symbols, references and quick diagnostics before a build.
 
 ## Layout
 
@@ -11,7 +16,7 @@
 - `Tests/MultiLockOnSystemKitTests/` — Swift Testing unit tests.
 - `worker/` — `uv`-managed Python worker (`multi_lock_on_system_worker`) bundled into `Resources/worker/` by `build.sh`.
 - `Icon/` — Source artwork (`Icon/source/`), standby Liquid Glass bundle (`Icon/AppIcon.icon`), and active lock-on Liquid Glass bundle (`Icon/AppIconActive.icon`).
-- `docs/` — `BRIEF.md`, `DESIGN.md`, `GLOSSARY.md`, `STORIES.md`.
+- `docs/` — `BRIEF.md`, `DESIGN.md`, `FILE-MAP.md`, `GLOSSARY.md`, `STORIES.md`.
 - `design/` — `DESIGN-SYSTEM.md` and `KIT.md`.
 
 ## Commands

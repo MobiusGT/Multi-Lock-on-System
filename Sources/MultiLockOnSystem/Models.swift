@@ -36,11 +36,13 @@ struct ViewerPreferences {
 
     func makePlayer(
         audioOutputEnabled: Bool = !Store.isOverridden,
+        stepsWithSound: Bool = true,
         packetIndexCache: PacketIndexCache? = nil
     ) -> PsychoFramePlayerController {
         PsychoFramePlayerController(
             audioOutputEnabled: audioOutputEnabled,
             hdrOutputEnabled: hdrOutputEnabled,
+            stepsWithSound: stepsWithSound,
             packetIndexCache: packetIndexCache
         )
     }
@@ -1219,7 +1221,9 @@ final class AppModel {
         bdmvPreviewPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
         eyedropperPlayer = viewer.makePlayer(audioOutputEnabled: false, packetIndexCache: sharedPacketCache)
         popOutPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
-        galleryPlayer = viewer.makePlayer(audioOutputEnabled: audioOutputEnabled, packetIndexCache: sharedPacketCache)
+        galleryPlayer = viewer.makePlayer(
+            audioOutputEnabled: audioOutputEnabled, stepsWithSound: false, packetIndexCache: sharedPacketCache
+        )
 
         for player in playbackControllers { player.audioOwnership = audioOwnership }
         audioClipPlayer.audioOwnership = audioOwnership
@@ -1236,7 +1240,8 @@ final class AppModel {
         for name in [NSControl.textDidEndEditingNotification, NSText.didEndEditingNotification,
                      NSWindow.willCloseNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { _ = self?.flushPendingCueEdits() }
+                // Any window of the app counts, also the ones of macOS for input sources. A row of Classic ends its step itself.
+                MainActor.assumeIsolated { _ = self?.flushPendingCueEdits(keepsOneStep: true) }
             })
         }
         observers.append(NotificationCenter.default.addObserver(

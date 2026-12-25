@@ -13,8 +13,10 @@ final class STTCompareList {
     let widths = RenderedWidthIndex()
     let reorder = RowReorder()
     let spelling: SpellcheckIndex
+    /// 19c: the text box in a row of **Classic**.
+    let inline = ClassicInlineEdit()
 
-    /// The line that is being typed in.
+    /// The line that is being typed in, but for the rows of **Classic**.
     var focusedCueUID: UUID?
     /// How many locked lines the last tag on the selection left out.
     var tagNote: String?
@@ -229,6 +231,7 @@ private extension RowShape {
         if line.isVerified { insert(.verified) }
         if !line.reasons.isEmpty { insert(.reasons) }
         if !line.speaker.isEmpty { insert(.speaker) }
+        if line.hasTwoLines { insert(.twoLines) }
     }
 }
 
@@ -288,8 +291,20 @@ final class LineActions {
         ) { [self] in perform { $2.combineLines(at: $0.uid, undoManager: undoManager) } }
     }
 
-    func click(_ modifiers: NSEvent.ModifierFlags) { perform { $1.click($0.uid, modifiers, $2) } }
+    func click(_ modifiers: NSEvent.ModifierFlags) {
+        perform { cue, list, model in
+            // What was typed in a row of Classic is stored before another line is chosen.
+            list.inline.end(model, undoManager)
+            list.click(cue.uid, modifiers, model)
+        }
+    }
     func openFrame() { perform { $1.openFrameSheet(for: $0, $2) } }
+    func editInRow() { perform { $1.editInRow($0, $2, undoManager) } }
+    /// Nil where the row shows all of its text.
+    func cutOffText(in width: CGFloat) -> String? {
+        guard let cue, ClassicText.isCutOff(cue.editedText, isItalic: cue.isItalic, in: width) else { return nil }
+        return cue.editedText
+    }
     func togglePlaying() { performSelected { $1.toggleAudioClip(for: $0) } }
     func verify() { perform { $1.verifyAndJumpNext($0, $2, undoManager) } }
     func polish() { perform { $2.openDialoguePolisher(forCueUID: $0.uid) } }
@@ -387,7 +402,7 @@ extension CompareLine {
             speakerHelp: cue.sttReconciliationTooltip, isNearDuplicate: list.index.nearDuplicateIDs.contains(cue.uid),
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, locks: cue.cueLocks,
             isDrawing: model.isCueVectorDrawing(cue), width: list.widths.report(for: cue), warning: list.hygiene.warning(for: cue),
-            review: KitCueReviewControls.Values(reviewing: cue),
+            review: KitCueReviewControls.Values(reviewing: cue), hasTwoLines: cue.editedText.contains("\n"),
             labels: model.sttCompareTimingDisplay == .frames ? Times(model.frameRange(of: cue)) : Times(startMs: cue.startMs, endMs: cue.endMs)
         )
     }
@@ -420,7 +435,7 @@ private struct CardRow: View {
 
 /// The three columns, for the header and every row. The text gets the width of its buttons as soon as the transcripts have enough
 /// left, so a row is two lines tall. On a small page the buttons wrap instead.
-private nonisolated struct TableColumns: Layout {
+private nonisolated struct TableColumns: PlainLayout {
     private func columns(in width: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
         let gaps = 2 * Space.md, row = LayoutMetric.compareEditorWidth
         let isWide = width >= LayoutMetric.comparePlaceWidth + gaps + row + LayoutMetric.compareTranscriptsWidth
@@ -597,11 +612,11 @@ private struct TableRow: View {
                 SpelledTextField(
                     title: "Subtitle text",
                     text: Binding(get: { cue.editedText }, set: { [actions] in actions.edit($0, "Inline STT table edit") }),
-                    cue: cue, spelling: list.spelling, style: .callout, lines: 1...3, focus: Bindable(list).focusedCueUID,
+                    cue: cue, spelling: list.spelling, style: .callout, lines: 1...3,
+                    help: "Edit the OCR subtitle text for this cue.", focus: Bindable(list).focusedCueUID,
                     onClick: { [actions] in actions.click($0) }
                 )
                 .kitConfidenceOutline(line.review?.confidence, radius: Radius.xs)
-                .help("Edit the OCR subtitle text for this cue.")
             }
             RowPart(step: 6) { HygieneRow(line: line, actions: actions) }
             RowPart(step: 7) { ReviewAndTags(line: line, actions: actions) }

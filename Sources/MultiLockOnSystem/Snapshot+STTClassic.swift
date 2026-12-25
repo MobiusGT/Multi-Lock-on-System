@@ -110,13 +110,14 @@ extension Snapshot {
         }
     }
 
-    /// Every part of the two upper panes is inside of its pane, and none is on top of another.
+    /// Every part of the two upper panes is inside of its pane, and none is on top of another. The waveform is above the editor or
+    /// below the video, and on neither.
     static func checkPanes(_ window: NSWindow, name: String) {
         window.contentView?.layoutSubtreeIfNeeded()
         var wrong: [String] = []
         for (pane, parts) in [
             ("classic-video", ["classic-picture"]),
-            ("classic-editor", ["classic-waveform", "classic-timing", "classic-notes", "classic-actions"]),
+            ("classic-editor", ["classic-timing", "classic-notes", "classic-actions"]),
         ] {
             guard let outer = probeFrame(pane)?.insetBy(dx: -0.5, dy: -0.5) else { wrong.append("no \(pane)"); continue }
             var end = outer.minY
@@ -126,6 +127,13 @@ extension Snapshot {
                 if inner.minY < end - 0.5 { wrong.append("\(part) starts at \(inner.minY) before \(end)") }
                 end = inner.maxY
             }
+        }
+        if let waveform = probeFrame("classic-waveform")?.insetBy(dx: 0.5, dy: 0.5) {
+            for pane in ["classic-video", "classic-editor", "classic-list-divider"] where probeFrame(pane)?.intersects(waveform) == true {
+                wrong.append("classic-waveform \(waveform) is on \(pane)")
+            }
+        } else {
+            wrong.append("no classic-waveform")
         }
         report(name, wrong.isEmpty, wrong.joined(separator: ", "))
     }

@@ -298,7 +298,7 @@ struct STTCompareClassicTests {
         #expect(QuietKeys.shared.caught == beeps)
     }
 
-    @Test("All of a row can be clicked, dragged and right-clicked, and a double-click opens Frame & Subtitle")
+    @Test("All of a row can be clicked, dragged and right-clicked, and a double-click opens its text box instead of a sheet")
     func gripsRow() async throws {
         let page = try await page(lines: 6), list = try await page.list(), uids = page.cues.map(\.uid)
         defer { page.close() }
@@ -316,11 +316,12 @@ struct STTCompareClassicTests {
         page.drag(from: grip, to: nil)
         #expect(page.model.selectedCueUID == uids[2] && page.window.shownSheet == nil)
         page.drag(from: grip, to: nil, flags: .command, clicks: 2)
-        #expect(page.window.shownSheet == nil, "Two quick ⌘-clicks only select")
+        try await page.settle()
+        #expect(page.editor == nil, "Two quick ⌘-clicks only select")
         page.model.lineSelection = LineSelection()
         page.drag(from: grip, to: nil, clicks: 2)
-        try await page.wait("The sheet") { page.window.shownSheet != nil }
-        #expect(page.model.selectedCueUID == uids[2])
+        try await page.wait("The text box in the row") { page.editor?.isDescendant(of: list.scrollView) == true }
+        #expect(page.model.selectedCueUID == uids[2] && page.window.shownSheet == nil)
     }
 
     // MARK: - The list

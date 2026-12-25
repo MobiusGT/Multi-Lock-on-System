@@ -10,6 +10,8 @@ struct PendingCueEdit: Equatable {
     let rationale: String?
     let managerID: ObjectIdentifier?
     let revisionID: UUID?
+    /// 19c: a pause stores it and does not end it. Only a click, a key or another change does.
+    var isOneStep = false
 }
 
 private struct CueEditSnapshot {
@@ -42,13 +44,24 @@ extension AppModel {
         rationale: String = "Manual translation edit",
         undoManager: UndoManager? = nil
     ) {
-        guard let cue = fetchCue(uid: uid), cue.editedText != newText else { return }
-        let job = logReleaseNoteIfTracked ? fetchJob(uid: cue.jobUID) : nil
+        guard let cue = fetchCue(uid: uid) else { return }
+        updateText(
+            of: cue, newText: newText, logReleaseNoteIfTracked: logReleaseNoteIfTracked, rationale: rationale, undoManager: undoManager
+        )
+    }
+
+    /// The same for a line and an episode that are at hand. Looking them up again for each letter that someone types takes longer than storing it.
+    func updateText(
+        of cue: SubtitleCue, in episode: ExtractionJob? = nil, newText: String, logReleaseNoteIfTracked: Bool, rationale: String,
+        isOneStep: Bool = false, undoManager: UndoManager?
+    ) {
+        guard cue.editedText != newText else { return }
+        let job = logReleaseNoteIfTracked ? episode ?? fetchJob(uid: cue.jobUID) : nil
         let tracked = job.map {
             $0.enableTranslationQA || !cue.qaSuggestion.isEmpty || (!$0.translationRevisionsJSON.isEmpty && $0.translationRevisionsJSON != "[]")
         } ?? false
         editCue(cue, text: newText, secondary: false, job: tracked ? job : nil,
-                rationale: tracked ? rationale : nil, undoManager: undoManager)
+                rationale: tracked ? rationale : nil, isOneStep: isOneStep, undoManager: undoManager)
     }
 
     func updateCueSecondaryText(uid: UUID, newText: String, undoManager: UndoManager? = nil) {
@@ -79,14 +92,14 @@ extension AppModel {
 
     private func editCue(
         _ cue: SubtitleCue, text: String, secondary: Bool, job: ExtractionJob?,
-        rationale: String?, undoManager: UndoManager?
+        rationale: String?, isOneStep: Bool = false, undoManager: UndoManager?
     ) {
         let managerID = undoManager.map(ObjectIdentifier.init)
         if pendingCueEdit?.uid != cue.uid || pendingCueEdit?.secondary != secondary
-            || pendingCueEdit?.rationale != rationale || pendingCueEdit?.managerID != managerID {
+            || pendingCueEdit?.rationale != rationale || pendingCueEdit?.managerID != managerID || pendingCueEdit?.isOneStep != isOneStep {
             guard flushPendingCueEdits() else { return }
             let edit = PendingCueEdit(uid: cue.uid, jobUID: cue.jobUID, secondary: secondary,
-                                      rationale: rationale, managerID: managerID, revisionID: job == nil ? nil : UUID())
+                                      rationale: rationale, managerID: managerID, revisionID: job == nil ? nil : UUID(), isOneStep: isOneStep)
             pendingCueEdit = edit
             registerCueEditUndo(edit, snapshot: CueEditSnapshot(cue, edit: edit, job: job), undoManager: undoManager)
         }
@@ -117,7 +130,7 @@ extension AppModel {
         cueSaveTask?.cancel()
         cueSaveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            self?.flushPendingCueEdits()
+            self?.flushPendingCueEdits(keepsOneStep: true)
         }
     }
 
@@ -148,9 +161,10 @@ extension AppModel {
         undoManager?.setActionName(edit.secondary ? "Edit Secondary Speaker" : "Edit Subtitle Text")
     }
 
-    /// Commit text, QA fields and the matching release note in the same main-context save.
+    /// Commit text, QA fields and the matching release note in the same main-context save. `keepsOneStep` leaves the step of a
+    /// row of Classic open, so what is typed next belongs to it too.
     @discardableResult
-    func flushPendingCueEdits() -> Bool {
+    func flushPendingCueEdits(keepsOneStep: Bool = false) -> Bool {
         cueSaveTask?.cancel()
         cueSaveTask = nil
         guard let edit = pendingCueEdit else { return true }
@@ -160,6 +174,7 @@ extension AppModel {
             extractionErrorMessage = error.localizedDescription
             return false
         }
+        if keepsOneStep, edit.isOneStep { return true }
         pendingCueEdit = nil
         if edit.revisionID != nil, let job = fetchJob(uid: edit.jobUID) {
             let revisions = job.translationRevisions

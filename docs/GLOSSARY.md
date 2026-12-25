@@ -49,11 +49,13 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Sub Review | The tab (`⌘4`) that compares every line with its audio transcripts and edits it. STT Compare until `18q`, and still `STTCompare…` in the code | STT Compare |
-| Display | The menu above the lines of Sub Review: which transcripts show, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
+| Display | The menu above the lines of Sub Review: which transcripts show, **Subtitle on Video**, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
+| Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review. Turn it off for a source with burned-in text | Overlay, Caption Preview |
+| Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |
 | Compact | The Sub Review view with every cue as a table row of two lines | Compact Split Table, split view, List |
 | Gallery | The Sub Review view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
-| Classic | The Sub Review view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged | Aegisub mode, workspace, 3-pane view |
+| Classic | The Sub Review view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged, and `Return` or a double-click edits the text in its row | Aegisub mode, workspace, 3-pane view |
 | Time / Frames | The two ways Sub Review shows and edits when a line is on screen, chosen once for all of its views | Timecode mode, SMPTE |
 | F 2001 → 2064 · 64f | The first and the last frame that show a line, and how many frames that is. Frames count from 0 | end frame excluded, duration in ms |
 | 23.976 CFR / 23.976 VFR | The frame rate of the video: the same for every frame, or an average because it varies | fps mode |
@@ -92,7 +94,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Split Cue | Divide one cue into two sequential cues at the midpoint | Break, Cut Cue |
 | Combine with Next | Keep the selected cue's text, extend its end time through the next cue in its zone, and remove that next cue. In Sub Review the next cue is the row below. In Sub Compare it joins the text of both Master rows | Join, Merge |
 | Move Up / Move Down | Change a line's place in the Sub Review list, like dragging its handle. Times never change. **Sort by Time** puts every line back | Reorder, Shift |
-| Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a violet **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits, and its help adds `\an8` | Typeset Tag, Label |
+| Mark as Sign | Tag a cue as on-screen text with a **Sign Comment**. It shows a magenta **Sign** badge and exports with a plain `sign` style in `.ass`. **Top** only says where a line sits, and its help adds `\an8` | Typeset Tag, Label |
 | OP / ED / Karaoke | Tag a line of Sub Review as part of the opening or ending, and as sung text. The badge reads **Opening Karaoke**, **Opening Translation**, **Ending Karaoke**, **Ending Translation** or **Karaoke**. OP is indigo, ED pink and Karaoke teal everywhere. Outside of **Detailed** it is **OP** or **ED** and a microphone. The lines join the Signs & Songs track | Song Line, Lyrics Tag |
 | Fix / Fix Formatting | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Auto-Fix Hygiene, Clean Up, Normalize |
 | Dismiss warning | Hide a punctuation warning in Sub Review and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |

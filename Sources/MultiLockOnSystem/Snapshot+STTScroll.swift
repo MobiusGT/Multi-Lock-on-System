@@ -8,16 +8,19 @@ extension Snapshot {
     static let measuresScrolling = ProcessInfo.processInfo.environment["APP_SNAPSHOT_PAGES"] == "stt-scroll"
 
     static func measureSTTScroll(model: AppModel) async {
+        // Each result shows at once, so a profile can start at the right pass.
+        setvbuf(stdout, nil, _IOLBF, 0)
         let previous = model.selectedJobUID, context = model.container.mainContext
         guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }), let screen = window.screen ?? .main,
               let sample = await openScrollSample(model: model) else { return print("SNAPSHOT missing stt-scroll") }
         print("SNAPSHOT scroll \(sample.cues.count) lines, \(Int(window.frame.width))×\(Int(window.frame.height)), "
             + "\(screen.maximumFramesPerSecond) Hz")
-        // 18o: with frame numbers too, for the two lists that show the most lines.
+        // 18o: with frame numbers too, for the two lists that show the most lines. `APP_SCROLL_LISTS=cards,table` measures only these.
+        let wanted = ProcessInfo.processInfo.environment["APP_SCROLL_LISTS"].map { $0.split(separator: ",").map(String.init) }
         for (layout, name, timing) in [
             (.detailed, "cards", .time), (.compact, "table", .time), (.classic, "classic", .time),
             (.compact, "table frames", .frames), (.classic, "classic frames", .frames),
-        ] as [(STTCompareViewMode, String, STTCompareTimingDisplay)] {
+        ] as [(STTCompareViewMode, String, STTCompareTimingDisplay)] where wanted?.contains(name) ?? true {
             (model.sttCompareViewMode, model.sttCompareTimingDisplay) = (layout, timing)
             try? await Task.sleep(for: .seconds(1))
             let list = views(RowHandle.HandleView.self, in: window.contentView).lazy.compactMap(\.enclosingScrollView).first
@@ -28,11 +31,31 @@ extension Snapshot {
                 print("SNAPSHOT scroll \(name) \(pass): \(frames)")
                 try? await Task.sleep(for: .milliseconds(400))
             }
+            if name == "classic" { await measureTyping(model: model, window: window, screen: screen) }
         }
         (model.sttCompareViewMode, model.sttCompareTimingDisplay) = (.detailed, .time)
         await model.waitForCacheWrites()
         sample.remove(from: context)
         model.selectedJobUID = previous
+    }
+
+    /// 19c: how long the main thread is busy for each letter that is typed in a row of **Classic**.
+    private static func measureTyping(model: AppModel, window: NSWindow, screen: NSScreen) async {
+        guard let uid = model.sttCompareRows.dropFirst(3).first else { return }
+        model.goToCue(uid)
+        try? await Task.sleep(for: .milliseconds(600))
+        guard let grip = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == uid }),
+              let list = grip.enclosingScrollView else { return print("SNAPSHOT missing stt-typing") }
+        grip.openForTests()
+        guard await wait({ (window.firstResponder as? NSTextView)?.isDescendant(of: list) == true }),
+              let editor = window.firstResponder as? NSTextView else { return print("SNAPSHOT missing stt-typing box") }
+        // Three letters a second would be quick typing. One in every fourth frame is thirty.
+        let frames = await ScrollMeter(list: list, screen: screen, step: 0) { frame in
+            if frame % 4 == 0 { editor.insertText("a", replacementRange: NSRange(location: 0, length: 0)) }
+        }.run(frames: 240)
+        print("SNAPSHOT scroll classic typing: \(frames)")
+        window.makeFirstResponder(nil)
+        window.undoManager?.undo()
     }
 
     /// An episode of 460 lines with everything a row can show: real pictures, badges, warnings, misspelled words and transcripts.
@@ -96,9 +119,11 @@ private final class ScrollMeter: NSObject {
     private var cpuStart = 0.0
     private var frames = 0
     private var done: CheckedContinuation<Void, Never>?
+    /// Something else to do in each frame.
+    private let each: ((Int) -> Void)?
 
-    init(list: NSScrollView, screen: NSScreen, step: CGFloat) {
-        (self.list, self.screen, self.step) = (list, screen, step)
+    init(list: NSScrollView, screen: NSScreen, step: CGFloat, each: ((Int) -> Void)? = nil) {
+        (self.list, self.screen, self.step, self.each) = (list, screen, step, each)
     }
 
     struct Frames: CustomStringConvertible {
@@ -162,6 +187,8 @@ private final class ScrollMeter: NSObject {
             done = nil
             return
         }
+        each?(ticks.count)
+        guard step != 0 else { return }
         let clip = list.contentView
         var bounds = clip.bounds
         bounds.origin.y += step

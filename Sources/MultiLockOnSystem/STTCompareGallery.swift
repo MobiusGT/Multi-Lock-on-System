@@ -12,7 +12,7 @@ struct STTCompareGallery: View {
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
-    let warning: CueHygieneIndex.Warning?
+    let hygiene: CueHygieneIndex
     @Binding var track: HonorificTrack
     @Binding var focus: UUID?
     let spelling: SpellcheckIndex
@@ -26,12 +26,6 @@ struct STTCompareGallery: View {
     let lineActions: CueLineActions
     /// The keys that are held during a click. A test holds them this way, because it has no keyboard.
     static var heldKeys: @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
-    @State private var stillAspect: Double?
-
-    /// The shape of the open video. Until it is open, or without one, the still frame decides.
-    private var aspectRatio: Double {
-        model.galleryAspectRatio ?? stillAspect ?? model.fetchJob(uid: cue.jobUID)?.probedMediaInfo.displayAspectRatioValue ?? 16 / 9
-    }
 
     static func layout(in size: CGSize, aspectRatio: Double, hasNotice: Bool = false) -> GalleryLayoutSolver.Layout {
         GalleryLayoutSolver(
@@ -45,19 +39,17 @@ struct STTCompareGallery: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let aspectRatio = aspectRatio, layout = Self.layout(in: proxy.size, aspectRatio: aspectRatio, hasNotice: !notices.isEmpty)
+            let aspectRatio = model.lineVideoAspectRatio(of: cue), layout = Self.layout(in: proxy.size, aspectRatio: aspectRatio, hasNotice: !notices.isEmpty)
             VStack(alignment: .leading, spacing: Space.md) {
                 CueStageView(
-                    cue: cue, rows: rows, layers: layers, warning: warning, track: $track, focus: $focus, spelling: spelling, step: step,
+                    cue: cue, rows: rows, layers: layers, hygiene: hygiene, track: $track, focus: $focus, spelling: spelling, step: step,
                     lineActions: lineActions, notices: notices,
                     size: CueStageSize(
                         placement: layout.placement, pictureWidth: layout.media.width, editor: layout.editor,
                         hasCaption: layout.hasCaption, panelHeight: layout.panelHeight, spacing: Space.md
                     )
                 ) {
-                    LineVideoView(cue: cue, next: rows.element(after: cue), size: layout.media, probe: "stt-picture", area: "page") {
-                        stillAspect = $0
-                    }
+                    LineVideoView(cue: cue, size: layout.media, probe: "stt-picture", area: "page")
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .gridProbe("stt-stage", area: "page")
@@ -103,35 +95,54 @@ struct LineVideoOwner: ViewModifier {
 
 /// The video at the start of its line, with its controls below, so they never cover subtitles that are part of the picture.
 /// They fade while the video plays and the pointer rests, as in Theater QC. `LineVideoOwner` opens it.
+///
+/// 19c: only the live video ever shows here. On the way to a line it is dark instead of showing the line before, and a video that
+/// cannot be opened says **Media Offline**. A pinch or the scroll wheel zooms it, a drag moves it, and the line is drawn on it.
 struct LineVideoView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     let cue: SubtitleCue
-    let next: SubtitleCue?
     /// The size of the picture. Without one, it takes all the room above the controls.
     var size: CGSize?
     let probe: String
     let area: String
-    let onStillAspect: @MainActor (Double) -> Void
     @State private var controls = TheaterQCControls()
+    @State private var zoom = VideoZoom()
     @State private var width: CGFloat = 0
 
     var body: some View {
-        let player = model.galleryPlayer, isReady = model.isGalleryVideoReady
+        let player = model.galleryPlayer, isReady = model.isGalleryVideoReady, problem = problem
         let canHide = player.isPlaying && !voiceOverEnabled && (!GridProbes.enabled || TheaterQCControls.hidesInSnapshots)
-        let coversVideo = !isReady || model.galleryVideo?.isAtLine != true && !player.isPlaying
         VStack(spacing: Space.sm) {
             ZStack {
-                if model.galleryVideo?.state == .opened {
+                Surface.videoCanvas
+                if problem != nil {
+                    MissingLineVideo(cue: cue)
+                } else if model.galleryVideo?.state == .opened {
                     PsychoFrameViewport(controller: player.engine)
+                        .accessibilityElement()
                         .accessibilityLabel("Video at line \(cue.index)")
+                        .accessibilityZoomAction { zoom.magnify(by: $0.direction == .zoomIn ? VideoZoom.step : 1 / VideoZoom.step) }
+                        .onAppear { zoom.attach(to: player.engine) }
+                        .onDisappear { zoom.reset() }
+                    LineSubtitles(cue: cue)
+                    // Until the player is at the line, its picture is the one of another line.
+                    Surface.videoCanvas
+                        .opacity(isReady && model.galleryVideo?.isAtLine == true ? 0 : 1)
+                        .allowsHitTesting(false)
                 }
-                // Stands in until the player shows this line, and for a video that cannot be opened. It stays below the video's
-                // controls all the time, because it also reads the frame of the next line ahead.
-                CueStillFrame(cue: cue, next: next, isCover: isReady, onAspectRatio: onStillAspect)
-                    .opacity(coversVideo ? 1 : 0)
-                    .allowsHitTesting(coversVideo)
-                    .accessibilityHidden(!coversVideo)
+                if problem == nil {
+                    if isReady {
+                        VideoZoomSurface(zoom: zoom)
+                    } else {
+                        ProgressView("Opening video…")
+                            .controlSize(.small)
+                            .environment(\.colorScheme, .dark)
+                    }
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isReady, problem == nil { VideoZoomReset(zoom: zoom) }
             }
             .frame(width: size?.width, height: size?.height)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
@@ -154,6 +165,8 @@ struct LineVideoView: View {
         .kitMotion(.smooth, value: controls.isVisible)
         .onContinuousHover { if case .active(let point) = $0 { controls.pointerMoved(to: point) } }
         .task(id: [canHide, controls.isVisible]) { await controls.run(canHide: canHide) }
+        // Every line opens with its whole picture.
+        .onChange(of: cue.uid) { zoom.reset() }
     }
 
     private var problem: String? {
@@ -163,6 +176,23 @@ struct LineVideoView: View {
         }
         let player = model.galleryPlayer
         return video.state == .opened && !player.isFileLoaded && !player.isLoadingMedia ? player.statusNote : nil
+    }
+}
+
+/// **Media Offline** in the place of a video that cannot be opened.
+private struct MissingLineVideo: View {
+    @Environment(AppModel.self) private var model
+    let cue: SubtitleCue
+    @State private var frame: MissingFrame?
+
+    var body: some View {
+        ZStack { if let frame { MissingFramePanel(frame: frame) } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: frame?.summary ?? ""))
+            .task(id: cue.uid) {
+                let found = await model.missingFrame(for: cue)
+                if !Task.isCancelled { frame = found }
+            }
     }
 }
 
