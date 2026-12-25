@@ -7,13 +7,35 @@ import SwiftUI
 /// the karaoke that was aligned to the same video.
 nonisolated struct LineSubtitle: Equatable, Sendable {
     var cue: ExportableSubtitleCue
+    /// 19d-3b: with the songs of the episode, at the times of the lines and not of the player.
     var options: SubtitleExportOptions
+    /// 19d-3b: the times of the line without the frames of the player.
+    var times = 0...0
+    var playerOffsetMs = 0
+    /// 19d-3b: a template that someone tries out on the line.
+    var template: KaraokeTemplateChoice?
+    var video = KaraokeVideoShape()
 
     /// Nil when there is nothing to show, as for noise or a line without text.
     @concurrent
     func script() async -> String? {
-        let isShown = !cue.isNoise && !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return isShown || options.assStyleMerge != nil ? ASSExporter.render(isShown ? [cue] : [], options: options) : nil
+        var isShown = !cue.isNoise && !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, options = options
+        if isShown, let template, let block = ImportedKaraokeBlock(
+            cues: [cue], preset: template.preset, primaryHex: template.primaryHex, accentHex: template.accentHex, options: options
+        ), let made = try? await ImportedKaraokeBlockEngine.reapply(block, video: video) {
+            (options.importedKaraoke, isShown) = ([made.block], false)
+        } else if !options.importedKaraoke.isEmpty {
+            isShown = isShown && !options.importedKaraoke.contains { $0.shows(text: cue.text, startMs: times.lowerBound, endMs: times.upperBound) }
+            // The effect of a whole song can have tens of thousands of rows, and the video of a line shows a few seconds.
+            let around = max(0, times.lowerBound - 2_000)...times.upperBound + 2_000
+            options.importedKaraoke = options.importedKaraoke.map { song in
+                var song = song.excerpt(around)
+                song.shift(byMs: -playerOffsetMs)
+                return song
+            }
+        }
+        let hasSong = options.importedKaraoke.contains { !$0.effects.isEmpty }
+        return isShown || hasSong || options.assStyleMerge != nil ? ASSExporter.render(isShown ? [cue] : [], options: options) : nil
     }
 }
 
@@ -79,6 +101,8 @@ struct LineSubtitles: View {
         var options: SubtitleExportOptions?
         var karaoke: KaraokeMergeSnapshot?
         var package: ASSMergeInput?
+        /// 19d-3b: the size of the script that `package` is for.
+        var size: [Int] = []
         /// Of the animation that is tried out.
         var plays = 0
     }
@@ -88,6 +112,10 @@ struct LineSubtitles: View {
         let jobUID: UUID
         let cue: ExportableSubtitleCue
         let plays: Int
+        /// 19d-3b: where the line is without the frames of the player, the songs of the episode, and a template that is tried out.
+        let times: ClosedRange<Int>
+        let songs: Int
+        let template: KaraokeTemplateChoice?
     }
 
     var body: some View {
@@ -105,8 +133,11 @@ struct LineSubtitles: View {
     /// Nil while there is no video to draw on.
     private var shown: Shown? {
         guard isOn, ownsVideo, model.isGalleryVideoReady else { return nil }
+        let draft = model.subReviewTools.animations.draft
         return Shown(
-            line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue), plays: model.subReviewTools.animations.draft?.plays ?? 0
+            line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue), plays: draft?.plays ?? 0,
+            times: cue.startMs...max(cue.startMs, cue.endMs), songs: model.subReviewTools.songs.revision,
+            template: draft?.lines.contains(cue.uid) == true ? draft?.template : nil
         )
     }
 
@@ -120,8 +151,13 @@ struct LineSubtitles: View {
         let isNew = look.line != shown.line, font = shown.cue.karaoke?.style.fontName
         // While someone types, the picture follows a moment later, in a frame of its own.
         if isNew { await readLook(of: shown) } else { try? await Task.sleep(for: .milliseconds(50)) }
-        guard !Task.isCancelled, let options = look.options else { return }
-        let script = await LineSubtitle(cue: shown.cue, options: options).script()
+        guard !Task.isCancelled, var options = look.options else { return }
+        options.importedKaraoke = model.karaokeSongs(of: shown.jobUID)
+        let timeline = model.episodeFrames(of: shown.jobUID).timeline
+        let script = await LineSubtitle(
+            cue: shown.cue, options: options, times: shown.times, playerOffsetMs: Int((timeline.playerOffset * 1_000).rounded()), template: shown.template,
+            video: KaraokeVideoShape(width: options.videoWidth, height: options.videoHeight, framesPerSecond: model.fetchJob(uid: shown.jobUID)?.frameRate)
+        ).script()
         guard !Task.isCancelled else { return }
         if let script { player.setLiveASSScript(script, findsFonts: isNew || look.font != font) } else { player.clearLiveASSScript() }
         // 19d-2: the line plays only once its new animation is on the picture.
@@ -131,13 +167,16 @@ struct LineSubtitles: View {
     }
 
     private func readLook(of shown: Shown) async {
+        await model.loadKaraokeSongs(of: shown.jobUID)
         look.options = model.lineSubtitleOptions(of: shown.jobUID)
-        let karaoke = model.lineKaraoke(of: shown.jobUID)
-        if karaoke != look.karaoke || karaoke == nil {
+        look.options?.importedKaraoke = model.karaokeSongs(of: shown.jobUID)
+        let karaoke = model.lineKaraoke(of: shown.jobUID), size = look.options?.importedKaraoke.first.map { [$0.playResX, $0.playResY] } ?? []
+        if karaoke != look.karaoke || karaoke == nil || look.size != size {
             look.package = nil
             look.karaoke = nil
+            look.size = size
             if let karaoke, let options = look.options {
-                let package = await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                let package = await karaoke.package(for: options)
                 guard !Task.isCancelled else { return }
                 let offset = Int((model.episodeFrames(of: shown.jobUID).timeline.playerOffset * 1_000).rounded())
                 (look.karaoke, look.package) = (karaoke, package.isEmpty ? nil : ASSMergeInput(package: package, trackOffsetMs: -offset))

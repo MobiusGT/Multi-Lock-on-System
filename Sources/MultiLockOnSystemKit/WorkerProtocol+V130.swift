@@ -15,6 +15,19 @@ import Foundation
 //
 // Times count from the start of the audio file. A span can have `startCs` and `endCs` instead. There is one span for every syllable
 // of the request, in the same order. A syllable that was not found repeats the end of the last one with a confidence of 0.
+//
+// 19d-3b: the steps of the Karaoke Pipeline. All of them are optional. Without them the request is the one of 19d: the raw mix, and
+// the syllables as they come:
+//
+//     "vocalIsolationModel":"mlx-community/mel-roformer-kim-vocal-2-mlx"   the voice is taken out of the song first
+//     "dereverbModel":"mobiusNT/dereverb-bs-roformer-mlx"                  the echo is taken off that voice
+//     "splitMorae":true                                                    the syllables are morae. false: whole words of Romaji
+//     "compareRawAndDry":true                                              both sounds are aligned, and the surer one is the answer
+//     "vocalCacheDir":"/…/Cache/<id>/stage15/vocal_isolated"               where the voice of the whole audio file is kept
+//
+// The voice is one WAV with the times of the audio file. Its name is the last part of the names of its models, as
+// `KaraokePipelineConfiguration.dryStemFileName` has it: `mel-roformer-kim-vocal-2-mlx+dereverb-bs-roformer-mlx.wav`. The app sends no
+// folder for a sound that is only one line long.
 
 /// A forced aligner that runs on this Mac.
 public enum KaraokeAlignerModel: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -52,6 +65,12 @@ public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
     public var model: String
     /// Of the song. Nil lets the model decide.
     public var language: String?
+    // 19d-3b: see `KaraokePipelineConfiguration`. Nil is not written, so a request without these steps is the one of 19d.
+    public var vocalIsolationModel: String?
+    public var dereverbModel: String?
+    public var splitMorae: Bool?
+    public var compareRawAndDry: Bool?
+    public var vocalCacheDir: String?
 
     public init(
         audioPath: String, startMs: Int, endMs: Int, text: String, syllables: [String]? = nil, model: KaraokeAlignerModel,

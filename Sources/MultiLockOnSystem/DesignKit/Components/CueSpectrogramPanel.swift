@@ -8,11 +8,15 @@ import SwiftUI
 /// computed away from the main thread and stay in a cache. While the video plays, only the playhead is drawn again.
 struct CueSpectrogramPanel: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let neighbors: [WaveformNeighborSpan]
     var height = LayoutMetric.spectrogramHeight
     /// What the waveform above it shows. Without one, the usual time around the line.
     var window: WaveformViewport? = nil
+    /// 19d-3b: of the waveform above it. Without one, the syllables to play are here.
+    var drag: SyllableDrag? = nil
+    @State private var ownDrag = SyllableDrag()
     @State private var shown: Shown?
     @State private var failure: String?
 
@@ -27,11 +31,13 @@ struct CueSpectrogramPanel: View {
         let line: UUID
         let viewport: WaveformViewport
         let revision: Int
+        /// 19d-3b: the voice alone.
+        let isDry: Bool
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        let request = Request(line: cue.uid, viewport: viewport, revision: model.cacheRevision)
+        let request = Request(line: cue.uid, viewport: viewport, revision: model.cacheRevision, isDry: model.karaokePipeline.showsDryStem)
         ZStack {
             Surface.videoCanvas
             if let shown, shown.line == cue.uid {
@@ -83,6 +89,16 @@ struct CueSpectrogramPanel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Spectrogram")
         .accessibilityValue("0 to 8 kilohertz, \(cuts.count) scene \(cuts.count == 1 ? "cut" : "cuts")")
+        .overlay {
+            if let track = model.syllableTrack(of: cue) {
+                SyllableOverlay(
+                    track: track, viewport: view, drag: drag ?? ownDrag, actions: model.syllableActions(of: cue, undoManager: undoManager),
+                    showsLane: drag == nil
+                )
+                // The picture is dark in every appearance.
+                .environment(\.colorScheme, .dark)
+            }
+        }
     }
 
     private func load(_ request: Request) async {
@@ -95,7 +111,7 @@ struct CueSpectrogramPanel: View {
                     AudioWaveformDetailWindow.syntheticPreview(startMs: start, endMs: end).samples
                 }
             } else {
-                let source = await model.episodeSound(of: cue.jobUID), duration = model.fetchJob(uid: cue.jobUID)?.durationSeconds ?? 0
+                let source = await model.shownSound(of: cue.jobUID), duration = model.fetchJob(uid: cue.jobUID)?.durationSeconds ?? 0
                 try Task.checkCancellation()
                 // Another extraction may have written the same WAV again.
                 tiles = try await store.tiles(

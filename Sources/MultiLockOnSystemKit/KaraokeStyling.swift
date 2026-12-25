@@ -383,10 +383,11 @@ extension ExportableSubtitleCue {
 /// Divides a line into what is sung in one go: a mora of kana or Romaji, a kanji, a Hangul block, or a word of another language.
 /// Spaces and punctuation stay with the syllable before them, so nothing of the line is lost.
 public enum KaraokeSyllabifier {
-    public static func split(_ text: String) -> [String] {
+    /// - Parameter splitsMorae: Off keeps each word of Romaji in one piece. Kana and kanji have no words, so they are divided anyway.
+    public static func split(_ text: String, splitsMorae: Bool = true) -> [String] {
         let words = text.split { !isLatin($0) }.filter { $0.contains(where: \.isLetter) }
         // Romaji and English share their letters. A line is Romaji when most of its words can be read as such.
-        let isRomaji = words.count { morae(of: String($0)) != nil } * 2 > words.count
+        let isRomaji = splitsMorae && words.count { morae(of: String($0)) != nil } * 2 > words.count
         var parts: [String] = [], word = "", opening = ""
         func add(_ part: String) {
             parts.append(opening + part)
@@ -430,7 +431,23 @@ public enum KaraokeSyllabifier {
 
     /// An apostrophe belongs to its word: `n'` and `don't`. So do the digits of a number.
     private static func isLatin(_ character: Character) -> Bool {
-        character == "'" || character == "’" || ((character.isLetter || character.isNumber) && character.unicodeScalars.allSatisfy { $0.value < 0x250 })
+        character == "'" || character == "’" || ((character.isLetter || character.isNumber) && character.unicodeScalars.allSatisfy {
+            // 19d-3b: a macron can also be a character of its own behind the letter.
+            $0.value < 0x250 || $0 == "\u{304}" || $0 == "\u{302}"
+        })
+    }
+
+    /// 19d-3b: a long vowel is one mora with its macron, so `tōkyō` is `tō` and `kyō`. Lyrics from other places have them, although the
+    /// app itself writes none.
+    private static func withoutMacron(_ letter: Character) -> Character {
+        switch letter {
+        case "ā", "â", "a\u{304}": "a"
+        case "ī", "î", "i\u{304}": "i"
+        case "ū", "û", "u\u{304}": "u"
+        case "ē", "ê", "e\u{304}": "e"
+        case "ō", "ô", "o\u{304}": "o"
+        default: letter
+        }
     }
 
     private static func isSung(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "ー" || character == "々" }
@@ -442,7 +459,7 @@ public enum KaraokeSyllabifier {
 
     /// `kimi` as `ki`, `mi`; `kitto` as `ki`, `tto`; `shin'ya` as `shi`, `n'`, `ya`. Nil for a word that is no Hepburn Romaji.
     static func morae(of word: String) -> [String]? {
-        let letters = Array(word), plain = letters.map { Character($0.lowercased()) }
+        let letters = Array(word), plain = letters.map { withoutMacron(Character($0.lowercased())) }
         guard letters.contains(where: \.isLetter) else { return nil }
         var parts: [String] = [], place = 0
         while place < letters.count {

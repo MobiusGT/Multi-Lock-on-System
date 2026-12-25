@@ -1063,6 +1063,8 @@ struct CueWaveformPanel: View {
     @State private var cachedPeaks: AudioWaveformPeaks?
     @State private var cachedProbeStartTime: RationalTime?
     @State private var cachedDurationMs: Int?
+    /// 19d-3b: a divider that is dragged moves in the waveform and in the spectrogram.
+    @State private var drag = SyllableDrag()
 
     var body: some View {
         let start = cue.startMs
@@ -1073,12 +1075,12 @@ struct CueWaveformPanel: View {
             if let spectrogramHeight {
                 CueSpectrogramPanel(
                     cue: cue, neighbors: neighbors, height: spectrogramHeight,
-                    window: window.map { WaveformViewport(startMs: $0.windowStartMs, spanMs: $0.durationMs) }
+                    window: window.map { WaveformViewport(startMs: $0.windowStartMs, spanMs: $0.durationMs) }, drag: drag
                 )
                 .gridProbe("cue-spectrogram", area: "", edge: "=cue-spectrogram")
             }
         }
-        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) { await load(start: start, end: end) }
+        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision, isDry: model.karaokePipeline.showsDryStem)) { await load(start: start, end: end) }
     }
 
     private func strip(start: Int, end: Int, frames: VideoFrameTimeline?) -> some View {
@@ -1104,6 +1106,15 @@ struct CueWaveformPanel: View {
             onPreviewWindow: showsPreview ? { range, _ in model.toggleAudioClip(for: cue, window: range) } : nil,
             stripHeight: stripHeight
         )
+        .overlay(alignment: .top) {
+            if let window, let track = model.syllableTrack(of: cue) {
+                SyllableOverlay(
+                    track: track, viewport: WaveformViewport(startMs: window.windowStartMs, spanMs: window.durationMs), drag: drag,
+                    actions: model.syllableActions(of: cue, undoManager: undoManager), keepsLineHandles: true
+                )
+                .frame(height: stripHeight)
+            }
+        }
         .id(cue.uid)
     }
 
@@ -1120,7 +1131,9 @@ struct CueWaveformPanel: View {
         }
         do {
             let job = model.fetchJob(uid: cue.jobUID)
-            let wav = model.stageCache.stage15AudioURL(for: cue.jobUID)
+            // 19d-3b: the voice alone, if someone wants to see that one and it is there.
+            let stem = (job?.selectedAudioTrackIndex ?? 0) == 0 ? await model.dryVocalStem(of: cue.jobUID) : nil
+            let wav = stem ?? model.stageCache.stage15AudioURL(for: cue.jobUID)
             let cached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
             try Task.checkCancellation()
             let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
@@ -1188,5 +1201,7 @@ struct CueWaveformPanel: View {
         let start: Int
         let end: Int
         let revision: Int
+        /// 19d-3b: the voice alone.
+        let isDry: Bool
     }
 }

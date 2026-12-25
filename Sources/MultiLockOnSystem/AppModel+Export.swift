@@ -292,6 +292,15 @@ nonisolated struct ExportContext: Sendable {
     var customHonorifics: [CustomHonorificRule] = []
     /// 12-20b-1 persisted manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
     var trackCueOverrides: [TrackCueInclusionOverride] = []
+    /// 19d-3b: where the songs of the episode are saved. Nil when `options` has them already.
+    var songStore: ZGMFXLocalStore?
+
+    /// The songs are part of every `.ass` of the episode, in place of the lines that they show.
+    mutating func readSongs() {
+        guard let store = songStore else { return }
+        options.importedKaraoke = store.loadKaraokeState(jobUID: id)?.importedBlocks ?? []
+        songStore = nil
+    }
     /// 12-21c-2 cue-attached Translator Notes store under `Projects/<id>/translator_notes/notes.json`.
     var translatorNotesStore: TranslatorNotesStore?
 
@@ -568,6 +577,7 @@ nonisolated struct ExportContext: Sendable {
     @concurrent
     func prepare(container: ModelContainer) async throws -> ExportContext {
         var snapshot = self
+        snapshot.readSongs()
         if !isComparison {
             let reader = ExportCueReader(modelContainer: container)
             snapshot.table = try await reader.read(jobUID: id)
@@ -666,7 +676,7 @@ nonisolated struct ExportContext: Sendable {
         }
         if includeKaraoke, let karaoke {
             request.options.extraASSBundles.append(
-                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                await karaoke.package(for: options)
             )
         }
         let result = try request.write(to: directory, format: format)
@@ -746,7 +756,7 @@ extension ExportContext {
         report.templateStatus = "OP \(op) · ED \(ed)"
         if includeKaraoke, let karaoke {
             draft.extraASSBundles.append(
-                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                await karaoke.package(for: options)
             )
             report.templateStatus += " · Karaoke \(karaoke.lineCount) lines"
         }
@@ -863,6 +873,11 @@ extension AppModel {
         context.sourceVideoInfo = job.probedMediaInfo
         context.customHonorifics = preset?.customHonorifics ?? []
         context.trackCueOverrides = job.trackCueInclusionOverrides
+        if subReviewTools.songs.isLoaded(job.uid) {
+            context.options.importedKaraoke = karaokeSongs(of: job.uid)
+        } else {
+            context.songStore = zgmfxStore
+        }
         return context
     }
 
@@ -891,6 +906,7 @@ extension AppModel {
         format: SubtitleExportFormat = .combined
     ) throws -> SubtitleExportResult {
         var context = try makeExportContext(jobUID: jobUID)
+        context.readSongs()
         context.table = ExportCueTable(fetchCues(for: jobUID))
         context.options.exportSRT = includeSRT
         context.options.exportASS = includeASS

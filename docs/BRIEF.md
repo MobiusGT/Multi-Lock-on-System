@@ -42,7 +42,7 @@ Feature and algorithm references adapted to native macOS 27 (no Windows GUI port
 Native macOS 27 Liquid Glass (`mac-design` + `design-system`), system typography (13 pt body), 4 pt layout grid, and configurable accent color in Settings > Appearance (defaulting to System). Custom `DesignKit` components are used *only* for specialized controls macOS lacks natively, such as the crop and mask overlay, OCR diff strip, STT comparison card, video player, waveform and magnetic timeline.
 
 ## Out of scope
-- Vector ASS drawing, frame-by-frame animation or Lua automation (use Aegisub for complex typesetting).
+- Vector ASS drawing (`\p`), `\clip`, `\move` and Lua for dialogue and signs, frame-by-frame animation, and Aegisub Automation macros (use Aegisub for complex typesetting). Karaoke is the one exception: songs can have syllable animations, `\p` drawings and Aegisub karaoke templates, which run in sandboxed Lua 5.1 without files, processes or network.
 - Video re-encoding or burning subtitles into video. Muxing and disc remuxing are lossless and never change the source.
 - Disc decryption, two-audio cross-release sync (use Sushi.GS), Aegisub round-trip sync and Finder “Open With” associations.
 - User accounts, cloud storage/sync, or team collaboration features.

@@ -1526,7 +1526,7 @@ Status: done
 ### S-121 Imported karaoke, sandboxed templates and `\p` effects
 As a typesetter, I correct the lyrics of a song that came with Aegisub templates, get its effects again without Aegisub, and give new songs sparkles, petals and stars.
 Checkpoint: `19d-3a`
-Screens: none (engines only, the Karaoke page gets them with `19d-3b`)
+Screens: none (engines only, their pages are `S-122`)
 Depends: S-057, S-119, S-120
 Acceptance:
 - [unit] `CLua51SandboxTests`: files, processes, debug access, loaders and bytecode don't exist. Endless loops end at the time limit, also behind `pcall`, in the handler of an `xpcall`, in coroutines and in C. Memory, steps and lines have limits, a cancelled task stops its template, and every run starts from nothing.
@@ -1538,6 +1538,23 @@ Acceptance:
 - [unit] `ImportedKaraokeColorTests`: the colors of the templates are listed and replaced without changing anything else in them.
 - [unit] `KaraokeTemplatePresetTests`: **Sparkle Trail**, **Hearts and Petals**, **Starburst Pop** and **Character Spin-In** work on new karaoke lines in two colors of choice.
 - [unit] `ImportedKaraokeExportTests`: songs go after the dialogue, and no lyric is there twice. Archives, `.zgmfx` bundles and checkpoints keep the blocks, and older ones still open. Without a block the `.ass` file is the same to the last byte.
+Status: done
+
+### S-122 Song Blocks, syllable dividers and the Karaoke Pipeline
+As a typesetter, I correct a song with its effects as one block, drag its syllables on the waveform, and choose which steps prepare the sound of songs.
+Checkpoint: `19d-3b`
+Screens: karaoke, stt-compare, settings-engines
+Depends: S-119, S-120, S-121
+Acceptance:
+- [unit] `KaraokeSongFlowTests`: **Make Song Block** turns timed lines into a song with a built-in template. The lines stay in Sub Review, and the export has the song in their place. **Import Karaoke .ass…** adds the songs of a script. Neither shows `fx` rows in a list.
+- [unit] `KaraokeSongFlowTests`: a lyric, a color, a shift, a layer, **Re-Apply Template** and **Reconstruct Editable Lyrics** are one `⌘Z` step each. Re-Apply changes only the `fx` rows of its song, and lines with locked text or timing in Sub Review stay locked in the song.
+- [unit] `KaraokeSongFlowTests`: a song is saved with its episode. **Carry to Other Episodes…** puts it where the same lyrics are, plus an offset, in one `⌘Z` step. A song that changed while its template ran keeps the change.
+- [unit] `KaraokeSyllableEditingTests`, `SyllableDividerTests`: a divider stays between its neighbors, and a drag changes the line once, when it ends. **Split Syllable** and **Merge with Next** or **Previous** keep the length of the line. Locked timing can be played but not changed.
+- [unit] `KaraokePipelineConfigurationTests`, `WorkerProtocolV130Tests`: every step of the Karaoke Pipeline can be off, and then its field is not in the request. Requests of `19d` still decode.
+- [unit] `SubReviewToolsTests`: the worker hears about the steps that are on (with a stand-in, the real models come with `19a-2`).
+- [unit] `KaraokePipelineSettingsTests`: each setting is one `⌘Z` step and is there after a restart. The strips show the dry vocals of the chosen models, and the full mix while there are none.
+- [unit] `KaraokeTemplateRenderTests`: libass draws all four templates with text and shapes in every sampled frame, and finds each of their events.
+- [unit] `KaraokeStudioPageTests`: the badge in Sub Review, the card on the Karaoke page, the templates in **Karaoke Animation** and the settings are on screen and work through accessibility.
 Status: done
 
 ---
@@ -1552,7 +1569,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` and `S-121` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120`, `S-121` and `S-122` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

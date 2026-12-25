@@ -291,16 +291,102 @@ struct ImportedKaraokeExport {
 
     /// The lines of an export that no song shows already.
     static func uncovered(_ cues: [ExportableSubtitleCue], by blocks: [ImportedKaraokeBlock]) -> [ExportableSubtitleCue] {
-        func key(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-        var shown: [String: [ClosedRange<Int>]] = [:]
-        for block in blocks where !block.shownEffects.isEmpty {
-            for line in block.lines { shown[key(line.text), default: []].append(line.startMs...max(line.startMs, line.endMs)) }
+        let shown = SongLineIndex(blocks.filter { !$0.shownEffects.isEmpty })
+        return cues.filter { shown.lines(text: $0.text, startMs: $0.startMs, endMs: $0.endMs).isEmpty }
+    }
+}
+
+/// Finds the lines of songs that are the same as a line of the app.
+private struct SongLineIndex {
+    private var known: [String: [(id: UUID, start: Int, end: Int)]] = [:]
+
+    private static func key(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+    init(_ blocks: [ImportedKaraokeBlock]) {
+        for block in blocks {
+            for line in block.lines { known[Self.key(line.text), default: []].append((line.id, line.startMs, max(line.startMs, line.endMs))) }
         }
-        return cues.filter { cue in
-            guard let times = shown[key(cue.text)] else { return true }
-            // A frame, because a line of the app can be on frames and one of a script in hundredths of a second
-            return !times.contains { abs($0.lowerBound - cue.startMs) <= 42 && abs($0.upperBound - cue.endMs) <= 42 }
+    }
+
+    /// Up to a frame apart, because a line of the app can be on frames and one of a script in hundredths of a second.
+    func lines(text: String, startMs: Int, endMs: Int) -> [UUID] {
+        (known[Self.key(text)] ?? []).filter { abs($0.start - startMs) <= 42 && abs($0.end - endMs) <= 42 }.map(\.id)
+    }
+}
+
+// MARK: - 19d-3b A song in the app
+
+extension ImportedKaraokeBlock {
+    /// A line of the app that a song can show, with its locks.
+    public struct LockedCue: Sendable {
+        public var text: String
+        public var startMs: Int
+        public var endMs: Int
+        public var locks: CueLockFlags
+
+        public init(text: String, startMs: Int, endMs: Int, locks: CueLockFlags) {
+            (self.text, self.startMs, self.endMs, self.locks) = (text, startMs, endMs, locks)
         }
+    }
+
+    /// The locks of the lyric lines, by their `id`. A line has the ones of the same line in Sub Review.
+    public func locks(from cues: [LockedCue]) -> [UUID: CueLockFlags] {
+        let locked = cues.filter { !$0.locks.isEmpty }
+        guard !locked.isEmpty else { return [:] }
+        let index = SongLineIndex([self])
+        var locks: [UUID: CueLockFlags] = [:]
+        for cue in locked { for id in index.lines(text: cue.text, startMs: cue.startMs, endMs: cue.endMs) { locks[id, default: []].formUnion(cue.locks) } }
+        return locks
+    }
+
+    /// The lyrics in the order of the song. Lines that are sung at the same time, such as the romaji and its translation, are together.
+    public var pairedLines: [[ImportedKaraokeLine]] {
+        var groups: [[ImportedKaraokeLine]] = []
+        for line in lines.enumerated().sorted(by: { ($0.element.startMs, $0.offset) < ($1.element.startMs, $1.offset) }).map(\.element) {
+            // Of the last few, because a long line can have a short one of another part of the song in it.
+            let place = groups.indices.suffix(4).last { index in
+                guard let first = groups[index].first, !groups[index].contains(where: { $0.event.style == line.event.style }) else { return false }
+                let shared = min(first.endMs, line.endMs) - max(first.startMs, line.startMs)
+                return shared > 0 && shared * 5 >= max(first.endMs - first.startMs, line.endMs - line.startMs) * 4
+            }
+            if let place { groups[place].append(line) } else { groups.append([line]) }
+        }
+        return groups
+    }
+
+    /// The song with only the rows that are on screen at some time, for a preview of one line.
+    public func excerpt(_ times: ClosedRange<Int>) -> Self {
+        var copy = self
+        copy.templates = []
+        copy.effects = effects.filter { $0.endMs > times.lowerBound && $0.startMs < times.upperBound }
+        return copy
+    }
+
+    /// Whether the song has this line, so an export shows its rows in place of the line.
+    public func shows(text: String, startMs: Int, endMs: Int) -> Bool {
+        !shownEffects.isEmpty && !SongLineIndex([self]).lines(text: text, startMs: startMs, endMs: endMs).isEmpty
+    }
+}
+
+/// What a song consists of. An effect can have tens of thousands of rows, so this is counted away from the main thread.
+public struct ImportedKaraokeSummary: Equatable, Sendable {
+    public var lineCount: Int
+    public var rowCount: Int
+    public var layers: [ImportedKaraokeLayerSummary]
+    public var swatches: [ImportedKaraokeSwatch]
+    public var missingFonts: [String]
+
+    public init(_ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = []) {
+        (lineCount, rowCount, layers, swatches) = (block.lines.count, block.effects.count, block.layers, block.swatches)
+        missingFonts = ImportedKaraokeBlockEngine.missingFonts(of: block, fonts: fonts)
+    }
+
+    /// `24 lines · 3,218 fx rows · 6 layers`
+    public var label: String {
+        func count(_ number: Int, _ noun: String) -> String {
+            "\(number.formatted(.number.locale(Locale(identifier: "en_US")))) \(noun)\(number == 1 ? "" : "s")"
+        }
+        return [lineCount > 0 ? count(lineCount, "line") : "No lyrics", count(rowCount, "fx row"), count(layers.count, "layer")].joined(separator: " · ")
     }
 }
 

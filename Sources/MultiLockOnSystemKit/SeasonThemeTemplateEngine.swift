@@ -292,6 +292,39 @@ public enum SeasonThemeTemplateEngine: Sendable {
         return known >= 2 && known * 3 >= words.count * 2
     }
 
+    // MARK: 19d-3b Songs with an effect
+
+    /// The lyrics of a song with an effect as a theme, to find the same song in another episode. Nil for a song that has only the rows
+    /// of its effect, or no section of its own.
+    public static func theme(of song: ImportedKaraokeBlock, episodeID: UUID, episodeTitle: String, episodeNumber: Int? = nil) -> SeasonThemeTemplate? {
+        let sung = song.lines.filter { $0.endMs > $0.startMs && !letters($0.text).isEmpty }.sorted { $0.startMs < $1.startMs }
+        guard let start = sung.first?.startMs else { return nil }
+        // A song without a name still has to be some slot. Only its lines are looked at.
+        let section = song.section == .none ? SongSection.op : song.section
+        return SeasonThemeTemplate(
+            slot: ThemeSlot(section, 1), episodeID: episodeID, episodeTitle: episodeTitle, episodeNumber: episodeNumber,
+            lines: sung.map {
+                SeasonThemeLine(relativeStart: $0.startMs - start, relativeEnd: $0.endMs - start, text: $0.text, song: SongTag(section: section))
+            }
+        )
+    }
+
+    /// Where a song starts for `carried`: at its first lyric line, because an effect often begins a little before that.
+    public static func start(of song: ImportedKaraokeBlock) -> Int { song.lines.map(\.startMs).min() ?? song.startMs }
+
+    /// The same song for another episode, with its lyrics, template and rows. It is a copy, so a change to one of them stays there.
+    /// - Parameters:
+    ///   - startMs: Where the song starts in the other episode.
+    ///   - offsetMs: What someone added by ear.
+    public static func carried(_ song: ImportedKaraokeBlock, toStartMs startMs: Int, offsetMs: Int = 0) -> ImportedKaraokeBlock {
+        var copy = song
+        copy.id = UUID()
+        for index in copy.lines.indices { copy.lines[index].id = UUID() }
+        copy.needsReapply = song.needsReapply
+        copy.shift(byMs: startMs + offsetMs - start(of: song))
+        return copy
+    }
+
     // MARK: Letters
 
     private struct Lyric {

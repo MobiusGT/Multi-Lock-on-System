@@ -9,11 +9,13 @@ struct KaraokeAnimationPresets: View {
     @Binding var choice: KaraokeAnimationChoice
     /// Of the combination that was clicked last, for `KaraokeAnimationNameRow`.
     @Binding var name: String
+    /// 19d-3b: false while a template is chosen, so no combination looks like the chosen one.
+    var isChosen = true
     /// After each change, with what was there before.
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
 
     var body: some View {
-        let shelf = model.subReviewTools.animations, current = shelf.preset(for: choice, named: name)?.name
+        let shelf = model.subReviewTools.animations, current = isChosen ? shelf.preset(for: choice, named: name)?.name : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             row("Combinations", [KaraokeAnimationPreset(name: "None", animation: .none)] + shelf.combinations, current)
             row("Single Effects", shelf.singles, current)
@@ -30,7 +32,7 @@ struct KaraokeAnimationPresets: View {
                 ForEach(presets) { preset in
                     let isNone = preset.animation.isEmpty
                     Toggle(preset.name, isOn: Binding(
-                        get: { isNone ? choice.animation.isEmpty : preset.name == current }, set: { _ in use(preset) }
+                        get: { isNone ? isChosen && choice.animation.isEmpty : preset.name == current }, set: { _ in use(preset) }
                     ))
                     .toggleStyle(.button)
                     .help(isNone ? "No movement. The syllables only fill with color" : preset.summary)
@@ -250,8 +252,11 @@ struct KaraokeAnimationSheet: View {
     let request: SubReviewTools.LinesRequest
     let undoManager: UndoManager?
     @State private var name = ""
+    /// 19d-3b: a template is for a whole song, and the sheet is often opened for the line in view.
+    @State private var takesWholeSong = true
 
     var body: some View {
+        let template = model.subReviewTools.animations.draft?.template
         let cues = cues, shown = cues.first { $0.uid == model.selectedCueUID } ?? cues.first
         let locked = cues.count { $0.cueLocks.isTextLocked }
         VStack(alignment: .leading, spacing: Space.lg) {
@@ -261,7 +266,7 @@ struct KaraokeAnimationSheet: View {
                 Text(cues.count == 1 ? "1 line" : "\(cues.count) lines")
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if locked > 0 {
+                if locked > 0, template == nil {
                     Label(CueToolResult(skippedLocked: locked).message("", nothing: ""), systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
                         .help("Lines with locked text stay as they are")
@@ -274,14 +279,24 @@ struct KaraokeAnimationSheet: View {
                         notes(of: shown)
                     }
                     ScrollView {
-                        KaraokeAnimationPresets(choice: choice, name: $name, settle: play)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            KaraokeAnimationPresets(choice: choice, name: $name, isChosen: template == nil, settle: play)
+                            Text("Templates")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            KaraokeTemplatePresets(preset: Binding(get: { template?.preset }, set: { if let preset = $0 { use(preset) } }))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                 }
                 .frame(width: Self.videoSize.width)
                 ScrollView {
-                    KaraokeAnimationEffects(choice: choice, open: Set(KaraokeAnimationEffects.Part.allCases), settle: play)
+                    Group {
+                        if let template { options(of: template) } else {
+                            KaraokeAnimationEffects(choice: choice, open: Set(KaraokeAnimationEffects.Part.allCases), settle: play)
+                        }
+                    }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // The bar of a scroll view that always shows one must not cover the numbers.
                         .padding(.trailing, Space.md)
@@ -290,20 +305,32 @@ struct KaraokeAnimationSheet: View {
             }
             .frame(height: Self.contentHeight)
             HStack(spacing: Space.sm) {
-                KaraokeAnimationNameRow(choice: choice.wrappedValue, name: $name)
+                if template == nil { KaraokeAnimationNameRow(choice: choice.wrappedValue, name: $name) }
                 Spacer(minLength: Space.md)
                 Button("Cancel", role: .cancel) { close() }
                     .keyboardShortcut(.cancelAction)
                     .help("Close without a change (Esc)")
-                Button("Apply") {
-                    let picked = choice.wrappedValue
-                    close()
-                    model.setKaraokeAnimation(picked.animation, fill: picked.fill, of: request.lines, undoManager: undoManager)
+                if let template {
+                    Button("Make Song Block") {
+                        let lines = songLines
+                        close()
+                        model.makeKaraokeSong(from: lines, with: template, undoManager: undoManager)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(cues.isEmpty || model.subReviewTools.songs.working != nil)
+                    .help("Make a song of these lines with this template. The lines stay in Sub Review (undo with ⌘Z)")
+                } else {
+                    Button("Apply") {
+                        let picked = choice.wrappedValue
+                        close()
+                        model.setKaraokeAnimation(picked.animation, fill: picked.fill, of: request.lines, undoManager: undoManager)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(cues.isEmpty || locked == cues.count)
+                    .help("Use it for these lines, and for the next ones that are timed (undo with ⌘Z)")
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(cues.isEmpty || locked == cues.count)
-                .help("Use it for these lines, and for the next ones that are timed (undo with ⌘Z)")
             }
         }
         .padding(Space.xl)
@@ -326,7 +353,48 @@ struct KaraokeAnimationSheet: View {
         return Binding(get: { shelf.draft?.choice ?? KaraokeAnimationChoice() }, set: { shelf.draft?.choice = $0 })
     }
 
-    private func play(_ before: KaraokeAnimationChoice) { model.subReviewTools.animations.draft?.plays += 1 }
+    private func play(_ before: KaraokeAnimationChoice) {
+        model.subReviewTools.animations.draft?.template = nil
+        model.subReviewTools.animations.draft?.plays += 1
+    }
+
+    // MARK: 19d-3b Templates
+
+    private func use(_ preset: KaraokeTemplatePreset) {
+        let tools = model.subReviewTools
+        tools.songs.template.preset = preset
+        tools.animations.draft?.template = tools.songs.template
+        tools.animations.draft?.plays += 1
+    }
+
+    /// All lines of the song when the sheet was opened for one of them.
+    private var songLines: Set<UUID> {
+        guard request.lines.count == 1, takesWholeSong, let line = request.lines.first else { return request.lines }
+        return model.sungLines(around: line)
+    }
+
+    private func options(of template: KaraokeTemplateChoice) -> some View {
+        let tools = model.subReviewTools, all = request.lines.count == 1 ? request.lines.first.map { model.sungLines(around: $0).count } ?? 1 : 1
+        return VStack(alignment: .leading, spacing: Space.md) {
+            Text(template.preset.title)
+                .font(.callout.weight(.semibold))
+            Text(template.preset.help + ".")
+                .foregroundStyle(.secondary)
+            HStack(spacing: Space.lg) {
+                KaraokeTemplateColors(choice: Binding(get: { template }, set: {
+                    // The video follows each shade without playing the line again.
+                    tools.songs.template = $0
+                    tools.animations.draft?.template = $0
+                }))
+            }
+            if all > 1 {
+                Toggle("Whole song (\(all) lines)", isOn: $takesWholeSong)
+                    .toggleStyle(.checkbox)
+                    .help("Off makes a block of the chosen line only")
+            }
+            KaraokeSongNote("Make Song Block draws the effect as fx rows, as Aegisub does. The video and every .ass export show them in place of the lines, which stay in Sub Review. Change lyrics and colors later under Song Blocks on the Karaoke page.")
+        }
+    }
 
     /// The sheet takes a moment to slide away, and its video must not be heard while it does.
     private func close() {

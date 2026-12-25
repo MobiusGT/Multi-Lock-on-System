@@ -201,6 +201,7 @@ extension AppModel {
         }
         let restoredJob = snapshot.job.flatMap { fetchJob(uid: $0.uid) }
         if let restoredJob {
+            subReviewTools.songs.forget(restoredJob.uid)
             if karaokeJobUID == restoredJob.uid {
                 applyKaraokeState(snapshot.karaokeState ?? .init(rawLyrics: "", songStartMs: 0, songEndMs: 0))
             }

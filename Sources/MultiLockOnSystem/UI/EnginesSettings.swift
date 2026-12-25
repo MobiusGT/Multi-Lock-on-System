@@ -81,6 +81,7 @@ struct EnginesSettings: View {
             .id("engines-stage25")
         Stage35Card()
             .id("engines-bottom")
+        KaraokePipelineCard()
     }
 }
 

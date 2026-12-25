@@ -17,7 +17,8 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 | Sub Review: video and live subtitle | `STTCompareGallery`, `LineSubtitles` · [App](file-maps/app.md) | `SubtitleExporter` · [Kit](file-maps/kit.md) |
 | Sub Review: timing tools and spectrogram | `SubReviewTools`, `SubReviewToolControls` · [App](file-maps/app.md) | `CueTimingTools`, `SpectrogramTiles` · [Kit](file-maps/kit.md) |
 | Karaoke: page, styles and animations | `KaraokeView`, `KaraokeAnimations`, `KaraokeAnimationLibraryView` · [App](file-maps/app.md) | `KaraokeEngine`, `KaraokeAnimationLibrary`, `KaraokeLineAnimator` · [Kit](file-maps/kit.md) |
-| Karaoke: imported songs and templates | No page yet | `ImportedKaraokeBlockEngine`, `KaraokeTemplatePreset`, `KaraokeLuaRuntime` · [Kit](file-maps/kit.md) |
+| Karaoke: Song Blocks and templates | `KaraokeSongs`, `KaraokeSongCards` · [App](file-maps/app.md) | `ImportedKaraokeBlockEngine`, `KaraokeTemplatePreset`, `KaraokeLuaRuntime` · [Kit](file-maps/kit.md) |
+| Karaoke: syllables and the Karaoke Pipeline | `SyllableDividers`, `AppModel+SyllableTiming`, `KaraokePipeline` · [App](file-maps/app.md) | `KaraokeSyllableEditing`, `KaraokePipelineConfiguration`, `WorkerProtocol+V130` · [Kit](file-maps/kit.md) |
 | Flagged Review | `FlaggedReviewView` · [App](file-maps/app.md) | `ShowNoiseRules` · [Kit](file-maps/kit.md) |
 | Sub Compare | `SubCompareView`, `AppModel+SubCompare` · [App](file-maps/app.md) | `SubCompareEngine` · [Kit](file-maps/kit.md) |
 | Timing Fixer | `TimingFixerView` · [App](file-maps/app.md) | `SubtitleTimingAuditEngine` · [Kit](file-maps/kit.md) |

@@ -67,7 +67,7 @@ extension AppModel {
     }
 
     /// Signs and noise over a song are not its lyrics.
-    private func themeCues(of jobUID: UUID) -> [SeasonThemeCue] {
+    func themeCues(of jobUID: UUID) -> [SeasonThemeCue] {
         fetchCues(for: jobUID).filter { !$0.isNoise && !$0.isSign }.map { cue in
             SeasonThemeCue(
                 id: cue.uid, startMs: cue.startMs, endMs: cue.endMs, text: cue.editedText, secondaryText: cue.secondaryText,
@@ -77,7 +77,7 @@ extension AppModel {
         }
     }
 
-    private func durationMs(of job: ExtractionJob) -> Int { Int((job.durationSeconds * 1_000).rounded()) }
+    func durationMs(of job: ExtractionJob) -> Int { Int((job.durationSeconds * 1_000).rounded()) }
 
     /// Asks macOS for a word in the language that the lines are written in.
     func dictionaryCheck(for lines: [String]) -> (String) -> Bool { dictionaryCheck(language: writtenLanguage(of: lines)) }

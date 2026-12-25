@@ -206,6 +206,34 @@ struct SubReviewToolsTests {
         try await page.press("Dismiss") { model.subReviewTools.failure == nil }
     }
 
+    @Test("The worker hears about the steps of the Karaoke Pipeline that are on, and nothing about the others")
+    func karaokePipeline() async throws {
+        let bench = try Bench(), model = bench.model
+        defer { bench.close() }
+        try bench.writeSound()
+        bench.cues[0].editedText = "きみ"
+        bench.tools.pipeline.update("Test") { ($0.dereverb, $0.comparesRawAndDry) = (.bsRoformer, true) }
+        model.autoTimeSyllables(of: [bench.cues[0].uid], launchOverride: try bench.worker(), undoManager: bench.undo)
+        await bench.tools.finish()
+        let raw = try #require(bench.requests().first)
+        #expect(raw.vocalIsolationModel == nil && raw.dereverbModel == nil && raw.compareRawAndDry == nil && raw.vocalCacheDir == nil)
+        #expect(raw.splitMorae == true && raw.model == KaraokeAlignerModel.mmsKaraokeJapanese.rawValue && raw.syllables == ["き", "み"])
+
+        bench.tools.pipeline.update("Test") {
+            ($0.vocalIsolation, $0.aligner, $0.splitsMorae) = (.kimVocal2, .qwen3, false)
+            ($0.defaultEffect, $0.animationName) = (.animation, "Neon Glow Pulse")
+        }
+        model.autoTimeSyllables(of: [bench.cues[2].uid], launchOverride: try bench.worker(), undoManager: bench.undo)
+        await bench.tools.finish()
+        let dry = try #require(bench.requests().last)
+        #expect(dry.vocalIsolationModel == KaraokeVocalIsolationModel.kimVocal2.repository && dry.dereverbModel == KaraokeDereverbModel.bsRoformer.rawValue)
+        #expect(dry.compareRawAndDry == true && dry.splitMorae == false && dry.model == KaraokeAlignerModel.qwen3.rawValue)
+        #expect(dry.vocalCacheDir == model.stageCache.stage15VocalIsolatedDirectory(for: bench.job.uid, create: false).path)
+        let glow = try #require(bench.tools.animations.preset(named: "Neon Glow Pulse")).animation
+        #expect(try #require(bench.cues[2].karaoke).style.animation == glow && glow != KaraokeAnimation.none)
+        #expect(try #require(bench.cues[0].karaoke).style.animation == KaraokeAnimation.none, "A line that was timed before keeps its look")
+    }
+
     @Test("Without any sound the banner says so, and the worker never starts")
     func noSound() async throws {
         let bench = try Bench(), tools = bench.tools

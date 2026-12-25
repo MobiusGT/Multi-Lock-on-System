@@ -27,6 +27,8 @@ final class KaraokeAnimationShelf {
         /// The lines that **Apply** changes. The ones with locked text are not among them.
         let lines: Set<UUID>
         var choice: KaraokeAnimationChoice
+        /// 19d-3b: one with shapes in place of `choice`. It is not a look of the lines, so it makes a song block of them.
+        var template: KaraokeTemplateChoice?
         /// Counts how often the line was asked to play. An entrance is over in a moment, and the video waits at the start of it.
         var plays = 0
     }
@@ -55,6 +57,9 @@ final class KaraokeAnimationShelf {
     private func open(_ presets: [KaraokeAnimationPreset]) -> [KaraokeAnimationPreset] {
         presets.filter { preset in !saved.contains { $0.name == preset.name } }
     }
+
+    /// 19d-3b: one of the app or a saved one. Nil when it was deleted.
+    func preset(named name: String) -> KaraokeAnimationPreset? { (combinations + singles).first { $0.name == name } }
 
     func isSaved(_ name: String) -> Bool { saved.contains { $0.name == Self.trimmed(name) } }
 
@@ -118,7 +123,27 @@ extension AppModel {
             lines: Set(cues.filter { !$0.cueLocks.isTextLocked }.map(\.uid)),
             choice: .init(fill: karaoke?.tagStyle ?? tools.tagStyle, animation: karaoke?.animation ?? tools.style.animation)
         )
+        // 19d-3b: the last colors stay for the next template.
+        if tools.songs.template == .init() { tools.songs.template.primaryHex = (karaoke?.style ?? tools.style).primaryHex }
+        if karaokePipeline.defaultEffect == .template {
+            tools.songs.template.preset = karaokePipeline.template
+            tools.animations.draft?.template = tools.songs.template
+        }
         tools.animations.editing = .init(lines: lines, jobUID: first.jobUID)
+    }
+
+    /// 19d-3b: the sung lines of the song that a line is in. A long pause or another section ends it.
+    func sungLines(around uid: UUID) -> Set<UUID> {
+        guard let cue = fetchCue(uid: uid) else { return [] }
+        let section = cue.song.section
+        let sung = fetchCues(for: cue.jobUID).filter { !$0.isNoise && ($0.uid == uid || (($0.song.isKaraoke || !$0.karaokeRaw.isEmpty) && $0.song.section == section)) }
+            .sorted { $0.startMs < $1.startMs }
+        guard let place = sung.firstIndex(where: { $0.uid == uid }) else { return [] }
+        let isNext: (SubtitleCue, SubtitleCue) -> Bool = { $1.startMs - $0.endMs <= 30_000 }
+        var first = place, last = place
+        while first > 0, isNext(sung[first - 1], sung[first]) { first -= 1 }
+        while last + 1 < sung.count, isNext(sung[last], sung[last + 1]) { last += 1 }
+        return Set(sung[first...last].map(\.uid))
     }
 
     /// The syllables that the video of a line shows. While someone tries out an animation, a line without times gets even ones.

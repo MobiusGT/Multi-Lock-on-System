@@ -63,10 +63,13 @@ nonisolated struct ZGMFXLocalStore: Sendable {
     private struct LastActivePointer: Codable { var jobUID: UUID }
 
     /// Saves (or, when empty, removes) one job's karaoke state and marks the job as last active.
-    func saveKaraokeState(_ state: ZGMFXKaraokeState?, jobUID: UUID) throws {
-        let isEmpty = state.map { $0.rawLyrics.isEmpty && $0.rawTranslation.isEmpty && $0.document == nil } ?? true
+    /// - Parameter isActive: 19d-3b: false for songs that were changed in Sub Review, so the Karaoke page still opens at its own job.
+    func saveKaraokeState(_ state: ZGMFXKaraokeState?, jobUID: UUID, isActive: Bool = true) throws {
+        let isEmpty = state.map {
+            $0.rawLyrics.isEmpty && $0.rawTranslation.isEmpty && $0.document == nil && $0.importedBlocks?.isEmpty != false
+        } ?? true
         try write(isEmpty ? nil : state, to: karaokeStateURL(jobUID: jobUID))
-        if !isEmpty { try write(LastActivePointer(jobUID: jobUID), to: lastActiveKaraokeURL) }
+        if !isEmpty, isActive { try write(LastActivePointer(jobUID: jobUID), to: lastActiveKaraokeURL) }
     }
 
     func loadKaraokeState(jobUID: UUID) -> ZGMFXKaraokeState? {
@@ -208,6 +211,8 @@ extension AppModel {
             )
         }
         let liveKaraoke = karaokeJobUID == job.uid ? currentKaraokeState() : nil
+        // 19d-3b: a song that was changed a moment ago may still be on its way to the disk.
+        await BackgroundIO.run { [sessionFiles] in sessionFiles.sync {} }
         let templatePaths = [("opening", preset?.openingTemplateASSPath), ("ending", preset?.endingTemplateASSPath)]
         let store = zgmfxStore
         let jobUID = job.uid
@@ -336,6 +341,7 @@ extension AppModel {
         if payload.contains(.karaoke), let karaoke = bundle.karaoke {
             let jobUID = job.uid
             try await BackgroundIO.run { try store.saveKaraokeState(karaoke, jobUID: jobUID) }
+            subReviewTools.songs.forget(jobUID)
             if karaokeJobUID == jobUID { applyKaraokeState(karaoke) }
         }
     }

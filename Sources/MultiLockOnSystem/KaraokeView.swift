@@ -31,6 +31,9 @@ struct KaraokePage: View {
         model.karaokeLine(withIndex: model.karaokeSelectedLineIndex)
     }
 
+    /// 19d-3b: with an effect of their own.
+    private var hasSongs: Bool { !model.karaokeSongs(of: model.karaokeSongEpisode).isEmpty }
+
     private var hasPreviewVideo: Bool {
         model.karaokePreviewPlayer.loadedVideoURL != nil
     }
@@ -62,6 +65,7 @@ struct KaraokePage: View {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     lyricsCard
                     previewCard
+                    KaraokeSongsCard()
                     if model.karaokeIsAligning {
                         alignmentProgressCard
                     }
@@ -95,7 +99,7 @@ struct KaraokePage: View {
                     model.exportKaraokeASS()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
-                .disabled(model.karaokeDocument == nil || model.karaokeIsAligning)
+                .disabled((model.karaokeDocument == nil && !hasSongs) || model.karaokeIsAligning)
                 .help("Export the standalone karaoke .ass script (⌥⌘E)")
             }
         }
@@ -530,7 +534,7 @@ struct KaraokePage: View {
                     magneticLane
                 }
 
-                if model.karaokeDocument == nil {
+                if model.karaokeDocument == nil, !hasSongs {
                     Text("Click Align & Synthesize to show the karaoke script on the video.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1122,6 +1126,8 @@ private struct KaraokeLineRow: View {
 
             timingRow
 
+            if isSelected, !timedSyllables.isEmpty { KaraokeDocumentLineStrip(line: line) }
+
             KaraokeCommitField(
                 label: "Translation",
                 value: line.translation,
@@ -1262,6 +1268,22 @@ private struct KaraokeLineRow: View {
                 .padding(Space.sm)
                 .background(Surface.logBackground, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             }
+        }
+    }
+}
+
+// MARK: - 19d-3b The sound of a line
+
+private struct KaraokeDocumentLineStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let line: KaraokeLine
+
+    var body: some View {
+        KaraokeLineStrip(track: AppModel.syllableTrack(of: line)) { new, old, _ in
+            model.setKaraokeLineSyllables(new, from: old, line: line.index, undoManager: undoManager)
+        } setTimes: { start, end in
+            model.updateKaraokeLineTiming(line.index, startMs: start, endMs: end, undoManager: undoManager)
         }
     }
 }

@@ -130,7 +130,7 @@ Local MLX/PyTorch stages (e.g., Stage 1.5 `mlx-whisper` or `mlx-audio` followed 
 
 ## 7. Settings Tabs (`⌘,`)
 1. **Dependencies (`shippingbox`):** `uv`, `ffmpeg`/`ffprobe`, Python Worker `.venv` + modular extras (`base`, `audio`, `mlx-vlm`, `mlx-lm`, `paddle`, `romanize`), Local Model Cache Manager (Download/Verify/Delete + disk sizes, by role, with models over the memory budget in a closed list), `Locate…` overrides, `Install / Update All`, and collapsible streaming log.
-2. **Engines & Pipeline (`cpu`):** Pipeline Preset selector + 5 stage cards (Stage 1, Stage 1.5, Stage 2, Stage 2.5 Romanizer/Translator, Stage 3.5 QA) with engine picker, model picker/custom ID, status badge (`Ready`, `Not Downloaded`, `API Key Missing`, `Loaded in RAM`), Keychain API key field, `Test Engine` button, and `Advanced Parameters` disclosure.
+2. **Engines & Pipeline (`cpu`):** Pipeline Preset selector + 5 stage cards (Stage 1, Stage 1.5, Stage 2, Stage 2.5 Romanizer/Translator, Stage 3.5 QA) with engine picker, model picker/custom ID, status badge (`Ready`, `Not Downloaded`, `API Key Missing`, `Loaded in RAM`), Keychain API key field, `Test Engine` button, and `Advanced Parameters` disclosure. Below them the **Karaoke Pipeline**: vocal isolation, de-reverb, mora splitting, syllable aligner, comparison of raw mix and dry vocals, what the strips show, and the default effect. Pipeline Presets never change it.
 3. **Appearance (`paintpalette`):** Accent color picker (`System` default + swatches via `ThemeStore`), keeping light/dark tied to macOS.
 
 ## 8. Design System & Custom DesignKit Boundary

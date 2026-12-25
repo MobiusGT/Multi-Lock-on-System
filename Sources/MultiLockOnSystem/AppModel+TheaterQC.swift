@@ -757,7 +757,7 @@ extension AppModel {
         }
         if let karaoke, karaoke.matches(mediaPath: prepared.mediaPath) {
             options.extraASSBundles.append(
-                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                await karaoke.package(for: options)
             )
         }
         try Task.checkCancellation()

@@ -988,6 +988,7 @@ extension AppModel {
             context.options.releaseNotesAppendix = TheaterQCEngine.formatMarkdownSection(notes: notes)
         }
 
+        context.readSongs()
         // Deterministic local mastering only — strictly zero AI / zero worker inference!
         let mastering = ExportMasteringRequest(
             launch: nil,

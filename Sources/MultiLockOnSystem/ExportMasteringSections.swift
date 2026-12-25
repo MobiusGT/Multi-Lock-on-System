@@ -174,7 +174,7 @@ extension ExportContext {
         }
         if includeKaraoke, let karaoke {
             request.options.extraASSBundles.append(
-                await karaoke.package(videoWidth: options.videoWidth, videoHeight: options.videoHeight)
+                await karaoke.package(for: options)
             )
         }
 

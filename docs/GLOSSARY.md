@@ -52,10 +52,16 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Display | The menu above the lines of Sub Review: which transcripts show, **Subtitle on Video**, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
 | Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
-| Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Template, Theme |
+| Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |
 | Entrance, Exit, Beat | The three parts of a Karaoke Animation: the start of the line, its end, and each syllable. Every effect has a checkbox and sliders for **Intensity** and **Speed** | Intro, Outro, Highlight |
-| Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them | Preset, Template |
+| Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them | Preset |
+| Song Block | A whole song with its lyrics and its effect in one entry on the Karaoke page. Sub Review shows it as one badge: name, lyric lines, `fx` rows and layers. **Import Karaoke .ass…** and **Make Song Block** add one | Karaoke Group, Track |
+| Template | A Lua script that draws a song as Aegisub does, imported or built in: **Sparkle Trail**, **Hearts and Petals**, **Starburst Pop**, **Character Spin-In**. It belongs to a Song Block, never to a single line | Macro, Script, Preset |
+| fx rows | The lines that a template drew. They are counted and never listed | Generated Lines, Effects |
+| Re-Apply Template | Draw the `fx` rows of this song again after a change of its lyrics or colors. **Re-Apply Needed** says when. Nothing starts it but you | Refresh, Regenerate |
+| Reconstruct Editable Lyrics | Read the lyrics and syllables of a song back that came with finished `fx` rows only | Recover, Extract |
+| Carry to Other Episodes… | Copy a Song Block to where the same lyrics are in other episodes of the Show Preset, with an offset for each | Sync, Propagate |
 | Syllable Fill | How a syllable takes its color: at once (`\k`), as a sweep (`\kf`) or with its outline (`\ko`). **Tag Style** on the Karaoke page | Karaoke Mode |
 | Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review, and the song over the one of the Karaoke page. Turn it off for a source with burned-in text | Overlay, Caption Preview |
 | Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
@@ -127,6 +133,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
 | Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
+| Split Syllable / Merge with Next / Merge with Previous | In the menu of a syllable below the waveform. The line keeps its length. A click plays the syllable, and dragging its divider moves where the next one starts | Cut, Join |
+| Karaoke Pipeline | The steps in **Engines & Pipeline** that prepare the sound of songs for **Auto-Time Syllables**. Each one can be off | Song Mode, 2nd Pipeline |
+| Raw mix / Dry vocals | The sound of a song as it is, and its voice alone without instruments and echo | Original, Stem, Acapella |
 | Remove Karaoke Timing | Show the line without karaoke again. Its text stays | Clear Tags |
 | Snap to Frames | Move the start and the end of a line inward to whole frames, so it never shows on a neighboring one. With several lines selected it is one `⌘Z` step | Quantize, Align |
 | Delete this line | The red trash button in Theater QC's open line editor, the Gallery and **Frame & Subtitle**, which go on with the next line. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |

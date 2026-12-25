@@ -67,6 +67,25 @@ nonisolated struct KaraokeRenderOutput: Sendable {
 }
 
 nonisolated enum KaraokeRenderJob {
+    /// 19d-3b: the same with the songs that have an effect of their own, as an export puts them together. Nil without anything to show.
+    @concurrent
+    static func render(_ document: KaraokeDocument?, songs: [ImportedKaraokeBlock], config: KaraokeRenderConfig) async -> KaraokeRenderOutput? {
+        let document = document.flatMap { $0.lines.isEmpty ? nil : $0 }
+        guard !songs.isEmpty else {
+            guard let document else { return nil }
+            return await render(document, config: config)
+        }
+        var resolved = config
+        resolved.applyMeasuredAdvanceRatios()
+        var options = SubtitleExportOptions(videoWidth: config.videoWidth, videoHeight: config.videoHeight, title: config.title)
+        options.importedKaraoke = songs
+        if let document {
+            let snapshot = KaraokeMergeSnapshot(document: document, config: resolved, mediaPath: nil, mediaTitle: config.title)
+            options.assStyleMerge = ASSMergeInput(package: await snapshot.package(for: options))
+        }
+        return KaraokeRenderOutput(script: ASSExporter.render([], options: options), config: resolved)
+    }
+
     /// Measures the chosen fonts with Core Text and renders the standalone `.ass` away from the main actor.
     @concurrent
     static func render(_ document: KaraokeDocument, config: KaraokeRenderConfig) async -> KaraokeRenderOutput {
@@ -88,6 +107,13 @@ nonisolated struct KaraokeMergeSnapshot: Equatable, Sendable {
     func matches(mediaPath other: String) -> Bool {
         guard let mediaPath, !other.isEmpty else { return false }
         return URL(fileURLWithPath: mediaPath).standardizedFileURL == URL(fileURLWithPath: other).standardizedFileURL
+    }
+
+    /// 19d-3b: a script with songs has the size of the first one of them.
+    @concurrent
+    func package(for options: SubtitleExportOptions) async -> ASSNonDialoguePackage {
+        let song = options.importedKaraoke.first
+        return await package(videoWidth: song?.playResX ?? options.videoWidth, videoHeight: song?.playResY ?? options.videoHeight)
     }
 
     /// Renders at the export's `PlayRes` so `\pos`, vertical columns and `LayoutResX/Y` match the master script.
@@ -179,9 +205,15 @@ extension AppModel {
             guard let self, !Task.isCancelled, self.karaokeJobUID == uid else { return }
             self.karaokeStateRestoreTask = nil
             self.isKaraokePersistenceSuspended = false
-            if let state {
+            // 19d-3b: a song that was changed in Sub Review can be newer than what this read.
+            let songs = self.subReviewTools.songs.songs[uid]
+            if var state {
+                if let songs { state.importedBlocks = songs }
                 self.applyKaraokeState(state)
                 self.karaokeStatusMessage = "Restored the saved karaoke session for \(title)."
+            } else {
+                self.subReviewTools.songs.install(songs ?? [], for: uid)
+                self.refreshKaraokeRender()
             }
         }
     }
@@ -198,7 +230,8 @@ extension AppModel {
             songStartMs: karaokeSongStartMs,
             songEndMs: karaokeSongEndMs,
             renderConfig: karaokeRenderConfig,
-            document: karaokeDocument
+            document: karaokeDocument,
+            importedBlocks: karaokeSongs(of: karaokeSongEpisode).isEmpty ? nil : karaokeSongs(of: karaokeSongEpisode)
         )
     }
 
@@ -208,13 +241,16 @@ extension AppModel {
         karaokeLyricsText = state.rawLyrics
         karaokeTranslationText = state.rawTranslation
         karaokeCutMode = state.requestedCutMode
-        setKaraokeSongSpan(startMs: state.songStartMs, endMs: state.songEndMs)
+        // 19d-3b: songs that came from Sub Review have no span, so the one of the opening stays.
+        if state.songEndMs > 0 || state.importedBlocks == nil { setKaraokeSongSpan(startMs: state.songStartMs, endMs: state.songEndMs) }
         karaokeRenderConfig = state.renderConfig
+        subReviewTools.songs.install(state.importedBlocks ?? [], for: karaokeSongEpisode)
         if let document = state.document {
             applyKaraokeDocument(document, mediaPath: karaokeVideoURL?.path)
         } else {
             clearKaraokeDocument()
         }
+        refreshKaraokeRender()
     }
 
     /// Saves the active job's karaoke state on `sessionFiles`. `APP_STORE` runs write synchronously into
@@ -236,6 +272,8 @@ extension AppModel {
     func attachKaraokeVideo(url: URL) {
         karaokeStateRestoreTask?.cancel()
         isKaraokePersistenceSuspended = false
+        // 19d-3b: the songs of another loose video don't belong to this one.
+        if karaokeVideoURL?.standardizedFileURL != url.standardizedFileURL { subReviewTools.songs.install([], for: KaraokeSongShelf.looseEpisode) }
         karaokeJobUID = nil
         configureKaraokeMedia(url: url, title: url.lastPathComponent, width: 1920, height: 1080, chapters: [])
 
@@ -490,7 +528,8 @@ extension AppModel {
     func refreshKaraokeRender() {
         karaokeRenderTask?.cancel()
         karaokeRenderGeneration &+= 1
-        guard let document = karaokeDocument, !document.lines.isEmpty else {
+        let document = karaokeDocument, songs = karaokeSongs(of: karaokeSongEpisode)
+        guard document?.lines.isEmpty == false || !songs.isEmpty else {
             karaokeRenderTask = nil
             karaokePreviewScript = ""
             karaokeResolvedConfig = nil
@@ -501,8 +540,8 @@ extension AppModel {
         let generation = karaokeRenderGeneration
         karaokeRenderTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            let output = await KaraokeRenderJob.render(document, config: config)
-            guard let self, !Task.isCancelled, self.karaokeRenderGeneration == generation else { return }
+            let output = await KaraokeRenderJob.render(document, songs: songs, config: config)
+            guard let self, let output, !Task.isCancelled, self.karaokeRenderGeneration == generation else { return }
             self.karaokeRenderTask = nil
             self.karaokeResolvedConfig = output.config
             self.karaokePreviewScript = output.script
@@ -586,6 +625,31 @@ extension AppModel {
             let updated = min(max(1, durationCs), max(1, pool - 1))
             line.syllables[syllable].durationCs = updated
             line.syllables[neighbor].durationCs = pool - updated
+        }
+    }
+
+    /// 19d-3b: the timed syllables of a line for the dividers on its waveform. They come from the reading of the line, so they can't
+    /// be split or merged there.
+    static func syllableTrack(of line: KaraokeLine) -> SyllableTrack {
+        let total = KaraokeEngine.centiseconds(line.endMs) - KaraokeEngine.centiseconds(line.startMs)
+        let fitted = KaraokeEngine.fittedDurations(line.syllables, totalCs: total)
+        let syllables = line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }.map {
+            CueKaraoke.Syllable(text: line.syllables[$0].romaji.isEmpty ? line.syllables[$0].text : line.syllables[$0].romaji, durationCs: fitted[$0])
+        }
+        return SyllableTrack(line: line.index, karaoke: CueKaraoke(syllables: syllables), startMs: line.startMs, endMs: line.endMs, canSplit: false)
+    }
+
+    /// 19d-3b: takes the times of the syllables from the dividers, in one step. The line keeps its length.
+    /// - Parameter old: What was dragged. A line that has other times by now keeps those.
+    func setKaraokeLineSyllables(_ karaoke: CueKaraoke, from old: CueKaraoke, line index: Int, undoManager: UndoManager?) {
+        guard let line = karaokeLine(withIndex: index), Self.syllableTrack(of: line).karaoke == old, karaoke.syllables.count == old.syllables.count,
+              karaoke.durationCs == old.durationCs
+        else { return }
+        mutateKaraokeLine(index, actionName: "Adjust Karaoke Syllable", undoManager: undoManager) { line in
+            for k in line.syllables.indices { line.syllables[k].durationCs = 0 }
+            for (k, syllable) in zip(line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }, karaoke.syllables) {
+                line.syllables[k].durationCs = syllable.durationCs
+            }
         }
     }
 
@@ -812,7 +876,8 @@ extension AppModel {
 
     /// Writes the standalone karaoke script (`KaraokeEngine.script`) to a chosen `.ass` file.
     func exportKaraokeASS() {
-        guard let document = karaokeDocument, !document.lines.isEmpty else {
+        let document = karaokeDocument, songs = karaokeSongs(of: karaokeSongEpisode)
+        guard document?.lines.isEmpty == false || !songs.isEmpty else {
             karaokeErrorMessage = "Click Align & Synthesize before exporting karaoke."
             return
         }
@@ -833,12 +898,13 @@ extension AppModel {
 
         let config = karaokeRenderInputConfig()
         Task { [weak self] in
-            let output = await KaraokeRenderJob.render(document, config: config)
+            guard let output = await KaraokeRenderJob.render(document, songs: songs, config: config) else { return }
+            let parts = [document.map(\.lines.count).map { "\($0) karaoke lines" }, songs.isEmpty ? nil : songs.map(\.name).joined(separator: ", ")]
             do {
                 try await BackgroundIO.run {
                     try output.script.write(to: destination, atomically: true, encoding: .utf8)
                 }
-                self?.karaokeStatusMessage = "Exported \(document.lines.count) karaoke lines to \(destination.lastPathComponent)."
+                self?.karaokeStatusMessage = "Exported \(parts.compactMap(\.self).joined(separator: " and ")) to \(destination.lastPathComponent)."
             } catch {
                 self?.karaokeErrorMessage = error.localizedDescription
             }
