@@ -32,7 +32,14 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
-from multi_lock_on_system_worker.safety import bounded_json, fingerprint_for, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import (
+    bounded_json,
+    fingerprint_for,
+    format_moss_speaker_tag,
+    normalize_speaker_label,
+    prompt_field,
+    strip_json_fences,
+)
 from multi_lock_on_system_worker.stage25_enrich import build_text_batches
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator
 
@@ -165,7 +172,7 @@ def build_translate_subtitles_prompt(
             "endMs": int(c.get("endMs") or 0),
             "text": prompt_field(str(c.get("text") or ""), 1500),
         }
-        speaker = prompt_field(str(c.get("speakerLabel") or ""), 80)
+        speaker = prompt_field(format_moss_speaker_tag(c.get("speakerLabel") or c.get("speaker")), 80)
         if speaker:
             entry["speaker"] = speaker
         transcript_lines = [
@@ -314,7 +321,7 @@ def run_translate_subtitles(
                 "startMs": start_ms,
                 "endMs": end_ms,
                 "text": text,
-                "speakerLabel": str(cue.get("speakerLabel") or "").strip(),
+                "speakerLabel": normalize_speaker_label(cue.get("speakerLabel") or cue.get("speaker")),
                 "overlappingTranscriptLines": list(cue.get("overlappingTranscriptLines") or []),
                 "referenceForeignLines": list(cue.get("referenceForeignLines") or []),
                 "memoryHints": list(cue.get("memoryHints") or []),
@@ -421,14 +428,15 @@ def run_translate_subtitles(
             by_id = parse_translate_subtitles_batch(raw, batch)
             for cue in batch:
                 matched = by_id.get(cue["id"]) or {}
-                outputs.append(
-                    {
-                        "id": cue["id"],
-                        "translatedText": matched.get("translatedText") or cue["text"],
-                        "honorificsTranslatedText": matched.get("honorificsTranslatedText"),
-                        "divergenceFlags": matched.get("divergenceFlags") or [],
-                    }
-                )
+                row: dict[str, Any] = {
+                    "id": cue["id"],
+                    "translatedText": matched.get("translatedText") or cue["text"],
+                    "honorificsTranslatedText": matched.get("honorificsTranslatedText"),
+                    "divergenceFlags": matched.get("divergenceFlags") or [],
+                }
+                if cue.get("speakerLabel"):
+                    row["speakerLabel"] = cue["speakerLabel"]
+                outputs.append(row)
             store.save_batch(batch_idx, outputs[-len(batch):])
         store.write_manifest(status="completed")
     except RateLimitError as exc:

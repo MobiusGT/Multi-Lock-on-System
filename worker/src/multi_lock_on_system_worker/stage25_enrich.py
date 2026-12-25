@@ -11,7 +11,16 @@ from typing import Any, Callable, Sequence
 
 from .run_manifest import checkpointed
 from .gemini import MODELS, canonical_model, output_options
-from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, prompt_field
+from .safety import (
+    bounded_json,
+    strip_json_fences,
+    atomic_write_json,
+    output_directory,
+    fingerprint_for,
+    format_moss_speaker_tag,
+    normalize_speaker_label,
+    prompt_field,
+)
 from .provider_http import gemini_client, post, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn, romanize_japanese
@@ -217,12 +226,26 @@ def build_stage25_batch_prompt(
         lines.append(json.dumps([{k: prompt_field(g.get(k, ""), 160) for k in ("term", "reading", "category")}
                                  for g in glossary[:200]], ensure_ascii=False))
 
+    has_speakers = any(
+        normalize_speaker_label(seg.get("speakerLabel") or seg.get("speaker"))
+        for group in (prev_context, batch, next_context)
+        for seg in group
+    )
+    if has_speakers:
+        lines.append("MOSS speaker tags like [S01] indicate speaker identity; keep pronouns, tone, and register consistent per speaker without prefixing [Sxx] onto dialogue.")
+
     for label, group in (("PRECEDING DIALOGUE (context only)", prev_context),
                          ("TARGET SEGMENTS", batch), ("FOLLOWING DIALOGUE (context only)", next_context)):
         if group:
             lines.append(label + ":")
-            lines.append(json.dumps([{"id": seg["id"], "text": prompt_field(seg.get("text", ""), 2000)}
-                                     for seg in group], ensure_ascii=False))
+            packed = []
+            for seg in group:
+                entry: dict[str, Any] = {"id": seg["id"], "text": prompt_field(seg.get("text", ""), 2000)}
+                speaker_tag = format_moss_speaker_tag(seg.get("speakerLabel") or seg.get("speaker"))
+                if speaker_tag:
+                    entry["speaker"] = prompt_field(speaker_tag, 80)
+                packed.append(entry)
+            lines.append(json.dumps(packed, ensure_ascii=False))
     return "\n".join(lines)
 
 
@@ -521,8 +544,10 @@ def run_stage25_enrich(
             "romanized": str(seg.get("romanized") or "").strip(),
             "englishTranslation": str(seg.get("englishTranslation") or "").strip(),
         }
+        speaker = normalize_speaker_label(seg.get("speakerLabel") or seg.get("speaker"))
+        if speaker:
+            rec["speakerLabel"] = speaker
         for opt_key in (
-            "speakerLabel",
             "primaryDialogueText",
             "mossDialogueText",
             "reconciliationSource",

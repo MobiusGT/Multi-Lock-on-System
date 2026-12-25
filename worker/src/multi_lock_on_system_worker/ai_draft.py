@@ -29,7 +29,13 @@ from multi_lock_on_system_worker.rate_limit import (
     RateLimitEvent,
     execute_with_rate_limit_guard,
 )
-from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import (
+    bounded_json,
+    format_moss_speaker_tag,
+    normalize_speaker_label,
+    prompt_field,
+    strip_json_fences,
+)
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
 from multi_lock_on_system_worker.stage25_enrich import build_text_batches
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator
@@ -107,7 +113,7 @@ def build_ai_draft_prompt(
                     {
                         "id": str(c.get("id") or ""),
                         "text": prompt_field(str(c.get("text") or ""), 600),
-                        "speaker": prompt_field(str(c.get("speakerLabel") or ""), 80),
+                        "speaker": prompt_field(format_moss_speaker_tag(c.get("speakerLabel") or c.get("speaker")), 80),
                     }
                     for c in prev_context
                 ],
@@ -124,7 +130,7 @@ def build_ai_draft_prompt(
                     "id": str(c["id"]),
                     "startMs": int(c.get("startMs") or 0),
                     "endMs": int(c.get("endMs") or 0),
-                    "speaker": prompt_field(str(c.get("speakerLabel") or ""), 80),
+                    "speaker": prompt_field(format_moss_speaker_tag(c.get("speakerLabel") or c.get("speaker")), 80),
                     "text": prompt_field(str(c.get("text") or ""), 1500),
                 }
                 for c in batch
@@ -237,7 +243,7 @@ def run_generate_ai_draft(
                 "startMs": start_ms,
                 "endMs": end_ms,
                 "text": text,
-                "speakerLabel": str(cue.get("speakerLabel") or "").strip(),
+                "speakerLabel": normalize_speaker_label(cue.get("speakerLabel") or cue.get("speaker")),
             }
         )
 

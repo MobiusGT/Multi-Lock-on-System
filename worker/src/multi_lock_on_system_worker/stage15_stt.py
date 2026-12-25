@@ -24,7 +24,18 @@ from typing import Any, Callable, Iterator
 from .run_manifest import checkpointed
 from .gemini import canonical_model
 from .diagnostics import capture
-from .safety import local_subprocess_environment, bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for, read_json, redact
+from .safety import (
+    local_subprocess_environment,
+    bounded_json,
+    strip_json_fences,
+    atomic_write_json,
+    output_directory,
+    fingerprint_for,
+    read_json,
+    redact,
+    normalize_speaker_label,
+    without_repository_code,
+)
 from .provider_http import gemini_client, post, safe_close
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, mlx_memory_policy, reclaim_mlx_memory, release_accelerator_memory
@@ -524,7 +535,7 @@ def normalize_stt_segments(
         }
         if norm_words is not None:
             record["words"] = norm_words
-        speaker = str(item.get("speakerLabel") or item.get("speaker") or "").strip()
+        speaker = normalize_speaker_label(item.get("speakerLabel") or item.get("speaker"))
         if speaker:
             record["speakerLabel"] = speaker
         for opt_key in (
@@ -1280,19 +1291,7 @@ def _moss_prompt(source_language: str, vocabulary: str | None) -> str:
     return prompt
 
 
-@contextlib.contextmanager
-def _without_repository_code() -> Iterator[None]:
-    """mlx-audio loads the tokenizers of MOSS and Qwen3-ASR with `trust_remote_code=True`, which would run the Python files in the folder of the
-    model. The tokenizer works without them."""
-    from transformers import AutoTokenizer  # type: ignore[import-not-found]
-
-    original = AutoTokenizer.__dict__["from_pretrained"]
-    load = AutoTokenizer.from_pretrained
-    AutoTokenizer.from_pretrained = staticmethod(lambda *args, **options: load(*args, **{**options, "trust_remote_code": False, "local_files_only": True}))
-    try:
-        yield
-    finally:
-        AutoTokenizer.from_pretrained = original
+_without_repository_code = without_repository_code
 
 
 def _load_moss(model: str) -> Any:

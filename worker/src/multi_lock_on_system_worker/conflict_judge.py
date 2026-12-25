@@ -19,7 +19,12 @@ from multi_lock_on_system_worker.mlx_lm_session import (
 )
 from multi_lock_on_system_worker.provider_http import gemini_client, post, provider_session
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent, execute_with_rate_limit_guard
-from multi_lock_on_system_worker.safety import bounded_json, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import (
+    bounded_json,
+    format_moss_speaker_tag,
+    prompt_field,
+    strip_json_fences,
+)
 
 _BATCH = 80
 _RULE = "Write every rationale in English and Latin-script Romanization (Romaji) ONLY. No original script."
@@ -60,8 +65,12 @@ def _conflicts(rows: list) -> list[dict]:
         if len(set(candidates.values())) < 2:
             continue
         seen.add(uid)
-        result.append(dict(row_id=uid, candidates=candidates, original=original, romaji=_field(row, "romaji", 2000),
-                           before=_field(row, "before"), after=_field(row, "after")))
+        entry = dict(row_id=uid, candidates=candidates, original=original, romaji=_field(row, "romaji", 2000),
+                     before=_field(row, "before"), after=_field(row, "after"))
+        speaker_tag = format_moss_speaker_tag(row.get("speakerLabel") or row.get("speaker"))
+        if speaker_tag:
+            entry["speaker"] = prompt_field(speaker_tag, 80)
+        result.append(entry)
     return result
 
 

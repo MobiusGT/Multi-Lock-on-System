@@ -8,12 +8,33 @@ centisecond `\\k` / `\\kf` durations. Lyric lines are only selected and timed, n
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import difflib
 import math
+from pathlib import Path
+import re
+import shutil
+import tempfile
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
+import unicodedata
+
+import numpy as np
 
 from multi_lock_on_system_worker.hepburn import SegmentedLine, romanization_backend, segment_syllables
+from multi_lock_on_system_worker.memory import (
+    MemoryReleaseReport,
+    reclaim_mlx_memory,
+    release_accelerator_memory,
+)
+from multi_lock_on_system_worker.safety import read_json, redact, without_repository_code
+from multi_lock_on_system_worker.vocal_isolation import (
+    VocalIsolationError,
+    prepare_karaoke_dry_stem,
+    read_wav_stereo_f32,
+    resolve_local_audio_model_dir,
+    validate_wav_input_path,
+)
 
 CUT_MODES = ("auto", "tvSize", "fullSize")
 TV_MAX_MS = 110_000  # TV-size openings and endings run about 89-90 s
@@ -537,3 +558,943 @@ def run_align_karaoke(
         "warnings": warnings[:MAX_WARNINGS],
         "lines": lines,
     }
+
+
+# MARK: - v1.3.0 MLX Syllable Forced Alignment (`align_karaoke_syllables`)
+
+MMS_KARAOKE_JA_REPO = "mobiusNT/mms-300m-ForcedAligner-karaoke-ja-Latn-MLX-fp32"
+QWEN3_FORCED_ALIGNER_REPO = "mlx-community/Qwen3-ForcedAligner-0.6B-bf16"
+
+MMS_SAMPLE_RATE = 16_000
+MMS_FRAME_STRIDE_SAMPLES = 320  # 20.0 ms / 50 Hz at 16 kHz
+MMS_FRAME_DURATION_SECONDS = MMS_FRAME_STRIDE_SAMPLES / float(MMS_SAMPLE_RATE)
+MMS_WORD_DELIM_ID = 0
+MMS_APOSTROPHE_ID = 27
+MMS_UNK_ID = 28
+MMS_BLANK_TOKEN_ID = 29  # "[PAD]" is CTC blank, never 0 ("|")
+MMS_BOS_ID = 30
+MMS_EOS_ID = 31
+
+MMS_VOCAB: dict[str, int] = {
+    "|": 0,
+    **{chr(ord("a") + i): i + 1 for i in range(26)},
+    "'": 27,
+    "[UNK]": 28,
+    "[PAD]": 29,
+    "<s>": 30,
+    "</s>": 31,
+}
+
+QWEN3_TIMESTAMP_TOKEN_ID = 151705
+QWEN3_TIMESTAMP_SEGMENT_MS = 80.0
+QWEN3_MAX_WINDOW_SECONDS = 300.0
+ALIGN_SLICE_PAD_MS = 1_500
+COMPARE_TIE_EPSILON = 0.02
+
+_HAS_JAPANESE_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]")
+_NON_MMS_CHARS_RE = re.compile(r"[^a-z']")
+_MULTI_SPACE_RE = re.compile(r" +")
+
+
+def feat_extract_output_length(num_samples: int) -> int:
+    """Exact 7-layer wav2vec2/MMS CNN output frame count for `num_samples` at 16 kHz."""
+    length = int(num_samples)
+    for kernel, stride in ((10, 5), (3, 2), (3, 2), (3, 2), (3, 2), (2, 2), (2, 2)):
+        length = (length - kernel) // stride + 1
+    return max(0, length)
+
+
+def normalize_mms_romaji(text: str) -> str:
+    """Internal `normalize_str` matching NextFire's `mms-300m` karaoke training normalizer.
+
+    Lowercases, converts curly apostrophes (`’`/`‘` -> `'` preserving `n'` token `27`),
+    applies `NFKD` + ASCII strip (folding macrons `ō`/`ū`/`ā`/`ē`/`ī` to single vowels
+    for internal CTC alignment only, never mutating returned `payload.syllables`).
+    """
+    cleaned = (text or "").casefold()
+    cleaned = cleaned.replace("\u2019", "'").replace("\u2018", "'")
+    cleaned = unicodedata.normalize("NFKD", cleaned)
+    cleaned = cleaned.encode("ascii", "ignore").decode("ascii")
+    cleaned = _NON_MMS_CHARS_RE.sub(" ", cleaned)
+    return _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+
+
+def split_japanese_morae_for_alignment(text: str, *, split_morae: bool = True) -> list[str]:
+    """Auto-splits Japanese kana/kanji (or Latin fallback) lyrics into alignment units via `hepburn.py`."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    if _HAS_JAPANESE_SCRIPT_RE.search(raw):
+        segmented = segment_syllables(raw)
+        if split_morae:
+            return [str(s["text"]) for s in segmented.syllables if int(s.get("moraCount") or 0) > 0]
+        # Word-grouped mode (`splitMorae=False`): keep each Japanese/Romaji word together.
+        words: list[str] = []
+        current: list[str] = []
+        for s in segmented.syllables:
+            if int(s.get("moraCount") or 0) <= 0:
+                if current:
+                    words.append("".join(current))
+                    current = []
+                continue
+            if s.get("spaceBefore") and current:
+                words.append("".join(current))
+                current = []
+            current.append(str(s["text"]))
+        if current:
+            words.append("".join(current))
+        return words
+    return [tok for tok in raw.split() if tok]
+
+
+def syllable_to_mms_tokens(
+    syllable: str,
+    vocab: dict[str, int] | None = None,
+    *,
+    split_morae: bool = True,
+) -> list[int]:
+    """Maps one syllable string to internal `mms-300m` token IDs without mutating display text."""
+    table = vocab if vocab is not None else MMS_VOCAB
+    raw = str(syllable or "").strip()
+    if not raw:
+        return []
+    if _HAS_JAPANESE_SCRIPT_RE.search(raw):
+        raw = segment_syllables(raw).romaji
+    normalized = normalize_mms_romaji(raw)
+    if not normalized:
+        return []
+    delim_id = table.get("|", MMS_WORD_DELIM_ID)
+    tokens: list[int] = []
+    for ch in normalized:
+        if ch == " ":
+            if not split_morae and tokens and tokens[-1] != delim_id:
+                tokens.append(delim_id)
+        elif ch in table:
+            tokens.append(int(table[ch]))
+    return tokens
+
+
+def _read_audio_16k_mono_slice(
+    wav_path: Path,
+    *,
+    start_ms: int,
+    end_ms: int,
+    pad_ms: int = ALIGN_SLICE_PAD_MS,
+    allowed_roots: Sequence[Path] | None = None,
+) -> tuple[np.ndarray, float]:
+    """Reads `[max(0, start_ms - pad_ms), end_ms + pad_ms]` as 16 kHz mono `float32`.
+
+    Returns `(mono_16k, actual_slice_start_seconds)`.
+    """
+    slice_start_ms = max(0, int(start_ms) - max(0, int(pad_ms)))
+    slice_end_ms = max(slice_start_ms + 100, int(end_ms) + max(0, int(pad_ms)))
+    stereo, _ = read_wav_stereo_f32(
+        wav_path,
+        target_sample_rate=MMS_SAMPLE_RATE,
+        start_ms=slice_start_ms,
+        end_ms=slice_end_ms,
+        allowed_roots=allowed_roots,
+    )
+    if stereo.shape[1] == 0:
+        raise KaraokeError("Audio slice is empty for the requested line timing.")
+    mono = np.ascontiguousarray(0.5 * (stereo[0] + stereo[1]), dtype=np.float32)
+    return mono, slice_start_ms / 1000.0
+
+
+def _read_safetensors_format_metadata(weight_path: Path) -> dict[str, str]:
+    """Reads safetensors `__metadata__` cheaply without touching weights or extra deps."""
+    try:
+        from safetensors import safe_open  # type: ignore[import-not-found]
+
+        with safe_open(str(weight_path), framework="numpy") as fh:
+            meta = fh.metadata() or {}
+            return {str(k): str(v) for k, v in meta.items()}
+    except Exception:
+        return {}
+
+
+def _is_mlx_conv_layout(weights: dict[str, Any], metadata: dict[str, str]) -> bool:
+    """Returns True when safetensors weights are already in MLX conv layout (`format == 'mlx'`)."""
+    if str(metadata.get("format") or "").strip().lower() == "mlx":
+        return True
+    conv0 = weights.get("wav2vec2.feature_extractor.conv_layers.0.conv.weight")
+    if conv0 is not None and hasattr(conv0, "shape") and len(conv0.shape) == 3:
+        # MLX Conv1d: [out_ch, kernel=10, in_ch=1]; PyTorch Conv1d: [out_ch, in_ch=1, kernel=10]
+        if int(conv0.shape[2]) == 1 and int(conv0.shape[1]) > 1:
+            return True
+    return False
+
+
+def load_mms_aligner_model(model_spec: str) -> tuple[Any, dict[str, int], int]:
+    """Loads `MMSModel(Wav2Vec2Config.from_dict(config))` offline with MLX layout guard.
+
+    CRITICAL: Never calls `model.sanitize()` when safetensors `__metadata__.format == "mlx"`
+    (or conv weights are already in MLX `[out_ch, kernel, in_ch]` layout), because `mlx-audio`
+    0.6.9's `MMSModel.sanitize()` unconditionally swaps axes `(1, 2)` and corrupts MLX weights.
+    """
+    try:
+        model_dir = resolve_local_audio_model_dir(model_spec)
+    except VocalIsolationError as exc:
+        raise KaraokeError(str(exc)) from exc
+
+    config_path = model_dir / "config.json"
+    if not config_path.is_file():
+        raise KaraokeError(f"MMS-300M model folder {model_dir.name} is missing config.json.")
+    config_dict = read_json(config_path)
+    if not isinstance(config_dict, dict):
+        raise KaraokeError("MMS-300M config.json must be a JSON object.")
+
+    weight_path = model_dir / "model.safetensors"
+    if not weight_path.is_file():
+        candidates = sorted(model_dir.glob("*.safetensors"))
+        if not candidates:
+            raise KaraokeError(f"MMS-300M model folder {model_dir.name} has no .safetensors weights.")
+        weight_path = candidates[0]
+
+    try:
+        import mlx.core as mx  # type: ignore[import-not-found]
+        from mlx_audio.stt.models.mms.mms import Model as MMSModel  # type: ignore[import-not-found]
+        from mlx_audio.stt.models.wav2vec.wav2vec import (  # type: ignore[import-not-found]
+            ModelConfig as Wav2Vec2Config,
+        )
+    except ImportError as exc:
+        raise KaraokeError(
+            "MMS-300M forced alignment requires mlx-audio. Install the Audio STT extra in Settings > Dependencies."
+        ) from exc
+
+    cfg = Wav2Vec2Config.from_dict(config_dict)
+    model = MMSModel(cfg)
+
+    metadata: dict[str, str] = {}
+    try:
+        loaded = mx.load(str(weight_path), return_metadata=True)
+        if isinstance(loaded, tuple) and len(loaded) == 2:
+            weights = dict(loaded[0])
+            metadata = {str(k): str(v) for k, v in (loaded[1] or {}).items()}
+        else:
+            weights = dict(loaded)
+    except TypeError:
+        weights = dict(mx.load(str(weight_path)))
+
+    if not metadata:
+        metadata = _read_safetensors_format_metadata(weight_path)
+
+    if not _is_mlx_conv_layout(weights, metadata):
+        weights = model.sanitize(weights)
+
+    model.load_weights(list(weights.items()), strict=True)
+    mx.eval(model.parameters())
+    model.eval()
+
+    vocab = dict(MMS_VOCAB)
+    vocab_path = model_dir / "vocab.json"
+    if vocab_path.is_file():
+        raw_vocab = read_json(vocab_path)
+        if isinstance(raw_vocab, dict) and raw_vocab:
+            first_val = next(iter(raw_vocab.values()))
+            if isinstance(first_val, dict):
+                raw_vocab = raw_vocab.get("ja") or raw_vocab.get("jpn") or first_val
+            vocab = {str(k): int(v) for k, v in raw_vocab.items() if isinstance(v, (int, float))}
+
+    blank_id = int(config_dict.get("pad_token_id", vocab.get("[PAD]", MMS_BLANK_TOKEN_ID)))
+    return model, vocab, blank_id
+
+
+def ctc_forced_align_syllables(
+    log_probs: np.ndarray,
+    syllables: Sequence[str],
+    syllable_token_ids: Sequence[Sequence[int]],
+    *,
+    slice_start_seconds: float,
+    line_start_seconds: float,
+    line_end_seconds: float,
+    blank_id: int = MMS_BLANK_TOKEN_ID,
+    frame_stride_seconds: float = MMS_FRAME_DURATION_SECONDS,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Runs exact monotonic CTC Viterbi alignment with `blank_id = 29` (`[PAD]`, never `0`).
+
+    Preserves verbatim input `syllables` strings and emits one span per requested syllable.
+    """
+    lp = np.asarray(log_probs, dtype=np.float64)
+    if lp.ndim != 2 or lp.shape[0] == 0:
+        raise KaraokeError("MMS-300M returned empty frame log-probabilities.")
+    num_frames, vocab_size = lp.shape
+    if not (0 <= blank_id < vocab_size):
+        raise KaraokeError(f"CTC blank_id {blank_id} out of range for vocab size {vocab_size}.")
+
+    line_start = max(0.0, float(line_start_seconds))
+    line_end = max(line_start, float(line_end_seconds))
+    warnings: list[str] = []
+
+    tokens: list[int] = []
+    syl_ranges: list[tuple[int, int] | None] = []
+    for tok_seq in syllable_token_ids:
+        valid = [int(t) for t in tok_seq if 0 <= int(t) < vocab_size and int(t) != blank_id]
+        if not valid:
+            syl_ranges.append(None)
+            continue
+        start_idx = len(tokens)
+        tokens.extend(valid)
+        syl_ranges.append((start_idx, len(tokens)))
+
+    num_tokens = len(tokens)
+    repeats = sum(1 for a, b in zip(tokens, tokens[1:]) if a == b)
+    min_required_frames = num_tokens + repeats
+
+    if num_tokens == 0 or num_frames < min_required_frames:
+        warnings.append(
+            "Audio slice was too short for all target characters; distributed syllable timing uniformly."
+            if num_tokens > 0
+            else "No alignable Romaji characters were found; distributed syllable timing uniformly."
+        )
+        non_empty = [i for i, rng in enumerate(syl_ranges) if rng is not None]
+        step = (line_end - line_start) / max(1, len(non_empty) if non_empty else len(syllables))
+        spans: list[dict[str, Any]] = []
+        cursor = line_start
+        for idx, text in enumerate(syllables):
+            if syl_ranges[idx] is None and non_empty:
+                spans.append(
+                    {
+                        "index": idx,
+                        "text": str(text),
+                        "startSeconds": round(cursor, 4),
+                        "endSeconds": round(cursor, 4),
+                        "confidence": 0.0,
+                    }
+                )
+            else:
+                nxt = min(line_end, cursor + step)
+                spans.append(
+                    {
+                        "index": idx,
+                        "text": str(text),
+                        "startSeconds": round(cursor, 4),
+                        "endSeconds": round(nxt, 4),
+                        "confidence": 0.0,
+                    }
+                )
+                cursor = nxt
+        return spans, warnings
+
+    # Expanded CTC state sequence: even = blank_id (29), odd = tokens[k]
+    num_states = 2 * num_tokens + 1
+    state_tokens = np.full(num_states, blank_id, dtype=np.int64)
+    state_tokens[1::2] = np.asarray(tokens, dtype=np.int64)
+    emit = lp[:, state_tokens]  # [T, S]
+
+    # Skip-blank (s - 2 -> s) is allowed only for odd states where tokens[k] != tokens[k - 1]
+    can_skip = np.zeros(num_states, dtype=bool)
+    for k in range(1, num_tokens):
+        if tokens[k] != tokens[k - 1]:
+            can_skip[2 * k + 1] = True
+    skip_indices = np.nonzero(can_skip)[0]
+
+    neg_inf = -1e30
+    dp = np.full(num_states, neg_inf, dtype=np.float64)
+    dp[0] = emit[0, 0]
+    dp[1] = emit[0, 1]
+    backptr = np.zeros((num_frames, num_states), dtype=np.int32)
+    state_arange = np.arange(num_states, dtype=np.int32)
+
+    for t in range(1, num_frames):
+        c0 = dp
+        c1 = np.empty(num_states, dtype=np.float64)
+        c1[0] = neg_inf
+        c1[1:] = dp[:-1]
+
+        best_val = np.where(c1 > c0, c1, c0)
+        best_step = np.where(c1 > c0, 1, 0)
+
+        if skip_indices.size > 0:
+            c2_vals = dp[skip_indices - 2]
+            better = c2_vals > best_val[skip_indices]
+            if np.any(better):
+                chosen = skip_indices[better]
+                best_val[chosen] = c2_vals[better]
+                best_step[chosen] = 2
+
+        dp = best_val + emit[t]
+        backptr[t] = state_arange - best_step
+
+    cur_state = num_states - 1 if dp[num_states - 1] >= dp[num_states - 2] else (num_states - 2)
+    path = np.empty(num_frames, dtype=np.int32)
+    for t in range(num_frames - 1, -1, -1):
+        path[t] = cur_state
+        cur_state = int(backptr[t, cur_state])
+
+    # Map each token's odd state (2 * k + 1) to its aligned frame indices
+    token_frames: list[list[int]] = [[] for _ in range(num_tokens)]
+    for t, st in enumerate(path.tolist()):
+        if st % 2 == 1:
+            token_frames[(st - 1) // 2].append(t)
+
+    spans = []
+    prev_end = line_start
+    for idx, text in enumerate(syllables):
+        rng = syl_ranges[idx]
+        if rng is None:
+            spans.append(
+                {
+                    "index": idx,
+                    "text": str(text),
+                    "startSeconds": round(prev_end, 4),
+                    "endSeconds": round(prev_end, 4),
+                    "confidence": 0.0,
+                }
+            )
+            continue
+
+        tok_start, tok_end = rng
+        frames_and_tokens: list[tuple[int, int]] = []
+        for k in range(tok_start, tok_end):
+            tok_id = tokens[k]
+            for f in token_frames[k]:
+                frames_and_tokens.append((f, tok_id))
+
+        if not frames_and_tokens:
+            spans.append(
+                {
+                    "index": idx,
+                    "text": str(text),
+                    "startSeconds": round(prev_end, 4),
+                    "endSeconds": round(prev_end, 4),
+                    "confidence": 0.0,
+                }
+            )
+            continue
+
+        f_start = min(f for f, _ in frames_and_tokens)
+        f_end = max(f for f, _ in frames_and_tokens) + 1
+        raw_start = slice_start_seconds + f_start * frame_stride_seconds
+        raw_end = slice_start_seconds + f_end * frame_stride_seconds
+
+        clamped_start = min(line_end, max(prev_end, raw_start))
+        clamped_end = min(line_end, max(clamped_start, raw_end))
+        mean_lp = float(np.mean([lp[f, tid] for f, tid in frames_and_tokens]))
+        conf = max(0.0, min(1.0, float(math.exp(mean_lp))))
+        spans.append(
+            {
+                "index": idx,
+                "text": str(text),
+                "startSeconds": round(clamped_start, 4),
+                "endSeconds": round(clamped_end, 4),
+                "confidence": round(conf, 4),
+            }
+        )
+        prev_end = clamped_end
+
+    return spans, warnings
+
+
+def _log_softmax_np(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    log_sum = np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+    return shifted - log_sum
+
+
+def _softmax_np(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    exp_l = np.exp(shifted)
+    return exp_l / np.sum(exp_l, axis=-1, keepdims=True)
+
+
+def _fix_monotonic_timestamps(values: np.ndarray) -> list[int]:
+    """LNDS monotonicity repair matching `ForceAlignProcessor.fix_timestamp`."""
+    data = [float(v) for v in np.asarray(values).tolist()]
+    n = len(data)
+    if n == 0:
+        return []
+    tails: list[float] = []
+    levels: list[list[int]] = [[]]
+    for i, val in enumerate(data):
+        if math.isnan(val):
+            levels[0].append(i)
+            continue
+        pos = bisect_right(tails, val)
+        if pos == len(tails):
+            tails.append(val)
+            if pos == len(levels):
+                levels.append([])
+        else:
+            tails[pos] = val
+        levels[pos].append(i)
+
+    is_normal = [False] * n
+    idx = levels[-1][0]
+    is_normal[idx] = True
+    for level in reversed(levels[:-1]):
+        idx = next(i for i in level if data[i] <= data[idx])
+        is_normal[idx] = True
+
+    result = list(data)
+    i = 0
+    while i < n:
+        if not is_normal[i]:
+            j = i
+            while j < n and not is_normal[j]:
+                j += 1
+            left_val = next((result[k] for k in range(i - 1, -1, -1) if is_normal[k]), None)
+            right_val = next((result[k] for k in range(j, n) if is_normal[k]), None)
+            count = j - i
+            if count <= 2:
+                for k in range(i, j):
+                    if left_val is None:
+                        result[k] = right_val if right_val is not None else 0.0
+                    elif right_val is None:
+                        result[k] = left_val
+                    else:
+                        result[k] = left_val if (k - (i - 1)) <= (j - k) else right_val
+            else:
+                if left_val is not None and right_val is not None:
+                    step = (right_val - left_val) / (count + 1)
+                    for k in range(i, j):
+                        result[k] = left_val + step * (k - i + 1)
+                elif left_val is not None:
+                    for k in range(i, j):
+                        result[k] = left_val
+                elif right_val is not None:
+                    for k in range(i, j):
+                        result[k] = right_val
+            i = j
+        else:
+            i += 1
+    return [int(round(v)) for v in result]
+
+
+def load_qwen3_aligner_model(model_spec: str) -> Any:
+    """Loads `Qwen3-ForcedAligner` offline wrapped in `without_repository_code()`."""
+    try:
+        model_dir = resolve_local_audio_model_dir(model_spec)
+    except VocalIsolationError as exc:
+        raise KaraokeError(str(exc)) from exc
+
+    try:
+        from mlx_audio.stt import load  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise KaraokeError(
+            "Qwen3-ForcedAligner requires mlx-audio. Install the Audio STT extra in Settings > Dependencies."
+        ) from exc
+
+    try:
+        with without_repository_code():
+            model = load(model_dir, strict=True)
+    except (OSError, KeyError, ValueError, RuntimeError) as exc:
+        raise KaraokeError(
+            f"Qwen3-ForcedAligner failed to load from {model_dir.name}: {redact(exc)}"
+        ) from exc
+    return model
+
+
+def align_slice_with_mms(
+    model: Any,
+    audio_16k: np.ndarray,
+    syllables: Sequence[str],
+    *,
+    vocab: dict[str, int],
+    blank_id: int,
+    split_morae: bool,
+    slice_start_seconds: float,
+    line_start_seconds: float,
+    line_end_seconds: float,
+    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Runs one `mms-300m` forward pass + CTC Viterbi alignment on a 16 kHz mono audio slice."""
+    x = np.asarray(audio_16k, dtype=np.float32)
+    x_norm = (x - float(np.mean(x))) / (float(np.std(x)) + 1e-7)
+
+    mx_mod: Any = None
+    try:
+        import mlx.core as mx  # type: ignore[import-not-found]
+
+        mx_mod = mx
+    except Exception:
+        mx_mod = None
+
+    batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
+    logits = model(batch_in)
+    if mx_mod is not None and isinstance(logits, mx_mod.array):
+        mx_mod.eval(logits)
+    logits_np = np.asarray(logits, dtype=np.float32)
+    del batch_in, logits
+    reclaim_fn()
+
+    if logits_np.ndim == 3:
+        logits_np = logits_np[0]
+    log_probs = _log_softmax_np(logits_np.astype(np.float64))
+    token_lists = [syllable_to_mms_tokens(syl, vocab, split_morae=split_morae) for syl in syllables]
+    return ctc_forced_align_syllables(
+        log_probs,
+        syllables,
+        token_lists,
+        slice_start_seconds=slice_start_seconds,
+        line_start_seconds=line_start_seconds,
+        line_end_seconds=line_end_seconds,
+        blank_id=blank_id,
+        frame_stride_seconds=MMS_FRAME_DURATION_SECONDS,
+    )
+
+
+def align_slice_with_qwen3(
+    model: Any,
+    audio_16k: np.ndarray,
+    syllables: Sequence[str],
+    *,
+    slice_start_seconds: float,
+    line_start_seconds: float,
+    line_end_seconds: float,
+    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Direct `Qwen3-ForcedAligner` forward pass bypassing `ForceAlignProcessor.encode_timestamp()`.
+
+    Eliminates uninstalled `nagisa`/`soynlp` imports, preserves 1:1 `payload.syllables` parity,
+    and extracts per-boundary softmax confidence for `compareRawAndDry`.
+    """
+    warnings: list[str] = []
+    line_start = max(0.0, float(line_start_seconds))
+    line_end = max(line_start, float(line_end_seconds))
+
+    max_samples = int(QWEN3_MAX_WINDOW_SECONDS * MMS_SAMPLE_RATE)
+    audio_np = np.asarray(audio_16k, dtype=np.float32)
+    if audio_np.shape[0] > max_samples:
+        audio_np = audio_np[:max_samples]
+        warnings.append("Audio slice exceeded 300 s Qwen3 window limit and was clamped.")
+
+    non_empty_indices: list[int] = []
+    non_empty_units: list[str] = []
+    for idx, syl in enumerate(syllables):
+        cleaned = (
+            str(syl or "")
+            .replace("<timestamp>", "")
+            .replace("<|audio_start|>", "")
+            .replace("<|audio_end|>", "")
+            .replace("<|audio_pad|>", "")
+            .strip()
+        )
+        if cleaned:
+            non_empty_indices.append(idx)
+            non_empty_units.append(cleaned)
+
+    if not non_empty_units:
+        return [
+            {
+                "index": idx,
+                "text": str(syl),
+                "startSeconds": round(line_start, 4),
+                "endSeconds": round(line_start, 4),
+                "confidence": 0.0,
+            }
+            for idx, syl in enumerate(syllables)
+        ], warnings
+
+    input_features, feature_attention_mask, num_audio_tokens = model._preprocess_audio(audio_np)
+    aligner_input_text = (
+        "<|audio_start|>"
+        + ("<|audio_pad|>" * int(num_audio_tokens))
+        + "<|audio_end|>"
+        + "<timestamp><timestamp>".join(non_empty_units)
+        + "<timestamp><timestamp>"
+    )
+
+    encoded = model._tokenizer.encode(aligner_input_text, return_tensors="np", add_special_tokens=False)
+    input_ids_np = np.asarray(encoded, dtype=np.int64)
+    if input_ids_np.ndim == 1:
+        input_ids_np = input_ids_np[None, :]
+
+    mx_mod: Any = None
+    try:
+        import mlx.core as mx  # type: ignore[import-not-found]
+
+        mx_mod = mx
+    except Exception:
+        mx_mod = None
+
+    input_ids_arg = mx_mod.array(input_ids_np) if mx_mod is not None else input_ids_np
+    logits = model(
+        input_ids_arg,
+        input_features=input_features,
+        feature_attention_mask=feature_attention_mask,
+    )
+    if mx_mod is not None and isinstance(logits, mx_mod.array):
+        mx_mod.eval(logits)
+    logits_np = np.asarray(logits, dtype=np.float32)
+    del input_ids_arg, logits, input_features, feature_attention_mask
+    reclaim_fn()
+
+    cfg = getattr(model, "config", None)
+    timestamp_token_id = int(getattr(cfg, "timestamp_token_id", QWEN3_TIMESTAMP_TOKEN_ID))
+    segment_ms = float(getattr(cfg, "timestamp_segment_time", QWEN3_TIMESTAMP_SEGMENT_MS))
+
+    ids_1d = input_ids_np[0]
+    logits_2d = logits_np[0] if logits_np.ndim == 3 else logits_np
+    ts_mask = ids_1d == timestamp_token_id
+    ts_logits = logits_2d[ts_mask]
+
+    expected_boundaries = 2 * len(non_empty_units)
+    if ts_logits.shape[0] != expected_boundaries:
+        raise KaraokeError(
+            f"Qwen3-ForcedAligner expected {expected_boundaries} <timestamp> tokens, got {ts_logits.shape[0]}."
+        )
+
+    probs = _softmax_np(ts_logits.astype(np.float64))
+    pred_classes = np.argmax(ts_logits, axis=-1)
+    peak_probs = probs[np.arange(expected_boundaries), pred_classes]
+    raw_ms = pred_classes.astype(np.float64) * segment_ms
+
+    processor = getattr(model, "aligner_processor", None)
+    if processor is not None and callable(getattr(processor, "fix_timestamp", None)):
+        fixed_ms = processor.fix_timestamp(raw_ms)
+    else:
+        fixed_ms = _fix_monotonic_timestamps(raw_ms)
+
+    unit_map: dict[int, tuple[float, float, float]] = {}
+    for j, orig_idx in enumerate(non_empty_indices):
+        s_sec = slice_start_seconds + float(fixed_ms[2 * j]) / 1000.0
+        e_sec = slice_start_seconds + float(fixed_ms[2 * j + 1]) / 1000.0
+        conf = float(0.5 * (peak_probs[2 * j] + peak_probs[2 * j + 1]))
+        unit_map[orig_idx] = (s_sec, e_sec, max(0.0, min(1.0, conf)))
+
+    spans: list[dict[str, Any]] = []
+    prev_end = line_start
+    for idx, text in enumerate(syllables):
+        if idx not in unit_map:
+            spans.append(
+                {
+                    "index": idx,
+                    "text": str(text),
+                    "startSeconds": round(prev_end, 4),
+                    "endSeconds": round(prev_end, 4),
+                    "confidence": 0.0,
+                }
+            )
+            continue
+        raw_s, raw_e, conf = unit_map[idx]
+        clamped_s = min(line_end, max(prev_end, raw_s))
+        clamped_e = min(line_end, max(clamped_s, raw_e))
+        spans.append(
+            {
+                "index": idx,
+                "text": str(text),
+                "startSeconds": round(clamped_s, 4),
+                "endSeconds": round(clamped_e, 4),
+                "confidence": round(conf, 4),
+            }
+        )
+        prev_end = clamped_e
+
+    return spans, warnings
+
+
+def _mean_syllable_confidence(spans: Sequence[dict[str, Any]]) -> tuple[float, bool]:
+    """Computes mean confidence across non-empty syllables and checks non-degeneracy (>= 80% positive spans)."""
+    confs = [float(s["confidence"]) for s in spans if s.get("confidence") is not None and str(s.get("text") or "").strip()]
+    mean_conf = float(np.mean(confs)) if confs else 0.0
+    non_empty = [s for s in spans if str(s.get("text") or "").strip()]
+    positive = sum(1 for s in non_empty if float(s["endSeconds"]) > float(s["startSeconds"]))
+    non_degenerate = (positive / max(1, len(non_empty))) >= 0.8 if non_empty else True
+    return mean_conf, non_degenerate
+
+
+def _classify_aligner_family(model_spec: str) -> str:
+    lower = str(model_spec or "").strip().lower()
+    if "qwen3" in lower or "qwen" in lower:
+        return "qwen3"
+    return "mms"
+
+
+def run_align_karaoke_syllables(
+    payload: dict[str, Any],
+    *,
+    separator_loader: Callable[[str, Path], Any] | None = None,
+    aligner_loader: Callable[[str, str], Any] | None = None,
+    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+    on_progress: Callable[[float, int, int, str], None] | None = None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+) -> dict[str, Any]:
+    """Executes `align_karaoke_syllables` with strict single-model unified-memory residency (Phases A/B/C)."""
+    raw_audio = str(payload.get("audioPath") or "").strip()
+    if not raw_audio:
+        raise KaraokeError("align_karaoke_syllables requires audioPath.")
+    try:
+        audio_path = validate_wav_input_path(Path(raw_audio))
+    except VocalIsolationError as exc:
+        raise KaraokeError(str(exc)) from exc
+
+    start_ms = _int(payload.get("startMs"))
+    end_ms = _int(payload.get("endMs"))
+    if end_ms <= start_ms:
+        raise KaraokeError("align_karaoke_syllables requires endMs > startMs.")
+
+    text = str(payload.get("text") or "")
+    split_morae = True if payload.get("splitMorae") is None else bool(payload.get("splitMorae"))
+    raw_syllables = payload.get("syllables")
+    if isinstance(raw_syllables, list) and raw_syllables:
+        syllables = [str(s) for s in raw_syllables]
+    else:
+        syllables = split_japanese_morae_for_alignment(text, split_morae=split_morae)
+    if not syllables:
+        raise KaraokeError("align_karaoke_syllables requires at least one syllable or lyric text.")
+
+    model_spec = str(payload.get("model") or MMS_KARAOKE_JA_REPO).strip() or MMS_KARAOKE_JA_REPO
+    aligner_family = _classify_aligner_family(model_spec)
+
+    vocal_model = str(payload.get("vocalIsolationModel") or "").strip()
+    if vocal_model.lower() == "off":
+        vocal_model = ""
+    dereverb_model = str(payload.get("dereverbModel") or "").strip() if vocal_model else ""
+    compare_raw_and_dry = bool(payload.get("compareRawAndDry", False)) and bool(vocal_model)
+    vocal_cache_dir = str(payload.get("vocalCacheDir") or "").strip() or None
+
+    warnings: list[str] = []
+    dry_stem_path: Path | None = None
+    temp_cache_dir: Path | None = None
+
+    try:
+        # Phases A & B: Optional vocal isolation (+ optional de-reverb) strictly BEFORE loading Phase C aligner.
+        if vocal_model:
+            target_cache = vocal_cache_dir
+            if target_cache is None:
+                temp_cache_dir = Path(tempfile.mkdtemp(prefix="mlos-karaoke-dry-"))
+                target_cache = str(temp_cache_dir)
+            try:
+                dry_res = prepare_karaoke_dry_stem(
+                    audio_path,
+                    vocal_isolation_model=vocal_model,
+                    dereverb_model=dereverb_model or None,
+                    vocal_cache_dir=target_cache,
+                    model_loader=separator_loader,
+                    reclaim_fn=reclaim_fn,
+                    on_memory=on_memory,
+                    on_progress=(
+                        (lambda frac, cur, tot, msg: on_progress(0.55 * frac, cur, tot, msg))
+                        if on_progress is not None
+                        else None
+                    ),
+                )
+            except VocalIsolationError as exc:
+                raise KaraokeError(str(exc)) from exc
+            dry_stem_path = dry_res.output_wav_path
+            warnings.extend(dry_res.warnings)
+
+        # Phase C: Load SINGLE forced aligner (never loaded twice for compareRawAndDry).
+        if on_progress is not None:
+            on_progress(0.60, 0, 2, f"Loading {aligner_family.upper()} forced aligner…")
+
+        aligner: Any = None
+        vocab: dict[str, int] = dict(MMS_VOCAB)
+        blank_id = MMS_BLANK_TOKEN_ID
+
+        line_start_s = start_ms / 1000.0
+        line_end_s = end_ms / 1000.0
+
+        try:
+            if aligner_loader is not None:
+                loaded = aligner_loader(aligner_family, model_spec)
+                if aligner_family == "mms" and isinstance(loaded, tuple) and len(loaded) == 3:
+                    aligner, vocab, blank_id = loaded
+                else:
+                    aligner = loaded
+            elif aligner_family == "qwen3":
+                aligner = load_qwen3_aligner_model(model_spec)
+            else:
+                aligner, vocab, blank_id = load_mms_aligner_model(model_spec)
+
+            def _align_one(source_wav: Path) -> tuple[list[dict[str, Any]], list[str]]:
+                mono_16k, slice_start_s = _read_audio_16k_mono_slice(
+                    source_wav,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    pad_ms=ALIGN_SLICE_PAD_MS,
+                )
+                if aligner_family == "qwen3":
+                    return align_slice_with_qwen3(
+                        aligner,
+                        mono_16k,
+                        syllables,
+                        slice_start_seconds=slice_start_s,
+                        line_start_seconds=line_start_s,
+                        line_end_seconds=line_end_s,
+                        reclaim_fn=reclaim_fn,
+                    )
+                return align_slice_with_mms(
+                    aligner,
+                    mono_16k,
+                    syllables,
+                    vocab=vocab,
+                    blank_id=blank_id,
+                    split_morae=split_morae,
+                    slice_start_seconds=slice_start_s,
+                    line_start_seconds=line_start_s,
+                    line_end_seconds=line_end_s,
+                    reclaim_fn=reclaim_fn,
+                )
+
+            raw_conf: float | None = None
+            dry_conf: float | None = None
+
+            if dry_stem_path is None:
+                if on_progress is not None:
+                    on_progress(0.75, 1, 2, "Aligning syllables on raw mix…")
+                chosen_spans, pass_warnings = _align_one(audio_path)
+                raw_conf, _ = _mean_syllable_confidence(chosen_spans)
+                selected_source = "raw"
+                warnings.extend(pass_warnings)
+            elif not compare_raw_and_dry:
+                if on_progress is not None:
+                    on_progress(0.75, 1, 2, "Aligning syllables on isolated vocal stem…")
+                chosen_spans, pass_warnings = _align_one(dry_stem_path)
+                dry_conf, _ = _mean_syllable_confidence(chosen_spans)
+                selected_source = "dry"
+                warnings.extend(pass_warnings)
+            else:
+                if on_progress is not None:
+                    on_progress(0.70, 1, 3, "Aligning raw mix for raw-vs-dry comparison…")
+                raw_spans, raw_warnings = _align_one(audio_path)
+                raw_conf, raw_ok = _mean_syllable_confidence(raw_spans)
+                reclaim_fn()
+
+                if on_progress is not None:
+                    on_progress(0.85, 2, 3, "Aligning isolated dry vocal stem for comparison…")
+                dry_spans, dry_warnings = _align_one(dry_stem_path)
+                dry_conf, dry_ok = _mean_syllable_confidence(dry_spans)
+
+                if raw_ok != dry_ok:
+                    pick_dry = dry_ok
+                elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:
+                    # Near-tie: MMS-300M favors raw mix (training domain); Qwen3 favors dry vocals.
+                    pick_dry = aligner_family == "qwen3"
+                else:
+                    pick_dry = dry_conf > raw_conf
+
+                if pick_dry:
+                    chosen_spans = dry_spans
+                    selected_source = "dry"
+                    warnings.extend(dry_warnings)
+                else:
+                    chosen_spans = raw_spans
+                    selected_source = "raw"
+                    warnings.extend(raw_warnings)
+        finally:
+            del aligner
+            report = release_accelerator_memory("karaoke_forced_align")
+            if on_memory is not None:
+                on_memory(report)
+    finally:
+        if temp_cache_dir is not None:
+            shutil.rmtree(temp_cache_dir, ignore_errors=True)
+
+    if on_progress is not None:
+        on_progress(1.0, 2, 2, f"Aligned {len(chosen_spans)} karaoke syllables ({selected_source}).")
+
+    result: dict[str, Any] = {
+        "model": model_spec,
+        "syllables": chosen_spans,
+        "warnings": warnings[:MAX_WARNINGS],
+        "selectedSource": selected_source,
+    }
+    if raw_conf is not None:
+        result["rawConfidence"] = round(raw_conf, 4)
+    if dry_conf is not None:
+        result["dryConfidence"] = round(dry_conf, 4)
+    if dry_stem_path is not None and vocal_cache_dir is not None:
+        result["dryStemPath"] = str(dry_stem_path)
+    return result

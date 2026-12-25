@@ -13,7 +13,7 @@ import unicodedata
 from typing import Any, Callable
 
 from .gemini import canonical_model
-from .safety import bounded_json, prompt_field, strip_json_fences
+from .safety import bounded_json, format_moss_speaker_tag, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.hepburn import normalize_ascii_hepburn
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
@@ -184,7 +184,7 @@ def build_polish_line_prompt(payload: dict[str, Any]) -> str:
     prev_ctx = list(payload.get("prevContext") or [])
     next_ctx = list(payload.get("nextContext") or [])
     glossary = list(payload.get("glossary") or [])
-    speaker_label = prompt_field(str(payload.get("speakerLabel") or ""), 120)
+    speaker_label = prompt_field(format_moss_speaker_tag(payload.get("speakerLabel") or payload.get("speaker")), 120)
     speaker_desc = prompt_field(str(payload.get("speakerDescription") or ""), 600)
     honorifics_policy = str(payload.get("honorificsPolicy") or "").strip()
 

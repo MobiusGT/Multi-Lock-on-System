@@ -29,6 +29,8 @@ VALID_COMMANDS = frozenset(
         "extract_glossary",
         "generate_chapters",
         "align_karaoke",
+        "align_karaoke_syllables",
+        "vocal_isolation_shootout",
         "collect_fonts",
         "snap_frame_timing",
         "hygiene_ass",
@@ -140,6 +142,37 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             raise ProtocolError("invalid_karaoke", "Expected karaoke lyrics and ASR segment lists.")
         if payload.get("cutMode", "auto") not in ("auto", "tvSize", "fullSize"):
             raise ProtocolError("invalid_karaoke", "Karaoke cut mode must be auto, tvSize or fullSize.")
+
+    if command == "align_karaoke_syllables":
+        payload = obj.get("alignKaraokeSyllables")
+        if not isinstance(payload, dict):
+            raise ProtocolError("invalid_karaoke_syllables", "Expected an alignKaraokeSyllables payload object.")
+        if not isinstance(payload.get("audioPath"), str) or not payload["audioPath"].strip():
+            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires non-empty audioPath.")
+        start_ms = payload.get("startMs")
+        end_ms = payload.get("endMs")
+        if (isinstance(start_ms, bool) or not isinstance(start_ms, (int, float))
+                or isinstance(end_ms, bool) or not isinstance(end_ms, (int, float)) or end_ms <= start_ms):
+            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires numeric endMs > startMs.")
+        if payload.get("syllables") is not None and not _string_list(payload.get("syllables")):
+            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables.syllables must be a list of strings.")
+        for bool_key in ("splitMorae", "compareRawAndDry"):
+            if payload.get(bool_key) is not None and not isinstance(payload[bool_key], bool):
+                raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{bool_key} must be a boolean.")
+        for str_key in ("model", "language", "vocalIsolationModel", "dereverbModel", "vocalCacheDir"):
+            if payload.get(str_key) is not None and not isinstance(payload[str_key], str):
+                raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{str_key} must be a string.")
+
+    if command == "vocal_isolation_shootout":
+        payload = obj.get("vocalIsolationShootout")
+        if not isinstance(payload, dict):
+            raise ProtocolError("invalid_shootout", "Expected a vocalIsolationShootout payload object.")
+        audio_raw = payload.get("audioPath") or payload.get("audioWavPath")
+        if not isinstance(audio_raw, str) or not audio_raw.strip():
+            raise ProtocolError("invalid_shootout", "vocalIsolationShootout requires non-empty audioPath.")
+        models = payload.get("models")
+        if not isinstance(models, list) or not models or not all(isinstance(m, (str, dict)) for m in models):
+            raise ProtocolError("invalid_shootout", "vocalIsolationShootout.models must be a non-empty list.")
 
     # 12-4 mastering commands: zero credentials, local paths only. Shape checks only here; each module owns its
     # domain rules (modes, timebases, bounds, honorifics policy) and reports them with stable error codes.
@@ -254,6 +287,8 @@ def emit_event(
     glossary_extract_result: dict[str, Any] | None = None,
     chapters_result: dict[str, Any] | None = None,
     karaoke_result: dict[str, Any] | None = None,
+    karaoke_syllables_result: dict[str, Any] | None = None,
+    vocal_shootout_result: dict[str, Any] | None = None,
     raw_sign_ocr_result: dict[str, Any] | None = None,
     translate_subtitles_result: dict[str, Any] | None = None,
     selective_reextract_result: dict[str, Any] | None = None,
@@ -358,6 +393,10 @@ def emit_event(
         payload["chaptersResult"] = chapters_result
     if karaoke_result is not None:
         payload["karaokeResult"] = karaoke_result
+    if karaoke_syllables_result is not None:
+        payload["karaokeSyllablesResult"] = karaoke_syllables_result
+    if vocal_shootout_result is not None:
+        payload["vocalIsolationShootoutResult"] = vocal_shootout_result
     if raw_sign_ocr_result is not None:
         payload["rawSignOCRResult"] = raw_sign_ocr_result
     if translate_subtitles_result is not None:

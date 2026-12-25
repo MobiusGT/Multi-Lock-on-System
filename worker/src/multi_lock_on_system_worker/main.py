@@ -19,7 +19,8 @@ from multi_lock_on_system_worker.ai_draft import AIDraftError, run_generate_ai_d
 from multi_lock_on_system_worker.chapter_generator import ChapterGenerationError, run_generate_chapters
 from multi_lock_on_system_worker.conflict_judge import run_judge_conflicts
 from multi_lock_on_system_worker.glossary_extractor import GlossaryExtractError, run_extract_glossary
-from multi_lock_on_system_worker.karaoke import KaraokeError, run_align_karaoke
+from multi_lock_on_system_worker.karaoke import KaraokeError, run_align_karaoke, run_align_karaoke_syllables
+from multi_lock_on_system_worker.vocal_isolation import VocalIsolationError, run_vocal_isolation_shootout
 from multi_lock_on_system_worker.ass_hygiene import MasteringError, run_hygiene_ass
 from multi_lock_on_system_worker.font_mastering import run_collect_fonts
 from multi_lock_on_system_worker.frame_timing import run_snap_frame_timing
@@ -178,6 +179,10 @@ def _dispatch(
         )
     if command == "align_karaoke":
         return _handle_align_karaoke(request_id, request["alignKaraoke"], out_stream=out_stream)
+    if command == "align_karaoke_syllables":
+        return _handle_align_karaoke_syllables(request_id, request["alignKaraokeSyllables"], out_stream=out_stream)
+    if command == "vocal_isolation_shootout":
+        return _handle_vocal_isolation_shootout(request_id, request["vocalIsolationShootout"], out_stream=out_stream)
     if command == "raw_sign_ocr":
         return _handle_raw_sign_ocr(request_id, request.get("rawSignOCR") or {}, out_stream=out_stream)
     if command == "translate_subtitles":
@@ -914,6 +919,84 @@ def _handle_align_karaoke(
         "result",
         message=f"Aligned {len(result.get('lines') or [])} karaoke lines.",
         karaoke_result=result,
+    )
+
+
+def _handle_align_karaoke_syllables(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """v1.3.0 local MLX karaoke syllable forced alignment with optional vocal separation & de-reverb."""
+
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(
+            request_id=request_id,
+            command="align_karaoke_syllables",
+            kind=kind,
+            stream=out_stream,
+            **kwargs,
+        )
+
+    try:
+        result = run_align_karaoke_syllables(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+        )
+    except KaraokeError as exc:
+        return emit("error", error_code="align_karaoke_syllables_error", message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Aligned {len(result.get('syllables') or [])} karaoke syllables.",
+        karaoke_syllables_result=result,
+    )
+
+
+def _handle_vocal_isolation_shootout(
+    request_id: str,
+    payload: dict[str, Any],
+    *,
+    out_stream: TextIO | None = None,
+) -> dict[str, Any]:
+    """v1.3.0 30-second sequential vocal separation shootout with single-model residency telemetry."""
+
+    def emit(kind: str, **kwargs: Any) -> dict[str, Any]:
+        return emit_event(
+            request_id=request_id,
+            command="vocal_isolation_shootout",
+            kind=kind,
+            stream=out_stream,
+            **kwargs,
+        )
+
+    try:
+        result = run_vocal_isolation_shootout(
+            payload,
+            on_progress=lambda fraction, current, total, message: emit(
+                "progress", fraction=fraction, current=current, total=total, message=message
+            ),
+            on_memory=lambda report: emit(
+                "memory",
+                memory_action=", ".join(report.actions),
+                message=f"Released unified memory after {report.stage_label}",
+            ),
+        )
+    except VocalIsolationError as exc:
+        return emit("error", error_code="vocal_isolation_shootout_error", message=redact(exc))
+
+    return emit(
+        "result",
+        message=f"Vocal isolation shootout complete ({len(result.get('entries') or [])} models).",
+        vocal_shootout_result=result,
     )
 
 

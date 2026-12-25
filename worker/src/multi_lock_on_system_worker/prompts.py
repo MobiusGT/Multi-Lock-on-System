@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from .safety import prompt_field
+from .safety import format_moss_speaker_tag, prompt_field
 
 from multi_lock_on_system_worker.contact_sheet import (
     ContactSheetArtifact,
@@ -152,7 +152,12 @@ def build_variable_batch_prompt(
                 parts.append(f"Romaji: {prompt_field(seg.romanized)}")
             if seg.english_translation:
                 parts.append(f"EN: {prompt_field(seg.english_translation)}")
-            lines.append(f"- [{format_timestamp_ms(seg.start_ms)}-{format_timestamp_ms(seg.end_ms)}] " + " | ".join(parts))
+            speaker_tag = format_moss_speaker_tag(seg.speaker_label)
+            prefix = f"{prompt_field(speaker_tag, 80)} " if speaker_tag else ""
+            lines.append(
+                f"- [{format_timestamp_ms(seg.start_ms)}-{format_timestamp_ms(seg.end_ms)}] {prefix}"
+                + " | ".join(parts)
+            )
 
     if retry_feedback:
         lines.append("")

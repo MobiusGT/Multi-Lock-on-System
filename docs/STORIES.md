@@ -1623,6 +1623,19 @@ Acceptance:
 - [unit] `KaraokePresetSharingTests`, `TranslatorNotesSpreadsheetAndArchiveTests`: project archives are `.stts` files, from export to restore and `mls-cli verify-archive`. No other extension is read, and no code or guide names the one of before.
 Status: done
 
+### S-131 MLX vocal separation, de-reverb, forced alignment, 30s shootout and Stage 3 `[Sxx]` injection
+As a typesetter, the local Python worker isolates and de-reverbs vocals in pure MLX with single-model unified-memory discipline, aligns Japanese and multilingual karaoke syllables with `mms-300m` and `Qwen3-ForcedAligner`, benchmarks vocal separators over a 30-second window, and carries MOSS `[Sxx]` speaker tags cleanly through Stage 3 without adding any Python dependencies.
+Checkpoint: `19o`
+Screens: none (Python worker only)
+Depends: S-122, S-128
+Acceptance:
+- [unit] `test_bs_roformer.py`: compact pure-MLX `BSRoFormer` matches the exact 675-key `F32` schema of all four `mobiusNT/` repos (`dim=256` and `dim=512`), parses `!!python/tuple` safely with a `yaml.SafeLoader` subclass (rejecting unsafe tags), reads `model.stft_hop_length` (`512` vs `441`, never `audio.hop_length`), passes STFT/iSTFT round-trip parity for both hops, and runs 44.1 kHz stereo Hann-windowed OLA with per-chunk `reclaim_mlx_memory()`.
+- [unit] `test_v130_mlx_audio_pipeline.py`: `MelRoFormer` loads via `MelRoFormer.from_pretrained(...)` with 44.1 kHz stereo Hann OLA (`352800`/`2`) and per-chunk memory reclaim; two-stage vocal separation → `dereverb-bs-roformer-mlx` enforces `release_accelerator_memory()` between Phases A/B/C, caches under `Cache/<id>/stage15/vocal_isolated/<model>.wav`, and reuses pre-cached Swift Core ML `SubRoformer.wav` without re-separating.
+- [unit] `test_v130_mlx_audio_pipeline.py`: `mms-300m` loads MLX-layout safetensors (`format == "mlx"`) via `MMSModel` + `load_weights(..., strict=True)` without `sanitize()`, aligns using CTC blank `29` (`[PAD]`, never `0`) at 20 ms (`320`-sample) stride, applies NextFire `normalize_mms_romaji` macron/apostrophe folding internally without mutating returned `payload.syllables`, auto-splits Japanese kana/kanji morae via `hepburn.py`, defaults to raw mix, and evaluates `compareRawAndDry` in a single aligner load.
+- [unit] `test_v130_mlx_audio_pipeline.py`: `Qwen3-ForcedAligner` builds `<timestamp><timestamp>` sequences directly from `payload.syllables` (bypassing `encode_timestamp` / `nagisa` / `soynlp`), wraps tokenizer loading in `without_repository_code()`, repairs monotonicity, and extracts softmax boundary confidence.
+- [unit] `test_v130_mlx_audio_pipeline.py`: `vocal_isolation_shootout` runs selected separators sequentially over the same 30 s window with `release_accelerator_memory()` between models and returns cached clip paths, elapsed seconds, peak RSS/Metal telemetry, and dry/residual RMS/SNR metrics; Stage 2, 2.5, 3.5, AI Draft, Translate, Polish, and Conflict Judge inject canonical MOSS `[Sxx]` speaker tags and preserve `speakerLabel` without breaking existing schemas (`worker/uv.lock` untouched).
+Status: done
+
 ---
 
 ## Seed Data

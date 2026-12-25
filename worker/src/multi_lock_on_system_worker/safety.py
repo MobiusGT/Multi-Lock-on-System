@@ -196,3 +196,40 @@ def atomic_write_json(path: Path, data: Any) -> None:
 def fingerprint_for(payload: dict[str, Any]) -> str:
     inputs = {k: v for k, v in payload.items() if not k.startswith("mock") and k != "maxRateLimitWaitSeconds"}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+_SPEAKER_BRACKET_RE = re.compile(r"\[+(S\d{1,8})\]+")
+_SPEAKER_TOKEN_RE = re.compile(r"(?<!\[)\b(S\d{1,8})\b(?!\])")
+
+
+def normalize_speaker_label(raw: Any) -> str:
+    """Normalizes speaker labels (`[[S01]]`, `[S01]`, `S01` -> `S01`; preserves custom names)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    cleaned = _SPEAKER_BRACKET_RE.sub(r"\1", text)
+    return " ".join(cleaned.split())
+
+
+def format_moss_speaker_tag(raw: Any) -> str:
+    """Formats MOSS speaker labels with canonical `[Sxx]` tags for downstream LLM prompts."""
+    normalized = normalize_speaker_label(raw)
+    if not normalized:
+        return ""
+    return _SPEAKER_TOKEN_RE.sub(r"[\1]", normalized)
+
+
+@contextmanager
+def without_repository_code():
+    """Blocks `trust_remote_code=True` when `mlx-audio` loads tokenizers from local model folders."""
+    from transformers import AutoTokenizer  # type: ignore[import-not-found]
+
+    original = AutoTokenizer.__dict__["from_pretrained"]
+    load = AutoTokenizer.from_pretrained
+    AutoTokenizer.from_pretrained = staticmethod(
+        lambda *args, **options: load(*args, **{**options, "trust_remote_code": False, "local_files_only": True})
+    )
+    try:
+        yield
+    finally:
+        AutoTokenizer.from_pretrained = original

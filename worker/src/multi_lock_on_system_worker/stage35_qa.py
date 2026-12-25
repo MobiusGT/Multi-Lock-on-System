@@ -11,7 +11,15 @@ from typing import Any, Callable
 
 from .run_manifest import checkpointed
 from .gemini import canonical_model, output_options
-from .safety import bounded_json, strip_json_fences, atomic_write_json, output_directory, fingerprint_for
+from .safety import (
+    bounded_json,
+    strip_json_fences,
+    atomic_write_json,
+    output_directory,
+    fingerprint_for,
+    format_moss_speaker_tag,
+    normalize_speaker_label,
+)
 from .provider_http import gemini_client, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
@@ -68,6 +76,12 @@ def build_stage35_qa_prompt(
         '   {"suggestions": [{"cue_id": "...", "suggested_revision": "...", "rationale": "..."}]}',
     ]
 
+    has_speakers = any(normalize_speaker_label(c.get("speakerLabel") or c.get("speaker")) for c in batch)
+    if has_speakers:
+        lines.append(
+            "5. SPEAKER CONSISTENCY: MOSS [Sxx] tags identify diarized speakers; use them to verify pronouns, honorifics, and register without adding [Sxx] prefixes to suggested_revision."
+        )
+
     if glossary:
         lines.append("")
         lines.append("SHOW GLOSSARY (canonical terms & readings):")
@@ -88,8 +102,9 @@ def build_stage35_qa_prompt(
     lines.append("CUES TO AUDIT:")
     for cue in batch:
         parts = [f"cue_id={cue['id']}"]
-        if cue.get("speakerLabel"):
-            parts.append(f"SPEAKER={cue['speakerLabel']}")
+        speaker_tag = format_moss_speaker_tag(cue.get("speakerLabel") or cue.get("speaker"))
+        if speaker_tag:
+            parts.append(f"SPEAKER={speaker_tag}")
         parts.append(f"OCR={cue.get('ocrText', '')}")
         if cue.get("sttOriginal"):
             parts.append(f"STT_SRC={cue['sttOriginal']}")
@@ -136,15 +151,19 @@ def parse_stage35_qa_response(raw_text: str, cues_by_id: dict[str, dict[str, Any
             continue
 
         seen_ids.add(cue_id)
-        validated.append(
-            {
-                "cueID": cue_id,
-                "originalEnglish": original_en,
-                "alignedSourceSTT": aligned_stt,
-                "suggestedRevision": suggested,
-                "rationale": rationale or "Suspected translation or idiom mismatch against spoken audio.",
-            }
+        row: dict[str, Any] = {
+            "cueID": cue_id,
+            "originalEnglish": original_en,
+            "alignedSourceSTT": aligned_stt,
+            "suggestedRevision": suggested,
+            "rationale": rationale or "Suspected translation or idiom mismatch against spoken audio.",
+        }
+        speaker = normalize_speaker_label(
+            entry.get("speakerLabel") or entry.get("speaker") or cue_meta.get("speakerLabel") or cue_meta.get("speaker")
         )
+        if speaker:
+            row["speakerLabel"] = speaker
+        validated.append(row)
 
     return validated
 

@@ -10,7 +10,7 @@ from typing import Any, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .safety import atomic_output, confined_bytes, prompt_field
+from .safety import atomic_output, confined_bytes, normalize_speaker_label, prompt_field
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 
@@ -148,9 +148,11 @@ class STTSnippetSpec:
     text: str
     romanized: str | None = None
     english_translation: str | None = None
+    speaker_label: str | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> STTSnippetSpec:
+        speaker = normalize_speaker_label(raw.get("speakerLabel") or raw.get("speaker"))
         return cls(
             id=str(raw.get("id", "")),
             start_ms=int(raw.get("startMs", 0)),
@@ -159,6 +161,7 @@ class STTSnippetSpec:
             text=str(raw.get("text", "")),
             romanized=raw.get("romanized"),
             english_translation=raw.get("englishTranslation"),
+            speaker_label=speaker or None,
         )
 
 

@@ -6,11 +6,11 @@
 | --- | --- |
 | Requests and safety | `main.py` ⚠ (`handle_request()`), `protocol.py`, `credentials.py`, `provider_http.py`, `safety.py`, `diagnostics.py` (logging), `rate_limit.py`, `telemetry.py`, `run_manifest.py`, `prompts.py` |
 | Models and memory | `mlx_vlm_session.py`, `mlx_lm_session.py`, `memory.py` (`configure_mlx_memory_policy()`), `model_download.py`, `gemini.py` (cached Gemini clients) |
-| Speech | `stage15_stt.py` ⚠, `stt_reconcile.py`, `speaker_stitcher.py` ⚠, `vocal_isolation.py`, `selective_reextract.py` |
+| Speech | `stage15_stt.py` ⚠, `stt_reconcile.py`, `speaker_stitcher.py` ⚠, `vocal_isolation.py` ⚠, `bs_roformer.py`, `selective_reextract.py` |
 | Pictures and bitmaps | `stage2_ocr.py` ⚠, `raw_sign_ocr.py` ⚠, `contact_sheet.py`, `dvd_bitmap.py` ⚠, `pgs_bitmap.py` |
-| Text and AI commands | `stage25_enrich.py`, `stage35_qa.py`, `line_polish.py`, `ai_draft.py`, `subtitle_translator.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py`, `hepburn.py`, `honorifics.py`, `karaoke.py` |
+| Text and AI commands | `stage25_enrich.py`, `stage35_qa.py`, `line_polish.py`, `ai_draft.py`, `subtitle_translator.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py`, `hepburn.py`, `honorifics.py`, `karaoke.py` ⚠ |
 | Mastering | `font_mastering.py`, `frame_timing.py`, `ass_hygiene.py` |
 
 ## Tests: `worker/tests/`
 
-`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.
+`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_v130_mlx_audio_pipeline`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.
