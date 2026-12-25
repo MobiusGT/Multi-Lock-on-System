@@ -20,7 +20,16 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
     case pageFlipRevolving
     /// Behind a seam of light.
     case crossWipeCurtain
+    case hyperBeamSweep, angelicWings, saberCrossCut, cycloneFunnel, cascadeCurtain, mirrorShatter, lockOnHUD
+    case starfieldJump, mangaPanel, vhsTracking, dimensionalPortal, sumiBrush, scrollUnroll, battleShutter
 }
+
+public enum KaraokeBeamPalette: String, CaseIterable, Codable, Sendable {
+    case positronCannon, azureWave, crimsonGold, magentaParticle
+}
+public enum KaraokeBeamEmitter: String, CaseIterable, Codable, Sendable { case chargeOrb, cannon }
+public enum KaraokeBeamSweep: String, CaseIterable, Codable, Sendable { case leftToRight, rightToLeft, twinClash, orbitalDrop }
+public enum KaraokeSaberColor: String, CaseIterable, Codable, Sendable { case pink, emerald, gold }
 
 /// What happens between two lines that are close.
 public enum KaraokeLineHandoffMode: String, CaseIterable, Codable, Sendable {
@@ -87,10 +96,22 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
     /// Of an entry or an exit.
     public var durationMs: Int
 
+    /// No extra keys on old transitions. Each choice has a fallback for older documents.
+    public var beamPalette: KaraokeBeamPalette?
+    public var emitter: KaraokeBeamEmitter?
+    public var sweep: KaraokeBeamSweep?
+    public var saberColor: KaraokeSaberColor?
+    public var mirrorSeamFlip: Bool?
+    public var cockpitHorizon: Bool?
+
     public init(
         entry: KaraokeWholeLineTransition? = nil, exit: KaraokeWholeLineTransition? = nil, handoff: KaraokeLineHandoffMode = .none, direction: KaraokeKnockOffDirection = .left,
-        physics: KaraokeKnockOffPhysics = .billiardBump, bands: Int = 3, windowMs: Int = usualWindowMs, durationMs: Int = usualDurationMs
+        physics: KaraokeKnockOffPhysics = .billiardBump, bands: Int = 3, windowMs: Int = usualWindowMs, durationMs: Int = usualDurationMs,
+        beamPalette: KaraokeBeamPalette? = nil, emitter: KaraokeBeamEmitter? = nil, sweep: KaraokeBeamSweep? = nil,
+        saberColor: KaraokeSaberColor? = nil, mirrorSeamFlip: Bool? = nil, cockpitHorizon: Bool? = nil
     ) {
+        (self.beamPalette, self.emitter, self.sweep) = (beamPalette, emitter, sweep)
+        (self.saberColor, self.mirrorSeamFlip, self.cockpitHorizon) = (saberColor, mirrorSeamFlip, cockpitHorizon)
         func clamped(_ value: Int, _ range: ClosedRange<Int>) -> Int { min(max(value, range.lowerBound), range.upperBound) }
         (entryTransition, exitTransition, handoffMode, knockOffDirection, knockOffPhysics) = (entry, exit, handoff, direction, physics)
         (slashBandCount, handoffWindowMs, self.durationMs) = (clamped(bands, Self.bandRange), clamped(windowMs, Self.windowRange), clamped(durationMs, Self.durationRange))
@@ -105,7 +126,9 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
         self.init(
             entry: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .entryTransition), exit: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .exitTransition),
             handoff: read(.handoffMode, .none), direction: read(.knockOffDirection, usual.knockOffDirection), physics: read(.knockOffPhysics, usual.knockOffPhysics),
-            bands: read(.slashBandCount, usual.slashBandCount), windowMs: read(.handoffWindowMs, usual.handoffWindowMs), durationMs: read(.durationMs, usual.durationMs)
+            bands: read(.slashBandCount, usual.slashBandCount), windowMs: read(.handoffWindowMs, usual.handoffWindowMs), durationMs: read(.durationMs, usual.durationMs),
+            beamPalette: read(.beamPalette, nil), emitter: read(.emitter, nil), sweep: read(.sweep, nil),
+            saberColor: read(.saberColor, nil), mirrorSeamFlip: read(.mirrorSeamFlip, nil), cockpitHorizon: read(.cockpitHorizon, nil)
         )
     }
 }

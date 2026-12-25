@@ -253,7 +253,10 @@ extension KaraokeAnimation {
         if let particles, particles.icon == nil, KaraokeSilhouetteDeck(particles.shape) != nil { return true }
         if let backdrop, backdrop.shownIcon == nil, KaraokeSilhouetteDeck(backdrop) != nil { return true }
         if fillEffect == .bouncingBallGuide, guideMotion?.trackKind.usesVariation == true || guideMotion?.impact.isActive == true { return true }
-        return !foodAnimalFX.isEmpty || signatures.contains { KaraokeSilhouetteDeck($0) != nil } || choreography?.transition?.handoffMode == .slashIntoPieces
+        let variedSignature = signatures.contains { fx in
+            KaraokeSilhouetteDeck(fx) != nil || fx.kind == .seraphPlume || fx.kind == .powerAura || fx.option == .asymmetricSurge
+        }
+        return !foodAnimalFX.isEmpty || variedSignature || choreography?.transition?.handoffMode == .slashIntoPieces
     }
 
     /// The usual look of an animation that was just put together: with shapes that take turns, if it has any.

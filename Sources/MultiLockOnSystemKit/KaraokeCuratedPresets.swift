@@ -18,6 +18,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case foodAndTreats, animalsAndTracks
     // 19r
     case bounceImpacts, butterflyDrops, fullTurnDrops
+    case mechaFields, auraAndInk, epicSweeps, cinematicCuts
 
     public var title: String {
         switch self {
@@ -53,6 +54,10 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .bounceImpacts: "Bounce Impacts"
         case .butterflyDrops: "Butterfly Flutter-Drops"
         case .fullTurnDrops: "360° Rotate-Downs"
+        case .mechaFields: "Mecha & Cyber Fields"
+        case .auraAndInk: "Power Auras & Anime Ink"
+        case .epicSweeps: "Energy & Elemental Sweeps"
+        case .cinematicCuts: "Cinematic Cuts"
         }
     }
 
@@ -70,12 +75,15 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     /// 19r: guides that set something off, butterflies, and texts that turn as they fall.
     public static let impactsAndDrops: [KaraokePresetCategory] = [.bounceImpacts, .butterflyDrops, .fullTurnDrops]
 
+    public static let iconic: [KaraokePresetCategory] = [.mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts]
+
     public var presets: [KaraokeAnimationPreset] { Self.shelves[self] ?? [] }
 
     /// 19q: their shapes take turns.
     private static let shelves = Dictionary(uniqueKeysWithValues: allCases.map { category in
         let own = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
-            ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category] ?? []
+            ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]
+            ?? KaraokeAnimationPreset.iconicPresets[category] ?? []
         return (category, own.map { preset in
             var preset = preset
             preset.animation = preset.animation.varied

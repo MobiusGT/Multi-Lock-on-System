@@ -30,7 +30,7 @@ extension KaraokeAnimationPreset {
                     squashes: true, flashes: true, pushesDown: true, opticalHitboxEnabled: true,
                     trackKind: .fireSmokeExhaust, trackColorHex: "#FF9F45", trackOpacity: 0.82, trackWidthPx: 3.5
                 ),
-                foodAnimalFX: [KaraokeFoodAnimalFX(.aromaticSteamSizzle, intensity: 1.15, density: 1.1)]
+                foodAnimalFX: [KaraokeFoodAnimalFX(.aromaticSteamSizzle, intensity: 1.15, density: 0.7)]
             )
         ),
         // 2. Salmon Nigiri + Water Droplet Wake + Koi Pond Ripple & Glide
@@ -337,7 +337,6 @@ extension KaraokeAnimationPreset {
                 fillEffect: .bouncingBallGuide,
                 glowOutline: KaraokeVariant(.softDissolveHollow),
                 guideIcon: guideNamed("Bioluminescent Jellyfish"),
-                audioReactive: KaraokeAudioReactiveConfig(driver: .both, targets: [.glow, .particles], sensitivity: 1.1),
                 guideMotion: KaraokeGuideMotion(
                     squashes: true, opticalHitboxEnabled: true,
                     trackKind: .heartbeatWaveformLine, trackColorHex: "#4CEBFF", trackOpacity: 0.88, trackWidthPx: 3.5

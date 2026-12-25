@@ -1731,6 +1731,19 @@ Acceptance:
 - [unit] `Milestone19sKitTests`, `Milestone19sAppTests`: `SheetUndoRouter` + `SheetUndoKeyBridge` route `⌘Z` / `⇧⌘Z` inside modal sheets without breaking focused `NSTextView` undo; `ModelTierBadges` and `HostedModelDescriptor` display the **Helium** tier badge consistently; `docs/reference/` is gitignored while preserved on disk.
 Status: done
 
+### S-136 Iconic mecha, cyber and anime effects and cinematic transitions (`19t`)
+As a karaoke typesetter, I want to choose an effect for the sung beats and a separate transition for the whole line, then share the result with its colors and motion intact.
+
+Checkpoint `19t`
+Screens include Karaoke, Sub Review (**Karaoke Animation**) and Song Blocks.
+
+- [unit] `Milestone19tKitTests` covers 13 signature effects, 14 transitions and 41 presets in four categories. The two prism looks share one effect. The beam has four palettes, two emitters and four directions.
+- [unit] `Milestone19tRenderTests` checks visible shapes and lyrics in libass. `PlayerRules`, gallery, storage and exporter tests cover deterministic output, rectangular wipes, blur, bilingual limits and `.gatx` round trips. Card pictures stay lazy at version 8.
+- [unit] `Milestone19tAppTests` checks search, selection, undo and text locks. **Transition Details** follows the selected entry and exit.
+- [unit] `KaraokeEffectSlotTests` and `KaraokeAudioReactiveTests` cover the shared steam and guide allowance for **Midnight Ramen Steam** and the sound-independent heartbeat in **Deep Sea Biolume Pulse**.
+
+Status: done
+
 ### S-138: 3-Layer Skippable & Replayable Onboarding (`19v`)
 As a new or returning user, I want an optional first-launch Welcome Sheet with the offline CC0 *Rooftop Signal* sample episode (bilingual MOSS `[S01]`/`[S02]` cues, Character Sheet profiles, flagged QC lines, and a timed Romaji + Japanese Karaoke Song Block), a searchable 6-chapter **MLS Field Guide** with quick-jump buttons and live keyboard shortcuts synced from `KeyboardShortcutsCatalog`, and concise dismissible contextual `TipKit` hints at key discovery points — all 100% skippable, replayable from **Help** and the **Command Palette**, and resettable at any time without blocking existing users or automated tests.
 Checkpoint: `19v`

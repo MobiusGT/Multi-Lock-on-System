@@ -31,6 +31,7 @@ extension KaraokeLineAnimator {
             }
             guard let transition = choreography.transition, let kind = isArrival ? transition.entryTransition : transition.exitTransition else { return nil }
             var spec = LineTransitionSpec(.fade, durationMs: transition.durationMs, easing: .linear, staggerMs: LineTransitionSpec.staggerRange.lowerBound)
+            if kind == .cycloneFunnel { spec.unit = .perSyllable }
             if kind == .shatterReassembly { (spec.unit, spec.order) = (.perCharacter, .seededRandom) }
             return Stage(kind: .transition(kind), isArrival: isArrival, spec: spec)
         }
@@ -144,6 +145,61 @@ extension KaraokeLineAnimator {
         case .transition(.crossWipeCurtain):
             // The seam goes the same way both times, so the next line opens where this one closes.
             veil(.edge(isArrival ? .left : .right), isArrival ? [(0, 0), (1, 1)] : [(0, 1), (1, 0)])
+        case .transition(let kind):
+            let config = animation.lineTransition ?? .init()
+            let opening: Path = [(0, 0), (1, 1)]
+            func wipe(_ path: Path = [(0, 0), (1, 1)], reversed: Bool = false, down: Bool = false) {
+                let forward = isArrival != reversed
+                let side: LineDirection = down ? (forward ? .up : .down) : (forward ? .left : .right)
+                veil(.edge(side), isArrival ? path : path.map { ($0.share, 1 - $0.value) })
+            }
+            switch kind {
+            case .hyperBeamSweep:
+                let sweep: Path = [(0, 0), (0.25, 0), (0.8, 1), (1, 1)]
+                switch config.sweep ?? .leftToRight {
+                case .leftToRight, .rightToLeft: wipe(sweep, reversed: config.sweep == .rightToLeft)
+                case .twinClash:
+                    veil(.split(isAcross: false), isArrival ? [(0, 0), (0.8, 0), (1, 1)] : [(0, 1), (0.25, 1), (0.8, 0)])
+                case .orbitalDrop:
+                    veil(.split(isAcross: false), isArrival ? sweep : [(0, 1), (0.25, 1), (0.8, 0)])
+                }
+            case .angelicWings:
+                veil(.split(isAcross: false), isArrival ? opening : turned(opening))
+            case .saberCrossCut:
+                wipe([(0, 0), (0.12, 0), (0.78, 1), (1, 1)])
+                go(isArrival ? [(0, 0, -12 * px), (1, 0, 0)] : [(0, 0, 0), (1, 0, 12 * px)])
+            case .cycloneFunnel:
+                let lift = min(95 * px, max(36 * px, frame.height * 1.4))
+                let dx = (frame.midX - unitBox.midX) * 0.65
+                go(isArrival ? [(0, dx, -lift), (1, 0, 0)] : [(0, 0, 0), (1, dx, -lift)])
+                motion.grow(track(isArrival ? [(0, 0.16), (1, 1)] : [(0, 1), (1, 0.12)]))
+                motion.add(\.angle, track(isArrival ? [(0, -135), (1, 0)] : [(0, 0), (1, 200)]))
+                show(isArrival ? [(0, 0), (0.4, 1)] : [(0.6, 1), (1, 0)])
+            case .cascadeCurtain:
+                wipe(down: true)
+                if !isArrival { go([(0, 0, 0), (1, 0, frame.height * 0.65)]) }
+            case .mirrorShatter:
+                if config.mirrorSeamFlip == true {
+                    motion.add(isVertical ? \.lean : \.spin, track(isArrival ? [(0, -90), (1, 0)] : [(0, 0), (1, 90)]))
+                    motion.pivots.append(Pivot(window: window, point: CGPoint(x: frame.midX, y: frame.midY), isForLean: true))
+                } else {
+                    motion.add(\.blur, track(isArrival ? [(0, 6 * px), (1, 0)] : [(0, 0), (1, 6 * px)]))
+                }
+                show(isArrival ? [(0, 0), (0.4, 0), (1, 1)] : [(0, 1), (0.6, 0)])
+            case .lockOnHUD:
+                show(isArrival ? [(0, 0), (0.2, 1)] : [(0.8, 1), (1, 0)])
+                motion.flash = motion.flash.merged(with: track([(0, 0), (0.78, 0), (0.9, 1), (1, 0)]), max)
+            case .starfieldJump, .dimensionalPortal:
+                motion.grow(track(isArrival ? [(0, 0.03), (1, 1)] : [(0, 1), (1, 0.03)]))
+                if kind == .dimensionalPortal { motion.add(\.angle, track(isArrival ? [(0, -100), (1, 0)] : [(0, 0), (1, 100)])) }
+                show(isArrival ? opening : turned(opening))
+            case .mangaPanel, .sumiBrush, .scrollUnroll: wipe()
+            case .vhsTracking:
+                motion.add(\.slide, track([(0, 0), (0.2, 12 * px), (0.32, -9 * px), (0.6, 5 * px), (1, 0)]))
+                show(isArrival ? [(0, 0), (0.3, 1), (0.5, 0.45), (1, 1)] : [(0, 1), (0.6, 0.4), (0.75, 1), (1, 0)])
+            case .battleShutter: veil(.split(isAcross: true), isArrival ? opening : turned(opening))
+            default: break
+            }
         case .handoff(let handoff) where handoff.config.handoffMode == .slashIntoPieces:
             let isForward = handoff.config.knockOffDirection.vector.dx >= 0
             if isArrival {
@@ -292,6 +348,15 @@ extension KaraokeLineAnimator {
                 for (wide, blur, alpha) in [(3.0, 6.0, "70"), (1, 1.5, "00")] {
                     if let light = shape(blade, "\\pos(\(point(middle)))", "\\1c\(alpha == "00" ? "&HFFFFFF&" : colors.flashOutline)\\1a&H\(alpha)&\(Self.blurTag(blur * px))\(isFlipped ? "\\fry180" : "")\\frz\(isFlipped ? -angle : angle)\\fscx0\\fscy\(Self.pixels(100 * wide * px))\\t(0,\(cut),0.6,\\fscx\(Self.pixels(long)))\\t(\(cut),\(blade.count),\\1a&HFF&\\fscy0)",
                                          draw?.drawing ?? "m 0 3 l 100 0 l 200 3 l 100 6", layer: top) { above.append(light) }
+                }
+            case .transition(let kind):
+                let room = min(limit, particleLimit) / max(1, passages.count)
+                guard room > 0 else { continue }
+                let text = syllables.map(\.text).joined().trimmingCharacters(in: .whitespaces)
+                let shapes = epicStage(kind, window: window, frame: frame, arrival: isArrival, pieces: layout.pieces,
+                                       top: top, limit: room, ghost: layout.rows.count == 1 ? escape(text) : "")
+                for event in shapes {
+                    if event.layer == 0 { below.append(event) } else { above.append(event) }
                 }
             default: break
             }

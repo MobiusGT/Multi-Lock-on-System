@@ -20,6 +20,16 @@ extension KaraokeLineAnimator {
     func addLineSignature(_ motion: inout Motion) {
         guard let first = pulses.first, let last = pulses.last else { return }
         let start = first.startCs * 10, end = pulses.map(\.endCs).max().map { $0 * 10 } ?? last.endCs * 10
+        if animation[signature: .cyberJack] != nil {
+            let span = min(400, durationMs / 3)
+            motion.stretch(course([(0, 0.02), (span, 1), (durationMs - span, 1), (durationMs, 0.02)]),
+                           course([(0, 0.05), (span / 2, 1), (durationMs - span / 2, 1), (durationMs, 0.05)]))
+        }
+        if animation[signature: .powerAura]?.isOn == true, let peak = pulses.max(by: { $0.endCs - $0.startCs < $1.endCs - $1.startCs }) {
+            let hit = peak.startCs * 10, step = min(40, max(10, (peak.endCs - peak.startCs) / 6 * 10))
+            let shake = [0.0, -1, 2, -2, 1, -1, 0].enumerated().map { (hit + $0.offset * step, $0.element * unit) }
+            motion.press = motion.press.merged(with: course(shake), +)
+        }
         if let seesaw = animation[signature: .seesaw3D] {
             let angle = seesaw.value(.angle), beat = Int(seesaw.value(.beat) / 10) * 10
             var points: [(ms: Int, value: Double)] = [(start, 0)], side = 1.0
@@ -132,6 +142,8 @@ extension KaraokeLineAnimator {
                 if let color = effect.color() { (motion.tint, motion.tintColor) = (motion.tint.merged(with: flashes, max), color) } else { motion.flash = motion.flash.merged(with: flashes, max) }
             case .seesaw3D, .cameraBeatPulse, .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail,
                  .windSweptStardust, .emblemBannerFrame: break
+            case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
+             .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: break
             }
         }
     }

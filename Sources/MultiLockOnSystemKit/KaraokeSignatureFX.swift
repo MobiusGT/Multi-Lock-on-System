@@ -52,10 +52,12 @@ public enum KaraokeSignatureFXKind: String, CaseIterable, Codable, Sendable {
     // New ones go last: `KaraokeSignatureShapes` deals the shapes of an effect by its place in this list.
     /// 19r, of the first group: `\frz` or `\frx` once around while it falls, once a syllable was sung.
     case rotateDown360
+    case octagonalBarrier, prismaticWing, plasmaWings, orbitalPyramidShield, cyberJack, powerAura, seraphPlume
+    case missileSwarm, timeStopGears, domainHorizon, spiritChain, cathedralMosaic, mangaImpact
 }
 
 /// The groups of the gallery.
-public enum KaraokeSignatureCategory: String, CaseIterable, Sendable { case depth, ghosts, impacts, particles }
+public enum KaraokeSignatureCategory: String, CaseIterable, Sendable { case depth, ghosts, impacts, particles, iconic }
 
 /// One of several ways to do an effect. Which ones an effect has is in `KaraokeSignatureFXKind.options`.
 public enum KaraokeSignatureOption: String, CaseIterable, Codable, Sendable {
@@ -68,6 +70,8 @@ public enum KaraokeSignatureOption: String, CaseIterable, Codable, Sendable {
     case solarDrive, crimsonDrive, transAura, ownColor
     // 19r
     case cartwheel, somersault, spiralDrift, afterLine
+    case ripplePulse, barrierWall, neutralizeShatter, twinRibbons, asymmetricSurge, blazingPink, azureCyan
+    case goldClassic, crimsonFury, azureGod, rose, silverInstinct
 }
 
 /// A number of an effect, with its range.
@@ -101,6 +105,8 @@ extension KaraokeSignatureFXKind {
         case .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail: .ghosts
         case .hollowOutlineFill, .verticalRubberStretch, .slingshotDipBurst, .rotatingMergeBackground, .dropInCollisionExplode: .impacts
         case .windSweptStardust, .syllableToMist, .driveParticleSurge, .emblemBannerFrame, .microJitterPop: .particles
+        case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
+             .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: .iconic
         }
     }
 
@@ -120,6 +126,11 @@ extension KaraokeSignatureFXKind {
         case .driveParticleSurge: [.solarDrive, .crimsonDrive, .transAura, .ownColor]
         case .cameraBeatPulse, .carouselOrbit3D, .growingGlowWake, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail, .verticalRubberStretch, .slingshotDipBurst,
              .windSweptStardust, .microJitterPop: []
+        case .octagonalBarrier: [.ripplePulse, .barrierWall, .neutralizeShatter]
+        case .prismaticWing: [.twinRibbons, .asymmetricSurge]
+        case .plasmaWings: [.blazingPink, .azureCyan]
+        case .powerAura: [.goldClassic, .crimsonFury, .azureGod, .rose, .silverInstinct]
+        case .orbitalPyramidShield, .cyberJack, .seraphPlume, .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: []
         }
     }
 
@@ -147,6 +158,10 @@ extension KaraokeSignatureFXKind {
         case .syllableToMist: [.init(.density, 20...100, 60, step: 5, .percent)]
         case .driveParticleSurge: [.init(.height, 24...90, 52, step: 2, .pixels)]
         case .emblemBannerFrame: [.init(.width, 1...5, 2, step: 0.5, .pixels)]
+        case .powerAura: [.init(.size, 50...160, 100, step: 5, .percent), .init(.width, 1...100, 1, .percent)]
+        case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .seraphPlume,
+             .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact:
+            [.init(.size, 50...160, 100, step: 5, .percent)]
         case .microJitterPop: [.init(.size, 120...200, 160, step: 5, .percent, rest: 100), .init(.jitter, 0.5...4, 1.5, step: 0.5, .pixels)]
         }
     }
@@ -164,7 +179,7 @@ extension KaraokeSignatureFXKind {
     public var usualToggle: Bool? {
         switch self {
         // Whether it follows the sound.
-        case .cameraBeatPulse: false
+        case .cameraBeatPulse, .powerAura, .plasmaWings, .mangaImpact: false
         // On the way out in place of the way in.
         case .dominoWaveFlip: false
         // Against the clock.
@@ -188,6 +203,8 @@ extension KaraokeSignatureFXKind {
              .dropInCollisionExplode, .syllableToMist, .driveParticleSurge, .microJitterPop: true
         case .seesaw3D, .cameraBeatPulse, .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection,
              .echoStrobeTrail, .windSweptStardust, .emblemBannerFrame: false
+        case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
+             .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: false
         }
     }
 
@@ -203,6 +220,8 @@ extension KaraokeSignatureFXKind {
         case .windSweptStardust, .syllableToMist, .driveParticleSurge: .particles
         case .seesaw3D, .doubleFlipVanish720, .dominoWaveFlip, .rotateDown360, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .hollowOutlineFill, .rotatingMergeBackground,
              .dropInCollisionExplode, .emblemBannerFrame: nil
+        case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
+             .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: nil
         }
     }
 }

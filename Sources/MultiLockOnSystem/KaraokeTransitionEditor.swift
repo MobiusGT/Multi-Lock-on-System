@@ -13,6 +13,7 @@ struct KaraokeTransitionEditor: View {
         + KaraokeWholeLineTransition.allCases.map { .init($0.title, $0.help(isExit: false) + " " + $0.help(isExit: true)) }
         + KaraokeLineHandoffMode.allCases.filter { $0 != .none }.map { .init($0.title, $0.help) } + KaraokeKnockOffPhysics.allCases.map { .init($0.title, $0.help) }
 
+    @State private var showsDetails = true
     let steps: KaraokeChoiceSteps
     /// A song keeps its choreography when it has no transitions.
     var isInSong = false
@@ -22,6 +23,12 @@ struct KaraokeTransitionEditor: View {
         WrappingRow(spacing: Space.md) {
             picker("Enters With", [nil] + KaraokeWholeLineTransition.allCases.map(Optional.some), \.entryTransition, help: "How the whole line enters the picture") { $0?.title ?? "None" }
             picker("Leaves With", [nil] + KaraokeWholeLineTransition.allCases.map(Optional.some), \.exitTransition, help: "How the whole line leaves the picture") { $0?.title ?? "None" }
+        }
+        let active = [shown.entryTransition, shown.exitTransition].compactMap { $0 }
+        if !Set(active).isDisjoint(with: [.hyperBeamSweep, .saberCrossCut, .mirrorShatter, .lockOnHUD]) {
+            FullRowDisclosure("Transition Details", help: "Settings shared by the entry and exit", isExpanded: $showsDetails) {
+                WrappingRow(spacing: Space.md) { details(active) }
+            }
         }
         if let entry = shown.entryTransition { KaraokeSlotNote("Enters: \(entry.help(isExit: false)).") }
         if let exit = shown.exitTransition { KaraokeSlotNote("Leaves: \(exit.help(isExit: true)).") }
@@ -52,6 +59,46 @@ struct KaraokeTransitionEditor: View {
             KaraokeSlotNote((shown.handoffMode == .knockOff ? shown.knockOffPhysics.help : shown.handoffMode.help) + ".")
             sliders { slider("Longest Gap", shown.handoffWindowMs, KaraokeLineTransitionConfig.windowRange, help: "Lines that are further apart come and go on their own", \.handoffWindowMs) }
             KaraokeSlotNote("Two lines hand over when both have a handoff and share one row. With Two Rows each line keeps its own way.")
+        }
+    }
+
+    private func setting<T>(_ part: WritableKeyPath<KaraokeLineTransitionConfig, T?>, _ fallback: T) -> Binding<T> {
+        steps.binding({ $0.animation.lineTransition?[keyPath: part] ?? fallback }, { choice, value in
+            Self.change(&choice, isInSong) { $0[keyPath: part] = value }
+        })
+    }
+
+    @ViewBuilder
+    private func details(_ active: [KaraokeWholeLineTransition]) -> some View {
+        if active.contains(.hyperBeamSweep) {
+            AdaptiveOptionPicker("Beam", options: KaraokeBeamPalette.allCases, selection: setting(\.beamPalette, .positronCannon), help: "Colors of the beam and muzzle rings") {
+                switch $0 {
+                case .positronCannon: "Positron Cannon"
+                case .azureWave: "Azure Wave"
+                case .crimsonGold: "Crimson-Gold"
+                case .magentaParticle: "Magenta Mega-Particle"
+                }
+            }
+            AdaptiveOptionPicker("Emitter", options: KaraokeBeamEmitter.allCases, selection: setting(\.emitter, .chargeOrb), help: "What fires the beam") {
+                $0 == .cannon ? "Cannon / Beam Rifle" : "Energy Charge Orb"
+            }
+            AdaptiveOptionPicker("Sweep", options: KaraokeBeamSweep.allCases, selection: setting(\.sweep, .leftToRight), help: "Where the beam travels") {
+                switch $0 {
+                case .leftToRight: "Left to Right"
+                case .rightToLeft: "Right to Left"
+                case .twinClash: "Twin Beam Clash"
+                case .orbitalDrop: "Orbital Drop Beam"
+                }
+            }
+        }
+        if active.contains(.saberCrossCut) {
+            AdaptiveOptionPicker("Blade Color", options: KaraokeSaberColor.allCases, selection: setting(\.saberColor, .pink), help: "Color of the slash and its fading seam") { $0.rawValue.capitalized }
+        }
+        if active.contains(.mirrorShatter) {
+            Toggle("Mirror-Seam Flip", isOn: setting(\.mirrorSeamFlip, false)).help("Turn the reflection on its vertical axis")
+        }
+        if active.contains(.lockOnHUD) {
+            Toggle("Cockpit Horizon", isOn: setting(\.cockpitHorizon, false)).help("Draw a horizon behind the line")
         }
     }
 

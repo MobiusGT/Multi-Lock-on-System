@@ -82,6 +82,32 @@ struct KaraokeSignatureAppTests {
         try await page.press("Signature Kinetics") { !page.buttons("Signature Kinetics · 3D Seesaw, Domino Flip, Pastel Fan, Drive Surge, Banner & Crest").isEmpty }
     }
 
+    @Test("19t An aura and transition details each undo in one step", .timeLimit(.minutes(1)))
+    func iconicControls() async throws {
+        let page = try await openPage(), model = page.model
+        defer { page.close() }
+        try await page.press("Signature Kinetics · None") { !page.buttons("Mecha, Cyber & Anime").isEmpty }
+        try await page.press("Mecha, Cyber & Anime") { !page.buttons("Power-Up Ki Aura", role: .checkBox).isEmpty }
+        try check(page, "Power-Up Ki Aura")
+        try await page.wait("Aura controls") { page.describes("Power-Up Ki Aura Spread") && page.describes("Climax Tremor") }
+        try await closeStep(page)
+        try check(page, "Climax Tremor")
+        try await page.wait("Tremor enabled") { model.karaokeRenderConfig.animation[signature: .powerAura]?.isOn == true }
+        try await undo(page)
+        #expect(model.karaokeRenderConfig.animation[signature: .powerAura]?.isOn == false)
+
+        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Enters With") }
+        model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .hyperBeamSweep, exit: .mirrorShatter)
+        try await page.wait("Beam and mirror controls") { page.describes("Emitter") && page.describes("Sweep") && page.describes("Mirror-Seam Flip") }
+        try await page.press("Transition Details") { !page.describes("Emitter") }
+        try await page.press("Transition Details") { page.describes("Emitter") }
+        try await closeStep(page)
+        try check(page, "Mirror-Seam Flip")
+        try await page.wait("Mirror flip enabled") { model.karaokeRenderConfig.animation.lineTransition?.mirrorSeamFlip == true }
+        try await undo(page)
+        #expect(model.karaokeRenderConfig.animation.lineTransition == .init(entry: .hyperBeamSweep, exit: .mirrorShatter))
+    }
+
     @Test("Transitions, handoffs and pairs have rows of their own, and the choreography comes and goes with them", .timeLimit(.minutes(1))) func transitions() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }

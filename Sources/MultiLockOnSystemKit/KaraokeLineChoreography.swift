@@ -438,7 +438,10 @@ extension KaraokeLineChoreography {
     }
 
     /// Whether a side needs events for single words, syllables or letters.
-    var splitsLine: Bool { [entrance, shownExit].contains { $0.map { $0.shownUnit != .wholeLine || $0.effect == .splitHalfConverge } ?? false } || hasLetterTransition }
+    var splitsLine: Bool {
+        [entrance, shownExit].contains { $0.map { $0.shownUnit != .wholeLine || $0.effect == .splitHalfConverge } ?? false }
+            || hasLetterTransition || transition?.entryTransition == .cycloneFunnel || transition?.exitTransition == .cycloneFunnel
+    }
     /// Whether the places of single letters count.
     var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasLetterTransition }
     /// 19n: whether it has something to do with a line that is close.

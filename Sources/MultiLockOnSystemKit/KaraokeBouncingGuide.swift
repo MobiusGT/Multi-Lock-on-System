@@ -305,8 +305,11 @@ extension KaraokeLineAnimator {
         let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
         // Half of the line is for the guide (and its optional 19w track), and the rest for everything else.
         // 19r: with butterflies or impacts it leaves some of the shapes for what happens as it lands, also when two texts share them.
-        let shares = (guide.impact.isActive || guide.flutterDrop != nil) && particleLimit > 0
-        let totalRoom = max(1, shares ? min(eventLimit / 2, particleLimit * 3 / 4) : eventLimit / 2)
+        let shares = (guide.impact.isActive || guide.flutterDrop != nil || animation.usesIconicArt) && particleLimit > 0
+        // A bilingual steam trail needs room for the wisps and sizzle before the guide chooses its flight segments.
+        let steam = animation.foodAnimalFX.contains { $0.kind == .aromaticSteamSizzle }
+        let allowance = steam ? min(eventLimit / 2, particleLimit - 4 * sung.count) : eventLimit / 2
+        let totalRoom = max(1, shares ? min(allowance, particleLimit * 3 / 4) : allowance)
         let wholeRoom = guide.trackKind == .none ? totalRoom : max(1, totalRoom * 2 / 3)
         // 19r: the two butterflies that follow get what the first one leaves.
         let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(1, wholeRoom * 3 / 5) : wholeRoom

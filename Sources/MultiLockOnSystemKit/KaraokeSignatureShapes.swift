@@ -43,12 +43,14 @@ extension KaraokeLineAnimator {
     func signatureShapes(
         _ pieces: [KaraokeLineLayout.Piece], rows: [CGRect], look: Look, limit: Int
     ) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
-        let effects = animation.signatures.filter(\.kind.hasShapes), limit = min(limit, particleLimit)
-        guard !effects.isEmpty, let colors = look.colors, limit > 0 else { return ([], []) }
+        let effects = animation.signatures.filter { $0.kind.hasShapes && $0.kind.category != .iconic }
+        let iconic = animation.signatures.filter { $0.kind.category == .iconic }
+        let limit = min(limit, particleLimit)
+        guard !effects.isEmpty || !iconic.isEmpty, let colors = look.colors, limit > 0 else { return ([], []) }
         // The frame is for all of the line, so it comes first.
         let frame = drawsFrame ? animation[signature: .emblemBannerFrame].map { banner($0, pieces, colors, limit: limit) } ?? [] : []
         let sung = pieces.filter { $0.endCs > $0.startCs }
-        let sparks = sung.enumerated().map { number, piece -> [Spark] in
+        let sparks = effects.isEmpty ? [] : sung.enumerated().map { number, piece -> [Spark] in
             let own = reacting(to: piece).animation
             return Array(effects.flatMap { self.sparks(own[signature: $0.kind] ?? $0, of: piece, number: number, colors) }.prefix(KaraokeParticleLayer.maxPerSyllable))
         }
@@ -61,6 +63,9 @@ extension KaraokeLineAnimator {
             let place = spark.from == spark.to ? "\\pos(\(point(spark.from)))" : "\\move(\(point(spark.from)),\(point(spark.to)))"
             let event = KaraokeAnimatedEvent(startCs: start, endCs: end, layer: look.layer + (spark.isAbove ? 2 : 0), text: "{\\an5\(place)\\shad0\(spark.tags)\\p1}\(spark.drawing){\\p0}")
             if spark.isAbove { above.append(event) } else { below.append(event) }
+        }
+        for event in iconicShapes(iconic, sung, look: look, limit: limit - below.count - above.count) {
+            if event.layer == 0 { below.append(event) } else { above.append(event) }
         }
         return (below, above)
     }
@@ -189,7 +194,7 @@ extension KaraokeLineAnimator {
 
 extension KaraokeSignatureFXKind {
     /// Whether it draws shapes with `\p1`.
-    public var hasShapes: Bool { self == .windSweptStardust || self == .syllableToMist || self == .driveParticleSurge || self == .dropInCollisionExplode || self == .emblemBannerFrame }
+    public var hasShapes: Bool { category == .iconic || self == .windSweptStardust || self == .syllableToMist || self == .driveParticleSurge || self == .dropInCollisionExplode || self == .emblemBannerFrame }
 }
 
 extension CompositeVectorIcon {

@@ -116,6 +116,9 @@ struct KaraokeAnimationEffects: View {
             if let variant = choice.animation.backdrop?.variant, variant.category == category { KaraokeSlotNote(variant.help + ".") }
         // 19n
         case .signature(let category):
+            if category == .iconic {
+                KaraokeSlotNote("Choose an effect to see its controls. Beam sweeps and other transitions are under Line Entry, Exit & Handoff.")
+            }
             ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeSignatureRow(kind: $0, steps: steps) }
         // 19w
         case .foodAnimal(let category):

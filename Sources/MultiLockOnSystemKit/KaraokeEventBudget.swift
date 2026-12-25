@@ -79,22 +79,29 @@ extension KaraokeLineAnimator {
         // Without room for the text alone, there is no need for the shapes.
         guard let place = looks.lastIndex(where: { $0.colors != nil }), detail.isLast || events.reduce(0, { $0 + $1.count }) <= eventLimit else { return events }
         var left = detail.isThin ? max(0, eventLimit - events.reduce(0) { $0 + $1.count }) : .max
+        // 19t: a stage, the scene behind it and the particles selected alongside it share one track allowance.
+        let sharesShapes = animation.usesIconicArt
+        let room = max(0, particleLimit - guides)
         // 19n: copies of the text come before every shape, because some effects are nothing without them.
-        let frame = stageShapes(syllables, layout: layout, look: looks[place], limit: left, escape: escape)
+        let frame = stageShapes(syllables, layout: layout, look: looks[place], limit: sharesShapes ? min(left, room) : left, escape: escape)
         left = detail.isThin ? left - frame.below.count - frame.above.count : left
         let ghosts = ghosts(pieces, rows: layout.rows, look: looks[place], limit: left, escape: escape)
         left = detail.isThin ? left - ghosts.below.count - ghosts.above.count : left
-        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop || !animation.foodAnimalFX.isEmpty) ? left / 2 : left)
-        left = detail.isThin ? left - drawn.below.count - drawn.above.count : left
+        if sharesShapes { left = min(left, max(0, room - frame.below.count - frame.above.count)) }
+        let bounded = detail.isThin || sharesShapes
+        let shared = bounded && (animation.particles != nil || hasBackdrop || !animation.foodAnimalFX.isEmpty)
+        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: shared ? left / 2 : left)
+        if bounded { left -= drawn.below.count + drawn.above.count }
         // 19w: Food & Animal impact FX share the shape budget fairly.
-        let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left)
-        left = detail.isThin ? left - themed.below.count - themed.above.count : left
+        let themedRoom = bounded && (animation.particles != nil || hasBackdrop) ? left / 2 : left
+        let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: min(themedRoom, room))
+        if bounded { left -= themed.below.count + themed.above.count }
         // 19r: what the guide sets off as it lands. Together with the guide and its track it stays below the limit for shapes.
-        let struck = landingEvents(pieces, look: looks[place], limit: min(max(0, particleLimit - guides), detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left))
-        left = detail.isThin ? left - struck.below.count - struck.above.count : left
+        let struck = landingEvents(pieces, look: looks[place], limit: min(room, bounded && (animation.particles != nil || hasBackdrop) ? left / 2 : left))
+        if bounded { left -= struck.below.count + struck.above.count }
         // Both kinds of shapes get their part.
-        let behind = backdropEvents(pieces, look: looks[place], limit: detail.isThin && animation.particles != nil ? left / 2 : left)
-        left = detail.isThin ? left - behind.count : left
+        let behind = backdropEvents(pieces, look: looks[place], limit: bounded && animation.particles != nil ? left / 2 : left)
+        if bounded { left -= behind.count }
         events[place] = behind + frame.below + drawn.below + themed.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + frame.above
             + particleEvents(pieces, look: looks[place], limit: min(particleLimit, left))
         return events

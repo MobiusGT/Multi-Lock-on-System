@@ -43,7 +43,8 @@ struct KaraokeSignatureRow: View {
             ForEach(kind.dials.enumerated().map { Dial(id: $0.offset, dial: $0.element) }) { row in
                 if effect.values.indices.contains(row.id) {
                     KaraokeSliderRow(
-                        name: row.dial.role.title, title: kind.title, value: effect.values[row.id], range: row.dial.range, help: row.dial.role.help,
+                        name: kind == .powerAura && row.dial.role == .width ? "Spread" : row.dial.role.title, title: kind.title, value: effect.values[row.id], range: row.dial.range,
+                        help: kind == .powerAura && row.dial.role == .width ? "From the active syllable to the full line" : row.dial.role.help,
                         format: .amount(row.dial.unit, step: row.dial.step), steps: steps
                     ) { steps.choice.wrappedValue.animation[signature: kind]?.setValue($0, at: row.id) }
                 }

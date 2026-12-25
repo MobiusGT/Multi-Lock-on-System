@@ -10,6 +10,7 @@ extension KaraokeSignatureCategory {
         case .ghosts: "Ghosts"
         case .impacts: "Outline & Impact"
         case .particles: "Particles & Emblems"
+        case .iconic: "Mecha, Cyber & Anime"
         }
     }
 
@@ -42,6 +43,19 @@ extension KaraokeSignatureFXKind {
         case .driveParticleSurge: "Drive Surge"
         case .emblemBannerFrame: "Banner & Crest"
         case .microJitterPop: "Jitter Pop"
+        case .octagonalBarrier: "Octagonal Barrier Field"
+        case .prismaticWing: "Prismatic Wing Ribbon"
+        case .plasmaWings: "Twin Plasma Wings of Light"
+        case .orbitalPyramidShield: "Orbital Funnel Pyramid Shield"
+        case .cyberJack: "Cyber-Net Jack-In & Jack-Out"
+        case .powerAura: "Power-Up Ki Aura"
+        case .seraphPlume: "Seraph Feather Plume"
+        case .missileSwarm: "Micro-Missile Swarm Trails"
+        case .timeStopGears: "Time-Stop Clockwork Gears"
+        case .domainHorizon: "Domain Horizon Grid"
+        case .spiritChain: "Spirit Chain Lock & Shatter"
+        case .cathedralMosaic: "Cathedral Stained-Glass Mosaic"
+        case .mangaImpact: "Manga Impact Frame & Speedlines"
         }
     }
 
@@ -70,6 +84,19 @@ extension KaraokeSignatureFXKind {
         case .driveParticleSurge: "Columns of light rise around each sung syllable"
         case .emblemBannerFrame: "Two bars open above and below the line, with a crest at one end"
         case .microJitterPop: "Each syllable starts large, shaking and in two colors"
+        case .octagonalBarrier: "Amber octagons ripple, form a wall or crack apart as the line leaves"
+        case .prismaticWing: "Choose twin rainbow ribbons or an asymmetric nanomachine surge"
+        case .plasmaWings: "White-hot plumes flare from each syllable or the center of the line"
+        case .orbitalPyramidShield: "Four pylons fly in and project an emerald shield"
+        case .cyberJack: "A grid lights up and the line contracts into a node that races away"
+        case .powerAura: "Raise flames and lightning around a syllable or across the line"
+        case .seraphPlume: "Five pearl feathers turn and drift down from each syllable"
+        case .missileSwarm: "Looping contrails converge in a small burst of sparks"
+        case .timeStopGears: "Brass gears pause on the longest syllable"
+        case .domainHorizon: "Monoliths float over a glowing floor behind the line"
+        case .spiritChain: "Metal links rattle on each beat and fly apart at the end"
+        case .cathedralMosaic: "Colored glass assembles into a rose window"
+        case .mangaImpact: "Radial strokes frame each beat at the edges of the picture"
         }
     }
 
@@ -85,7 +112,9 @@ extension KaraokeSignatureFXKind {
         case .emblemBannerFrame: "Crest"
         case .hollowOutlineFill: "After It Is Sung"
         case .syllableToMist: "Mist"
-        case .driveParticleSurge: "Colors"
+        case .driveParticleSurge, .plasmaWings, .powerAura: "Colors"
+        case .octagonalBarrier, .prismaticWing: "Mode"
+        case .orbitalPyramidShield, .cyberJack, .seraphPlume, .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: ""
         case .cameraBeatPulse, .carouselOrbit3D, .growingGlowWake, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail, .verticalRubberStretch, .slingshotDipBurst,
              .windSweptStardust, .microJitterPop: ""
         }
@@ -94,6 +123,9 @@ extension KaraokeSignatureFXKind {
     /// What there is to switch on or off, with an explanation.
     var toggle: (title: String, help: String)? {
         switch self {
+        case .plasmaWings: ("Line Center", "Start the wings in the middle of the line")
+        case .powerAura: ("Climax Tremor", "Shake the line slightly on the longest syllable")
+        case .mangaImpact: ("Two-Frame Flash", "Add a brief contrast flash on each beat, about two frames at 24 fps")
         case .cameraBeatPulse: ("Follow the Voice", "Louder syllables bring the line closer. The exported .ass keeps the result and needs no audio")
         case .dominoWaveFlip: ("On the Way Out", "The syllables turn over after the line was sung, not before it")
         case .rotateDown360: ("Counter-Clockwise", "It turns the other way around")
@@ -144,6 +176,18 @@ extension KaraokeSignatureOption {
         case .somersault: "Somersault"
         case .spiralDrift: "Spiral Drift"
         case .afterLine: "After the Line"
+        case .ripplePulse: "Ripple Pulse"
+        case .barrierWall: "Barrier Wall"
+        case .neutralizeShatter: "Neutralize & Shatter Exit"
+        case .twinRibbons: "Twin Prismatic Ribbons"
+        case .asymmetricSurge: "Asymmetric Nanomachine Surge"
+        case .blazingPink: "Blazing Pink"
+        case .azureCyan: "Azure Cyan"
+        case .goldClassic: "Gold Classic"
+        case .crimsonFury: "Crimson Fury"
+        case .azureGod: "Azure God"
+        case .rose: "Rose"
+        case .silverInstinct: "Silver Instinct"
         }
     }
 }
@@ -220,6 +264,20 @@ extension KaraokeWholeLineTransition {
         case .magneticVacuum: "Magnet"
         case .pageFlipRevolving: "Revolving Page"
         case .crossWipeCurtain: "Light Wipe"
+        case .hyperBeamSweep: "Hyper Energy Beam Sweep"
+        case .angelicWings: "Angelic Wings Sweep"
+        case .saberCrossCut: "Plasma Saber Cross-Cut"
+        case .cycloneFunnel: "Cyclone Funnel Sweep"
+        case .cascadeCurtain: "Cascade Curtain Wipe"
+        case .mirrorShatter: "Mirror-World Glass Shatter"
+        case .lockOnHUD: "Multi-Lock-On HUD Reticle Sweep"
+        case .starfieldJump: "Hyperspace Starfield Jump"
+        case .mangaPanel: "Manga Panel & Halftone Wipe"
+        case .vhsTracking: "90s OVA VHS Tracking Glitch"
+        case .dimensionalPortal: "Dimensional Portal Jump"
+        case .sumiBrush: "Sumi-e Calligraphy Brush Wipe"
+        case .scrollUnroll: "Ink-Wash Scroll Unroll"
+        case .battleShutter: "Retro RPG Battle-Shutter Wipe"
         }
     }
 
@@ -232,6 +290,20 @@ extension KaraokeWholeLineTransition {
         case .magneticVacuum: isExit ? "Is drawn together into one spark" : "Is pulled in and stretched, and snaps to its place"
         case .pageFlipRevolving: isExit ? "Turns away around its middle" : "Turns in around its middle"
         case .crossWipeCurtain: isExit ? "Goes behind a seam of light" : "Comes out behind a seam of light"
+        case .hyperBeamSweep: "Choose an energy charge orb or beam rifle and a palette such as Positron Cannon"
+        case .angelicWings: "White wings fold and unfold in a flurry of feathers"
+        case .saberCrossCut: "An energy blade leaves a glowing seam"
+        case .cycloneFunnel: "A whirlwind lifts and drops the syllables"
+        case .cascadeCurtain: "Foaming water pours down across the line"
+        case .mirrorShatter: "A reflection breaks into shards or turns at a mirror seam"
+        case .lockOnHUD: "Brackets turn red as they lock onto each syllable"
+        case .starfieldJump: "The line rushes through streaks of starlight"
+        case .mangaPanel: "A slanted panel slides past a screen of dots"
+        case .vhsTracking: "The text slips sideways under bands of video noise"
+        case .dimensionalPortal: "The line spins through rings of light"
+        case .sumiBrush: "A broad ink brush sweeps across the words"
+        case .scrollUnroll: "A painted scroll rolls along the row"
+        case .battleShutter: "Two rows of shutters meet along the middle"
         }
     }
 }
