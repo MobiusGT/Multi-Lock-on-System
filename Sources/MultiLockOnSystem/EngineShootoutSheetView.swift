@@ -235,21 +235,46 @@ struct EngineShootoutSheetView: View {
 
     @ViewBuilder
     private func scorecardsSection(_ report: EngineShootoutReport) -> some View {
+        let verdict = report.verdict
         SectionCard {
             VStack(alignment: .leading, spacing: Space.sm) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(report.hasGroundTruth ? "Ranked Accuracy Scorecards" : "Inter-Engine Agreement Scorecards")
-                        .font(.headline)
-                    Text("\(report.cueRows.count) cues evaluated • \(report.divergentCueCount) divergent")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(report.hasGroundTruth ? "Ranked Accuracy Scorecards" : "Inter-Engine Agreement Scorecards")
+                            .font(.headline)
+                        Text("\(report.cueRows.count) cues evaluated • \(report.divergentCueCount) divergent")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    verdictBadge(verdict)
                 }
+
+                // 3-state verdict banner: Clear Winner, Tie, or Inconclusive (including partial runs).
+                HStack(alignment: .top, spacing: Space.sm) {
+                    Image(systemName: verdictSymbol(verdict))
+                        .foregroundStyle(verdictInk(verdict))
+                    VStack(alignment: .leading, spacing: 2) { // grid: ok compact verdict caption stack
+                        Text(verdict.summary)
+                            .font(.callout.weight(.semibold))
+                        Text(verdict.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(Space.sm)
+                .background(verdictFill(verdict), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+
                 ForEach(report.scorecards) { card in
+                    let isClearWinner = verdict.kind == .clearWinner && card.engineID == verdict.winnerEngineID
+                    let isTiedTop = verdict.kind == .tie && verdict.tiedEngineIDs.contains(card.engineID)
                     HStack(spacing: Space.md) {
                         StatusBadge(
-                            title: "#\(card.rank)",
-                            symbol: card.rank == 1 ? "trophy.fill" : "number",
-                            tone: card.rank == 1 ? .ready : .neutral
+                            title: isTiedTop ? "Tie #\(card.rank)" : "#\(card.rank)",
+                            symbol: isClearWinner ? "trophy.fill" : (isTiedTop ? "equal.circle.fill" : "number"),
+                            tone: isClearWinner ? .ready : (isTiedTop ? .info : .neutral)
                         )
                         VStack(alignment: .leading, spacing: Space.xs) {
                             Text(card.engineLabel)
@@ -277,7 +302,7 @@ struct EngineShootoutSheetView: View {
                     }
                     .padding(Space.sm)
                     .background(
-                        card.rank == 1 ? Surface.successFill : Surface.card,
+                        isClearWinner ? Surface.successFill : (isTiedTop ? Surface.infoFill : Surface.card),
                         in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                     )
                 }
@@ -305,6 +330,41 @@ struct EngineShootoutSheetView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func verdictBadge(_ verdict: EngineShootoutVerdict) -> some View {
+        let label = verdict.kind == .inconclusive && verdict.isPartial ? "Partial / Inconclusive" : verdict.kind.badgeTitle
+        let tone: StatusTone = switch verdict.kind {
+        case .clearWinner: .ready
+        case .tie: .info
+        case .inconclusive: .warning
+        }
+        return StatusBadge(title: label, symbol: verdictSymbol(verdict), tone: tone)
+            .fixedSize()
+    }
+
+    private func verdictSymbol(_ verdict: EngineShootoutVerdict) -> String {
+        switch verdict.kind {
+        case .clearWinner: "trophy.fill"
+        case .tie: "equal.circle.fill"
+        case .inconclusive: verdict.isPartial ? "exclamationmark.triangle.fill" : "questionmark.circle.fill"
+        }
+    }
+
+    private func verdictInk(_ verdict: EngineShootoutVerdict) -> Color {
+        switch verdict.kind {
+        case .clearWinner: Surface.success
+        case .tie: Surface.info
+        case .inconclusive: Surface.warning
+        }
+    }
+
+    private func verdictFill(_ verdict: EngineShootoutVerdict) -> Color {
+        switch verdict.kind {
+        case .clearWinner: Surface.successFill
+        case .tie: Surface.infoFill
+        case .inconclusive: Surface.warningFill
         }
     }
 
@@ -398,22 +458,49 @@ struct EngineShootoutSheetView: View {
             .disabled(isRunning || selectedCandidates.count < 2)
             .help("Run the selected engines sequentially across the cue slice and compute WER/CER scorecards")
 
-            if let result = executionResult,
-               let winnerID = result.report.winnerEngineID,
-               let winningRun = result.runsByID[winnerID]
-            {
-                Button("Apply Winner (\(winningRun.spec.label))") {
-                    _ = model.applyEngineShootoutWinner(
-                        run: winningRun,
-                        targetCueIDs: benchmarkCueInputs.map(\.id),
-                        jobUID: request.jobUID,
-                        undoManager: undoManager
-                    )
-                    dismiss()
+            if let result = executionResult {
+                if result.report.verdict.kind == .clearWinner,
+                   let winnerID = result.report.winnerEngineID,
+                   let winningRun = result.runsByID[winnerID]
+                {
+                    Button("Apply Winner (\(winningRun.spec.label))") {
+                        _ = model.applyEngineShootoutWinner(
+                            run: winningRun,
+                            targetCueIDs: benchmarkCueInputs.map(\.id),
+                            jobUID: request.jobUID,
+                            undoManager: undoManager
+                        )
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isRunning)
+                    .help("Apply the winning engine's output to unlocked cues in this slice in one atomic ⌘Z undo step")
+                } else {
+                    let applicableRuns = result.report.scorecards.compactMap { card -> EngineShootoutEngineRun? in
+                        guard card.failedCueCount < max(1, card.cueCount),
+                              let run = result.runsByID[card.engineID]
+                        else { return nil }
+                        return run
+                    }
+                    if !applicableRuns.isEmpty {
+                        Menu("Apply Candidate…") {
+                            ForEach(applicableRuns, id: \.spec.id) { run in
+                                Button("Apply \(run.spec.label)") {
+                                    _ = model.applyEngineShootoutWinner(
+                                        run: run,
+                                        targetCueIDs: benchmarkCueInputs.map(\.id),
+                                        jobUID: request.jobUID,
+                                        undoManager: undoManager
+                                    )
+                                    dismiss()
+                                }
+                            }
+                        }
+                        .menuStyle(.borderedButton)
+                        .disabled(isRunning)
+                        .help("The shootout ended in a tie or partial/inconclusive result — choose explicitly which candidate to apply")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isRunning)
-                .help("Apply the winning engine's output to unlocked cues in this slice in one atomic ⌘Z undo step")
             }
         }
     }

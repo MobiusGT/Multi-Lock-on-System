@@ -117,6 +117,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Extract | Run the extraction pipeline for the selected job (reusing valid cached stages) | Run, Start, Process, OCR |
 | Re-run from Stage… | Invalidate one stage and downstream caches, then re-run from that stage | Retry Stage, Rebuild Cache |
 | Stop | Cancel the active extraction stage cleanly | Abort, Kill, Halt |
+| Pause After Stage | Finish the active extraction stage and pause before the next stage begins so you can inspect results or **Resume** later | Soft Stop, Breakpoint |
+| Clean Orphans | Remove abandoned temporary files, stale completed checkpoints, and orphaned job folders under `Cache/` without touching `Projects/` or source media | Purge Cache, Wipe Temp |
+| Vocal Separation Shootout… | Benchmark selected vocal separation models (including native Core ML **SubRoformer** and MLX RoFormer models) on a 30-second clip with instant A/B audition | Stem Benchmark, Vocal Compare |
 | New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too. One that is still called **New Show Preset** takes the title of its anime with the first import | Add Profile, Edit Title |
 | Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
 | Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |

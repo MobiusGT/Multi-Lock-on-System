@@ -342,7 +342,8 @@ enum Stage2Runner {
                 startMs: seg.startMs,
                 endMs: seg.endMs,
                 language: seg.language,
-                text: seg.text
+                text: seg.text,
+                speakerLabel: seg.speakerLabel
             )
         }
 

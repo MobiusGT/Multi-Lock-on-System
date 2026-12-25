@@ -142,9 +142,26 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     public var model: String
     public var syllables: [WorkerKaraokeSyllableSpan]
     public var warnings: [String]?
+    /// `"raw"` or `"dry"`, returned by `19o` when aligning raw mix or isolated dry vocals.
+    public var selectedSource: String?
+    public var rawConfidence: Double?
+    public var dryConfidence: Double?
+    public var dryStemPath: String?
 
-    public init(model: String, syllables: [WorkerKaraokeSyllableSpan], warnings: [String]? = nil) {
+    public init(
+        model: String,
+        syllables: [WorkerKaraokeSyllableSpan],
+        warnings: [String]? = nil,
+        selectedSource: String? = nil,
+        rawConfidence: Double? = nil,
+        dryConfidence: Double? = nil,
+        dryStemPath: String? = nil
+    ) {
         (self.model, self.syllables, self.warnings) = (model, syllables, warnings)
+        self.selectedSource = selectedSource
+        self.rawConfidence = rawConfidence
+        self.dryConfidence = dryConfidence
+        self.dryStemPath = dryStemPath
     }
 
     /// The mean of the syllables that have one.
@@ -194,6 +211,247 @@ extension WorkerRequest {
         request.alignKaraokeSyllables = payload
         return request
     }
+
+    public static func vocalIsolationShootout(
+        _ payload: WorkerVocalIsolationShootoutPayload, requestID: String = UUID().uuidString
+    ) -> WorkerRequest {
+        var request = WorkerRequest(requestID: requestID, command: .vocalIsolationShootout)
+        request.vocalIsolationShootout = payload
+        return request
+    }
+}
+
+// MARK: - 19o/19p Vocal Isolation 30-Second Shootout Contract
+
+/// One candidate separator (optionally paired with a stage-2 de-reverb model or pre-cached
+/// Swift Core ML `SubRoformer.wav`) sent to `vocal_isolation_shootout`.
+public struct WorkerVocalShootoutModelSpec: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var model: String
+    public var dereverbModel: String?
+    public var cachedDryWavPath: String?
+
+    public init(
+        id: String,
+        label: String,
+        model: String,
+        dereverbModel: String? = nil,
+        cachedDryWavPath: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.model = model
+        self.dereverbModel = dereverbModel
+        self.cachedDryWavPath = cachedDryWavPath
+    }
+}
+
+/// Request payload under `vocalIsolationShootout` for `command == "vocal_isolation_shootout"`.
+public struct WorkerVocalIsolationShootoutPayload: Codable, Equatable, Sendable {
+    public var audioPath: String
+    public var startMs: Int
+    public var endMs: Int?
+    public var durationMs: Int?
+    public var models: [WorkerVocalShootoutModelSpec]
+    public var outputDir: String?
+    public var vocalCacheDir: String?
+    public var chunkSize: Int?
+    public var numOverlap: Int?
+
+    public init(
+        audioPath: String,
+        startMs: Int = 0,
+        endMs: Int? = nil,
+        durationMs: Int? = 30_000,
+        models: [WorkerVocalShootoutModelSpec],
+        outputDir: String? = nil,
+        vocalCacheDir: String? = nil,
+        chunkSize: Int? = nil,
+        numOverlap: Int? = nil
+    ) {
+        self.audioPath = audioPath
+        self.startMs = max(0, startMs)
+        self.endMs = endMs
+        self.durationMs = durationMs.map { max(1_000, min(60_000, $0)) }
+        self.models = models
+        self.outputDir = outputDir
+        self.vocalCacheDir = vocalCacheDir
+        self.chunkSize = chunkSize
+        self.numOverlap = numOverlap
+    }
+}
+
+/// One benchmarked model entry inside `vocalIsolationShootoutResult.entries`.
+public struct WorkerVocalShootoutEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var model: String
+    public var dereverbModel: String?
+    public var status: String
+    public var dryClipPath: String?
+    public var elapsedSeconds: Double
+    public var peakRssBytes: Int64
+    public var peakMetalBytes: Int64
+    public var rawRms: Double?
+    public var dryRms: Double?
+    public var residualRms: Double?
+    public var rawRmsDb: Double?
+    public var dryRmsDb: Double?
+    public var residualRmsDb: Double?
+    public var dryToResidualSnrDb: Double?
+    public var vocalRetentionRatio: Double?
+    public var clippingSampleCount: Int?
+    public var usedSubRoformerCache: Bool
+    public var memoryReleased: Bool
+    public var warnings: [String]
+    public var error: String?
+
+    public var isOK: Bool { status == "ok" }
+
+    public init(
+        id: String,
+        label: String,
+        model: String,
+        dereverbModel: String? = nil,
+        status: String = "ok",
+        dryClipPath: String? = nil,
+        elapsedSeconds: Double = 0,
+        peakRssBytes: Int64 = 0,
+        peakMetalBytes: Int64 = 0,
+        rawRms: Double? = nil,
+        dryRms: Double? = nil,
+        residualRms: Double? = nil,
+        rawRmsDb: Double? = nil,
+        dryRmsDb: Double? = nil,
+        residualRmsDb: Double? = nil,
+        dryToResidualSnrDb: Double? = nil,
+        vocalRetentionRatio: Double? = nil,
+        clippingSampleCount: Int? = nil,
+        usedSubRoformerCache: Bool = false,
+        memoryReleased: Bool = false,
+        warnings: [String] = [],
+        error: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.model = model
+        self.dereverbModel = dereverbModel
+        self.status = status
+        self.dryClipPath = dryClipPath
+        self.elapsedSeconds = elapsedSeconds
+        self.peakRssBytes = peakRssBytes
+        self.peakMetalBytes = peakMetalBytes
+        self.rawRms = rawRms
+        self.dryRms = dryRms
+        self.residualRms = residualRms
+        self.rawRmsDb = rawRmsDb
+        self.dryRmsDb = dryRmsDb
+        self.residualRmsDb = residualRmsDb
+        self.dryToResidualSnrDb = dryToResidualSnrDb
+        self.vocalRetentionRatio = vocalRetentionRatio
+        self.clippingSampleCount = clippingSampleCount
+        self.usedSubRoformerCache = usedSubRoformerCache
+        self.memoryReleased = memoryReleased
+        self.warnings = warnings
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? id
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        dereverbModel = try c.decodeIfPresent(String.self, forKey: .dereverbModel)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "error"
+        dryClipPath = try c.decodeIfPresent(String.self, forKey: .dryClipPath)
+        elapsedSeconds = try c.decodeIfPresent(Double.self, forKey: .elapsedSeconds) ?? 0
+        peakRssBytes = try c.decodeIfPresent(Int64.self, forKey: .peakRssBytes) ?? 0
+        peakMetalBytes = try c.decodeIfPresent(Int64.self, forKey: .peakMetalBytes) ?? 0
+        rawRms = try c.decodeIfPresent(Double.self, forKey: .rawRms)
+        dryRms = try c.decodeIfPresent(Double.self, forKey: .dryRms)
+        residualRms = try c.decodeIfPresent(Double.self, forKey: .residualRms)
+        rawRmsDb = try c.decodeIfPresent(Double.self, forKey: .rawRmsDb)
+        dryRmsDb = try c.decodeIfPresent(Double.self, forKey: .dryRmsDb)
+        residualRmsDb = try c.decodeIfPresent(Double.self, forKey: .residualRmsDb)
+        dryToResidualSnrDb = try c.decodeIfPresent(Double.self, forKey: .dryToResidualSnrDb)
+        vocalRetentionRatio = try c.decodeIfPresent(Double.self, forKey: .vocalRetentionRatio)
+        clippingSampleCount = try c.decodeIfPresent(Int.self, forKey: .clippingSampleCount)
+        usedSubRoformerCache = try c.decodeIfPresent(Bool.self, forKey: .usedSubRoformerCache) ?? false
+        memoryReleased = try c.decodeIfPresent(Bool.self, forKey: .memoryReleased) ?? false
+        warnings = try c.decodeIfPresent([String].self, forKey: .warnings) ?? []
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+/// Terminal result under `vocalIsolationShootoutResult`.
+public struct WorkerVocalIsolationShootoutResult: Codable, Equatable, Sendable {
+    public var rawClipPath: String
+    public var windowStartMs: Int
+    public var windowEndMs: Int
+    public var durationSeconds: Double
+    public var sampleRate: Int
+    public var entries: [WorkerVocalShootoutEntry]
+
+    public init(
+        rawClipPath: String,
+        windowStartMs: Int,
+        windowEndMs: Int,
+        durationSeconds: Double,
+        sampleRate: Int = 44_100,
+        entries: [WorkerVocalShootoutEntry]
+    ) {
+        self.rawClipPath = rawClipPath
+        self.windowStartMs = windowStartMs
+        self.windowEndMs = windowEndMs
+        self.durationSeconds = durationSeconds
+        self.sampleRate = sampleRate
+        self.entries = entries
+    }
+}
+
+public enum VocalIsolationShootoutError: Error, LocalizedError, Equatable, Sendable {
+    case notInstalled
+    case missingResult
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled:
+            "Vocal separation shootout is not available in the installed Python worker. Sync the worker in Settings > Dependencies."
+        case .missingResult:
+            "The worker finished without returning vocal separation shootout metrics."
+        }
+    }
+}
+
+// MARK: - 19o/19p Canonical MOSS `[Sxx]` Speaker Tag Formatting
+
+/// Mirrors `worker/safety.py`'s `normalize_speaker_label` and `format_moss_speaker_tag`
+/// so Swift-side prompts, payloads, and UI badges stay byte-consistent with the worker.
+public enum MOSSSpeakerTagFormatter: Sendable {
+    /// Normalizes `[[S01]]`, `[S01]`, `S01` -> `S01` while preserving custom character names.
+    public static func normalize(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let unbracketed = trimmed.replacingOccurrences(
+            of: #"\[+(S\d{1,8})\]+"#,
+            with: "$1",
+            options: .regularExpression
+        )
+        return unbracketed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Formats MOSS diarization speaker IDs (`S01`) as canonical `[S01]` tags for downstream LLM prompts.
+    public static func formatTag(_ raw: String?) -> String {
+        let normalized = normalize(raw)
+        guard !normalized.isEmpty else { return "" }
+        return normalized.replacingOccurrences(
+            of: #"(?<!\[)\b(S\d{1,8})\b(?!\])"#,
+            with: "[$1]",
+            options: .regularExpression
+        )
+    }
 }
 
 extension WorkerProcessClient {
@@ -215,6 +473,26 @@ extension WorkerProcessClient {
         } catch WorkerProtocolError.missingTerminalEvent {
             // A worker without the command answers under another name and ends without an error.
             throw KaraokeSyllableAlignmentError.notInstalled
+        }
+    }
+
+    /// Runs the 30-second sequential vocal separation shootout on this Mac with zero credentials.
+    public static func vocalIsolationShootout(
+        _ payload: WorkerVocalIsolationShootoutPayload, launch: WorkerLaunchConfiguration, processBox: WorkerProcessBox = WorkerProcessBox(),
+        deadline: DispatchTime? = nil, onEvent: (@Sendable (WorkerEvent) -> Void)? = nil
+    ) async throws -> WorkerVocalIsolationShootoutResult {
+        do {
+            let execution = try await execute(
+                request: .vocalIsolationShootout(payload), launch: launch, processBox: processBox, deadline: deadline, onEvent: onEvent
+            )
+            guard let result = execution.terminalEvent.vocalIsolationShootoutResult else {
+                throw VocalIsolationShootoutError.missingResult
+            }
+            return result
+        } catch WorkerProtocolError.workerFailed("unknown_command", _, _) {
+            throw VocalIsolationShootoutError.notInstalled
+        } catch WorkerProtocolError.missingTerminalEvent {
+            throw VocalIsolationShootoutError.notInstalled
         }
     }
 }

@@ -158,9 +158,10 @@ extension AppModel {
         case .sourcePreFlight:
             guard let job = target.job else { return false }
             workspaceSheet = .preFlight(SourcePreFlightRequest(jobUID: job.uid))
-        case .reextractSelection, .engineShootout:
+        case .reextractSelection, .engineShootout, .vocalShootout:
             guard let job = target.job else { return false }
             if id == .engineShootout { openShootout(jobUID: job.uid, cue: cue) }
+            else if id == .vocalShootout { openVocalShootout(jobUID: job.uid, defaultStartMs: cue?.startMs ?? 0) }
             else { openReextraction(jobUID: job.uid, cue: cue) }
             guard workspaceSheet != nil else { return false }
         case .translateCC, .translateForeignSubs:
@@ -263,6 +264,18 @@ extension AppModel {
         guard flushPendingCueEdits() else { return }
         workspaceSheet = .shootout(EngineShootoutRequest(
             jobUID: jobUID, initialCueIDs: cue.map { [$0.uid] } ?? [], workspaceTitle: workspaceTitle
+        ))
+    }
+
+    func openVocalShootout(jobUID: UUID?, audioURL: URL? = nil, title: String? = nil, defaultStartMs: Int = 0) {
+        guard flushPendingCueEdits() else { return }
+        let job = jobUID.flatMap { fetchJob(uid: $0) }
+        let resolvedTitle = title ?? job?.title ?? audioURL?.lastPathComponent ?? "Audio Clip"
+        workspaceSheet = .vocalShootout(VocalShootoutRequest(
+            jobUID: job?.uid,
+            audioURL: audioURL,
+            title: resolvedTitle,
+            defaultStartMs: defaultStartMs
         ))
     }
 

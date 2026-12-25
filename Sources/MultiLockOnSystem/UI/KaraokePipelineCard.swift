@@ -48,6 +48,20 @@ struct KaraokePipelineCard: View {
         .disabled(!pipeline.isolatesVocals)
         .help(pipeline.isolatesVocals
             ? "Take the echo off the isolated voice with \(KaraokeDereverbModel.bsRoformer.rawValue)" : "Turn on Vocal Isolation first")
+
+        let shootoutJob = model.selectedJobUID.flatMap { model.fetchJob(uid: $0) } ?? model.firstJob()
+        HStack(spacing: Space.sm) {
+            Button("30s Vocal Separation Shootout…", systemImage: "waveform.badge.magnifyingglass") {
+                model.openVocalShootout(jobUID: shootoutJob?.uid)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(shootoutJob == nil)
+            .help(shootoutJob == nil
+                ? "Add an episode in Capture & Queue to benchmark vocal separators"
+                : "Benchmark native Core ML SubRoformer and MLX vocal separators on a 30-second clip with instant A/B audition")
+            Spacer()
+        }
     }
 
     @ViewBuilder

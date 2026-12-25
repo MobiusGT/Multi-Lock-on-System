@@ -101,6 +101,16 @@ struct KaraokePage: View {
             }
             ToolbarSpacer(.flexible)
             ToolbarItemGroup {
+                Button("Vocal Shootout…", systemImage: "waveform.badge.magnifyingglass") {
+                    model.openVocalShootout(
+                        jobUID: model.karaokeJobUID,
+                        audioURL: model.karaokeVideoURL,
+                        title: model.karaokeMediaTitle
+                    )
+                }
+                .disabled(model.karaokeJobUID == nil && model.karaokeVideoURL == nil)
+                .help("Benchmark SubRoformer and MLX vocal separators on a 30-second clip with instant A/B audition")
+
                 Button("Attach Video…", systemImage: "film") {
                     pickVideoFile()
                 }

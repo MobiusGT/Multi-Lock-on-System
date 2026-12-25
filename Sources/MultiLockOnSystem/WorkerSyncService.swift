@@ -87,6 +87,7 @@ final class WorkerSyncService {
         var environmentOverrides = environmentOverrides
         if let modelCache {
             environmentOverrides["HF_HUB_CACHE"] = modelCache.rootDirectory.path
+            environmentOverrides["MLOS_MODELS_DIR"] = modelCache.rootDirectory.path
         }
         if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
             return .uvRun(

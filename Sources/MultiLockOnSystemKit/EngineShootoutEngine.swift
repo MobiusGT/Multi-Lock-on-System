@@ -239,7 +239,49 @@ public struct EngineShootoutAgreementCell: Equatable, Codable, Sendable {
     }
 }
 
-/// Complete shootout report with ranked scorecards, agreement matrix, and per-cue diffs.
+/// Three-state outcome classification for an Engine Shootout run.
+public enum EngineShootoutVerdictKind: String, CaseIterable, Codable, Equatable, Sendable {
+    case clearWinner = "clear_winner"
+    case tie = "tie"
+    case inconclusive = "inconclusive"
+
+    public var badgeTitle: String {
+        switch self {
+        case .clearWinner: "Clear Winner"
+        case .tie: "Tie"
+        case .inconclusive: "Inconclusive"
+        }
+    }
+}
+
+/// Structured 3-state verdict preventing ties, partial runs, and ungrounded 2-engine runs
+/// from silently collapsing into a false binary winner.
+public struct EngineShootoutVerdict: Equatable, Codable, Sendable {
+    public var kind: EngineShootoutVerdictKind
+    public var winnerEngineID: String?
+    public var tiedEngineIDs: [String]
+    public var isPartial: Bool
+    public var summary: String
+    public var detail: String
+
+    public init(
+        kind: EngineShootoutVerdictKind,
+        winnerEngineID: String? = nil,
+        tiedEngineIDs: [String] = [],
+        isPartial: Bool = false,
+        summary: String,
+        detail: String
+    ) {
+        self.kind = kind
+        self.winnerEngineID = winnerEngineID
+        self.tiedEngineIDs = tiedEngineIDs
+        self.isPartial = isPartial
+        self.summary = summary
+        self.detail = detail
+    }
+}
+
+/// Complete shootout report with ranked scorecards, agreement matrix, 3-state verdict, and per-cue diffs.
 public struct EngineShootoutReport: Equatable, Codable, Sendable {
     public var mode: EngineShootoutMode
     public var hasGroundTruth: Bool
@@ -248,6 +290,7 @@ public struct EngineShootoutReport: Equatable, Codable, Sendable {
     public var agreementMatrix: [EngineShootoutAgreementCell]
     public var winnerEngineID: String?
     public var divergentCueCount: Int
+    public var verdict: EngineShootoutVerdict
 
     public init(
         mode: EngineShootoutMode,
@@ -256,15 +299,51 @@ public struct EngineShootoutReport: Equatable, Codable, Sendable {
         cueRows: [EngineShootoutCueRow],
         agreementMatrix: [EngineShootoutAgreementCell],
         winnerEngineID: String?,
-        divergentCueCount: Int
+        divergentCueCount: Int,
+        verdict: EngineShootoutVerdict? = nil
     ) {
         self.mode = mode
         self.hasGroundTruth = hasGroundTruth
         self.scorecards = scorecards
         self.cueRows = cueRows
         self.agreementMatrix = agreementMatrix
-        self.winnerEngineID = winnerEngineID
         self.divergentCueCount = divergentCueCount
+        let resolvedVerdict = verdict ?? Self.fallbackVerdict(winnerEngineID: winnerEngineID, scorecards: scorecards)
+        self.verdict = resolvedVerdict
+        self.winnerEngineID = resolvedVerdict.winnerEngineID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(EngineShootoutMode.self, forKey: .mode)
+        hasGroundTruth = try c.decode(Bool.self, forKey: .hasGroundTruth)
+        scorecards = try c.decode([EngineShootoutScorecard].self, forKey: .scorecards)
+        cueRows = try c.decode([EngineShootoutCueRow].self, forKey: .cueRows)
+        agreementMatrix = try c.decode([EngineShootoutAgreementCell].self, forKey: .agreementMatrix)
+        divergentCueCount = try c.decode(Int.self, forKey: .divergentCueCount)
+        let legacyWinner = try c.decodeIfPresent(String.self, forKey: .winnerEngineID)
+        verdict = try c.decodeIfPresent(EngineShootoutVerdict.self, forKey: .verdict)
+            ?? Self.fallbackVerdict(winnerEngineID: legacyWinner, scorecards: scorecards)
+        winnerEngineID = verdict.winnerEngineID
+    }
+
+    private static func fallbackVerdict(
+        winnerEngineID: String?,
+        scorecards: [EngineShootoutScorecard]
+    ) -> EngineShootoutVerdict {
+        if let id = winnerEngineID, let card = scorecards.first(where: { $0.engineID == id }) {
+            return EngineShootoutVerdict(
+                kind: .clearWinner,
+                winnerEngineID: id,
+                summary: "Winner — \(card.engineLabel)",
+                detail: "Selected from legacy shootout report."
+            )
+        }
+        return EngineShootoutVerdict(
+            kind: .inconclusive,
+            summary: "Inconclusive",
+            detail: "No decisive winner was recorded."
+        )
     }
 }
 
@@ -622,12 +701,36 @@ public enum EngineShootoutEngine: Sendable {
             }
         }
 
-        for idx in scorecards.indices {
-            scorecards[idx].rank = idx + 1
+        // Competition ranking (1, 1, 3) so accuracy-tied engines share rank #1 instead of
+        // letting latency or alphabetical order silently manufacture a binary winner.
+        func isAccuracyTied(_ lhs: EngineShootoutScorecard, _ rhs: EngineShootoutScorecard) -> Bool {
+            guard lhs.failedCueCount == rhs.failedCueCount else { return false }
+            if hasGroundTruth {
+                return abs(lhs.normalizedCER - rhs.normalizedCER) <= 1e-9
+                    && abs(lhs.averageCER - rhs.averageCER) <= 1e-9
+                    && abs(lhs.averageWER - rhs.averageWER) <= 1e-9
+            } else {
+                let lAgg = lhs.agreementScore ?? 0.0
+                let rAgg = rhs.agreementScore ?? 0.0
+                return abs(lAgg - rAgg) <= 1e-9
+                    && abs(lhs.exactMatchRate - rhs.exactMatchRate) <= 1e-9
+            }
         }
 
-        let winnerID = scorecards.first(where: { $0.failedCueCount < max(1, $0.cueCount) || $0.cueCount == 0 })?.engineID
-            ?? scorecards.first?.engineID
+        for idx in scorecards.indices {
+            if idx > 0 && isAccuracyTied(scorecards[idx - 1], scorecards[idx]) {
+                scorecards[idx].rank = scorecards[idx - 1].rank
+            } else {
+                scorecards[idx].rank = idx + 1
+            }
+        }
+
+        let verdict = resolveVerdict(
+            hasGroundTruth: hasGroundTruth,
+            cueCount: cues.count,
+            divergentCueCount: divergentCueCount,
+            scorecards: scorecards
+        )
 
         return EngineShootoutReport(
             mode: mode,
@@ -635,8 +738,96 @@ public enum EngineShootoutEngine: Sendable {
             scorecards: scorecards,
             cueRows: cueRows,
             agreementMatrix: agreementMatrix,
-            winnerEngineID: winnerID,
-            divergentCueCount: divergentCueCount
+            winnerEngineID: verdict.winnerEngineID,
+            divergentCueCount: divergentCueCount,
+            verdict: verdict
+        )
+    }
+
+    private static func resolveVerdict(
+        hasGroundTruth: Bool,
+        cueCount: Int,
+        divergentCueCount: Int,
+        scorecards: [EngineShootoutScorecard]
+    ) -> EngineShootoutVerdict {
+        guard cueCount > 0, scorecards.count >= 2 else {
+            return EngineShootoutVerdict(
+                kind: .inconclusive,
+                summary: "Inconclusive — Insufficient Data",
+                detail: "At least 2 candidate engines and 1 evaluated cue are required to determine a winner."
+            )
+        }
+
+        let complete = scorecards.filter { $0.failedCueCount == 0 && $0.errorMessage == nil }
+        let usable = scorecards.filter { $0.failedCueCount < cueCount && $0.errorMessage == nil }
+
+        if usable.isEmpty {
+            return EngineShootoutVerdict(
+                kind: .inconclusive,
+                summary: "Inconclusive — All Candidates Failed",
+                detail: "Every candidate engine failed on this cue slice. Check engine credentials or local model availability."
+            )
+        }
+
+        if complete.count < scorecards.count {
+            let failedCount = scorecards.count - complete.count
+            let partialNote = complete.isEmpty
+                ? "All \(scorecards.count) candidates had failed cues on this slice."
+                : "\(complete.count) of \(scorecards.count) candidates completed every cue (\(failedCount) partial or failed)."
+            return EngineShootoutVerdict(
+                kind: .inconclusive,
+                isPartial: true,
+                summary: "Inconclusive — Partial Benchmark",
+                detail: "\(partialNote) Partial coverage is not promoted to an automatic winner; inspect the scorecards and choose a candidate manually if desired."
+            )
+        }
+
+        let topRank = scorecards.filter { $0.rank == 1 }
+
+        // In 2-engine agreement mode without ground truth, pairwise agreement is always symmetric.
+        if !hasGroundTruth && scorecards.count == 2 {
+            if divergentCueCount == 0 {
+                return EngineShootoutVerdict(
+                    kind: .tie,
+                    tiedEngineIDs: scorecards.map(\.engineID),
+                    summary: "Tie — Identical Output (\(cueCount) Cues)",
+                    detail: "Both engines matched on every cue. Fastest was \(scorecards[0].engineLabel) (\(scorecards[0].elapsedMs) ms)."
+                )
+            }
+            return EngineShootoutVerdict(
+                kind: .inconclusive,
+                summary: "Inconclusive — Reference Track Needed",
+                detail: "Both engines diverged on \(divergentCueCount) of \(cueCount) cues with no reference track or 3rd engine to break the disagreement."
+            )
+        }
+
+        if topRank.count > 1 {
+            let names = topRank.map(\.engineLabel).joined(separator: " & ")
+            let fastest = topRank[0]
+            let basis = hasGroundTruth ? "identical WER/CER accuracy" : "identical inter-engine consensus"
+            return EngineShootoutVerdict(
+                kind: .tie,
+                tiedEngineIDs: topRank.map(\.engineID),
+                summary: "Tie — \(topRank.count) Engines Tied for #1",
+                detail: "\(names) finished with \(basis). Fastest was \(fastest.engineLabel) (\(fastest.elapsedMs) ms)."
+            )
+        }
+
+        let winner = topRank[0]
+        let metricSummary: String
+        if hasGroundTruth {
+            let ncer = String(format: "%.1f%%", winner.normalizedCER * 100.0)
+            let wer = String(format: "%.1f%%", winner.averageWER * 100.0)
+            metricSummary = "\(winner.engineLabel) led with \(ncer) Norm CER and \(wer) WER across \(cueCount) cues."
+        } else {
+            let agg = String(format: "%.1f%%", (winner.agreementScore ?? 0.0) * 100.0)
+            metricSummary = "\(winner.engineLabel) achieved the highest consensus agreement (\(agg)) across \(scorecards.count) engines."
+        }
+        return EngineShootoutVerdict(
+            kind: .clearWinner,
+            winnerEngineID: winner.engineID,
+            summary: "Winner — \(winner.engineLabel)",
+            detail: metricSummary
         )
     }
 

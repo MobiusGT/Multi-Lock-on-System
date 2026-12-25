@@ -24,6 +24,8 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case selectiveReextract = "selective_reextract"
     /// 19d: `WorkerProtocol+V130.swift` has the payloads of this one.
     case alignKaraokeSyllables = "align_karaoke_syllables"
+    /// 19o/19p: 30-second sequential vocal separation benchmark (`WorkerProtocol+V130.swift`).
+    case vocalIsolationShootout = "vocal_isolation_shootout"
 }
 
 // MARK: - Shared Input Data Types
@@ -1283,6 +1285,7 @@ public struct WorkerConflictRow: Equatable, Codable, Sendable {
     public let romaji: String
     public let before: String
     public let after: String
+    public let speakerLabel: String?
 
     public init(row: SubCompareRow, before: String, after: String) {
         rowID = row.id
@@ -1296,6 +1299,8 @@ public struct WorkerConflictRow: Equatable, Codable, Sendable {
         romaji = String(row.romaji.prefix(2000))
         self.before = String(before.prefix(512))
         self.after = String(after.prefix(512))
+        let normalizedSpeaker = MOSSSpeakerTagFormatter.normalize(row.speakerLabel)
+        speakerLabel = normalizedSpeaker.isEmpty ? nil : normalizedSpeaker
     }
 }
 
@@ -1922,17 +1927,20 @@ public struct WorkerTranslateSubtitleCueOutput: Equatable, Codable, Sendable {
     public var translatedText: String
     public var honorificsTranslatedText: String?
     public var divergenceFlags: [WorkerTranslateDivergenceFlag]
+    public var speakerLabel: String?
 
     public init(
         id: String,
         translatedText: String,
         honorificsTranslatedText: String? = nil,
-        divergenceFlags: [WorkerTranslateDivergenceFlag] = []
+        divergenceFlags: [WorkerTranslateDivergenceFlag] = [],
+        speakerLabel: String? = nil
     ) {
         self.id = id
         self.translatedText = translatedText
         self.honorificsTranslatedText = honorificsTranslatedText
         self.divergenceFlags = divergenceFlags
+        self.speakerLabel = speakerLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -1941,6 +1949,7 @@ public struct WorkerTranslateSubtitleCueOutput: Equatable, Codable, Sendable {
         translatedText = try c.decodeIfPresent(String.self, forKey: .translatedText) ?? ""
         honorificsTranslatedText = try c.decodeIfPresent(String.self, forKey: .honorificsTranslatedText)
         divergenceFlags = try c.decodeIfPresent([WorkerTranslateDivergenceFlag].self, forKey: .divergenceFlags) ?? []
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
     }
 }
 
@@ -2206,6 +2215,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var translateSubtitles: WorkerTranslateSubtitlesPayload?
     public var selectiveReextract: WorkerSelectiveReextractPayload?
     public var alignKaraokeSyllables: WorkerAlignKaraokeSyllablesPayload?
+    public var vocalIsolationShootout: WorkerVocalIsolationShootoutPayload?
     /// `WorkerProcessClient.execute` sets it for local models.
     public var memoryPolicy: WorkerMemoryPolicy?
 
@@ -2217,7 +2227,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
             polishLine != nil, judgeConflicts != nil, generateAIDraft != nil, extractGlossary != nil,
             generateChapters != nil, alignKaraoke != nil, collectFonts != nil, snapFrameTiming != nil,
             hygieneASS != nil, rawSignOCR != nil, translateSubtitles != nil, selectiveReextract != nil,
-            alignKaraokeSyllables != nil
+            alignKaraokeSyllables != nil, vocalIsolationShootout != nil
         ].count(where: { $0 }) == 1
     }
 
@@ -2923,19 +2933,22 @@ public struct WorkerStage35QASuggestionOutput: Equatable, Codable, Sendable {
     public var alignedSourceSTT: String
     public var suggestedRevision: String
     public var rationale: String
+    public var speakerLabel: String?
 
     public init(
         cueID: String,
         originalEnglish: String,
         alignedSourceSTT: String,
         suggestedRevision: String,
-        rationale: String
+        rationale: String,
+        speakerLabel: String? = nil
     ) {
         self.cueID = cueID
         self.originalEnglish = originalEnglish
         self.alignedSourceSTT = alignedSourceSTT
         self.suggestedRevision = suggestedRevision
         self.rationale = rationale
+        self.speakerLabel = speakerLabel
     }
 }
 
@@ -3225,6 +3238,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var translateSubtitlesResult: WorkerTranslateSubtitlesResult?
     public var selectiveReextractResult: WorkerSelectiveReextractResult?
     public var karaokeSyllablesResult: WorkerAlignKaraokeSyllablesResult?
+    public var vocalIsolationShootoutResult: WorkerVocalIsolationShootoutResult?
     public var genericResult: WorkerGenericStageResult?
     /// 19f-1: `decodeEventLine` fills this from the flat `root_cause`, `http_status`, `model_id`, `stage` and `log_path`.
     public var errorDetails: WorkerErrorDetails?

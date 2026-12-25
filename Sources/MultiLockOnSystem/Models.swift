@@ -458,6 +458,8 @@ final class AppModel {
     @ObservationIgnored var sttCompareDefaults: UserDefaults?
     /// 19d: the timing tools, the spectrogram and the karaoke of Sub Review.
     let subReviewTools: SubReviewTools
+    /// 19p Capture & Queue stepper, EWMA ETA, pause-after-stage & orphan cleanup state.
+    let capturePipeline = CaptureQueuePipelineController()
     /// The line that a jump asked for. STT Compare scrolls to it once. Selecting or editing a line never sets it.
     var cueToReveal: CueReveal?
     /// Changes with every **Clear All**, so the page starts over with no filter, picture or open sheet of the old project.
@@ -1343,6 +1345,7 @@ final class AppModel {
         karaokeShotCutTask?.cancel()
         karaokeShotCutProcessBox.cancel()
         subReviewTools.stop()
+        capturePipeline.cancelTasks()
         aiDraftsTask?.cancel()
         glossaryExtractTask?.cancel()
         dialoguePolisherTask?.cancel()

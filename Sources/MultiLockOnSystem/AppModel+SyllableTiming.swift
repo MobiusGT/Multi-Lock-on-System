@@ -154,18 +154,44 @@ extension AppModel {
         }
         launch.clearEndpointCredentials()
         let worker = launch, box = WorkerProcessBox(), pipeline = karaokePipeline
+        let subRoformerModelDir = pipeline.vocalIsolation == .fourStems
+            ? modelCache.localModelDirectoryURL(forRepoID: SubRoformerModelBundle.repositoryID)
+            : nil
         // The worker makes the folder only when it has a voice to keep.
         let vocals = pipeline.isolatesVocals ? episode.map { stageCache.stage15VocalIsolatedDirectory(for: $0, create: false) } : nil
         subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { box.terminateTreeAndClear() }) { [weak self] in
             var found: [SyllableRequest.Target: SyllableTiming] = [:], lastIssue: String?
             do {
                 guard let source = await sound() else { return }
+                // Pre-separate full episode audio once via native Swift Core ML SubRoformer into
+                // `Cache/<id>/stage15/vocal_isolated/SubRoformer.wav` so `19o`'s Python worker reuses it directly.
+                if pipeline.vocalIsolation == .fourStems, let vocals, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
+                    let cachedSubPath = vocals.appending(path: SubRoformerModelBundle.cachedStemFileName, directoryHint: .notDirectory)
+                    let alreadyCached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: cachedSubPath) }
+                    if !alreadyCached {
+                        guard let modelDir = subRoformerModelDir else {
+                            throw SubRoformerError.modelNotInstalled(
+                                "Download archimickey/SubRoformer in Settings > Dependencies before aligning with SubRoformer."
+                            )
+                        }
+                        self?.subReviewTools.advance(to: .separatingVocals(model: "SubRoformer Core ML"))
+                        try await Self.runNativeSubRoformer(inputWAV: episodeWav, outputWAV: cachedSubPath, modelDirectory: modelDir)
+                        try Task.checkCancellation()
+                    }
+                }
                 for (place, request) in requests.enumerated() {
                     try Task.checkCancellation()
                     self?.subReviewTools.advance(to: .timingSyllables(line: place + 1, of: requests.count))
                     do {
                         found[request.target] = try await Self.timing(
-                            of: request, language: language, source: source, pipeline: pipeline, vocals: vocals, launch: worker, box: box
+                            of: request,
+                            language: language,
+                            source: source,
+                            pipeline: pipeline,
+                            vocals: vocals,
+                            subRoformerModelDir: subRoformerModelDir,
+                            launch: worker,
+                            box: box
                         )
                     } catch KaraokeSyllableAlignmentError.unusable(let reason) {
                         lastIssue = reason
@@ -181,19 +207,64 @@ extension AppModel {
         }
     }
 
+    @concurrent
+    private nonisolated static func runNativeSubRoformer(inputWAV: URL, outputWAV: URL, modelDirectory: URL) async throws {
+        try Task.checkCancellation()
+        let (engine, maskModel, _) = try SubRoformerEngine.load(fromModelDirectory: modelDirectory)
+        _ = try engine.separateToWAV(inputAudioURL: inputWAV, outputWavURL: outputWAV, maskModel: maskModel)
+    }
+
     private nonisolated static func timing(
         of request: SyllableRequest, language: String?, source: AudioPCMSource, pipeline: KaraokePipelineConfiguration, vocals: URL?,
-        launch: WorkerLaunchConfiguration, box: WorkerProcessBox
+        subRoformerModelDir: URL?, launch: WorkerLaunchConfiguration, box: WorkerProcessBox
     ) async throws -> SyllableTiming {
         let sound = try await SyllableSound.make(for: request, from: source)
         defer { sound.remove() }
+
+        var effectiveVocalCacheDir: URL? = sound.isTemporary ? nil : vocals
+        var tempSubRoformerDir: URL?
+        defer {
+            if let tempSubRoformerDir {
+                try? FileManager.default.removeItem(at: tempSubRoformerDir)
+            }
+        }
+
+        if pipeline.vocalIsolation == .fourStems {
+            let targetDir: URL
+            if let dir = effectiveVocalCacheDir {
+                targetDir = dir
+            } else {
+                let tmp = FileManager.default.temporaryDirectory
+                    .appending(path: "mls-subroformer-\(UUID().uuidString)", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                tempSubRoformerDir = tmp
+                targetDir = tmp
+                effectiveVocalCacheDir = tmp
+            }
+            let stemURL = targetDir.appending(path: SubRoformerModelBundle.cachedStemFileName, directoryHint: .notDirectory)
+            if !AudioTrackExtractor.isValidWaveFile(at: stemURL) {
+                guard let modelDir = subRoformerModelDir else {
+                    throw SubRoformerError.modelNotInstalled(
+                        "Download archimickey/SubRoformer in Settings > Dependencies before aligning with SubRoformer."
+                    )
+                }
+                try await runNativeSubRoformer(inputWAV: sound.url, outputWAV: stemURL, modelDirectory: modelDir)
+            }
+        }
+
         var payload = WorkerAlignKaraokeSyllablesPayload(
             audioPath: sound.url.path, startMs: request.startMs - sound.offsetMs, endMs: request.endMs - sound.offsetMs, text: request.text,
             syllables: request.syllables, model: pipeline.aligner(for: request.text, language: language), language: language
         )
-        // The voice of one line is not the voice of the episode, so it is not kept.
-        pipeline.apply(to: &payload, vocalCacheDirectory: sound.isTemporary ? nil : vocals)
-        let result = try await WorkerProcessClient.alignKaraokeSyllables(payload, launch: launch, processBox: box, deadline: .now() + .seconds(180))
+        // The voice of one line is not the voice of the episode, so it is not kept (except temp SubRoformer stem cleaned in defer).
+        pipeline.apply(to: &payload, vocalCacheDirectory: effectiveVocalCacheDir)
+        let timeoutSeconds = pipeline.isolatesVocals ? 600 : 180
+        let result = try await WorkerProcessClient.alignKaraokeSyllables(
+            payload,
+            launch: launch,
+            processBox: box,
+            deadline: .now() + .seconds(timeoutSeconds)
+        )
         let timing = try result.timing(of: request.syllables.count, startMs: payload.startMs, endMs: payload.endMs)
         return SyllableTiming(leadCs: timing.leadCs, durations: timing.durations)
     }

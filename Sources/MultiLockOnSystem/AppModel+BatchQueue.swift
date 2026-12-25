@@ -265,6 +265,13 @@ extension AppModel {
         startBatchQueue(jobUIDs: remaining)
     }
 
+    /// Resumes a single job safely from its last completed cached stage (skipping valid upstream caches).
+    func resumeJobFromLastCompletedStage(for jobUID: UUID) {
+        guard !isBatchRunning, !isExtracting else { return }
+        capturePipeline.clearPausedState(for: jobUID)
+        startBatchQueue(jobUIDs: [jobUID], includeCompleted: true)
+    }
+
     /// Lets the currently running job finish cleanly, then pauses the batch before starting the next job.
     func pauseBatchAfterCurrentJob() {
         guard isBatchRunning else { return }
@@ -276,6 +283,7 @@ extension AppModel {
     func stopBatchQueue() {
         isBatchPausedAfterCurrent = false
         isBatchPausedRateLimited = false
+        capturePipeline.cancelPauseAfterCurrentStage()
         batchTask?.cancel()
         batchTask = nil
         stopExtraction()
@@ -441,7 +449,17 @@ extension AppModel {
             switch outcome {
             case .completed:
                 batchCompletedCount += 1
+                capturePipeline.clearPausedState(for: jobUID)
                 persistBatchQueueState(wasRunningOrPaused: true, pauseReason: isBatchPausedAfterCurrent ? "Paused after current job" : "")
+            case .pausedAfterStage(let stage):
+                if let pausedJob = fetchJob(uid: jobUID) {
+                    pausedJob.status = .queued
+                    pausedJob.activeStageSummary = "Paused after \(stage.title) — ready to resume"
+                    try? container.mainContext.save()
+                }
+                cacheRevision &+= 1
+                persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Paused after \(stage.title)")
+                return
             case .rateLimitedPaused:
                 isBatchPausedRateLimited = true
                 persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Rate limited")
@@ -487,6 +505,7 @@ extension AppModel {
 
     private enum BatchSingleJobOutcome {
         case completed
+        case pausedAfterStage(PipelineStage)
         case rateLimitedPaused
         case failed(String)
         case cancelled
@@ -511,6 +530,9 @@ extension AppModel {
         if let err = extractionErrorMessage {
             return .failed(err)
         }
+        if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage1CueDetection, jobUID: jobUID) {
+            return .pausedAfterStage(.stage1CueDetection)
+        }
 
         guard let jobAfterS1 = fetchJob(uid: jobUID) else {
             return .failed("Job missing after Stage 1.")
@@ -532,6 +554,9 @@ extension AppModel {
                 // Non-fatal audio missing? Only fail if audio extraction actually errored unexpectedly.
                 return .failed(err)
             }
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage15AudioSTT, jobUID: jobUID) {
+                return .pausedAfterStage(.stage15AudioSTT)
+            }
         }
 
         // 3. Stage 2 Vision OCR (optional per job; defaults ON)
@@ -550,6 +575,9 @@ extension AppModel {
                 }
                 if let err = extractionErrorMessage {
                     return .failed(err)
+                }
+                if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage2VisionOCR, jobUID: jobUID) {
+                    return .pausedAfterStage(.stage2VisionOCR)
                 }
             }
         }
@@ -570,6 +598,9 @@ extension AppModel {
             if let err = extractionErrorMessage {
                 return .failed(err)
             }
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage25Enrichment, jobUID: jobUID) {
+                return .pausedAfterStage(.stage25Enrichment)
+            }
         }
 
         // 5. Stage 3 Deterministic Cleanup & Multi-Signal Cross-Check, then the season's opening and ending
@@ -587,6 +618,9 @@ extension AppModel {
             }
             if let err = extractionErrorMessage {
                 return .failed(err)
+            }
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage25Enrichment, jobUID: jobUID) {
+                return .pausedAfterStage(.stage25Enrichment)
             }
         }
 

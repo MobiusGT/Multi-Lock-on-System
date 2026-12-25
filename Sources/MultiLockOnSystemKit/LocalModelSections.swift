@@ -3,6 +3,7 @@ import Foundation
 /// What a local model is for, as Settings → Dependencies lists it.
 public enum LocalModelRole: String, CaseIterable, Identifiable, Sendable {
     case speechToText = "Speech-to-Text (STT)"
+    case karaokeAndVocalAudio = "Vocal Separation & Forced Alignment"
     case visionOCR = "Vision OCR"
     case textAndTranslation = "Local Text & Translation LLMs"
 
@@ -16,6 +17,7 @@ public enum LocalModelRole: String, CaseIterable, Identifiable, Sendable {
     public init(_ spec: LocalModelSpec) {
         self = switch spec.kind {
         case .audioSTT, .speakerStitching: .speechToText
+        case .vocalSeparation, .forcedAlignment: .karaokeAndVocalAudio
         case .visionLLM: spec.isJapaneseTranslator ? .textAndTranslation : .visionOCR
         }
     }
@@ -27,6 +29,7 @@ extension LocalModelSpec {
     public var capabilities: Set<LocalModelRole> {
         switch kind {
         case .audioSTT, .speakerStitching: [.speechToText]
+        case .vocalSeparation, .forcedAlignment: [.karaokeAndVocalAudio]
         case .visionLLM: LocalLLMSupport.supports(repoID) ? [.visionOCR, .textAndTranslation] : [.visionOCR]
         }
     }

@@ -495,6 +495,7 @@ struct DependenciesSettings: View {
     private func footer(for role: LocalModelRole) -> String? {
         switch role {
         case .speechToText: nil
+        case .karaokeAndVocalAudio: "Used by the Karaoke Pipeline and 30-Second Vocal Separation Shootout. SubRoformer runs natively in Swift Core ML (zero Python deps); MLX separators and aligners run locally via mlx-audio."
         case .visionOCR: "Qwen reads small, dense subtitles more reliably than Gemma 4. Models with Vision + Text also work as a Local LLM."
         case .textAndTranslation: "Made for Japanese to English anime dialogue. They also read images, for Vision OCR and Raw JP Sign OCR."
         }
@@ -924,6 +925,25 @@ private struct LocalModelCacheRow: View {
                             StatusBadge(title: "Vision + Text", symbol: "text.below.photo", tone: .neutral)
                                 .help("Reads subtitles and Japanese signs, and also translates and checks text as a Local LLM")
                         }
+                        if let runtime = status.spec.runtimeTag, !runtime.isEmpty {
+                            StatusBadge(
+                                title: runtime,
+                                symbol: status.spec.isCoreMLPackage ? "cpu.fill" : "sparkles",
+                                tone: status.spec.isCoreMLPackage ? .ready : .info
+                            )
+                            .help(status.spec.isCoreMLPackage
+                                ? "Runs natively via Apple Core ML with zero Python dependencies"
+                                : "Runs locally on Apple Silicon via MLX")
+                        }
+                        if let license = status.spec.licenseTag, !license.isEmpty {
+                            let isNonCommercial = license.localizedCaseInsensitiveContains("NC")
+                            StatusBadge(
+                                title: license,
+                                symbol: isNonCommercial ? "exclamationmark.shield" : "doc.text",
+                                tone: isNonCommercial ? .warning : .neutral
+                            )
+                            .help("Upstream model license: \(license)")
+                        }
                         if status.spec.kind == .audioSTT {
                             let caps = ASRModelCapabilities.resolve(forModelID: status.spec.repoID)
                             if !caps.uiWarningSummary.isEmpty {
@@ -974,6 +994,18 @@ private struct LocalModelCacheRow: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let datasetNotice = status.spec.datasetNotice, !datasetNotice.isEmpty {
+                        HStack(alignment: .top, spacing: Space.xs) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                                .foregroundStyle(Surface.warning)
+                            Text(datasetNotice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 

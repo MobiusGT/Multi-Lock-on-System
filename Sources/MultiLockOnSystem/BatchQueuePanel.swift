@@ -363,7 +363,11 @@ private struct BatchLiveProgressCard: View {
                         StatusBadge(title: stage.title, symbol: "arrow.trianglehead.2.clockwise", tone: .info)
                     }
 
-                    if model.isBatchPausedAfterCurrent {
+                    StatusBadge(title: model.capturePipeline.formattedETA, symbol: "clock.arrow.circlepath", tone: .neutral)
+
+                    if model.capturePipeline.pauseAfterCurrentStage {
+                        StatusBadge(title: "Pausing After Stage", symbol: "pause.circle.fill", tone: .warning)
+                    } else if model.isBatchPausedAfterCurrent {
                         StatusBadge(title: "Pausing After Current", symbol: "pause.circle", tone: .warning)
                     }
 

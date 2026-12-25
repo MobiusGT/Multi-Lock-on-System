@@ -89,6 +89,7 @@ extension AppModel {
             activeRunningStage = .stage1CueDetection
             extractionProgressFraction = 0
             extractionProgressText = "Decoding DVD bitmap subtitles…"
+            capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
             job.status = .extracting
             job.activeStageSummary = "Decoding DVD bitmaps…"
             try? container.mainContext.save()
@@ -102,6 +103,7 @@ extension AppModel {
                     guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                     self.extractionProgressFraction = update.fraction
                     self.extractionProgressText = update.message
+                    self.capturePipeline.observeProgress(update.fraction)
                 }
             }
             extractionTask = Task { [weak self] in
@@ -162,6 +164,7 @@ extension AppModel {
         activeRunningStage = .stage1CueDetection
         extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 1 scan…"
+        capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
         job.status = .extracting
         job.activeStageSummary = "Scanning Stage 1…"
         try? container.mainContext.save()
@@ -218,6 +221,7 @@ extension AppModel {
         if let previous, let deadline = scanTimeout?.deadline, deadline < previous { armScanWatchdog(token: token) }
         extractionProgressFraction = update.fraction
         extractionProgressText = update.message
+        capturePipeline.observeProgress(update.fraction)
     }
 
     func startScanWatchdog(token: UInt64, usesVision: Bool) {
@@ -263,6 +267,10 @@ extension AppModel {
         workerProcessBox = WorkerProcessBox()
         isRateLimitWaiting = false
         if isExtracting {
+            if let stage = activeRunningStage, let uid = stoppedJobUID {
+                capturePipeline.finishStage(stage, jobUID: uid, succeeded: false, failed: false)
+            }
+            capturePipeline.cancelPauseAfterCurrentStage()
             isExtracting = false
             activeRunningStage = nil
             extractionProgressText = ""
@@ -304,14 +312,17 @@ extension AppModel {
         }
 
         if let error {
+            capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: true)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 1 failed"
         } else if let outcome {
             if outcome.wasCancelled {
+                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: false)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else {
+                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false)
                 syncSubtitleCues(from: outcome.cues, for: job)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage1CueDetection)

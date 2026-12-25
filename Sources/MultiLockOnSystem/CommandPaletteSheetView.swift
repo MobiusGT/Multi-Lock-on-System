@@ -10,6 +10,7 @@ enum WorkspaceSheet: Identifiable {
     case signs(RawSignTranslationRequest)
     case reextract(SelectiveReextractionRequest)
     case shootout(EngineShootoutRequest)
+    case vocalShootout(VocalShootoutRequest)
     case preFlight(SourcePreFlightRequest)
     case note(UUID, UUID, Int, Int, Int)
     case export(renderedQC: Bool)
@@ -23,6 +24,7 @@ enum WorkspaceSheet: Identifiable {
         case .signs: .rawSigns
         case .reextract: .reextractSelection
         case .shootout: .engineShootout
+        case .vocalShootout: .vocalShootout
         case .preFlight: .sourcePreFlight
         case .note: .translatorNote
         case .export(let renderedQC): renderedQC ? .renderedQC : .export
@@ -58,6 +60,7 @@ enum WorkspaceSheet: Identifiable {
         case .signs(let request): RawSignTranslationSheetView(request: request)
         case .reextract(let request): SelectiveReextractionSheetView(request: request)
         case .shootout(let request): EngineShootoutSheetView(request: request)
+        case .vocalShootout(let request): VocalSeparationShootoutSheetView(request: request)
         case .preFlight(let request): SourcePreFlightSheetView(request: request)
         case .note(let project, let cue, let start, let end, let index):
             VStack(spacing: Space.sm) {

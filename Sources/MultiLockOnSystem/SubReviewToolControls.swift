@@ -246,11 +246,18 @@ struct SubReviewToolBanner: View {
 }
 
 extension SubReviewTools.Activity {
-    var title: String { self == .findingSceneCuts ? "Finding Scene Cuts" : "Timing Syllables" }
+    var title: String {
+        switch self {
+        case .findingSceneCuts: "Finding Scene Cuts"
+        case .separatingVocals(let model): "Separating Vocals (\(model))"
+        case .timingSyllables: "Timing Syllables"
+        }
+    }
 
     var detail: String {
         switch self {
         case .findingSceneCuts: "Reading the whole video once. You can keep editing."
+        case .separatingVocals: "Running native Core ML vocal separation before syllable alignment."
         case .timingSyllables(let line, let count): count == 1 ? "Listening to the line." : "Line \(line) of \(count)"
         }
     }

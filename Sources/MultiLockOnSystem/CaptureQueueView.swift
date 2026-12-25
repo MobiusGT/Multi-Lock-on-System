@@ -372,6 +372,8 @@ struct CaptureQueuePage: View {
                             SeasonConsistencyPanel(jobs: jobs, presets: presets)
                                 .gridProbe("season-consistency", area: "page")
                         } else if let job = selectedJob {
+                            CaptureQueueStepperCard(job: job, knownJobUIDs: Set(jobs.map(\.uid)))
+
                             let activePreset = presets.first(where: { $0.uid == job.presetUID || $0.name == job.presetName }) ?? presets.first
                             SelectedJobMetadataCard(
                                 job: job,
@@ -594,6 +596,14 @@ struct CaptureQueuePage: View {
                 .disabled(selectedJob == nil || (selectedJob?.cueCount ?? 0) == 0)
                 .help("Compare 2+ OCR or STT engines side-by-side with exact WER, CER, normalized CER, and latency scorecards")
                 .accessibilityLabel("Engine Shootout Benchmark")
+
+                Button("Vocal Shootout…", systemImage: "waveform.badge.magnifyingglass") {
+                    guard let job = selectedJob else { return }
+                    model.openVocalShootout(jobUID: job.uid)
+                }
+                .disabled(selectedJob == nil)
+                .help("Benchmark native Core ML SubRoformer and MLX vocal separators on a 30-second clip with instant A/B audition")
+                .accessibilityLabel("30-Second Vocal Separation Shootout")
 
                 Toggle(
                     "Season Consistency",
@@ -1696,6 +1706,11 @@ private struct ExtractionProgressCard: View {
                             systemImage: "arrow.trianglehead.2.clockwise"
                         )
                         .font(.callout.weight(.semibold))
+                        StatusBadge(
+                            title: model.capturePipeline.formattedETA,
+                            symbol: "clock.arrow.circlepath",
+                            tone: .neutral
+                        )
                         Spacer()
                         Text(model.extractionProgressText)
                             .font(.caption.monospacedDigit())

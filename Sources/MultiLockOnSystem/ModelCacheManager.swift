@@ -312,6 +312,18 @@ final class ModelCacheManager {
         return copy
     }
 
+    /// Resolves the verified on-disk folder for any catalog or custom model (including Core ML packages like SubRoformer).
+    func localModelDirectoryURL(forRepoID repoID: String) -> URL? {
+        guard let spec = spec(forRepoID: repoID) else { return nil }
+        let status = ModelCacheScanner.scan(spec: spec, rootDirectory: rootDirectory)
+        guard status.presence == .verified, spec.id != downloadingModelID else { return nil }
+        return status.directoryURL
+    }
+
+    func isModelVerified(repoID: String) -> Bool {
+        statuses.first(where: { $0.spec.repoID == repoID })?.presence == .verified
+    }
+
     func status(for specID: String) -> LocalModelStatus? {
         statuses.first { $0.spec.id == specID }
     }

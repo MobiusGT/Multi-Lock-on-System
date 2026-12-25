@@ -1650,6 +1650,15 @@ Acceptance:
 - [unit] `test_v130_mlx_audio_pipeline.py`: `vocal_isolation_shootout` runs selected separators sequentially over the same 30 s window with `release_accelerator_memory()` between models and returns cached clip paths, elapsed seconds, peak RSS/Metal telemetry, and dry/residual RMS/SNR metrics; Stage 2, 2.5, 3.5, AI Draft, Translate, Polish, and Conflict Judge inject canonical MOSS `[Sxx]` speaker tags and preserve `speakerLabel` without breaking existing schemas (`worker/uv.lock` untouched).
 Status: done
 
+### S-132: Swift App & Kit v1.3.0 Wiring, Native Core ML SubRoformer, Capture Stepper/ETA/Resume & Shootout UI (`19p`)
+As a subtitler running the v1.3.0 karaoke and extraction workflows on Apple Silicon, I want native Core ML `SubRoformer` vocal separation with zero Python dependencies, full Swift-to-worker wiring for `19o`'s MLX commands and `[Sxx]` speaker metadata, an upgraded Capture & Queue `1 → 3.5` stepper with EWMA ETA, pause-after-stage, and orphan cleanup/resume, Dependencies cards for all 8 v1.3.0 audio models, a 30-second Vocal Separation Shootout UI with instant A/B audition, and an accurate 3-state Engine Shootout verdict.
+Acceptance:
+- [unit] `V130PipelineAndSubRoformerTests`: `WorkerProtocol+V130` round-trips `align_karaoke_syllables` (extended fields `selectedSource`, `rawConfidence`, `dryConfidence`, `dryStemPath`, `compareRawAndDry`, two-stage de-reverb) and `vocal_isolation_shootout` (`vocalIsolationShootoutResult`) verbatim with zero credentials; `MOSSSpeakerTagFormatter`, Stage 2 `WorkerSTTSegmentInput`, Stage 3.5 QA, Translate, and Conflict Judge preserve canonical `[Sxx]` speaker metadata.
+- [unit] `V130PipelineAndSubRoformerTests`: `SubRoformerEngine` parses `dsp.safetensors` (`f_center [128]`, `up [12000]`, `w [128, 48000]`), runs 48 kHz 2-second (`96,000`-sample, 4× OLA) subband analysis + 32-pt STFT (`[1, 128, 201, 128]`) → `MLComputeUnits.cpuAndGPU` / injectable `SubRoformerMaskInferencing` → stem `0` (vocals only) iSTFT/synthesis, and writes atomically to `Cache/<id>/stage15/vocal_isolated/SubRoformer.wav` without mutating source media.
+- [unit] `V130PipelineAndSubRoformerTests` & `V130AppWiringTests`: `CapturePipelineStepperModel` (`1 → 3.5`), `EWMAETAEstimator` (warmup + spike damping), `CaptureQueuePipelineController` (`Pause After Stage`, clean resume), and `StageCacheOrphanScanner` (partial temps, stale completed checkpoints, abandoned scratch, orphaned job folders under `Cache/`, preserving valid caches and `Projects/`) work cleanly.
+- [unit] `V130PipelineAndSubRoformerTests` & `V130AppWiringTests`: `LocalModelSpec.vocalAndAlignmentCatalog` exposes all 8 v1.3.0 vocal/alignment models (with license/runtime badges, MUSDB18-HQ non-commercial dataset notice on `archimickey/SubRoformer`, and `allow_patterns` Core ML package download), `VocalSeparationShootoutSheetView` / `VocalShootoutController` benchmark Core ML + MLX models with instant A/B audition, `EngineShootoutEngine` + `EngineShootoutSheetView` surface 3-state verdicts (`clearWinner`, `tie`, `inconclusive` / partial), and `ASSExporter` stays byte-identical.
+Status: done
+
 ---
 
 ## Seed Data

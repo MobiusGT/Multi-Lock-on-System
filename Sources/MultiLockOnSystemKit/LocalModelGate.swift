@@ -39,7 +39,7 @@ extension WorkerRequest {
     /// The worker process of this request puts the weights of a local language, vision or speech model in memory, or may do
     /// so when the quota of a cloud model runs out. Test answers load nothing.
     var loadsLocalModel: Bool {
-        !hasMockAnswers && (!localMLXModels.isEmpty || loadsLocalSpeechModel || hasLocalFallback || alignKaraokeSyllables != nil)
+        !hasMockAnswers && (!localMLXModels.isEmpty || loadsLocalSpeechModel || hasLocalFallback || alignKaraokeSyllables != nil || vocalIsolationShootout != nil)
     }
 
     var loadsLocalSpeechModel: Bool {

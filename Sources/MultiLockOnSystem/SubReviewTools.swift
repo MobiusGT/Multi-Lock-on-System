@@ -33,6 +33,7 @@ final class SubReviewTools {
     /// Work that takes longer than a moment. There is one at a time.
     enum Activity: Equatable {
         case findingSceneCuts
+        case separatingVocals(model: String)
         case timingSyllables(line: Int, of: Int)
     }
 

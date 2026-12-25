@@ -19,7 +19,7 @@ public enum CommandPaletteCommandID: String, CaseIterable, Sendable, Hashable, I
     case findReplace = "edit.find-replace", checkpoints = "file.checkpoints"
     case smartRewrap, qcFixIt, splitCue, contextRail, onionSkin, textLock, timingLock, translatorNote
     case undo = "edit.undo", redo = "edit.redo"
-    case sourcePreFlight, coverage, renderedQC, reextractSelection, engineShootout
+    case sourcePreFlight, coverage, renderedQC, reextractSelection, engineShootout, vocalShootout
     case rawSigns, translateCC, translateForeignSubs, translateUsingTranscript
     case export = "file.export", seasonAutoMaster, exportCSV, exportXLSX, importSpreadsheet
     case exportArchive, restoreArchive, sampleProject, relinkMedia
@@ -124,10 +124,11 @@ public enum CommandPaletteEngine {
         case .findReplace, .qcFixIt, .coverage: return cues
         case .checkpoints:
             return c.isTheaterQCActive ? .unavailable(reason: "Close Theater QC first") : cues
-        case .sourcePreFlight, .reextractSelection, .engineShootout:
+        case .sourcePreFlight, .reextractSelection, .engineShootout, .vocalShootout:
             if compare { return .unavailable(reason: "Open an extraction episode first") }
             guard c.hasActiveJob else { return job }
             if id == .engineShootout { return cues }
+            if id == .vocalShootout { return video }
             if id == .reextractSelection && !c.hasSelectedCue { return selection }
             return video
         case .rawSigns: return c.hasSignSource ? .available : video
@@ -181,6 +182,7 @@ public enum CommandPaletteEngine {
             case .renderedQC: return item(.inspectionAndQC, "Rendered Subtitle QC & Font Portability…", "Inspect ASS rendering in Export", ["libass"])
             case .reextractSelection: return item(.inspectionAndQC, "Re-Extract Selection…", "Review targeted OCR, STT or QA options", ["reextract"])
             case .engineShootout: return item(.inspectionAndQC, "Engine Shootout…", "Compare OCR or STT accuracy", ["benchmark", "wer", "cer"])
+            case .vocalShootout: return item(.inspectionAndQC, "30s Vocal Separation Shootout…", "Benchmark vocal separators with instant A/B audition", ["roformer", "subroformer", "karaoke", "dry vocals"])
             case .rawSigns: return item(.translationAndAI, "Translate Raw JP Signs…", "Review Japanese sign crops and placement")
             case .translateCC: return item(.translationAndAI, "Translate CC", "Open video-optional caption translation in AI Drafts")
             case .translateForeignSubs: return item(.translationAndAI, "Translate Foreign Subs / Relay", "Open relay translation in AI Drafts")

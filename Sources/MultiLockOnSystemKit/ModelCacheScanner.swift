@@ -11,12 +11,14 @@ public enum LocalModelKind: String, CaseIterable, Identifiable, Codable, Equatab
     case audioSTT = "Audio STT"
     case visionLLM = "Vision OCR"
     case speakerStitching = "Speaker Stitching"
+    case vocalSeparation = "Vocal Separation"
+    case forcedAlignment = "Forced Alignment"
 
     public var id: String { rawValue }
 
     public var requiredExtra: WorkerExtra {
         switch self {
-        case .audioSTT: .audio
+        case .audioSTT, .vocalSeparation, .forcedAlignment: .audio
         case .visionLLM: .mlxVLM
         case .speakerStitching: .diarization
         }
@@ -80,8 +82,17 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     public var isCustom: Bool
     /// When set, the model is linked in place on disk without copying into `models/`.
     public var linkedLocalPath: String?
+    /// Optional concise license badge shown on Dependencies cards (e.g., `MIT`, `GPL-3.0`, `Apache-2.0`, `CC-BY-NC-SA-4.0`).
+    public var licenseTag: String?
+    /// Optional runtime badge shown on Dependencies cards (e.g., `MLX`, `Core ML`).
+    public var runtimeTag: String?
+    /// Optional dataset/license notice surfaced on Dependencies cards (e.g., MUSDB18-HQ non-commercial notice).
+    public var datasetNotice: String?
+    /// Optional Hugging Face `allow_patterns` restricting snapshot downloads (e.g., SubRoformer Core ML package only).
+    public var downloadAllowPatterns: [String]?
 
     public static let wavLMRepoID = "microsoft/wavlm-base-plus-sv"
+    public var isCoreMLPackage: Bool { runtimeTag?.localizedCaseInsensitiveContains("Core ML") == true }
 
     /// 18i: what the loader of a built-in speech model for MLX opens. One name of each group must be there. A folder with the
     /// PyTorch files of the same model has a `config.json` and weights as well, but `mlx-whisper` cannot load them.
@@ -128,6 +139,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         }
         if let bytes = actualDiskBytes, bytes > 0 {
             parts.append("\(ModelCacheScanner.formatByteCount(bytes)) Storage")
+        } else if !approximateDownloadSize.isEmpty && estimatedStorageGB < 1.0 {
+            parts.append(approximateDownloadSize)
         } else if estimatedStorageGB > 0 {
             parts.append("~\(String(format: "%.1f", estimatedStorageGB)) GB Storage")
         } else if !approximateDownloadSize.isEmpty {
@@ -162,7 +175,11 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         note: String = "",
         requiredExtra: WorkerExtra,
         isCustom: Bool = false,
-        linkedLocalPath: String? = nil
+        linkedLocalPath: String? = nil,
+        licenseTag: String? = nil,
+        runtimeTag: String? = nil,
+        datasetNotice: String? = nil,
+        downloadAllowPatterns: [String]? = nil
     ) {
         self.id = id
         self.repoID = repoID
@@ -176,6 +193,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         self.requiredExtra = requiredExtra
         self.isCustom = isCustom
         self.linkedLocalPath = linkedLocalPath
+        self.licenseTag = licenseTag
+        self.runtimeTag = runtimeTag
+        self.datasetNotice = datasetNotice
+        self.downloadAllowPatterns = downloadAllowPatterns
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,6 +213,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         requiredExtra = try c.decodeIfPresent(WorkerExtra.self, forKey: .requiredExtra) ?? kind.requiredExtra
         isCustom = try c.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
         linkedLocalPath = try c.decodeIfPresent(String.self, forKey: .linkedLocalPath)
+        licenseTag = try c.decodeIfPresent(String.self, forKey: .licenseTag)
+        runtimeTag = try c.decodeIfPresent(String.self, forKey: .runtimeTag)
+        datasetNotice = try c.decodeIfPresent(String.self, forKey: .datasetNotice)
+        downloadAllowPatterns = try c.decodeIfPresent([String].self, forKey: .downloadAllowPatterns)
     }
 
     /// Creates a user-added Hugging Face model entry.
@@ -344,6 +369,117 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             estimatedStorageGB: 0.4,
             note: "Speaker Stitching across audio chunks. Install the diarization extra for WavLM embeddings.",
             requiredExtra: .diarization
+        ),
+
+        // v1.3.0 Karaoke Vocal Separation, De-Reverb & Forced Alignment Models (8 confirmed repos)
+        LocalModelSpec(
+            id: "subroformer-coreml",
+            repoID: SubRoformerModelBundle.repositoryID,
+            displayName: "SubRoformer 48 kHz (Core ML)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~220 MB Storage",
+            peakRAMGB: 1.2,
+            estimatedStorageGB: 0.22,
+            note: "Native Swift Core ML 4-stem vocal extractor (48 kHz, zero Python deps). Downloads only the Core ML package.",
+            requiredExtra: .audio,
+            licenseTag: "MIT",
+            runtimeTag: "Core ML",
+            datasetNotice: "MUSDB18-HQ non-commercial dataset notice: weights and Core ML package are MIT, while upstream training included MUSDB18-HQ (academic/non-commercial dataset terms). Review dataset terms for your intended use.",
+            downloadAllowPatterns: SubRoformerModelBundle.downloadAllowPatterns
+        ),
+        LocalModelSpec(
+            id: "karaoke-bs-roformer-anvuew",
+            repoID: KaraokeVocalIsolationModel.leadAndBacking.rawValue,
+            displayName: "BS-RoFormer Karaoke (anvuew)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~204 MB Storage",
+            peakRAMGB: 1.5,
+            estimatedStorageGB: 0.21,
+            note: "Separates lead vocals from backing harmonies and instruments (44.1 kHz stereo, MLX FP32).",
+            requiredExtra: .audio,
+            licenseTag: "GPL-3.0",
+            runtimeTag: "MLX"
+        ),
+        LocalModelSpec(
+            id: "bs-roformer-karaoke-becruily",
+            repoID: KaraokeVocalIsolationModel.leadAndBackingBecruily.rawValue,
+            displayName: "BS-RoFormer Karaoke (becruily)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~204 MB Storage",
+            peakRAMGB: 1.5,
+            estimatedStorageGB: 0.21,
+            note: "Alternative lead-vs-backing vocal separator trained by becruily (44.1 kHz stereo, MLX FP32).",
+            requiredExtra: .audio,
+            licenseTag: "Upstream Terms",
+            runtimeTag: "MLX"
+        ),
+        LocalModelSpec(
+            id: "dereverb-bs-roformer-anvuew",
+            repoID: KaraokeDereverbModel.bsRoformer.rawValue,
+            displayName: "BS-RoFormer De-Reverb (anvuew)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~204 MB Storage",
+            peakRAMGB: 1.5,
+            estimatedStorageGB: 0.21,
+            note: "Optional Stage-2 vocal de-reverb removing hall/echo tails from isolated vocals (SDR 22.5, MLX FP32).",
+            requiredExtra: .audio,
+            licenseTag: "GPL-3.0",
+            runtimeTag: "MLX"
+        ),
+        LocalModelSpec(
+            id: "mel-roformer-kim-vocal-2-mlx",
+            repoID: KaraokeVocalIsolationModel.kimVocal2.rawValue,
+            displayName: "Mel-RoFormer Kim Vocal 2 (MLX)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~457 MB Storage",
+            peakRAMGB: 1.8,
+            estimatedStorageGB: 0.46,
+            offloadRAMNote: "BF16",
+            note: "Default all-voices MLX vocal separator (44.1 kHz stereo, MIT license).",
+            requiredExtra: .audio,
+            licenseTag: "MIT",
+            runtimeTag: "MLX"
+        ),
+        LocalModelSpec(
+            id: "bs-roformer-viperx-ep317",
+            repoID: KaraokeVocalIsolationModel.idolAndDuet.rawValue,
+            displayName: "BS-RoFormer ViperX ep317 (MLX)",
+            kind: .vocalSeparation,
+            approximateDownloadSize: "~639 MB Storage",
+            peakRAMGB: 2.4,
+            estimatedStorageGB: 0.64,
+            note: "Full-band vocal extraction tuned for idol groups and duets (SDR 12.98, 44.1 kHz stereo, MLX FP32).",
+            requiredExtra: .audio,
+            licenseTag: "Upstream Terms",
+            runtimeTag: "MLX"
+        ),
+        LocalModelSpec(
+            id: "mms-300m-karaoke-ja-mlx",
+            repoID: KaraokeAlignerModel.mmsKaraokeJapanese.rawValue,
+            displayName: "MMS-300M Karaoke Aligner (JA)",
+            kind: .forcedAlignment,
+            approximateDownloadSize: "~1.26 GB Storage",
+            peakRAMGB: 2.0,
+            estimatedStorageGB: 1.26,
+            note: "Default Japanese Romaji/Kana karaoke syllable forced aligner (20 ms stride, trained on raw mixes).",
+            requiredExtra: .audio,
+            licenseTag: "CC-BY-NC-SA-4.0",
+            runtimeTag: "MLX",
+            datasetNotice: "Non-commercial license (CC-BY-NC-SA-4.0 fine-tune / CC-BY-NC-4.0 base facebook/mms-300m). Best started on raw mix."
+        ),
+        LocalModelSpec(
+            id: "qwen3-forced-aligner-06b-bf16",
+            repoID: KaraokeAlignerModel.qwen3.rawValue,
+            displayName: "Qwen3 ForcedAligner 0.6B (MLX)",
+            kind: .forcedAlignment,
+            approximateDownloadSize: "~1.84 GB Storage",
+            peakRAMGB: 2.4,
+            estimatedStorageGB: 1.84,
+            offloadRAMNote: "BF16",
+            note: "Multilingual syllable/word forced aligner across 11 languages (80 ms segment grid, Apache-2.0).",
+            requiredExtra: .audio,
+            licenseTag: "Apache-2.0",
+            runtimeTag: "MLX"
         ),
 
         // Vision OCR & JP->EN Local Models — Newest Families Only
@@ -546,6 +682,11 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         catalog.filter { $0.kind == .audioSTT }
     }
 
+    /// The 8 confirmed v1.3.0 vocal separation, de-reverb, and forced alignment models.
+    public static var vocalAndAlignmentCatalog: [LocalModelSpec] {
+        catalog.filter { $0.kind == .vocalSeparation || $0.kind == .forcedAlignment }
+    }
+
     /// Fine-tuned for one job: translating Japanese dialogue and signs into English.
     public var isJapaneseTranslator: Bool { repoID.contains("Japanese-to-English-Translator") }
 
@@ -710,12 +851,21 @@ public enum ModelCacheScanner: Sendable {
             }
         }
 
-        let hasConfig = files.contains("config.json")
-        let hasWeights = files.contains { name in
-            guard let ext = name.split(separator: ".").last, weightExtensions.contains(String(ext)) else { return false }
-            if name.contains("-of-") { return requiredShards.contains(name) }
-            return true
-        } && requiredShards.isSubset(of: files)
+        let hasConfig: Bool
+        let hasWeights: Bool
+        if spec.isCoreMLPackage {
+            let coreMLBundlePresent = SubRoformerModelBundle.locate(in: snapshot) != nil
+            hasConfig = coreMLBundlePresent
+            hasWeights = coreMLBundlePresent
+        } else {
+            let hasYAMLConfig = spec.kind == .vocalSeparation && files.contains { $0.hasSuffix(".yaml") || $0.hasSuffix(".yml") }
+            hasConfig = files.contains("config.json") || hasYAMLConfig
+            hasWeights = files.contains { name in
+                guard let ext = name.split(separator: ".").last, weightExtensions.contains(String(ext)) else { return false }
+                if name.contains("-of-") { return requiredShards.contains(name) }
+                return true
+            } && requiredShards.isSubset(of: files)
+        }
         let validSpeakerModel = spec.kind != .speakerStitching || (files.contains("preprocessor_config.json")
             && !files.isDisjoint(with: ["pytorch_model.bin", "model.safetensors"]))
         let hasRequiredFiles = spec.requiredFiles.allSatisfy { !files.isDisjoint(with: $0) }
@@ -831,6 +981,29 @@ public enum ModelCacheScanner: Sendable {
         spec: LocalModelSpec,
         destinationDirectory: URL
     ) -> [String] {
+        if let patterns = spec.downloadAllowPatterns, !patterns.isEmpty,
+           let patternsData = try? JSONEncoder().encode(patterns),
+           let patternsJSON = String(data: patternsData, encoding: .utf8)
+        {
+            let code = """
+            import functools, json, sys
+            sys.path.insert(0, "src")
+            from huggingface_hub import snapshot_download
+            from multi_lock_on_system_worker.model_download import download_model
+            repo_id, dest, mode, raw_patterns = sys.argv[1:5]
+            patterns = json.loads(raw_patterns)
+            download_model(
+                repo_id,
+                dest,
+                uses_hub_cache=(mode == "hub"),
+                snapshot_download=functools.partial(snapshot_download, allow_patterns=patterns),
+            )
+            """
+            return [
+                "run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
+                spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory", patternsJSON,
+            ]
+        }
         let code = """
         import sys
         sys.path.insert(0, "src")

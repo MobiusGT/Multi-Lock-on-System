@@ -173,6 +173,7 @@ extension AppModel {
         activeRunningStage = .stage2VisionOCR
         extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 2 Vision OCR…"
+        capturePipeline.beginStage(.stage2VisionOCR, jobUID: jobUID)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 2 Vision OCR…"
         try? container.mainContext.save()
@@ -184,6 +185,7 @@ extension AppModel {
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
+                self.capturePipeline.observeProgress(update.fraction)
                 // Switch Dock icon back to standby during prolonged rate-limit waits.
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
@@ -274,14 +276,17 @@ extension AppModel {
         }
 
         if let error {
+            capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: true)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 2 failed"
         } else if let outcome {
             if outcome.wasCancelled {
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false)
                 if !outcome.cues.isEmpty {
                     applyStage2Outputs(outcome.cues, to: job, stage1Cues: stage1Cues)
                 }
@@ -295,6 +300,7 @@ extension AppModel {
                     NotificationService.shared.notifyRateLimitPaused(jobTitle: job.title, detail: savedMsg)
                 }
             } else {
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: true, failed: false)
                 if let updatedStage1 = outcome.updatedStage1Cues {
                     syncUpdatedRecrops(updatedStage1, for: job, safeNames: safeNames)
                 }
@@ -716,6 +722,7 @@ extension AppModel {
         activeRunningStage = .stage35TranslationQA
         extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 3.5 Translation QA…"
+        capturePipeline.beginStage(.stage35TranslationQA, jobUID: jobUID)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 3.5 Translation QA…"
         try? container.mainContext.save()
@@ -727,6 +734,7 @@ extension AppModel {
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
                 self.extractionProgressFraction = update.fraction
                 self.extractionProgressText = update.message
+                self.capturePipeline.observeProgress(update.fraction)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
             }
@@ -797,14 +805,17 @@ extension AppModel {
         }
 
         if let error {
+            capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: true)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 3.5 QA failed"
         } else if let outcome {
             if outcome.wasCancelled {
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false)
                 if !outcome.suggestions.isEmpty {
                     applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 }
@@ -815,6 +826,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage35TranslationQA
             } else {
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: true, failed: false)
                 applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage35TranslationQA)

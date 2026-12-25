@@ -10,6 +10,7 @@ public struct CachedStage35QASuggestion: Identifiable, Equatable, Codable, Senda
     public var suggestedRevision: String
     public var rationale: String
     public var isAIGenerated: Bool
+    public var speakerLabel: String?
 
     public init(
         cueID: String,
@@ -17,7 +18,8 @@ public struct CachedStage35QASuggestion: Identifiable, Equatable, Codable, Senda
         alignedSourceSTT: String,
         suggestedRevision: String,
         rationale: String,
-        isAIGenerated: Bool = true
+        isAIGenerated: Bool = true,
+        speakerLabel: String? = nil
     ) {
         self.cueID = cueID
         self.originalEnglish = originalEnglish
@@ -25,6 +27,7 @@ public struct CachedStage35QASuggestion: Identifiable, Equatable, Codable, Senda
         self.suggestedRevision = suggestedRevision
         self.rationale = rationale
         self.isAIGenerated = isAIGenerated
+        self.speakerLabel = speakerLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -35,6 +38,7 @@ public struct CachedStage35QASuggestion: Identifiable, Equatable, Codable, Senda
         suggestedRevision = try c.decode(String.self, forKey: .suggestedRevision)
         rationale = try c.decodeIfPresent(String.self, forKey: .rationale) ?? ""
         isAIGenerated = try c.decodeIfPresent(Bool.self, forKey: .isAIGenerated) ?? true
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
     }
 }
 

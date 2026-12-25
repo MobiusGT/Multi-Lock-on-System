@@ -221,7 +221,8 @@ enum Stage35Runner {
                 alignedSourceSTT: $0.alignedSourceSTT,
                 suggestedRevision: $0.suggestedRevision,
                 rationale: $0.rationale,
-                isAIGenerated: true
+                isAIGenerated: true,
+                speakerLabel: $0.speakerLabel
             )
         }
 

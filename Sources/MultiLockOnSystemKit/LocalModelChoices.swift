@@ -44,6 +44,7 @@ public struct LocalModelChoices: Equatable, Sendable {
     public var emptyTitle: String {
         switch role {
         case .speechToText: "No local STT models installed"
+        case .karaokeAndVocalAudio: "No local vocal separation or alignment models installed"
         case .visionOCR: "No local Vision OCR models installed"
         case .textAndTranslation: "No local text or translation models installed"
         }
