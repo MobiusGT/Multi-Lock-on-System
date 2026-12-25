@@ -41,6 +41,8 @@ public struct KaraokeVocalistStyleProfile: Identifiable, Codable, Equatable, Has
     public var name: String
     /// The entry of the Character Sheet that it is for. Nil for a slot without one.
     public var characterID: UUID?
+    /// 19s: preserved canonical MOSS speaker tag (e.g. `"[S01]"`) for re-mapping without losing origin.
+    public var sourceSpeakerTag: String?
     public var role: KaraokeVocalistRole
     public var symbol: KaraokeVocalistSymbol?
     /// With the gradient, the slots and the choreography in its `animation`.
@@ -50,21 +52,21 @@ public struct KaraokeVocalistStyleProfile: Identifiable, Codable, Equatable, Has
     public var templates: [KaraokeScriptEvent]
 
     public init(
-        id: UUID = UUID(), name: String, characterID: UUID? = nil, role: KaraokeVocalistRole = .lead, symbol: KaraokeVocalistSymbol? = nil, style: KaraokeStyle = KaraokeStyle(),
+        id: UUID = UUID(), name: String, characterID: UUID? = nil, sourceSpeakerTag: String? = nil, role: KaraokeVocalistRole = .lead, symbol: KaraokeVocalistSymbol? = nil, style: KaraokeStyle = KaraokeStyle(),
         fill: KaraokeTagStyle = .kf, templates: [KaraokeScriptEvent] = []
     ) {
-        (self.id, self.name, self.characterID, self.role, self.symbol) = (id, name, characterID, role, symbol)
+        (self.id, self.name, self.characterID, self.sourceSpeakerTag, self.role, self.symbol) = (id, name, characterID, sourceSpeakerTag, role, symbol)
         (self.style, self.fill, self.templates) = (style, fill, templates)
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, characterID, role, symbol, style, fill, templates }
+    private enum CodingKeys: String, CodingKey { case id, name, characterID, sourceSpeakerTag, role, symbol, style, fill, templates }
 
     /// What this version does not know has its usual value.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func read<Value: Decodable>(_ key: CodingKeys) -> Value? { try? c.decodeIfPresent(Value.self, forKey: key) }
         self.init(
-            id: read(.id) ?? UUID(), name: read(.name) ?? "", characterID: read(.characterID), role: read(.role) ?? .lead, symbol: read(.symbol),
+            id: read(.id) ?? UUID(), name: read(.name) ?? "", characterID: read(.characterID), sourceSpeakerTag: read(.sourceSpeakerTag), role: read(.role) ?? .lead, symbol: read(.symbol),
             style: read(.style) ?? KaraokeStyle(), fill: read(.fill) ?? .kf, templates: read(.templates) ?? []
         )
     }
@@ -74,6 +76,7 @@ public struct KaraokeVocalistStyleProfile: Identifiable, Codable, Equatable, Has
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encodeIfPresent(characterID, forKey: .characterID)
+        try c.encodeIfPresent(sourceSpeakerTag, forKey: .sourceSpeakerTag)
         try c.encode(role, forKey: .role)
         try c.encodeIfPresent(symbol, forKey: .symbol)
         try c.encode(style, forKey: .style)

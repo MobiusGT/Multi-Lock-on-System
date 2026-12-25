@@ -94,7 +94,26 @@ extension AppModel {
         }
         if let preset { refreshSeasonThemes(of: preset) }
         let archivedPreset = preset.map(ArchivedShowPreset.init(record:))
-        let liveKaraoke = karaokeJobUID == job.uid ? currentKaraokeState() : zgmfxStore.loadKaraokeState(jobUID: job.uid)
+        let liveKaraoke: ZGMFXKaraokeState? = {
+            if karaokeJobUID == job.uid {
+                return currentKaraokeState()
+            }
+            var loaded = zgmfxStore.loadKaraokeState(jobUID: job.uid)
+            if subReviewTools.songs.isLoaded(job.uid) {
+                let loadedSongs = karaokeSongs(of: job.uid)
+                if loaded == nil && !loadedSongs.isEmpty {
+                    loaded = ZGMFXKaraokeState(
+                        rawLyrics: "",
+                        songStartMs: 0,
+                        songEndMs: 0,
+                        importedBlocks: loadedSongs
+                    )
+                } else if loaded != nil {
+                    loaded?.importedBlocks = loadedSongs.isEmpty ? nil : loadedSongs
+                }
+            }
+            return loaded
+        }()
         let signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
         let subCompare: SubCompareSession? = (includeActiveSubCompare && !subCompareRows.isEmpty)
             ? makeCurrentSubCompareSessionSnapshot()
@@ -110,6 +129,35 @@ extension AppModel {
         )
     }
 
+    /// Explicitly flushes all pending debounced and queued persistence (cue edits, Show Preset drafts,
+    /// SwiftData `mainContext` changes, karaoke state/songs/presets, and project JSON writes on
+    /// `sessionFiles` & `cacheFiles`) before building a `.stts` archive so an export started right
+    /// after an edit never misses the latest change.
+    func flushPendingSavesBeforeArchive(for jobUID: UUID? = nil) async throws {
+        try flushArchiveEdits()
+        guard savePresetDrafts() else {
+            throw ProjectArchiveError.ioFailed(presetDrafts.saveError ?? "Could not save pending Show Preset edits.")
+        }
+        if container.mainContext.hasChanges {
+            do {
+                try container.mainContext.save()
+            } catch {
+                throw ProjectArchiveError.ioFailed(error.localizedDescription)
+            }
+        }
+        if let activeKaraokeJob = karaokeJobUID, jobUID == nil || activeKaraokeJob == jobUID {
+            persistKaraokeState()
+        }
+        try subReviewTools.animations.flushPendingSaves()
+
+        let sessions = sessionFiles
+        await withCheckedContinuation { continuation in
+            sessions.async { continuation.resume() }
+        }
+        await waitForCacheWrites()
+        await subReviewTools.songs.finish()
+    }
+
     /// Exports a complete SHA-256 verified `.stts` off `@MainActor`.
     @discardableResult
     func exportProjectArchive(
@@ -117,6 +165,7 @@ extension AppModel {
         to destinationURL: URL,
         includeActiveSubCompare: Bool = false
     ) async throws -> ProjectArchiveManifest {
+        try await flushPendingSavesBeforeArchive(for: job.uid)
         let snapshot = try makeProjectArchiveSnapshot(for: job, includeActiveSubCompare: includeActiveSubCompare)
         let projectID = job.uid
         let title = job.title
@@ -385,6 +434,7 @@ extension ArchivedExtractionJob {
             speakerCentroids: job.speakerCentroids,
             trackCueInclusionOverrides: job.trackCueInclusionOverrides,
             localLyrics: job.localLyricsJSON == nil ? nil : job.localLyrics,
+            mossSpeakerMappings: job.mossSpeakerMappings.isEmpty ? nil : job.mossSpeakerMappings,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -440,6 +490,7 @@ extension ArchivedExtractionJob {
         job.speakerCentroids = speakerCentroids
         job.trackCueInclusionOverrides = trackCueInclusionOverrides
         job.localLyrics = localLyrics ?? [:]
+        job.mossSpeakerMappings = mossSpeakerMappings ?? []
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }
@@ -513,7 +564,8 @@ extension ArchivedSubtitleCue {
             dismissedHygieneRaw: cue.dismissedHygieneRaw,
             song: cue.song,
             frameTiming: cue.frameTiming,
-            karaokeRaw: cue.karaokeRaw
+            karaokeRaw: cue.karaokeRaw,
+            sttRawSpeakerTag: cue.sttRawSpeakerTag
         )
     }
 }
@@ -583,6 +635,7 @@ extension SubtitleCue {
         song = cue.song ?? SongTag()
         frameTiming = cue.frameTiming
         karaokeRaw = cue.karaokeRaw ?? ""
+        sttRawSpeakerTag = cue.sttRawSpeakerTag ?? ""
     }
 }
 

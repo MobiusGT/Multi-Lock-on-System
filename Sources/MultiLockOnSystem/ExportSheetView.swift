@@ -65,6 +65,11 @@ struct ExportSheetView: View {
     @State private var showQCDetails: Bool = false
     @State private var qcFixableCount = 0
     @State private var hygieneReport = SubtitleHygieneReport()
+    @State private var preExportGateReport = PreExportQCReport()
+    @State private var isRunningGateQC = false
+    @State private var showGateQCDetails = false
+    @State private var allowExportWithGateQCErrors = false
+    @State private var speakerMappingRequest: EpisodeSpeakerAssignmentRequest?
     @State private var qcFixRequest: QCFixItRequest?
     @State private var renderedQCRequest: RenderedSubtitleQCSheetRequest?
     @State private var alsoMuxMKV: Bool = false
@@ -212,6 +217,14 @@ struct ExportSheetView: View {
                             )
                         }
                         preflightSection
+                        PreExportQCGateCard(
+                            report: preExportGateReport,
+                            isScanning: isRunningGateQC,
+                            isExporting: exportTask != nil,
+                            isExpanded: $showGateQCDetails,
+                            allowOverrideErrors: $allowExportWithGateQCErrors,
+                            onAction: handleGateQCAction
+                        )
                         preExportQCSection
                         styleOverrideSection
                         if exportsASS {
@@ -296,6 +309,7 @@ struct ExportSheetView: View {
         }
         .frame(width: LayoutMetric.sheetWide, height: 584) // grid: ok modal sheet proportion
         .noInitialFocus()
+        .sheetUndoRouting(mainUndoManager ?? undoManager, fallback: model.mainUndoManager)
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
@@ -339,6 +353,20 @@ struct ExportSheetView: View {
             // 12-18: the missing-style check needs the rendered `[V4+ Styles]` names from pre-flight.
             guard preflight?.styleNames != nil else { return }
             await refreshQCReport()
+        }
+        .task(id: GateQCKey(
+            revision: loadedRevision,
+            offsetMs: styleDraft.globalTimingOffsetMs,
+            renderedASSHash: preflight?.renderedASS?.hashValue ?? 0,
+            exportsASS: usesASSRendering,
+            requiresSelfContainedFonts: !format.isStandalone && (format == .mkv || alsoMuxMKV),
+            fontCount: muxFontPaths.count
+        )) {
+            await refreshPreExportGateQC()
+        }
+        .sheet(item: $speakerMappingRequest) { request in
+            EpisodeSpeakerAssignmentSheet(request: request, parentUndoManager: mainUndoManager ?? undoManager)
+                .sheetCanvas()
         }
         .sheet(item: $qcFixRequest) { request in
             QCFixItSheetView(request: request) { [model, mainUndoManager, undoManager] proposals in
@@ -1351,6 +1379,88 @@ struct ExportSheetView: View {
         qcReport = report
         qcFixableCount = fixable
         hygieneReport = hygiene
+    }
+
+    private struct GateQCKey: Equatable {
+        let revision: UInt64?
+        let offsetMs: Int
+        let renderedASSHash: Int
+        let exportsASS: Bool
+        let requiresSelfContainedFonts: Bool
+        let fontCount: Int
+    }
+
+    private func refreshPreExportGateQC() async {
+        guard let context else {
+            preExportGateReport = PreExportQCReport()
+            isRunningGateQC = false
+            return
+        }
+        let revision = loadedRevision
+        let cues: [PreExportQCCueInput] = zip(context.table.cues, context.table.inputs).map { cue, input in
+            PreExportQCCueInput(id: input.id, exportable: cue)
+        }
+        let assScript = usesASSRendering ? preflight?.renderedASS : nil
+        let importedBlocks = context.options.importedKaraoke
+        let offsetMs = styleDraft.globalTimingOffsetMs
+        let width = context.options.videoWidth
+        let height = context.options.videoHeight
+        let fontPaths = muxFontPaths + context.fontDirectories
+        let requireFonts = !format.isStandalone && (format == .mkv || alsoMuxMKV)
+
+        isRunningGateQC = assScript != nil
+        let report = await PreExportQCRunner.evaluate(
+            cues: cues,
+            assScript: assScript,
+            importedKaraokeBlocks: importedBlocks,
+            globalTimingOffsetMs: offsetMs,
+            canvasWidth: width,
+            canvasHeight: height,
+            fontPaths: fontPaths,
+            requireSelfContainedFonts: requireFonts,
+            runStrictFontPass: assScript != nil
+        )
+        guard !Task.isCancelled, revision == loadedRevision else { return }
+        preExportGateReport = report
+        isRunningGateQC = false
+        if !report.hasErrors {
+            allowExportWithGateQCErrors = false
+        }
+    }
+
+    private func handleGateQCAction(_ action: PreExportQCFixAction) {
+        guard exportTask == nil else { return }
+        switch action {
+        case .jumpToCue(let cueID, let cueIndex):
+            if let cueID {
+                let dummy = SubtitleQCIssue(
+                    id: "gate-jump-\(cueID.uuidString)",
+                    severity: .error,
+                    category: .flashDuration,
+                    cueIndex: cueIndex,
+                    cueID: cueID,
+                    timecodeLabel: "",
+                    summary: "",
+                    measuredValue: ""
+                )
+                jumpToQCIssue(dummy)
+            } else {
+                model.sidebar = .sttCompare
+                dismiss()
+            }
+        case .openSpeakerMapping:
+            if let context, !context.isComparison {
+                speakerMappingRequest = EpisodeSpeakerAssignmentRequest(jobUID: context.id)
+            } else {
+                model.sidebar = .sttCompare
+                dismiss()
+            }
+        case .openFontPortability:
+            openRenderedQC(initialTab: .fontPortability)
+        case .openKaraokeWorkspace:
+            model.sidebar = .karaoke
+            dismiss()
+        }
     }
 
     /// Lints and counts the mechanical fixes on the same snapshot. Neither changes a cue.
@@ -2841,8 +2951,10 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(focusedField == nil ? .defaultAction : nil)
-            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && !includePGSSUP && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true))
-            .help("Write selected subtitle files to the destination folder (Return)")
+            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && !includePGSSUP && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true) || (preExportGateReport.hasErrors && !allowExportWithGateQCErrors))
+            .help(preExportGateReport.hasErrors && !allowExportWithGateQCErrors
+                  ? "Resolve Pre-Export & Karaoke QC errors above or enable the override checkbox to export anyway"
+                  : "Write selected subtitle files to the destination folder (Return)")
         }
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.md)

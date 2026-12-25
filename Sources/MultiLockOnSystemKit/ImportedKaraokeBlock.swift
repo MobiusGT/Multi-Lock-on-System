@@ -7,8 +7,12 @@ public struct ImportedKaraokeLine: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     /// The line as it is in the script.
     public var event: KaraokeScriptEvent
+    /// 19s: preserved original MOSS `[Sxx]` actor metadata so mapped Song Block lines can be re-mapped.
+    public var rawActorTag: String?
 
-    public init(id: UUID = UUID(), event: KaraokeScriptEvent) { (self.id, self.event) = (id, event) }
+    public init(id: UUID = UUID(), event: KaraokeScriptEvent, rawActorTag: String? = nil) {
+        (self.id, self.event, self.rawActorTag) = (id, event, rawActorTag)
+    }
 
     /// A field that nobody touched is written as it was read, so only a changed line gets another text.
     public var karaoke: CueKaraoke {

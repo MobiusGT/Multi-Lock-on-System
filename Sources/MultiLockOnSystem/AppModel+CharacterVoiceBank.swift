@@ -683,6 +683,9 @@ extension AppModel {
                 if previousCueLabels[cue.uid] == nil {
                     previousCueLabels[cue.uid] = cue.sttSpeakerLabel
                 }
+                if cue.sttRawSpeakerTag.isEmpty, let canonicalTag = MOSSSpeakerMappingEngine.canonicalTag(for: current) {
+                    cue.sttRawSpeakerTag = canonicalTag
+                }
                 cue.sttSpeakerLabel = targetName
                 nextCueLabels[cue.uid] = targetName
                 updatedCueCount += 1

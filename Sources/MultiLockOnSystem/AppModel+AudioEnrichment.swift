@@ -545,7 +545,10 @@ extension AppModel {
             cue.sttReconciliationSource = ""
             cue.sttReconciliationNote = ""
             // A diarizer's own label is a result. A name someone gave a speaker is an edit.
-            if diarized.contains(cue.sttSpeakerLabel) { cue.sttSpeakerLabel = "" }
+            if diarized.contains(cue.sttSpeakerLabel) || MOSSSpeakerMappingEngine.isUnresolvedTag(cue.sttSpeakerLabel) {
+                cue.sttSpeakerLabel = ""
+            }
+            cue.sttRawSpeakerTag = ""
             cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.sttMeaningDivergence.rawValue }
                 .joined(separator: "|")
         }
@@ -559,6 +562,7 @@ extension AppModel {
     /// Clears what the episode itself keeps of its transcription. The caller saves.
     func forgetTranscription(of job: ExtractionJob) {
         job.speakerCentroids = []
+        job.mossSpeakerMappings = []
         job.staleStages.subtract([.stage15AudioSTT, .stage25Enrichment])
     }
 
@@ -588,6 +592,9 @@ extension AppModel {
             cue.sttRomanized = aligned.romanized
             cue.sttEnglish = aligned.english
             cue.sttSpeakerLabel = aligned.speakerLabel
+            if let canonicalTag = MOSSSpeakerMappingEngine.canonicalTag(for: aligned.speakerLabel) {
+                cue.sttRawSpeakerTag = canonicalTag
+            }
             cue.sttPrimaryDialogueText = aligned.primaryDialogueText
             cue.sttMossDialogueText = aligned.mossDialogueText
             cue.sttReconciliationSource = aligned.reconciliationSource

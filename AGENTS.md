@@ -50,7 +50,7 @@ The local uv-managed Python package `multi_lock_on_system_worker` lives under `w
 
 - Use swift-testing-expert for unit tests in `Tests/` and test-mac-app for `SelfTest.swift` and live app verification. Use a temporary store, never the user's real Application Support store.
 - Follow the session verification gate. Fast syntax and type checks are appropriate at major boundaries. Defer heavy .app builds, .dmg packaging and snapshot runs to milestone boundaries. Use `./build.sh`, `tools/selftest.sh`, `tools/snap.sh` and the grid and layout checks when scheduled.
-- Lean gate: a feature milestone runs only debug `swift build`, filtered tests and `tools/grid-lint.sh`. Never run `swift build -c release`, frame-time or 120 Hz profiling loops, the full 15-part `swift test`, `./build.sh`, `tools/selftest.sh` or snapshots before the single release gate (`19t`).
+- Lean gate: a feature milestone runs only debug `swift build`, filtered tests and `tools/grid-lint.sh`. Never run `swift build -c release`, frame-time or 120 Hz profiling loops, the full 15-part `swift test`, `./build.sh`, `tools/selftest.sh` or snapshots before the single release gate (`19v`).
 - Run worker tests with `cd worker && uv run --locked --extra dev --extra mastering --extra romanize pytest` after `uv lock --check`.
 - `mls-cli` (`Sources/MLSCLI/`, logic in `MLSCLICommandEngine`) ships beside the app executable. Keep it offline, non-AI and free of SwiftUI and SwiftData, and keep `MLSCLICommandEngine.versionString` equal to `CFBundleShortVersionString`.
 - `tools/check-bundle.sh <app>` must pass on every built bundle. It requires arm64-only app and `mls-cli` executables, non-empty `Metadata.appintents` and valid signatures. `build.sh` runs it before installing.

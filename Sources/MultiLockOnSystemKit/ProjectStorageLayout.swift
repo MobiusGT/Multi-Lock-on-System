@@ -13,6 +13,8 @@ public struct ProjectStorageLayout: Sendable, Equatable {
     }
 
     public var projectsRoot: URL { baseURL.appending(component: "Projects", directoryHint: .isDirectory) }
+    /// 19s: rotating pre-open backups of the SwiftData SQLite store, strictly outside disposable `Cache/`.
+    public var swiftDataBackupsRoot: URL { baseURL.appending(path: "Backups/swiftdata", directoryHint: .isDirectory) }
     public var cacheRoot: URL { baseURL.appending(component: "Cache", directoryHint: .isDirectory) }
     public var packetIndexCacheRoot: URL { cacheRoot.appending(component: "packet_index", directoryHint: .isDirectory) }
     /// 19g: the moving pictures of the karaoke gallery.

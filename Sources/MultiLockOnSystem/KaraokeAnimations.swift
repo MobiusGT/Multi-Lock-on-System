@@ -92,6 +92,7 @@ final class KaraokeAnimationShelf {
     @ObservationIgnored private let defaults: UserDefaults?
     /// 19j: the file of the saved presets. Without one they are in the settings, as they were before.
     @ObservationIgnored private var store: KaraokePresetStore?
+    @ObservationIgnored private var hasPendingPresetSave = false
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
@@ -126,11 +127,24 @@ final class KaraokeAnimationShelf {
         (saved, message) = (new, nil)
         do {
             if let store { try store.save(new) } else { defaults?.set(try JSONEncoder().encode(new), forKey: Self.key) }
+            hasPendingPresetSave = false
         } catch {
+            hasPendingPresetSave = true
             message = .init(text: "Couldn’t save your karaoke presets. \(error.localizedDescription)", isError: true)
         }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in shelf.change(name, undoManager: undoManager) { $0 = old } }
         undoManager?.setActionName(name)
+    }
+
+    /// 19s: flushes any pending or retried karaoke preset save before building a project archive.
+    func flushPendingSaves() throws {
+        guard hasPendingPresetSave else { return }
+        if let store {
+            try store.save(saved)
+        } else {
+            defaults?.set(try JSONEncoder().encode(saved), forKey: Self.key)
+        }
+        hasPendingPresetSave = false
     }
 
     /// The packs that a saved preset belongs to, by their names.

@@ -529,7 +529,7 @@ private struct STTCompareWorkspace: View {
                 .sheetCanvas()
         }
         .sheet(item: $speakerAssignmentRequest) { request in
-            EpisodeSpeakerAssignmentSheet(request: request)
+            EpisodeSpeakerAssignmentSheet(request: request, parentUndoManager: undoManager)
                 .sheetCanvas()
         }
         .onChange(of: selectedCue?.uid) { _, _ in

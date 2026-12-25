@@ -531,6 +531,11 @@ struct AppViewHelpCommandSet: Commands {
             Button("Open Logs Folder") {
                 AppDiagnostics.openLogsFolder()
             }
+            Button("Reveal Database Backups Folder") {
+                let dir = SwiftDataBackupManager.defaultBackupsDirectory(for: Store.url)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                NSWorkspace.shared.activateFileViewerSelecting([dir])
+            }
             Button("Copy Diagnostic Report") {
                 Task { await model.copyDiagnosticReport() }
             }
@@ -633,16 +638,40 @@ enum Store {
         return dir.appending(path: AppConstants.storeFilename)
     }
 
-    static func makeContainer() -> ModelContainer {
+    /// 19s: populated if `makeContainer()` had to quarantine an unreadable store and recover at startup.
+    static var lastRecoveryOutcome: SwiftDataRecoveryOutcome? = nil
+
+    static func makeContainer(
+        at storeURL: URL = url,
+        backupsDirectory: URL? = nil,
+        maxBackups: Int = SwiftDataBackupManager.defaultMaxBackups
+    ) -> ModelContainer {
+        lastRecoveryOutcome = nil
         do {
-            return try ModelContainer(
-                for: ExtractionJob.self,
-                SubtitleCue.self,
-                ShowPreset.self,
-                configurations: ModelConfiguration(url: url)
-            )
+            let opened = try SwiftDataBackupManager.openOrRecover(
+                storeURL: storeURL,
+                backupsDirectory: backupsDirectory,
+                maxBackups: maxBackups
+            ) { targetURL in
+                try ModelContainer(
+                    for: ExtractionJob.self,
+                    SubtitleCue.self,
+                    ShowPreset.self,
+                    configurations: ModelConfiguration(url: targetURL)
+                )
+            }
+            if let recovery = opened.recovery {
+                lastRecoveryOutcome = recovery
+                DiagnosticLogger.shared.log(
+                    .warning,
+                    "swiftdata_recovery",
+                    recovery.summaryTitle,
+                    fields: ["quarantine": recovery.quarantine.quarantinedDirectoryPath]
+                )
+            }
+            return opened.container
         } catch {
-            fatalError("Could not open the database at \(url.path): \(error)")
+            fatalError("Could not open or recover the database at \(storeURL.path): \(error)")
         }
     }
 }

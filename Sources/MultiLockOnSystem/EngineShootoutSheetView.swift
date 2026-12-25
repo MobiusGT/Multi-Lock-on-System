@@ -199,6 +199,10 @@ struct EngineShootoutSheetView: View {
                                 Text(candidate.model)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
+                                let isLocal = candidate.engineSlug != Stage2VisionEngine.geminiAPI.rawValue
+                                    && candidate.engineSlug != Stage2VisionEngine.openAICustomVision.rawValue
+                                    && candidate.engineSlug != Stage15STTEngine.cloudSTT.rawValue
+                                ModelTierBadges(modelID: candidate.model, local: isLocal)
                             }
                         }
                         .toggleStyle(.checkbox)

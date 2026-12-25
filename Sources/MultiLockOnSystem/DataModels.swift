@@ -99,6 +99,8 @@ final class ExtractionJob {
     var mediaSourceDescriptorJSON: String? = nil
     /// 12-14b optional Stage 1.5 `[EpisodeSpeakerCentroid]` JSON (nil for pre-12-14b jobs or non-diarized runs).
     var speakerCentroidsJSON: String? = nil
+    /// 19s optional persisted MOSS `[Sxx]` speaker-to-character mappings JSON (nil for unmapped jobs).
+    var mossSpeakerMappingsJSON: String? = nil
     /// 12-20b-1 optional manual per-cue inclusion/exclusion overrides for the Signs & Songs Track Builder.
     var trackCueInclusionOverridesJSON: String? = nil
     /// Until a Show Preset is linked, the episode has one opening and one ending.
@@ -156,6 +158,24 @@ final class ExtractionJob {
                       let json = String(data: data, encoding: .utf8)
             {
                 speakerCentroidsJSON = json
+            }
+        }
+    }
+
+    var mossSpeakerMappings: [MOSSSpeakerMappingEntry] {
+        get {
+            guard let data = mossSpeakerMappingsJSON?.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([MOSSSpeakerMappingEntry].self, from: data)
+            else { return [] }
+            return decoded
+        }
+        set {
+            if newValue.isEmpty {
+                mossSpeakerMappingsJSON = nil
+            } else if let data = try? JSONEncoder().encode(newValue),
+                      let json = String(data: data, encoding: .utf8)
+            {
+                mossSpeakerMappingsJSON = json
             }
         }
     }
@@ -449,6 +469,8 @@ nonisolated final class SubtitleCue {
     var sttRomanized: String = ""
     var sttEnglish: String = ""
     var sttSpeakerLabel: String = ""
+    /// 19s: preserved canonical MOSS `[Sxx]` source tag (empty before mapping or for non-MOSS speakers).
+    var sttRawSpeakerTag: String = ""
     var sttPrimaryDialogueText: String = ""
     var sttMossDialogueText: String = ""
     var sttReconciliationSource: String = ""

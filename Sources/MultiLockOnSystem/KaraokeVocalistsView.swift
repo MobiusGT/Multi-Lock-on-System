@@ -13,6 +13,7 @@ struct KaraokeSongVocalists: View {
     @State private var isOpen = false
     /// The vocalist whose look is open.
     @State private var shown: UUID?
+    @State private var speakerMappingRequest: EpisodeSpeakerAssignmentRequest?
 
     var body: some View {
         let cast = song.cast ?? KaraokeVocalistCast(), names = cast.profiles.map(\.name).joined(separator: ", ")
@@ -44,6 +45,12 @@ struct KaraokeSongVocalists: View {
                         Button("Save as Preset", systemImage: "square.and.arrow.down.on.square") { model.saveSongPreset(of: song.id, in: episode, undoManager: undoManager) }
                             .help("Keep these vocalists, the template and the choreography under Custom in the Karaoke Library, for other shows. Lyrics are not in it")
                     }
+                    if episode != KaraokeSongShelf.looseEpisode && model.hasMOSSSpeakers(for: episode) {
+                        Button("Map [Sxx] Speakers…", systemImage: "person.wave.2") {
+                            speakerMappingRequest = EpisodeSpeakerAssignmentRequest(jobUID: episode)
+                        }
+                        .help("Map canonical MOSS [Sxx] speaker tags to Character Sheet entries or custom names across cues and Song Block vocalists (⌘Z)")
+                    }
                 }
                 .controlSize(.small)
                 if !cast.profiles.isEmpty {
@@ -51,6 +58,10 @@ struct KaraokeSongVocalists: View {
                     contrast(cast)
                 }
             }
+        }
+        .sheet(item: $speakerMappingRequest) { request in
+            EpisodeSpeakerAssignmentSheet(request: request, parentUndoManager: undoManager)
+                .sheetCanvas()
         }
     }
 

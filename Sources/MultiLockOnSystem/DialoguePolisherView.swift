@@ -75,10 +75,19 @@ struct DialoguePolisherSheet: View {
             Spacer(minLength: Space.sm)
 
             if !session.providerModelLabel.isEmpty {
-                Text(session.providerModelLabel)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: Space.xs) {
+                    if HostedModelDescriptor.tierBadgeTitle(for: session.providerModelLabel) != nil {
+                        ModelTierBadges(
+                            modelID: session.providerModelLabel,
+                            local: false,
+                            showAccessBadge: false
+                        )
+                    }
+                    Text(session.providerModelLabel)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Button("Close") {

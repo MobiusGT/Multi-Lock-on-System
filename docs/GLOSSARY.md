@@ -126,6 +126,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Stop | Cancel the active extraction stage cleanly | Abort, Kill, Halt |
 | Pause After Stage | Finish the active extraction stage and pause before the next stage begins so you can inspect results or **Resume** later | Soft Stop, Breakpoint |
 | Clean Orphans | Remove abandoned temporary files, stale completed checkpoints, and orphaned job folders under `Cache/` without touching `Projects/` or source media | Purge Cache, Wipe Temp |
+| MOSS [Sxx] Speaker Mapping | Link canonical `[S01]`, `[S02]`, … diarization tags to Character Sheet entries or custom names across unlocked cues and Song Block vocalists in one `⌘Z` step while preserving raw `[Sxx]` tags for re-mapping | Speaker Rename, Tag Replace |
+| Pre-Export & Karaoke QC Gate | Unified export check for Karaoke `<= 600` events/line, `\blur <= 10`, zero animated vector `\clip(m …)` in `\t(…)`, strict font attachments (`allowSystemFontFallback: false`), single-row overlaps, empty/zero-duration cues, unresolved `[Sxx]` tags, and out-of-order timestamps | Export Linter, Sanity Check |
 | Vocal Separation Shootout… | Benchmark selected vocal separation models (including native Core ML **SubRoformer** and MLX RoFormer models) on a 30-second clip with instant A/B audition | Stem Benchmark, Vocal Compare |
 | New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too. One that is still called **New Show Preset** takes the title of its anime with the first import | Add Profile, Edit Title |
 | Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |

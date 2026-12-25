@@ -1158,6 +1158,9 @@ final class AppModel {
     }
     var settingsScrollTarget: String? = nil
 
+    /// 19s: set on startup if `SwiftDataBackupManager` had to quarantine an unreadable store and recover.
+    var swiftDataRecoveryOutcome: SwiftDataRecoveryOutcome? = Store.lastRecoveryOutcome
+
     /// Opens Settings → Dependencies at one of its rows or sections. The window itself must be open or opened by the caller.
     func showDependencies(at target: String) {
         settingsScrollTarget = target

@@ -51,17 +51,46 @@ public enum HostedPricingTier: String, Codable, Sendable {
 public struct HostedModelDescriptor: Identifiable, Sendable {
     public static let customAPIModels = ["gpt-6-luna", "gpt-6.2-sol", "claude-sonnet-5-5", "claude-opus-5-5"]
     public let id: String
+    public let isLocal: Bool
     public let pricingTier: HostedPricingTier
     public let freeTierSummary: String?
 
+    /// Flagship tier badge label when the hosted model belongs to a named tier (such as `"Helium"`).
+    public var tierBadgeTitle: String? {
+        guard !isLocal else { return nil }
+        return Self.tierBadgeTitle(for: id)
+    }
+
+    public var isHeliumTier: Bool {
+        tierBadgeTitle == "Helium"
+    }
+
+    /// Resolves a flagship tier badge (`"Helium"`) from a model ID or compound provider/model label.
+    public static func tierBadgeTitle(for modelID: String) -> String? {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let canonical = GeminiModelCatalog.canonicalModelID(trimmed).lowercased()
+        let slug = canonical.hasPrefix("models/") ? String(canonical.dropFirst("models/".count)) : canonical
+        if slug == GeminiModelCatalog.heliumModelID
+            || slug.contains(GeminiModelCatalog.heliumModelID)
+            || slug.contains("gemini-4-hydrogen")
+        {
+            return "Helium"
+        }
+        return nil
+    }
+
     public init(id: String, local: Bool = false) {
         self.id = id
+        self.isLocal = local
         if local {
             pricingTier = .localFree
             freeTierSummary = nil
             return
         }
-        switch id.lowercased() {
+        let canonical = GeminiModelCatalog.canonicalModelID(id).lowercased()
+        let slug = canonical.hasPrefix("models/") ? String(canonical.dropFirst("models/".count)) : canonical
+        switch slug {
         case GeminiModelCatalog.defaultCloudSTTModelID:
             pricingTier = .optionalFreeAPI
             freeTierSummary = "Optional Free API: 30 RPM / 300 RPD; >20 MB auto-uploads via Files API"

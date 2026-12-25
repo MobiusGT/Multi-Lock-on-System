@@ -36,14 +36,36 @@ struct ContentView: View {
                 NavigationSplitView {
                     sidebar
                 } detail: {
-                    detailWorkspace
-                        .workspaceCanvas()
-                        .overlay(alignment: .bottom) {
-                            VStack(spacing: 0) {
-                                SeasonSongNotice()
-                                NoiseNoticeBar()
-                            }
+                    VStack(spacing: 0) {
+                        if let recovery = model.swiftDataRecoveryOutcome {
+                            InlineBanner(
+                                symbol: "externaldrive.badge.exclamationmark",
+                                title: recovery.summaryTitle,
+                                detail: recovery.summaryDetail,
+                                tone: .warning,
+                                actionTitle: "Dismiss",
+                                actionHelp: "Dismiss this database recovery notice",
+                                secondaryActionTitle: "Show Preserved Copy",
+                                secondaryActionHelp: "Reveal the untouched quarantined database files in Finder",
+                                secondaryAction: {
+                                    NSWorkspace.shared.activateFileViewerSelecting([recovery.quarantine.quarantinedDirectoryURL])
+                                },
+                                action: {
+                                    model.swiftDataRecoveryOutcome = nil
+                                }
+                            )
+                            .padding(.horizontal, Space.lg)
+                            .padding(.top, Space.sm)
                         }
+                        detailWorkspace
+                    }
+                    .workspaceCanvas()
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            SeasonSongNotice()
+                            NoiseNoticeBar()
+                        }
+                    }
                 }
                 .inspector(isPresented: $model.showInspector) {
                     InspectorPanel()

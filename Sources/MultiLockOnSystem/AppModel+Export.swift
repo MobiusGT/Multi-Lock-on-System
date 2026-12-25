@@ -709,6 +709,8 @@ nonisolated struct ExportPreflight: Sendable {
     /// 12-18 `[V4+ Styles]` names the rendered `.ass` defines (master, OP/ED templates and karaoke),
     /// for the QC missing-style check. Nil when the export writes no `.ass`.
     var styleNames: Set<String>?
+    /// 19s rendered `.ass` payload reused by `PreExportQCEngine` & strict `inspectASS(allowSystemFontFallback: false)`.
+    var renderedASS: String?
 }
 
 extension ExportContext {
@@ -762,6 +764,7 @@ extension ExportContext {
         }
         try Task.checkCancellation()
         let rendered = ASSExporter.render(prepared, options: draft)
+        report.renderedASS = rendered
         report.styleNames = SubtitleQCLinter.styleNames(inASS: rendered)
         report.fonts = try await ASSFontInspector.inspect(ass: rendered)
         return report

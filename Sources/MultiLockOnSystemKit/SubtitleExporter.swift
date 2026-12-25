@@ -301,15 +301,18 @@ public enum SRTExporter: Sendable {
 
     public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
         let valid = filterAndSort(cues)
-        var blocks: [String] = []
-        blocks.reserveCapacity(valid.count)
+        struct Entry {
+            var startMs: Int
+            var endMs: Int
+            var body: String
+        }
+        var entries: [Entry] = []
+        entries.reserveCapacity(valid.count)
 
-        for (offset, cue) in valid.enumerated() {
-            let number = offset + 1
-            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffsetMs)))
-            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffsetMs))
-            let start = formatTimestamp(shiftedStart)
-            let end = formatTimestamp(shiftedEnd)
+        let offset = SubtitleTime.clamp(timingOffsetMs)
+        for cue in valid {
+            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + offset))
+            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + offset)
 
             var body = normalizeLineEndings(cue.text)
             let secondary = normalizeLineEndings(cue.secondaryText)
@@ -324,10 +327,27 @@ public enum SRTExporter: Sendable {
                 body = "<i>\(body)</i>"
             }
 
-            blocks.append("\(number)\n\(start) --> \(end)\n\(body)")
+            guard !body.isEmpty else { continue }
+
+            // Deduplicate consecutive or overlapping identical cues while preserving monotonic timestamps.
+            if let matchIndex = entries.indices.reversed().first(where: {
+                entries[$0].body == body && entries[$0].endMs >= shiftedStart
+            }) {
+                entries[matchIndex].endMs = max(entries[matchIndex].endMs, shiftedEnd)
+            } else {
+                entries.append(Entry(startMs: shiftedStart, endMs: shiftedEnd, body: body))
+            }
         }
 
-        guard !blocks.isEmpty else { return "" }
+        guard !entries.isEmpty else { return "" }
+        var blocks: [String] = []
+        blocks.reserveCapacity(entries.count)
+        for (offset, entry) in entries.enumerated() {
+            let number = offset + 1
+            let start = formatTimestamp(entry.startMs)
+            let end = formatTimestamp(entry.endMs)
+            blocks.append("\(number)\n\(start) --> \(end)\n\(entry.body)")
+        }
         return blocks.joined(separator: "\n\n") + "\n"
     }
 }
@@ -352,14 +372,19 @@ public enum VTTExporter: Sendable {
 
     public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
         let valid = filterAndSort(cues)
-        var blocks: [String] = []
-        blocks.reserveCapacity(valid.count)
+        struct Entry {
+            var startMs: Int
+            var endMs: Int
+            var isTop: Bool
+            var body: String
+        }
+        var entries: [Entry] = []
+        entries.reserveCapacity(valid.count)
 
+        let offset = SubtitleTime.clamp(timingOffsetMs)
         for cue in valid {
-            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + SubtitleTime.clamp(timingOffsetMs)))
-            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + SubtitleTime.clamp(timingOffsetMs))
-            let start = formatTimestamp(shiftedStart)
-            let end = formatTimestamp(shiftedEnd)
+            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + offset))
+            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + offset)
 
             let primary = convertText(cue.text, defaultItalic: cue.isItalic)
             var isTop = cue.zone == .top || primary.hasTopAlignment
@@ -377,11 +402,26 @@ public enum VTTExporter: Sendable {
             }
 
             guard !body.isEmpty else { continue }
-            let settings = isTop ? " line:10%" : ""
-            blocks.append("\(start) --> \(end)\(settings)\n\(body)")
+
+            // Deduplicate consecutive or overlapping identical cues (same text & cue settings) with monotonic timestamps.
+            if let matchIndex = entries.indices.reversed().first(where: {
+                entries[$0].body == body && entries[$0].isTop == isTop && entries[$0].endMs >= shiftedStart
+            }) {
+                entries[matchIndex].endMs = max(entries[matchIndex].endMs, shiftedEnd)
+            } else {
+                entries.append(Entry(startMs: shiftedStart, endMs: shiftedEnd, isTop: isTop, body: body))
+            }
         }
 
-        guard !blocks.isEmpty else { return "WEBVTT\n" }
+        guard !entries.isEmpty else { return "WEBVTT\n" }
+        var blocks: [String] = []
+        blocks.reserveCapacity(entries.count)
+        for entry in entries {
+            let start = formatTimestamp(entry.startMs)
+            let end = formatTimestamp(entry.endMs)
+            let settings = entry.isTop ? " line:10%" : ""
+            blocks.append("\(start) --> \(end)\(settings)\n\(entry.body)")
+        }
         return "WEBVTT\n\n" + blocks.joined(separator: "\n\n") + "\n"
     }
 

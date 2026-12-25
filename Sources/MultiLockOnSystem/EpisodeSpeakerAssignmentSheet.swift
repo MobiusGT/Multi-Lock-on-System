@@ -37,13 +37,24 @@ struct EpisodeSpeakersToolbarButton: View {
 struct EpisodeSpeakerAssignmentSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.undoManager) private var environmentUndoManager
     @Query(sort: \ShowPreset.createdAt, order: .reverse) private var presets: [ShowPreset]
 
     let request: EpisodeSpeakerAssignmentRequest
+    let parentUndoManager: UndoManager?
+
+    init(request: EpisodeSpeakerAssignmentRequest, parentUndoManager: UndoManager? = nil) {
+        self.request = request
+        self.parentUndoManager = parentUndoManager
+    }
+
+    private var effectiveUndoManager: UndoManager? {
+        parentUndoManager ?? model.mainUndoManager ?? environmentUndoManager
+    }
 
     @State private var selectedPresetUID: UUID? = nil
     @State private var rows: [SpeakerAssignmentRowState] = []
+    @State private var hasMOSSSpeakers: Bool = false
     @State private var statusBanner: String? = nil
 
     private var job: ExtractionJob? {
@@ -87,7 +98,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
                 bannerRow(statusBanner, symbol: "info.circle.fill", tone: .info)
             }
 
-            if rows.isEmpty {
+            if rows.isEmpty && !hasMOSSSpeakers {
                 ContentUnavailableView {
                     Label("No Diarized Speakers", systemImage: "person.wave.2")
                 } description: {
@@ -96,14 +107,29 @@ struct EpisodeSpeakerAssignmentSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 160)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        ForEach($rows) { $row in
-                            speakerRowCard($row)
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        if hasMOSSSpeakers {
+                            MOSSSpeakerMappingSection(
+                                jobUID: request.jobUID,
+                                presetUID: activePreset?.uid,
+                                characterSheet: activeSheet,
+                                activeUndoManager: effectiveUndoManager
+                            ) { _ in
+                                rebuildMatches()
+                            }
+                        }
+
+                        if !rows.isEmpty {
+                            VStack(alignment: .leading, spacing: Space.sm) {
+                                ForEach($rows) { $row in
+                                    speakerRowCard($row)
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, Space.xs)
                 }
-                .frame(maxHeight: 400)
+                .frame(maxHeight: 420)
             }
 
             footerSection
@@ -112,6 +138,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
         .frame(width: LayoutMetric.sheetWide)
         .gridArea("speaker-assignment-sheet")
         .noInitialFocus()
+        .sheetUndoRouting(effectiveUndoManager, fallback: model.mainUndoManager)
         .onAppear {
             selectedPresetUID = job?.presetUID ?? presets.first?.uid
             rebuildMatches()
@@ -156,7 +183,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
             if presets.isEmpty {
                 Button("Create Show Preset", systemImage: "plus") {
                     let name = job?.presetName.isEmpty == false ? job!.presetName : "Show Preset"
-                    model.addPreset(name: name, undoManager: undoManager)
+                    model.addPreset(name: name, undoManager: effectiveUndoManager)
                     selectedPresetUID = model.selectedPresetUID
                     rebuildMatches()
                 }
@@ -467,6 +494,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
     }
 
     private func rebuildMatches() {
+        hasMOSSSpeakers = model.hasMOSSSpeakers(for: request.jobUID)
         let speakers = model.episodeSpeakerCentroids(for: request.jobUID)
         let sheet = activeSheet
         let results = CharacterVoiceBankMatcher.match(speakers: speakers, against: sheet)
@@ -558,7 +586,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
             decisions,
             forJobUID: request.jobUID,
             presetUID: preset.uid,
-            undoManager: undoManager
+            undoManager: effectiveUndoManager
         )
         model.voiceClipAudition.stop()
         if outcome.updatedCueCount == 0 && outcome.enrolledProfileCount == 0 {

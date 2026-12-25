@@ -145,6 +145,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var speakerCentroids: [EpisodeSpeakerCentroid]
     public var trackCueInclusionOverrides: [TrackCueInclusionOverride]
     public var localLyrics: [String: ThemeLyrics]?
+    /// 19s optional persisted MOSS `[Sxx]` speaker-to-character mappings (nil for older archives).
+    public var mossSpeakerMappings: [MOSSSpeakerMappingEntry]?
     public var createdAtMs: Int64
 
     public init(
@@ -197,6 +199,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         speakerCentroids: [EpisodeSpeakerCentroid] = [],
         trackCueInclusionOverrides: [TrackCueInclusionOverride] = [],
         localLyrics: [String: ThemeLyrics]? = nil,
+        mossSpeakerMappings: [MOSSSpeakerMappingEntry]? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -248,6 +251,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.speakerCentroids = speakerCentroids
         self.trackCueInclusionOverrides = trackCueInclusionOverrides
         self.localLyrics = localLyrics
+        self.mossSpeakerMappings = mossSpeakerMappings
         self.createdAtMs = createdAtMs
     }
 }
@@ -320,6 +324,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var frameTiming: FrameTiming?
     /// 19d: the timed syllables of the line, `CueKaraoke`. Nil without any.
     public var karaokeRaw: String?
+    /// 19s: preserved canonical MOSS `[Sxx]` source speaker tag. Nil without one.
+    public var sttRawSpeakerTag: String?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -384,7 +390,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         dismissedHygieneRaw: String = "",
         song: SongTag = SongTag(),
         frameTiming: FrameTiming? = nil,
-        karaokeRaw: String = ""
+        karaokeRaw: String = "",
+        sttRawSpeakerTag: String = ""
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -445,6 +452,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.song = song.isEmpty ? nil : song
         self.frameTiming = frameTiming
         self.karaokeRaw = karaokeRaw.isEmpty ? nil : karaokeRaw
+        self.sttRawSpeakerTag = sttRawSpeakerTag.isEmpty ? nil : sttRawSpeakerTag
     }
 }
 

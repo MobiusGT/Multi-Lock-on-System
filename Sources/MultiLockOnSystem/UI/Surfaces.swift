@@ -278,9 +278,10 @@ extension View {
         modifier(WorkspaceCanvas(color: Surface.canvas))
     }
 
-    /// The same behind the content of a sheet.
-    func sheetCanvas() -> some View {
+    /// The same behind the content of a sheet, with modal `⌘Z` / `⇧⌘Z` undo routing.
+    func sheetCanvas(undoManager: UndoManager? = nil) -> some View {
         modifier(WorkspaceCanvas(color: Surface.sheet))
+            .sheetUndoRouting(undoManager)
     }
 }
 

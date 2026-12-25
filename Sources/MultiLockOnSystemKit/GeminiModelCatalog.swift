@@ -26,6 +26,7 @@ public struct GeminiModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var displayName: String
     public var pricingTier: HostedPricingTier { HostedModelDescriptor(id: id).pricingTier }
+    public var tierBadgeTitle: String? { HostedModelDescriptor(id: id).tierBadgeTitle }
     public var freeTierSummary: String? { HostedModelDescriptor(id: id).freeTierSummary }
 
     public init(id: String, displayName: String? = nil) {

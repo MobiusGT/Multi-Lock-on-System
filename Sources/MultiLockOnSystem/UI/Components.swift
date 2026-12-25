@@ -62,6 +62,45 @@ struct StatusBadge: View {
     }
 }
 
+/// Consistent model tier badge row pairing Local / Free API / Paid API with named flagship tier badges
+/// such as **Helium** (`gemini-helium`) wherever local/cloud tier indicators appear.
+struct ModelTierBadges: View {
+    let modelID: String
+    let local: Bool
+    var showAccessBadge: Bool = true
+    var showPrivacyPopover: Bool = false
+
+    var body: some View {
+        let descriptor = HostedModelDescriptor(id: modelID, local: local)
+        let tier = descriptor.pricingTier
+        HStack(spacing: Space.xs) {
+            if let flagshipTier = descriptor.tierBadgeTitle {
+                StatusBadge(
+                    title: flagshipTier,
+                    symbol: "sparkles",
+                    tone: .ready
+                )
+                .help("Gemini \(flagshipTier) tier — 1M context, up to 64K output, supports Minimal–XHigh thinking levels")
+            }
+            if showAccessBadge {
+                StatusBadge(
+                    title: tier.badgeTitle,
+                    symbol: local ? "desktopcomputer" : (tier == .optionalFreeAPI ? "gift" : "creditcard"),
+                    tone: local ? .neutral : .info
+                )
+                .help(descriptor.freeTierSummary ?? (local ? "Local or LAN inference" : "Requires paid API access"))
+            }
+            if showPrivacyPopover && !local {
+                InfoPopoverButton(
+                    title: "API Access & Privacy",
+                    message: (descriptor.freeTierSummary ?? "Plan for paid API access.") +
+                        "\n\nFree API indicates an available plan. Your key determines billing. Google AI Studio’s Free Tier is rate-limited. Google says Free Tier data may be used to improve Google products. Standard Paid Tier data is excluded from product improvement."
+                )
+            }
+        }
+    }
+}
+
 /// Quiet non-blocking inline banner for workspace readiness or advisory notices.
 /// 19f-1: an error also offers **Copy Details** and **Open Log**.
 struct InlineBanner: View {

@@ -1509,28 +1509,22 @@ private struct ModelSelectorRow: View {
     private static let customTitle = "Custom Model ID…"
 
     private func label(for modelID: String) -> String {
-        local ? modelID : "\(modelID) · \(HostedModelDescriptor(id: modelID).pricingTier.badgeTitle)"
+        guard !local else { return modelID }
+        let descriptor = HostedModelDescriptor(id: modelID)
+        if let flagship = descriptor.tierBadgeTitle {
+            return "\(modelID) · \(flagship) · \(descriptor.pricingTier.badgeTitle)"
+        }
+        return "\(modelID) · \(descriptor.pricingTier.badgeTitle)"
     }
 
     var body: some View {
-        let descriptor = HostedModelDescriptor(id: selection, local: local)
-        let tier = descriptor.pricingTier
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.xs) {
-                StatusBadge(
-                    title: tier.badgeTitle,
-                    symbol: local ? "desktopcomputer" : (tier == .optionalFreeAPI ? "gift" : "creditcard"),
-                    tone: local ? .neutral : .info
-                )
-                .help(descriptor.freeTierSummary ?? (local ? "Local or LAN inference" : "Requires paid API access"))
-                if !local {
-                    InfoPopoverButton(
-                        title: "API Access & Privacy",
-                        message: (descriptor.freeTierSummary ?? "Plan for paid API access.") +
-                            "\n\nFree API indicates an available plan. Your key determines billing. Google AI Studio’s Free Tier is rate-limited. Google says Free Tier data may be used to improve Google products. Standard Paid Tier data is excluded from product improvement."
-                    )
-                }
-            }
+            ModelTierBadges(
+                modelID: selection,
+                local: local,
+                showAccessBadge: true,
+                showPrivacyPopover: true
+            )
             if let choices {
                 InstalledModelPicker(title: title, choices: choices, helpText: helpText, selection: $selection)
             } else if !allowCustomInput {

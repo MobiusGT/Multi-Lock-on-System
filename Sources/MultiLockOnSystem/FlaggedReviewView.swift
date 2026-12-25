@@ -335,7 +335,7 @@ private struct FlaggedReviewWorkspace: View {
             return triage(.step(1)) ? .handled : .ignored
         }
         .sheet(item: $speakerAssignmentRequest) { request in
-            EpisodeSpeakerAssignmentSheet(request: request)
+            EpisodeSpeakerAssignmentSheet(request: request, parentUndoManager: undoManager)
                 .sheetCanvas()
         }
         .onChange(of: selectedCue?.uid) { _, _ in
