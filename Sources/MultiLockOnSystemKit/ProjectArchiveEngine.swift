@@ -318,6 +318,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var song: SongTag?
     /// 18o: the mark of times set on frames. Nil without one.
     public var frameTiming: FrameTiming?
+    /// 19d: the timed syllables of the line, `CueKaraoke`. Nil without any.
+    public var karaokeRaw: String?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -381,7 +383,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         listOrder: Int = 0,
         dismissedHygieneRaw: String = "",
         song: SongTag = SongTag(),
-        frameTiming: FrameTiming? = nil
+        frameTiming: FrameTiming? = nil,
+        karaokeRaw: String = ""
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -441,6 +444,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.dismissedHygieneRaw = dismissedHygieneRaw.isEmpty ? nil : dismissedHygieneRaw
         self.song = song.isEmpty ? nil : song
         self.frameTiming = frameTiming
+        self.karaokeRaw = karaokeRaw.isEmpty ? nil : karaokeRaw
     }
 }
 

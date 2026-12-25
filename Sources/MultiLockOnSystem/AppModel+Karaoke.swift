@@ -21,6 +21,7 @@ extension KaraokeTagStyle {
         switch self {
         case .k: "\\k Instant"
         case .kf: "\\kf Sweep"
+        case .ko: "\\ko Outline"
         }
     }
 }
@@ -52,6 +53,7 @@ extension KaraokeTimingSource {
         case .asrWords: "ASR Words"
         case .asrSegment: "ASR Segment"
         case .estimated: "Estimated"
+        case .aligned: "Aligned"
         }
     }
 }
@@ -668,7 +670,7 @@ extension AppModel {
         replaceKaraokeLines(edited, actionName: mode.title, undoManager: undoManager)
     }
 
-    private func replaceKaraokeLines(_ lines: [KaraokeLine], actionName: String, undoManager: UndoManager?) {
+    func replaceKaraokeLines(_ lines: [KaraokeLine], actionName: String, undoManager: UndoManager?) {
         guard var document = karaokeDocument else { return }
         var previous: [KaraokeLine] = []
         for line in lines {
@@ -725,7 +727,7 @@ extension AppModel {
             karaokeSceneCutMs = []
             return
         }
-        let cutDir = karaokeSceneCutDirectory
+        let cutDir = sceneCutDirectory
         let threshold = Self.timingFixerMajorSceneCutThreshold
         let cuts = await BackgroundIO.run {
             Self.majorKaraokeCuts(SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) ?? [], threshold: threshold)
@@ -734,7 +736,8 @@ extension AppModel {
         karaokeSceneCutMs = cuts
     }
 
-    private var karaokeSceneCutDirectory: URL {
+    /// 19d: Sub Review reads and fills the same cache.
+    var sceneCutDirectory: URL {
         presetAssetsRootDirectory.appending(path: "cache/scene_cuts", directoryHint: .isDirectory)
     }
 
@@ -751,7 +754,7 @@ extension AppModel {
     func detectKaraokeShotCuts() {
         guard !isDetectingKaraokeShotCuts, let url = karaokeVideoURL else { return }
         let key = url.standardizedFileURL.path
-        let cutDir = karaokeSceneCutDirectory
+        let cutDir = sceneCutDirectory
         let threshold = Self.timingFixerMajorSceneCutThreshold
         let ffmpeg = dependencies.probes[.ffmpeg]?.executablePath
         let box = LocalProcessBox()

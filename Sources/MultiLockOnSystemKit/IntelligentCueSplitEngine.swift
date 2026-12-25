@@ -313,7 +313,13 @@ public enum IntelligentCueSplitEngine: Sendable {
         return atoms
     }
 
-    private static func splitText(_ text: String) -> TextSplitResult? {
+    /// 19d: the two halves of a text that is split at a share of its time, `0...1`. Nil for a text that cannot be split.
+    static func textHalves(of text: String, at share: Double) -> (first: String, second: String)? {
+        // The moment that someone chose counts more than a comma far away from it.
+        splitText(text, target: min(1, max(0, share)), balance: 160).map { ($0.firstText, $0.secondText) }
+    }
+
+    private static func splitText(_ text: String, target: Double = 0.5, balance: Double = 40) -> TextSplitResult? {
         let atoms = tokenize(text)
         guard !atoms.isEmpty else { return nil }
 
@@ -356,7 +362,7 @@ public enum IntelligentCueSplitEngine: Sendable {
             if case .overrideBlock = atoms[idx - 1].kind { continue }
 
             let ratio = Double(leftVisible) / Double(totalVisible)
-            let balancePenalty = abs(ratio - 0.5) * 40.0
+            let balancePenalty = abs(ratio - target) * balance
             let tinySidePenalty: Double = (leftVisible < 2 || rightVisible < 2) ? 25.0 : 0.0
 
             guard let boundaryPriority = boundaryPriorityScore(atoms: atoms, splitIndex: idx) else {
@@ -374,13 +380,13 @@ public enum IntelligentCueSplitEngine: Sendable {
         if bestSplitIndex == nil {
             var fallbackIdx = firstContentAtomIndex + 1
             var bestDist = Int.max
-            let target = totalVisible / 2
+            let wanted = Int(Double(totalVisible) * target)
             for idx in max(1, firstContentAtomIndex + 1)..<atoms.count {
                 let leftVisible = visiblePrefix[idx]
                 let rightVisible = totalVisible - leftVisible
                 guard leftVisible >= 1, rightVisible >= 1 else { continue }
                 if case .overrideBlock = atoms[idx - 1].kind { continue }
-                let dist = abs(leftVisible - target)
+                let dist = abs(leftVisible - wanted)
                 if dist < bestDist {
                     bestDist = dist
                     fallbackIdx = idx

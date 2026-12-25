@@ -50,6 +50,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Sub Review | The tab (`⌘4`) that compares every line with its audio transcripts and edits it. STT Compare until `18q`, and still `STTCompare…` in the code | STT Compare |
 | Display | The menu above the lines of Sub Review: which transcripts show, **Subtitle on Video**, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
+| Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
+| Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
+| Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Template, Theme |
 | Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review. Turn it off for a source with burned-in text | Overlay, Caption Preview |
 | Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |
@@ -113,6 +116,14 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |
 | Import from AniList / MAL… | Add an anime's characters to the Character Sheet and Show Glossary from a link or title | Scrape, Sync Cast |
 | Set Start / Set End | Start the line at the frame that the video shows, or end it with that frame. `[` and `]` | Mark In, Mark Out |
+| Timing Tools | The menu with the tools below, beside the editor of Sub Review, above a selection and in the Cue menu | Utilities, Actions |
+| Find Scene Cuts | Read the video once with FFmpeg and keep its scene cuts | Detect Keyframes |
+| Snap to Scene Cuts | Move the start and end of the lines to a scene cut close by, in one `⌘Z` step. Lines with locked timing stay and are counted | Magnet, Align to Keyframes |
+| Split Cue at Playhead | Start a new cue at the frame that the video shows | Cut Here |
+| Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
+| Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
+| Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
+| Remove Karaoke Timing | Show the line without karaoke again. Its text stays | Clear Tags |
 | Snap to Frames | Move the start and the end of a line inward to whole frames, so it never shows on a neighboring one. With several lines selected it is one `⌘Z` step | Quantize, Align |
 | Delete this line | The red trash button in Theater QC's open line editor, the Gallery and **Frame & Subtitle**, which go on with the next line. One click, `⌘Z` restores it, and locked lines stay | Remove Cue, Hide Line |
 | Copy to Editor | Replace the cue's editable OCR text with the STT Translation (logging rationale if QA tracking is on) | Use Translation, Apply STT |

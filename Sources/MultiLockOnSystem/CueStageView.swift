@@ -353,6 +353,7 @@ struct CueStageTags: View {
                 SignTagButton(tag: sign, isCompact: true)
                 SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager), isCompact: true)
                 if let lineActions {
+                    LineToolButtons(cue: cue)
                     Button("OP/ED Lyrics…") {
                         model.openThemeLyrics(for: cue.jobUID, section: cue.song.section)
                     }

@@ -5,7 +5,7 @@ import PsychoFrame
 import SwiftUI
 
 /// Neighbor cue timing interval displayed dimmed inside `AudioWaveformStripView` to prevent accidental overlaps.
-struct WaveformNeighborSpan: Identifiable, Equatable, Sendable {
+nonisolated struct WaveformNeighborSpan: Identifiable, Equatable, Sendable {
     let id: UUID
     let startMs: Int
     let endMs: Int
@@ -14,7 +14,7 @@ struct WaveformNeighborSpan: Identifiable, Equatable, Sendable {
 
 /// Custom DesignKit Component #5 (`design/KIT.md`):
 /// Interactive mini audio waveform strip (~64 pt tall) displaying an 8–10 s audio envelope around the
-/// active subtitle cue, dimmed neighbor bounds, dashed FFmpeg shot-cut markers, live `PsychoFrame` playhead,
+/// active subtitle cue, dimmed neighbor bounds, FFmpeg shot-cut lines, live `PsychoFrame` playhead,
 /// clickable scrub-to-seek, and draggable start/end handles with magnetic `±120 ms` shot-cut snapping
 /// (hold Option to bypass snapping).
 ///
@@ -248,7 +248,7 @@ struct AudioWaveformStripView: View {
         )
         .clipShape(shape)
         .opacity(forcedState == .disabled ? 0.5 : 1.0)
-        .help("Drag start/end handles to adjust cue timing (snaps to red dashed shot-cut markers within ±120 ms; hold Option to bypass snapping). Click waveform to seek embedded video.")
+        .help("Drag start/end handles to adjust cue timing (snaps to red shot-cut lines within ±120 ms; hold Option to bypass snapping). Click waveform to seek embedded video.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Audio waveform timing strip")
         .accessibilityValue(accessibilitySummary)
@@ -336,7 +336,6 @@ struct AudioWaveformStripView: View {
         let selectionFill = Palette.accentSoft
         let handleColor = snappedCutMs != nil ? KitInk.exclusionMask : Palette.accent
         let neighborFill = Surface.hairline.opacity(0.35)
-        let cutColor = KitInk.exclusionMask.opacity(0.8)
 
         return Canvas { context, canvasSize in
             let w = max(1, canvasSize.width)
@@ -397,18 +396,10 @@ struct AudioWaveformStripView: View {
                 }
             }
 
-            // 5. Dashed FFmpeg shot-cut markers
-            for cutMs in cuts {
-                let cx = xFor(ms: cutMs)
-                var cutLine = Path()
-                cutLine.move(to: CGPoint(x: cx, y: 0))
-                cutLine.addLine(to: CGPoint(x: cx, y: h))
-                let isSnappedTarget = snappedCutMs == cutMs
-                context.stroke(
-                    cutLine,
-                    with: .color(isSnappedTarget ? KitInk.exclusionMask : cutColor),
-                    style: StrokeStyle(lineWidth: isSnappedTarget ? 2.0 : 1.0, dash: [4, 3])
-                )
+            // 5. FFmpeg shot cuts, as in the spectrogram. The one that a handle snaps to is thicker.
+            SceneCutTicks.draw(cuts.map(xFor), in: context, height: h)
+            if let snappedCutMs, cuts.contains(snappedCutMs) {
+                SceneCutTicks.draw([xFor(ms: snappedCutMs) + 1], in: context, height: h)
             }
 
             // 6. Active Start & End handle rails + top/bottom grip tabs
@@ -866,7 +857,7 @@ struct AudioWaveformStripView: View {
     }
 
     /// Ruler, muted neighbours, two-tone Peak + RMS bars or the spectrogram tile, active cue highlight,
-    /// dashed shot cuts and `2 pt` boundary rails, all on the viewport transform.
+    /// shot cuts and `2 pt` boundary rails, all on the viewport transform.
     private func expandedCanvas(
         viewport: WaveformViewport,
         style: AudioWaveformRendererStyle,
@@ -981,19 +972,9 @@ struct AudioWaveformStripView: View {
                 waveContext.fill(rmsIn, with: .color(Palette.accent))
             }
 
-            // 6. Dashed shot-cut markers.
-            for cut in cuts {
-                let cx = x(cut)
-                var line = Path()
-                line.move(to: CGPoint(x: cx, y: wave.minY))
-                line.addLine(to: CGPoint(x: cx, y: wave.maxY))
-                let isSnapped = snapped == cut
-                waveContext.stroke(
-                    line,
-                    with: .color(isSnapped ? KitInk.exclusionMask : KitInk.exclusionMask.opacity(0.8)),
-                    style: StrokeStyle(lineWidth: isSnapped ? 2 : 1, dash: [4, 3])
-                )
-            }
+            // 6. Shot cuts. The one that a handle snaps to is thicker.
+            SceneCutTicks.draw(cuts.map(x), in: waveContext, height: h)
+            if let snapped, cuts.contains(snapped) { SceneCutTicks.draw([x(snapped) + 1], in: waveContext, height: h) }
 
             // 7. Crisp 2 pt Start / End rails with grips.
             drawHandle(in: &waveContext, x: selX0, height: wave.height, color: mode == .start ? handleColor : Palette.accent,
@@ -1069,6 +1050,10 @@ struct CueWaveformPanel: View {
     /// The video that the strip belongs to. Nil plays the audio of the line instead.
     var player: PsychoFramePlayerController? = nil
     var seek: (@MainActor (Int) -> Void)? = nil
+    /// 19d: the scene cuts of the video, in Sub Review.
+    var sceneCutMs: [Int] = []
+    /// 19d: the spectrogram below the waveform, for the same time. Nil leaves it out.
+    var spectrogramHeight: CGFloat? = nil
     @State private var window: AudioWaveformWindow?
     /// The line of `window`. While its times change, its last waveform stays in sight.
     @State private var shownCue: UUID?
@@ -1083,9 +1068,23 @@ struct CueWaveformPanel: View {
         let start = cue.startMs
         let end = max(start + 1, cue.endMs)
         let frames = showsFrames && model.sttCompareTimingDisplay == .frames ? model.episodeFrames(of: cue.jobUID).timeline : nil
+        VStack(spacing: Space.xs) {
+            strip(start: start, end: end, frames: frames)
+            if let spectrogramHeight {
+                CueSpectrogramPanel(
+                    cue: cue, neighbors: neighbors, height: spectrogramHeight,
+                    window: window.map { WaveformViewport(startMs: $0.windowStartMs, spanMs: $0.durationMs) }
+                )
+                .gridProbe("cue-spectrogram", area: "", edge: "=cue-spectrogram")
+            }
+        }
+        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) { await load(start: start, end: end) }
+    }
+
+    private func strip(start: Int, end: Int, frames: VideoFrameTimeline?) -> some View {
         AudioWaveformStripView(
             window: window, activeStartMs: start, activeEndMs: end, playheadMs: -1,
-            sceneCutMs: [], neighborSpans: neighbors, isLoading: window == nil && failure == nil,
+            sceneCutMs: sceneCutMs, neighborSpans: neighbors, isLoading: window == nil && failure == nil,
             errorMessage: failure,
             onSeek: { ms in
                 if let seek { seek(ms) } else { model.toggleAudioClip(for: cue, window: ms...max(ms + 1000, end)) }
@@ -1106,80 +1105,81 @@ struct CueWaveformPanel: View {
             stripHeight: stripHeight
         )
         .id(cue.uid)
-        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision)) {
-            if shownCue != cue.uid { window = nil }
-            shownCue = cue.uid
-            failure = nil
-            let range = AudioWaveformExtractor.computeWindowRange(
-                cueStartMs: start, cueEndMs: end, mediaDurationMs: cachedDurationMs
-            )
-            if Store.isOverridden {
-                window = AudioWaveformWindow.syntheticPreview(windowStartMs: range.startMs, windowEndMs: range.endMs)
-                return
-            }
-            do {
-                let job = model.fetchJob(uid: cue.jobUID)
-                let wav = model.stageCache.stage15AudioURL(for: cue.jobUID)
-                let cached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
-                try Task.checkCancellation()
-                let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
-                let audioOrdinal = max(0, job?.selectedAudioTrackIndex ?? 0)
+    }
 
-                if !cached, let video {
-                    let key = "\(video.path)#\(audioOrdinal)"
-                    if cachedPeaksKey == key, let peaks = cachedPeaks {
-                        window = PsychoFrameWaveformSlicer.sliceWindow(
-                            from: peaks,
-                            probeStartTime: cachedProbeStartTime,
-                            mediaDurationMs: cachedDurationMs,
-                            windowStartMs: range.startMs,
-                            windowEndMs: range.endMs
-                        )
-                        return
-                    }
-                    let probe = try await PsychoFrameTools.probe(.file(video))
-                    try Task.checkCancellation()
-                    if let targetStream = probe.audioTracks.dropFirst(audioOrdinal).first?.streamIndex
-                        ?? probe.audioTracks.first?.streamIndex
-                    {
-                        let peaks = try await PsychoFrameTools.extractWaveformPeaks(
-                            from: .file(video),
-                            trackIndex: targetStream,
-                            bucketCount: 2_400
-                        )
-                        try Task.checkCancellation()
-                        let durationSec = probe.duration.map { PsychoFrameWaveformSlicer.seconds(from: $0) } ?? 0
-                        let durMs = durationSec > 0 ? Int((durationSec * 1000.0).rounded()) : nil
-                        cachedPeaksKey = key
-                        cachedPeaks = peaks
-                        cachedProbeStartTime = probe.startTime
-                        cachedDurationMs = durMs
-                        let bounded = AudioWaveformExtractor.computeWindowRange(
-                            cueStartMs: start, cueEndMs: end, mediaDurationMs: durMs
-                        )
-                        window = PsychoFrameWaveformSlicer.sliceWindow(
-                            from: peaks,
-                            probeStartTime: probe.startTime,
-                            mediaDurationMs: durMs,
-                            windowStartMs: bounded.startMs,
-                            windowEndMs: bounded.endMs
-                        )
-                        return
-                    }
+    private func load(start: Int, end: Int) async {
+        if shownCue != cue.uid { window = nil }
+        shownCue = cue.uid
+        failure = nil
+        let range = AudioWaveformExtractor.computeWindowRange(
+            cueStartMs: start, cueEndMs: end, mediaDurationMs: cachedDurationMs
+        )
+        if Store.isOverridden {
+            window = AudioWaveformWindow.syntheticPreview(windowStartMs: range.startMs, windowEndMs: range.endMs)
+            return
+        }
+        do {
+            let job = model.fetchJob(uid: cue.jobUID)
+            let wav = model.stageCache.stage15AudioURL(for: cue.jobUID)
+            let cached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
+            try Task.checkCancellation()
+            let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
+            let audioOrdinal = max(0, job?.selectedAudioTrackIndex ?? 0)
+
+            if !cached, let video {
+                let key = "\(video.path)#\(audioOrdinal)"
+                if cachedPeaksKey == key, let peaks = cachedPeaks {
+                    window = PsychoFrameWaveformSlicer.sliceWindow(
+                        from: peaks,
+                        probeStartTime: cachedProbeStartTime,
+                        mediaDurationMs: cachedDurationMs,
+                        windowStartMs: range.startMs,
+                        windowEndMs: range.endMs
+                    )
+                    return
                 }
-
-                let loaded = try await cache.loadWindow(
-                    cachedWavURL: cached ? wav : nil, videoURL: video,
-                    audioTrackIndex: audioOrdinal,
-                    ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
-                    cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
-                )
-                if !Task.isCancelled { window = loaded }
-            } catch is CancellationError {
-                return
-            } catch {
-                if !Task.isCancelled { (window, failure) = (nil, error.localizedDescription) }
+                let probe = try await PsychoFrameTools.probe(.file(video))
+                try Task.checkCancellation()
+                if let targetStream = probe.audioTracks.dropFirst(audioOrdinal).first?.streamIndex
+                    ?? probe.audioTracks.first?.streamIndex
+                {
+                    let peaks = try await PsychoFrameTools.extractWaveformPeaks(
+                        from: .file(video),
+                        trackIndex: targetStream,
+                        bucketCount: 2_400
+                    )
+                    try Task.checkCancellation()
+                    let durationSec = probe.duration.map { PsychoFrameWaveformSlicer.seconds(from: $0) } ?? 0
+                    let durMs = durationSec > 0 ? Int((durationSec * 1000.0).rounded()) : nil
+                    cachedPeaksKey = key
+                    cachedPeaks = peaks
+                    cachedProbeStartTime = probe.startTime
+                    cachedDurationMs = durMs
+                    let bounded = AudioWaveformExtractor.computeWindowRange(
+                        cueStartMs: start, cueEndMs: end, mediaDurationMs: durMs
+                    )
+                    window = PsychoFrameWaveformSlicer.sliceWindow(
+                        from: peaks,
+                        probeStartTime: probe.startTime,
+                        mediaDurationMs: durMs,
+                        windowStartMs: bounded.startMs,
+                        windowEndMs: bounded.endMs
+                    )
+                    return
+                }
             }
+
+            let loaded = try await cache.loadWindow(
+                cachedWavURL: cached ? wav : nil, videoURL: video,
+                audioTrackIndex: audioOrdinal,
+                ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
+                cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
+            )
+            if !Task.isCancelled { window = loaded }
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled { (window, failure) = (nil, error.localizedDescription) }
         }
     }
 

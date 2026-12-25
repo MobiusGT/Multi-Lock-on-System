@@ -326,17 +326,15 @@ private struct STTCompareWorkspace: View {
                 ) {
                     model.isFindReplacePresented = true
                 }
+                // The rows of these two have no other place for what a tool says about one line.
+                .modifier(FrameTimingNoteOverlay(cueUID: mode.showsVideo ? nil : selectedCue?.uid))
                 .opacity(picked.isEmpty ? 1 : 0)
                 .allowsHitTesting(picked.isEmpty)
                 .accessibilityHidden(!picked.isEmpty)
                 // Over the filters, so the rows never move under the pointer while lines are picked.
                 .overlay { if !picked.isEmpty { selectionBar(picked) } }
                 .padding(.top, Space.xs)
-                if showWaveform, mode != .classic, let cue = selectedCue {
-                    CueWaveformPanel(cue: cue, neighbors: index.neighbors[cue.uid] ?? [], showsFrames: true)
-                        .padding(.horizontal, Space.margin)
-                        .padding(.vertical, Space.sm)
-                }
+                if mode != .classic, let cue = selectedCue { LineSoundPanels(cue: cue, neighbors: index.neighbors[cue.uid] ?? [], showsWaveform: showWaveform) }
                 // The list of Classic shows the lines around the active one already.
                 if model.showReviewContextRail, mode != .classic {
                     let railItems = ReviewContextRailCue.neighborhood(
@@ -358,6 +356,8 @@ private struct STTCompareWorkspace: View {
                     }
                 }
             }
+
+            SubReviewToolBanner()
 
             // The gallery and Classic have them in their editor, so they take no height from the video.
             if let jobUID = rewrapJobUID, !showsNoticesInEditor {
@@ -395,6 +395,7 @@ private struct STTCompareWorkspace: View {
             list.widths.readStyles(of: Set(index.cuesByEpisode.keys), model: model)
         }
         .onChange(of: model.lineSelection) { list.tagNote = nil }
+        .modifier(SubReviewToolSheets(jobUID: rewrapJobUID) { list.tagNote = $0 })
         .onChange(of: chip) { refresh() }
         .onChange(of: mode) {
             list.focusedCueUID = nil
@@ -649,7 +650,7 @@ private struct STTCompareWorkspace: View {
             combineIssue: model.combineIssue(in: episodeCues), note: list.tagNote,
             deletable: activeJobCues.count { picked.contains($0.uid) && $0.cueLocks.permits(structural: true) },
             isTimingLocked: lines.allSatisfy { !$0.cueLocks.canMutateStart && !$0.cueLocks.canMutateEnd },
-            isCompact: model.sttCompareViewMode != .detailed,
+            isCompact: model.sttCompareViewMode != .detailed, tools: LineToolsMenu(lines: picked),
             combine: { if let uid = picked.first { model.combineLines(at: uid, undoManager: undoManager) } },
             snapToFrames: { list.tagNote = model.snapToFrames(picked, undoManager: undoManager).message },
             delete: { list.tagNote = model.deleteCues(picked, undoManager: undoManager).message },

@@ -1,0 +1,201 @@
+import Foundation
+
+// MARK: - 19d Worker commands of 1.3.0
+
+// `align_karaoke_syllables` finds when each syllable of one line is sung. The handler comes with 19a-2; this file is the contract for
+// it. The request is one NDJSON line with the payload under `alignKaraokeSyllables`:
+//
+//     {"protocolVersion":1,"requestID":"…","command":"align_karaoke_syllables","alignKaraokeSyllables":
+//      {"audioPath":"/…/audio.wav","startMs":61200,"endMs":64800,"text":"kimi no koe","syllables":["ki","mi","no","ko","e"],
+//       "model":"mobiusNT/mms-300m-ForcedAligner-karaoke-ja-Latn-MLX-fp32","language":"ja"}}
+//
+// The answer is a `result` event with the same `requestID` and `command` and the payload under `karaokeSyllablesResult`:
+//
+//     {"model":"…","syllables":[{"index":0,"text":"ki","startSeconds":61.31,"endSeconds":61.52,"confidence":0.93},…],"warnings":[]}
+//
+// Times count from the start of the audio file. A span can have `startCs` and `endCs` instead. There is one span for every syllable
+// of the request, in the same order. A syllable that was not found repeats the end of the last one with a confidence of 0.
+
+/// A forced aligner that runs on this Mac.
+public enum KaraokeAlignerModel: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Japanese singing, aligned by its Romaji. Kana and kanji are romanized in the worker first.
+    case mmsKaraokeJapanese = "mobiusNT/mms-300m-ForcedAligner-karaoke-ja-Latn-MLX-fp32"
+    /// Speech and singing in many languages, in their own scripts.
+    case qwen3 = "mlx-community/Qwen3-ForcedAligner-0.6B-bf16"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .mmsKaraokeJapanese: "MMS 300M Karaoke (Japanese)"
+        case .qwen3: "Qwen3 ForcedAligner 0.6B"
+        }
+    }
+
+    /// - Parameter language: Of the song, as in `ja` or `jpn`. Nil goes by the text alone.
+    public static func recommended(for text: String, language: String? = nil) -> Self {
+        let code = language.map { AudioTrackExtractor.whisperLanguageCode(for: $0).lowercased() }
+        if let code, !code.isEmpty, code != "ja", code != "auto" { return .qwen3 }
+        let isKana = text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+        return isKana || code == "ja" ? .mmsKaraokeJapanese : .qwen3
+    }
+}
+
+public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
+    public var audioPath: String
+    /// Where the line is in the audio file.
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    /// What to find, without the spaces and punctuation around it.
+    public var syllables: [String]
+    public var model: String
+    /// Of the song. Nil lets the model decide.
+    public var language: String?
+
+    public init(
+        audioPath: String, startMs: Int, endMs: Int, text: String, syllables: [String]? = nil, model: KaraokeAlignerModel,
+        language: String? = nil
+    ) {
+        self.audioPath = audioPath
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.syllables = (syllables ?? KaraokeSyllabifier.split(text)).map(Self.sung)
+        self.model = model.rawValue
+        self.language = language
+    }
+
+    private static func sung(_ syllable: String) -> String {
+        syllable.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'’"))))
+    }
+}
+
+/// When one syllable is sung, in seconds from the start of the audio file.
+public struct WorkerKaraokeSyllableSpan: Codable, Equatable, Sendable {
+    public var index: Int?
+    public var text: String
+    public var startSeconds: Double
+    public var endSeconds: Double
+    /// `0...1`, or nil from a model without one.
+    public var confidence: Double?
+
+    public init(index: Int? = nil, text: String, startSeconds: Double, endSeconds: Double, confidence: Double? = nil) {
+        (self.index, self.text, self.confidence) = (index, text, confidence)
+        (self.startSeconds, self.endSeconds) = (startSeconds, endSeconds)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index, text, startSeconds, endSeconds, startCs, endCs, confidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func time(_ seconds: CodingKeys, _ centiseconds: CodingKeys) throws -> Double {
+            if let value = try c.decodeIfPresent(Double.self, forKey: seconds) { return value }
+            return try c.decode(Double.self, forKey: centiseconds) / 100
+        }
+        self.init(
+            index: try c.decodeIfPresent(Int.self, forKey: .index), text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
+            startSeconds: try time(.startSeconds, .startCs), endSeconds: try time(.endSeconds, .endCs),
+            confidence: try c.decodeIfPresent(Double.self, forKey: .confidence)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(index, forKey: .index)
+        try c.encode(text, forKey: .text)
+        try c.encode(startSeconds, forKey: .startSeconds)
+        try c.encode(endSeconds, forKey: .endSeconds)
+        try c.encodeIfPresent(confidence, forKey: .confidence)
+    }
+
+    public var startCs: Int { Self.centiseconds(startSeconds) }
+    public var endCs: Int { Self.centiseconds(endSeconds) }
+
+    private static func centiseconds(_ seconds: Double) -> Int {
+        seconds.isFinite ? Int((min(max(0, seconds), 360_000) * 100).rounded()) : 0
+    }
+}
+
+public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
+    public var model: String
+    public var syllables: [WorkerKaraokeSyllableSpan]
+    public var warnings: [String]?
+
+    public init(model: String, syllables: [WorkerKaraokeSyllableSpan], warnings: [String]? = nil) {
+        (self.model, self.syllables, self.warnings) = (model, syllables, warnings)
+    }
+
+    /// The mean of the syllables that have one.
+    public var confidence: Double? {
+        let known = syllables.compactMap(\.confidence).filter(\.isFinite)
+        return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
+    }
+
+    /// How long each syllable is on, in hundredths of a second, and how long the line waits for the first one. A pause after a
+    /// syllable counts as part of it, so the next one starts when it is sung.
+    ///
+    /// - Parameters:
+    ///   - count: How many syllables were asked for.
+    ///   - startMs: Of the line, in the time of the audio file.
+    public func timing(of count: Int, startMs: Int, endMs: Int) throws -> (leadCs: Int, durations: [Int]) {
+        guard count > 0, syllables.count == count, syllables.enumerated().allSatisfy({ $1.index == nil || $1.index == $0 }) else {
+            throw KaraokeSyllableAlignmentError.unusable("The aligner returned \(syllables.count) of \(count) syllables.")
+        }
+        let first = max(0, startMs) / 10, last = max(first, endMs / 10)
+        var starts: [Int] = []
+        // A syllable never starts before the one before it, or outside of the line.
+        for span in syllables { starts.append(min(last, max(starts.last ?? first, span.startCs))) }
+        let end = min(last, max(starts[count - 1], syllables[count - 1].endCs))
+        guard end > starts[0] else { throw KaraokeSyllableAlignmentError.unusable("The aligner found none of the syllables in this line.") }
+        return (starts[0] - first, starts.indices.map { ($0 + 1 < count ? starts[$0 + 1] : end) - starts[$0] })
+    }
+}
+
+public enum KaraokeSyllableAlignmentError: Error, LocalizedError, Equatable, Sendable {
+    /// The worker of this version does not know the command yet.
+    case notInstalled
+    case unusable(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled: "Syllable alignment is not installed yet. It comes with a later update of the Python worker."
+        case .unusable(let reason): reason
+        }
+    }
+}
+
+extension WorkerRequest {
+    public static func alignKaraokeSyllables(
+        _ payload: WorkerAlignKaraokeSyllablesPayload, requestID: String = UUID().uuidString
+    ) -> WorkerRequest {
+        var request = WorkerRequest(requestID: requestID, command: .alignKaraokeSyllables)
+        request.alignKaraokeSyllables = payload
+        return request
+    }
+}
+
+extension WorkerProcessClient {
+    /// Finds when each syllable of a line is sung. The model runs on this Mac and gets no credentials.
+    public static func alignKaraokeSyllables(
+        _ payload: WorkerAlignKaraokeSyllablesPayload, launch: WorkerLaunchConfiguration, processBox: WorkerProcessBox = WorkerProcessBox(),
+        deadline: DispatchTime? = nil, onEvent: (@Sendable (WorkerEvent) -> Void)? = nil
+    ) async throws -> WorkerAlignKaraokeSyllablesResult {
+        do {
+            let execution = try await execute(
+                request: .alignKaraokeSyllables(payload), launch: launch, processBox: processBox, deadline: deadline, onEvent: onEvent
+            )
+            guard let result = execution.terminalEvent.karaokeSyllablesResult else {
+                throw KaraokeSyllableAlignmentError.unusable("The aligner returned no syllables.")
+            }
+            return result
+        } catch WorkerProtocolError.workerFailed("unknown_command", _, _) {
+            throw KaraokeSyllableAlignmentError.notInstalled
+        } catch WorkerProtocolError.missingTerminalEvent {
+            // A worker without the command answers under another name and ends without an error.
+            throw KaraokeSyllableAlignmentError.notInstalled
+        }
+    }
+}

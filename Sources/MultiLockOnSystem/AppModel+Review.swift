@@ -208,6 +208,7 @@ extension AppModel {
         let wasModified = cue.userModifiedTiming
         let prevStart = cue.startMs
         let prevEnd = cue.endMs
+        let prevKaraoke = cue.karaokeRaw
 
         let nextStart = max(0, prevStart + effectiveDeltaStart)
         let nextEnd = locks.canMutateEnd ? max(nextStart + 150, prevEnd + effectiveDeltaEnd) : prevEnd
@@ -216,6 +217,8 @@ extension AppModel {
         cue.userModifiedTiming = true
         cue.startMs = nextStart
         cue.endMs = nextEnd
+        // 19d: a line that moves as a whole takes its syllables along.
+        if nextStart - prevStart != nextEnd - prevEnd { cue.keepSyllablesInPlace(startMovedBy: nextStart - prevStart) }
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { model in
@@ -223,6 +226,7 @@ extension AppModel {
                 target.userModifiedTiming = wasModified
                 target.startMs = prevStart
                 target.endMs = prevEnd
+                target.karaokeRaw = prevKaraoke
                 try? model.container.mainContext.save()
             }
         }
@@ -256,7 +260,8 @@ extension AppModel {
     func applyIntelligentCueSplit(
         _ preview: CueSplitPreview,
         forJob jobUID: UUID,
-        undoManager: UndoManager? = nil
+        undoManager: UndoManager? = nil,
+        adjust: ((_ first: SubtitleCue, _ second: SubtitleCue) -> Void)? = nil
     ) -> UUID? {
         lastBatchSkippedLockedCount = 0
         guard flushPendingCueEdits() else { return nil }
@@ -313,6 +318,7 @@ extension AppModel {
         newCue.follow(cue)
         let newUID = newCue.uid
         container.mainContext.insert(newCue)
+        adjust?(cue, newCue)
         reindexCues(for: cue.jobUID)
         guard finishCueBatch(previous, name: "Split Cue", manager: undoManager) else { return nil }
         return newUID

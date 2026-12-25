@@ -399,7 +399,8 @@ extension AppModel {
                     isSign: snap.isSign,
                     signComment: snap.signComment ?? "",
                     song: snap.song ?? SongTag(),
-                    frameTiming: snap.frameTiming
+                    frameTiming: snap.frameTiming,
+                    karaoke: snap.karaoke
                 )
             }
         }
@@ -838,7 +839,8 @@ extension CheckpointCueSnapshot {
             isTypeset: cue.isTypeset, isNoise: cue.isNoise, isVerified: cue.isVerified,
             textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming, speakerLabel: cue.sttSpeakerLabel,
             textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming, isSign: cue.isTaggedSign,
-            signComment: cue.signComment, song: cue.song, frameTiming: cue.frameTiming
+            signComment: cue.signComment, song: cue.song, frameTiming: cue.frameTiming,
+            karaoke: cue.karaoke
         )
     }
 
@@ -865,6 +867,7 @@ extension SubtitleCue {
         isSignMarked = cue.isSign
         signComment = cue.signComment ?? ""
         song = cue.song ?? SongTag()
+        karaoke = cue.karaoke
         frameTiming = cue.frameTiming
         sttSpeakerLabel = cue.speakerLabel ?? ""
         userApprovedText = cue.textApproved
@@ -886,6 +889,7 @@ extension SubtitleCue {
             if !snapshot.isSign, !snapshot.isTypeset { isTypesetSweepProbe = false }
             signComment = snapshot.signComment ?? ""
             song = snapshot.song ?? SongTag()
+            karaoke = snapshot.karaoke
             isNoise = snapshot.isNoise
             isVerified = snapshot.isVerified
             userApprovedText = snapshot.textApproved

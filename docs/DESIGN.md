@@ -53,6 +53,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **Cue** | Toggle Top Zone (`\an8`) | `⇧⌘T` | Toggles `Top` style placement. |
 | **Cue** | Toggle Dual Speaker | `⇧⌘D` | Opens/closes secondary speaker line. |
 | **Cue** | Split Cue / Combine with Next | `⌥⌘S` / `⌥⌘M` | Undoes cleanly via `⌘Z`. **Combine with Next** keeps this line's text and extends its end time through the next line. Reads **Combine Selected Lines** while several lines are picked with `⇧`-click or `⌘`-click. |
+| **Cue** | Timing Tools (`Sub Review`) | — | **Snap to Scene Cuts**, **Find Scene Cuts**, **Split Cue at Playhead**, **Shift Times…**, **Auto-Time Syllables**, **Space Syllables Evenly** and **Remove Karaoke Timing** for the selected lines. Each is one `⌘Z` step, and locked lines stay. |
 | **Cue** | Combine Near-Duplicates | — | Combines every group of consecutive lines with nearly the same text in one `⌘Z` step. Locked and approved lines stay as they are. |
 | **Cue** | Mark as Noise / Delete Cue | `⇧⌘N` / `⌘⌫` | Non-destructive noise flag or undoable cue delete. |
 | **Cue** | Ask AI to Polish Line (`Sub Compare`) | `⇧⌘P` | Requests 2–3 English + Romanization-only rewrites for the active Master row. |
@@ -66,6 +67,7 @@ Menu bar order: **Multi Lock-on System, File, Edit, Cue, Pipeline, View, Window,
 | **View** | Show/Hide Sidebar | `⌃⌘S` | `SidebarCommands()`. |
 | **View** | Show/Hide Toolbar / Customize | `⌥⌘T` | `ToolbarCommands()`. |
 | **View** | Show/Hide Inspector | `⌃⌘I` | `InspectorCommands()`. |
+| **View** | Show/Hide Spectrogram (`Sub Review`) | `⌥⌘G` | Below the waveform of the line, in every view. |
 | **View** | Bigger / Smaller / Actual Size | `⌘+` / `⌘-` / `⌘0` | Scales subtitle reading/editing text up to 200%. |
 | **Help** | Multi Lock-on System Help | `⌘?` | Standard Help menu. |
 | **Help** | View on GitHub… | — | Opens `https://github.com/MobiusGT/Multi-Lock-on-System`. |

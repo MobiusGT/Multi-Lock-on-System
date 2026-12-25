@@ -28,6 +28,15 @@ extension AppModel {
         return shown...max(shown + 10, timeline.playerMs(forMs: cue.endMs))
     }
 
+    /// The line as its video shows it. 19d: timed syllables stay with the sound, although the line shows from the start of a frame.
+    func lineSubtitleCue(of cue: SubtitleCue) -> ExportableSubtitleCue {
+        let times = lineSubtitleTimes(of: cue), start = episodeFrames(of: cue.jobUID).timeline.playerMs(forMs: cue.startMs)
+        var line = ExportableSubtitleCue(record: cue)
+        (line.startMs, line.endMs, line.frameTiming) = (times.lowerBound, times.upperBound, nil)
+        line.karaoke = line.karaoke?.moved(startByMs: times.lowerBound - start)
+        return line
+    }
+
     /// How the lines of an episode look in the export. The global timing offset of a Show Preset is for another release, so it is
     /// left out.
     func lineSubtitleOptions(of jobUID: UUID) -> SubtitleExportOptions? {
@@ -63,6 +72,8 @@ struct LineSubtitles: View {
     /// What stays the same while the text of a line changes.
     private final class Look {
         var line: UUID?
+        /// Of the karaoke style. The engine looks for a font only when it is told to.
+        var font: String?
         var options: SubtitleExportOptions?
         var karaoke: KaraokeMergeSnapshot?
         var package: ASSMergeInput?
@@ -86,10 +97,7 @@ struct LineSubtitles: View {
     /// Nil while there is no video to draw on.
     private var shown: Shown? {
         guard isOn, model.isGalleryVideoReady else { return nil }
-        let times = model.lineSubtitleTimes(of: cue)
-        var line = ExportableSubtitleCue(record: cue)
-        (line.startMs, line.endMs, line.frameTiming) = (times.lowerBound, times.upperBound, nil)
-        return Shown(line: cue.uid, jobUID: cue.jobUID, cue: line)
+        return Shown(line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue))
     }
 
     private func draw(_ shown: Shown?) async {
@@ -98,14 +106,14 @@ struct LineSubtitles: View {
             look.line = nil
             return player.clearLiveASSScript()
         }
-        let isNew = look.line != shown.line
+        let isNew = look.line != shown.line, font = shown.cue.karaoke?.style.fontName
         // While someone types, the picture follows a moment later, in a frame of its own.
         if isNew { await readLook(of: shown) } else { try? await Task.sleep(for: .milliseconds(50)) }
         guard !Task.isCancelled, let options = look.options else { return }
         let script = await LineSubtitle(cue: shown.cue, options: options).script()
         guard !Task.isCancelled else { return }
-        if let script { player.setLiveASSScript(script, findsFonts: isNew) } else { player.clearLiveASSScript() }
-        look.line = shown.line
+        if let script { player.setLiveASSScript(script, findsFonts: isNew || look.font != font) } else { player.clearLiveASSScript() }
+        (look.line, look.font) = (shown.line, font)
     }
 
     private func readLook(of shown: Shown) async {

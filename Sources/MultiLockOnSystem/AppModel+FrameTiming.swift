@@ -208,7 +208,7 @@ extension AppModel {
 
     // MARK: - Notes
 
-    private func note(_ text: String, on uid: UUID) {
+    func note(_ text: String, on uid: UUID) {
         let note = FrameTimingNote(text, on: uid)
         frameTimingNote = note
         AccessibilityNotification.Announcement(text).post()
@@ -239,6 +239,7 @@ extension SubtitleCue {
         if edges.contains(.end), locks.canMutateEnd, let edge = target.end { (end, mark.end) = (edge.ms, edge) }
         guard start < end else { return }
         if start != startMs || end != endMs {
+            keepSyllablesInPlace(startMovedBy: start - startMs)
             (startMs, endMs) = (start, end)
             userModifiedTiming = true
         }

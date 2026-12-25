@@ -1,0 +1,365 @@
+import Foundation
+
+// MARK: - 19d Karaoke styles
+
+/// How karaoke looks: the font, the color of what was sung and what comes next, the outline and an optional glow behind it.
+/// Sizes are pixels of a 1080p video.
+public struct KaraokeStyle: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var name: String
+    public var fontName: String
+    public var fontSize: Double
+    public var isBold: Bool
+    public var isItalic: Bool
+    /// `PrimaryColour`: syllables that were sung, `#RRGGBB`.
+    public var primaryHex: String
+    /// `SecondaryColour`: syllables that come next.
+    public var secondaryHex: String
+    public var outlineHex: String
+    /// Empty for no glow.
+    public var glowHex: String
+    public var outlineWidth: Double
+    public var shadowDepth: Double
+    /// How far the glow reaches.
+    public var glowSize: Double
+
+    public var id: String { name }
+    public var hasGlow: Bool { !glowHex.isEmpty && glowSize > 0 }
+
+    public init(
+        name: String = "Classic Fansub", fontName: String = "Arial", fontSize: Double = 52, isBold: Bool = false, isItalic: Bool = false,
+        primaryHex: String = "#5EC8FF", secondaryHex: String = "#FFFFFF", outlineHex: String = "#141414", glowHex: String = "",
+        outlineWidth: Double = 2.5, shadowDepth: Double = 1, glowSize: Double = 0
+    ) {
+        (self.name, self.fontName, self.fontSize, self.isBold, self.isItalic) = (name, fontName, fontSize, isBold, isItalic)
+        (self.primaryHex, self.secondaryHex, self.outlineHex, self.glowHex) = (primaryHex, secondaryHex, outlineHex, glowHex)
+        (self.outlineWidth, self.shadowDepth, self.glowSize) = (outlineWidth, shadowDepth, glowSize)
+    }
+
+    /// A field that an older or newer version does not know keeps its usual value.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let usual = KaraokeStyle()
+        func text(_ key: CodingKeys, _ fallback: String) -> String { (try? c.decodeIfPresent(String.self, forKey: key)) ?? fallback }
+        func number(_ key: CodingKeys, _ fallback: Double) -> Double { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? fallback }
+        func flag(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? false }
+        self.init(
+            name: text(.name, usual.name), fontName: text(.fontName, usual.fontName), fontSize: number(.fontSize, usual.fontSize),
+            isBold: flag(.isBold), isItalic: flag(.isItalic), primaryHex: text(.primaryHex, usual.primaryHex),
+            secondaryHex: text(.secondaryHex, usual.secondaryHex), outlineHex: text(.outlineHex, usual.outlineHex),
+            glowHex: text(.glowHex, ""), outlineWidth: number(.outlineWidth, usual.outlineWidth),
+            shadowDepth: number(.shadowDepth, usual.shadowDepth), glowSize: number(.glowSize, 0)
+        )
+    }
+
+    // MARK: Presets
+
+    /// The styles that come with the app. The first one is the look of the Karaoke page.
+    public static let presets: [KaraokeStyle] = [
+        KaraokeStyle(),
+        KaraokeStyle(
+            name: "Neon Glow", isBold: true, primaryHex: "#FFFFFF", secondaryHex: "#B9C4D6", outlineHex: "#1B1035", glowHex: "#FF4FD8",
+            outlineWidth: 2, shadowDepth: 0, glowSize: 6
+        ),
+        KaraokeStyle(
+            name: "Soft Pastel", isItalic: true, primaryHex: "#FFB3D1", secondaryHex: "#FFFFFF", outlineHex: "#5A2A45", outlineWidth: 2.5, // grid: ok ASS outline width, not layout
+            shadowDepth: 0
+        ),
+        KaraokeStyle(
+            name: "Gold Stage", isBold: true, primaryHex: "#FFD75E", secondaryHex: "#FFFFFF", outlineHex: "#3A2500", glowHex: "#FF9A2E",
+            outlineWidth: 3, shadowDepth: 1, glowSize: 4 // grid: ok ASS outline width, not layout
+        ),
+    ]
+
+    /// The styles to choose from: those of the app, then the saved ones. A saved style with the name of another one replaces it.
+    public static func choices(saved: [KaraokeStyle]) -> [KaraokeStyle] {
+        let names = Set(saved.map(\.name))
+        return presets.filter { !names.contains($0.name) } + saved
+    }
+}
+
+// MARK: The Karaoke page
+
+extension KaraokeRenderConfig {
+    var hasGlow: Bool { !glowColorHex.isEmpty && glowSize > 0 }
+
+    /// Takes over a style. Its font is for Romaji and the translation, because Japanese needs one of its own.
+    public mutating func apply(_ style: KaraokeStyle) {
+        (highlightColorHex, baseColorHex, outlineColorHex) = (style.primaryHex, style.secondaryHex, style.outlineHex)
+        (glowColorHex, glowSize) = (style.glowHex, style.glowSize)
+        (outlineWidth, shadowDepth, isBold, isItalic) = (style.outlineWidth, style.shadowDepth, style.isBold, style.isItalic)
+        (romajiFontName, romajiFontSize) = (style.fontName, style.fontSize)
+    }
+
+    /// Whether the page looks exactly like a style.
+    public func matches(_ style: KaraokeStyle) -> Bool {
+        var styled = self
+        styled.apply(style)
+        return styled == self
+    }
+
+    /// What the page looks like, as a style of its own.
+    public func style(named name: String) -> KaraokeStyle {
+        KaraokeStyle(
+            name: name, fontName: romajiFontName, fontSize: romajiFontSize, isBold: isBold, isItalic: isItalic, primaryHex: highlightColorHex,
+            secondaryHex: baseColorHex, outlineHex: outlineColorHex, glowHex: glowColorHex, outlineWidth: outlineWidth,
+            shadowDepth: shadowDepth, glowSize: glowSize
+        )
+    }
+}
+
+// MARK: - The karaoke of a line
+
+/// The syllables of a line with their times and look. It belongs to one text: after an edit of that text it is out of date, and the
+/// line shows and exports as a plain one again until it is timed anew.
+public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
+    public struct Syllable: Codable, Equatable, Hashable, Sendable {
+        /// With the space or punctuation after it, so all syllables together are the text of the line.
+        public var text: String
+        /// Hundredths of a second, as `.ass` counts them.
+        public var durationCs: Int
+
+        public init(text: String, durationCs: Int) { (self.text, self.durationCs) = (text, max(0, durationCs)) }
+    }
+
+    /// From the start of the line until the first syllable.
+    public var leadCs: Int
+    public var syllables: [Syllable]
+    public var tagStyle: KaraokeTagStyle
+    public var style: KaraokeStyle
+
+    public init(leadCs: Int = 0, syllables: [Syllable], tagStyle: KaraokeTagStyle = .kf, style: KaraokeStyle = KaraokeStyle()) {
+        (self.leadCs, self.syllables, self.tagStyle, self.style) = (max(0, leadCs), syllables, tagStyle, style)
+    }
+
+    /// Every syllable gets the same share of a line, for a first look or as a start for manual timing.
+    public init?(evenly text: String, durationMs: Int, tagStyle: KaraokeTagStyle, style: KaraokeStyle) {
+        let parts = KaraokeSyllabifier.split(text), total = max(0, durationMs) / 10
+        guard !parts.isEmpty, total >= parts.count else { return nil }
+        self.init(syllables: parts.indices.map {
+            Syllable(text: parts[$0], durationCs: ($0 + 1) * total / parts.count - $0 * total / parts.count)
+        }, tagStyle: tagStyle, style: style)
+    }
+
+    public var text: String { syllables.map(\.text).joined() }
+    public var durationCs: Int { leadCs + syllables.reduce(0) { $0 + $1.durationCs } }
+
+    /// Whether the times still belong to a text.
+    public func fits(_ text: String) -> Bool { !syllables.isEmpty && self.text == text }
+
+    // MARK: Storage
+
+    /// Nil for an empty text and for anything that is not karaoke.
+    public init?(rawValue: String) {
+        guard !rawValue.isEmpty, let karaoke = try? JSONDecoder().decode(Self.self, from: Data(rawValue.utf8)), !karaoke.syllables.isEmpty
+        else { return nil }
+        self = karaoke
+    }
+
+    public var rawValue: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    // MARK: Changes of the line
+
+    /// The same syllables at the same moments of the video, for a line that starts at another time. What no longer fits before the
+    /// first syllable is taken from the syllables themselves.
+    public func moved(startByMs delta: Int) -> Self {
+        var copy = self, lead = leadCs - Int((Double(delta) / 10).rounded())
+        for index in copy.syllables.indices where lead < 0 {
+            let taken = min(copy.syllables[index].durationCs, -lead)
+            copy.syllables[index].durationCs -= taken
+            lead += taken
+        }
+        copy.leadCs = max(0, lead)
+        return copy
+    }
+
+    /// Both halves of a line that is split at a time after its start, each with its own syllables. A syllable belongs to the half
+    /// that most of it is in. Nil when one of the halves would have none.
+    public func split(atMs offset: Int) -> (first: CueKaraoke, second: CueKaraoke)? {
+        let cut = max(0, offset) / 10
+        var time = leadCs, count = 0
+        for syllable in syllables {
+            guard time + syllable.durationCs / 2 < cut else { break }
+            time += syllable.durationCs
+            count += 1
+        }
+        guard count > 0, count < syllables.count else { return nil }
+        var first = self, second = self
+        first.syllables = Array(syllables[..<count])
+        first.syllables[count - 1].durationCs -= min(first.syllables[count - 1].durationCs, max(0, time - cut))
+        second.syllables = Array(syllables[count...])
+        // The line break or space at the cut belongs to neither half.
+        while first.syllables[count - 1].text.last?.isWhitespace == true { first.syllables[count - 1].text.removeLast() }
+        second.syllables[0].text = String(second.syllables[0].text.drop(while: \.isWhitespace))
+        guard !first.syllables[count - 1].text.isEmpty, !second.syllables[0].text.isEmpty else { return nil }
+        second.leadCs = 0
+        return (first, second.moved(startByMs: (cut - time) * 10))
+    }
+
+    // MARK: `.ass`
+
+    /// `{\k12}{\kf20}ko{\kf31}no `: the text of the event. `\k`, `\kf` and `\ko` all count from the start of the line.
+    func assText(leadCs lead: Int, escape: (String) -> String) -> String {
+        (lead > 0 ? "{\\k\(lead)}" : "") + syllables.map { "{\(tagStyle.tag)\($0.durationCs)}\(escape($0.text))" }.joined()
+    }
+}
+
+// MARK: - Styles in `.ass`
+
+/// The styles of the karaoke lines of one export. Lines with the same look share one.
+struct CueKaraokeStyles {
+    /// "Karaoke" in the name keeps the lines apart from dialogue when the file is opened again.
+    static let prefix = "Karaoke "
+    static let glowSuffix = " Glow"
+
+    private(set) var lines: [String] = []
+    private var names: [KaraokeStyle: String] = [:]
+
+    init(_ cues: [ExportableSubtitleCue], playResY: Int, marginLR: Int, marginV: Int) {
+        var taken: Set<String> = []
+        for style in cues.compactMap({ $0.shownKaraoke?.style }) where names[style] == nil {
+            let base = Self.prefix + (KaraokeEngine.fontField(style.name).isEmpty ? "Style" : KaraokeEngine.fontField(style.name))
+            var name = base, number = 2
+            while !taken.insert(name.lowercased()).inserted {
+                name = "\(base) \(number)"
+                number += 1
+            }
+            names[style] = name
+            lines += Self.styleLines(style, name: name, scale: Double(playResY) / 1080, margins: "\(marginLR),\(marginLR),\(marginV)")
+        }
+    }
+
+    func name(of style: KaraokeStyle) -> String { names[style] ?? "Default" }
+
+    private static func styleLines(_ style: KaraokeStyle, name: String, scale: Double, margins: String) -> [String] {
+        func color(_ hex: String, _ fallback: String) -> String { KaraokeEngine.styleColor(hex, fallback: fallback) }
+        func pixels(_ value: Double) -> String { String(format: "%.1f", max(0, value.isFinite ? min(value, 24) : 0) * scale) }
+        let font = KaraokeEngine.fontField(style.fontName).isEmpty ? "Arial" : KaraokeEngine.fontField(style.fontName)
+        let size = max(8, Int(((style.fontSize.isFinite && style.fontSize > 0 ? min(style.fontSize, 400) : 52) * scale).rounded()))
+        let face = "\(style.isBold ? -1 : 0),\(style.isItalic ? -1 : 0),0,0,100,100,0,0,1"
+        // PrimaryColour fills what was sung; SecondaryColour shows it before that.
+        var lines = [
+            "Style: \(name),\(font),\(size),\(color(style.primaryHex, "&H00FFC85E")),\(color(style.secondaryHex, "&H00FFFFFF")),"
+                + "\(color(style.outlineHex, "&H00141414")),&H80000000,\(face),\(pixels(style.outlineWidth)),\(pixels(style.shadowDepth)),2,\(margins),1",
+        ]
+        if style.hasGlow {
+            let glow = color(style.glowHex, "&H00FFFFFF")
+            lines.append("Style: \(name)\(glowSuffix),\(font),\(size),\(glow),\(glow),\(glow),&HFF000000,\(face),"
+                + "\(pixels(style.outlineWidth + style.glowSize / 2)),0.0,2,\(margins),1")
+        }
+        return lines
+    }
+
+    /// The line, with its glow in a layer below it. No drawing, clip or movement, so every player shows it.
+    func events(
+        _ karaoke: CueKaraoke, start: String, end: String, actor: String, tags: [String], leadCs: Int, playResY: Int, escape: (String) -> String
+    ) -> [String] {
+        let name = name(of: karaoke.style), text = karaoke.assText(leadCs: leadCs, escape: escape)
+        func block(_ tags: [String]) -> String { tags.isEmpty ? "" : "{\(tags.joined())}" }
+        let line = "\(start),\(end),\(name),\(actor),0,0,0,,\(block(tags))\(text)"
+        guard karaoke.style.hasGlow else { return ["Dialogue: 0,\(line)"] }
+        let blur = String(format: "\\blur%.1f", min(karaoke.style.glowSize, 24) * Double(playResY) / 1080)
+        return ["Dialogue: 0,\(start),\(end),\(name)\(Self.glowSuffix),\(actor),0,0,0,,\(block(tags + [blur]))\(text)", "Dialogue: 1,\(line)"]
+    }
+}
+
+extension ExportableSubtitleCue {
+    /// The karaoke that the line shows. A sign, a line of two speakers and a text that was edited since are plain.
+    var shownKaraoke: CueKaraoke? {
+        guard let karaoke, !isTypeset, !isDualSpeaker, karaoke.fits(text) else { return nil }
+        return karaoke
+    }
+}
+
+// MARK: - Syllables
+
+/// Divides a line into what is sung in one go: a mora of kana or Romaji, a kanji, a Hangul block, or a word of another language.
+/// Spaces and punctuation stay with the syllable before them, so nothing of the line is lost.
+public enum KaraokeSyllabifier {
+    public static func split(_ text: String) -> [String] {
+        let words = text.split { !isLatin($0) }.filter { $0.contains(where: \.isLetter) }
+        // Romaji and English share their letters. A line is Romaji when most of its words can be read as such.
+        let isRomaji = words.count { morae(of: String($0)) != nil } * 2 > words.count
+        var parts: [String] = [], word = "", opening = ""
+        func add(_ part: String) {
+            parts.append(opening + part)
+            opening = ""
+        }
+        func attach(_ mark: String) {
+            if parts.isEmpty || !opening.isEmpty { opening += mark } else { parts[parts.count - 1] += mark }
+        }
+        func endWord() {
+            defer { word = "" }
+            guard word.contains(where: { $0.isLetter || $0.isNumber }) else { return attach(word) }
+            for part in (isRomaji ? morae(of: word) : nil) ?? [word] { add(part) }
+        }
+        var joinsNext = false
+        for character in text {
+            if isLatin(character) {
+                word.append(character)
+                continue
+            }
+            endWord()
+            if isSung(character) {
+                if joinsNext || extendsLast.contains(character), !parts.isEmpty, opening.isEmpty, parts.last?.last.map(isSung) == true {
+                    parts[parts.count - 1].append(character)
+                } else {
+                    add(String(character))
+                }
+                joinsNext = character == "っ" || character == "ッ"
+            } else {
+                joinsNext = false
+                // Before the first syllable, or a bracket that opens the next one.
+                if opensNext.contains(character) { opening.append(character) } else { attach(String(character)) }
+            }
+        }
+        endWord()
+        if !parts.isEmpty { parts[parts.count - 1] += opening }
+        return parts
+    }
+
+    private static let extendsLast: Set<Character> = Set("ぁぃぅぇぉゃゅょゎァィゥェォャュョヮー")
+    private static let opensNext: Set<Character> = Set("「『（【〈《“(")
+
+    /// An apostrophe belongs to its word: `n'` and `don't`. So do the digits of a number.
+    private static func isLatin(_ character: Character) -> Bool {
+        character == "'" || character == "’" || ((character.isLetter || character.isNumber) && character.unicodeScalars.allSatisfy { $0.value < 0x250 })
+    }
+
+    private static func isSung(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "ー" || character == "々" }
+
+    private static let onsets: [String] = [
+        "ky", "gy", "sh", "ch", "ts", "ny", "hy", "by", "py", "my", "ry", "dy", "ty",
+        "k", "g", "s", "z", "j", "t", "d", "n", "h", "b", "p", "f", "m", "y", "r", "w", "v",
+    ]
+
+    /// `kimi` as `ki`, `mi`; `kitto` as `ki`, `tto`; `shin'ya` as `shi`, `n'`, `ya`. Nil for a word that is no Hepburn Romaji.
+    static func morae(of word: String) -> [String]? {
+        let letters = Array(word), plain = letters.map { Character($0.lowercased()) }
+        guard letters.contains(where: \.isLetter) else { return nil }
+        var parts: [String] = [], place = 0
+        while place < letters.count {
+            var next = place
+            // A doubled consonant, or `tch`.
+            if next + 1 < plain.count, "kstpgdbzjcf".contains(plain[next]), plain[next + 1] == plain[next] || (plain[next] == "t" && plain[next + 1] == "c") {
+                next += 1
+            }
+            if let onset = onsets.first(where: { plain[next...].starts(with: $0) }) { next += onset.count }
+            if next < plain.count, "aiueo".contains(plain[next]) {
+                next += 1
+            } else if plain[place] == "n" {
+                // `n` at the end of a syllable, also before a vowel with an apostrophe.
+                next = place + 1
+                if next < plain.count, plain[next] == "'" || plain[next] == "’" { next += 1 }
+            } else {
+                return nil
+            }
+            parts.append(String(letters[place..<next]))
+            place = next
+        }
+        return parts
+    }
+}

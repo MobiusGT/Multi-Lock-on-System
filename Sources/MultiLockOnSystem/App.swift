@@ -64,6 +64,7 @@ struct MultiLockOnSystemApp: App {
                         activeModel?.smartDropTask?.cancel()
                         activeModel?.extractionTask?.cancel()
                         activeModel?.workerProcessBox.terminateTreeAndClear()
+                        activeModel?.subReviewTools.stop()
                         activeModel?.extractionProcessBox.terminateAndClear()
                         activeModel?.cueStills.cancelAll()
                         activeModel?.cancelCaptureZoneDetection()
@@ -289,6 +290,8 @@ struct AppCommandSet: Commands {
             .keyboardShortcut("]", modifiers: [.command, .option])
             .disabled(!hasSTTLine)
 
+            TimingToolCommands(model: model, isEnabled: hasSTTLine)
+
             ForEach(OPEDKind.allCases) { kind in
                 Button(SeasonSongCopy.markSelected(kind)) {
                     model.markActiveLinesAsSong(kind, undoManager: NSApp.keyWindow?.undoManager)
@@ -424,6 +427,7 @@ struct AppViewHelpCommandSet: Commands {
     let model: AppModel
     @ObservedObject var menuState: MenuState
     @ObservedObject var theaterQCMenu = TheaterQCMenuState.shared
+    @ObservedObject var subReviewMenu = SubReviewMenuState.shared
 
     var body: some Commands {
         SidebarCommands()
@@ -495,6 +499,13 @@ struct AppViewHelpCommandSet: Commands {
             }
             .keyboardShortcut("0", modifiers: [.command])
             .disabled(abs(menuState.textScale - 1.0) < 0.01)
+
+            Divider()
+            Button(subReviewMenu.showsSpectrogram ? "Hide Spectrogram" : "Show Spectrogram") {
+                model.subReviewTools.showsSpectrogram.toggle()
+            }
+            .keyboardShortcut("g", modifiers: [.command, .option])
+            .disabled(!menuState.isSTTCompareActive)
 
             Divider()
             Button("Command Palette…") {

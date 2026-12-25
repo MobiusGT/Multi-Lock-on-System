@@ -30,7 +30,8 @@ struct STTCompareClassic<Memory: View>: View {
         GeometryReader { proxy in
             let solver = ClassicWorkspaceLayoutSolver(
                 containerSize: CGSize(width: proxy.size.width - 2 * Space.margin, height: proxy.size.height),
-                aspectRatio: model.lineVideoAspectRatio(of: cue), controlsHeight: LayoutMetric.galleryTransportHeight, splits: model.classicSplits
+                aspectRatio: model.lineVideoAspectRatio(of: cue), controlsHeight: LayoutMetric.galleryTransportHeight,
+                splits: model.classicSplits, hasSpectrogram: model.subReviewTools.showsSpectrogram
             )
             let layout = solver.layout
             // Every pane keeps its place in the tree, so the waveform keeps its sound when it moves from one side to the other.
@@ -83,10 +84,12 @@ struct STTCompareClassic<Memory: View>: View {
     private func waveform(height: CGFloat) -> some View {
         let canSeek = model.isGalleryVideoReady
         let seek: @MainActor (Int) -> Void = { [model] in model.scrubGalleryVideo(toMs: $0, isFinal: true) }
+        let showsSpectrogram = model.subReviewTools.showsSpectrogram, parts = ClassicWorkspaceLayoutSolver.strips(in: height)
         // It stays when the line changes, and with it the sound that it read already.
         return CueWaveformPanel(
-            cue: cue, neighbors: list.index.neighbors[cue.uid] ?? [], stripHeight: height, showsPreview: false,
-            showsFrames: true, player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil
+            cue: cue, neighbors: list.index.neighbors[cue.uid] ?? [], stripHeight: showsSpectrogram ? parts.waveform : height, showsPreview: false,
+            showsFrames: true, player: canSeek ? model.galleryPlayer : nil, seek: canSeek ? seek : nil,
+            sceneCutMs: model.sceneCuts(of: cue.jobUID), spectrogramHeight: showsSpectrogram ? parts.spectrogram : nil
         )
         .gridProbe("classic-waveform", area: "", edge: "=classic-waveform")
     }
@@ -346,6 +349,7 @@ private struct ClassicActionStrip: View {
         HStack(spacing: Space.xs) {
             SignTagButton(tag: SignTag(cue, model: model, undoManager: undoManager), isCompact: true)
             SongTagPicker(tags: LineTagButtons(cue, model: model, undoManager: undoManager), isCompact: true)
+            LineToolButtons(cue: cue)
         }
         .fixedSize()
     }

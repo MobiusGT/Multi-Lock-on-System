@@ -9,9 +9,10 @@ public enum KaraokeCutMode: String, CaseIterable, Codable, Sendable {
     case auto, tvSize, fullSize
 }
 
-/// Karaoke timing tag: `\k` highlights each syllable at once, `\kf` sweeps it left to right.
+/// Karaoke timing tag: `\k` highlights each syllable at once, `\kf` sweeps it left to right, and `\ko` is `\k` with the outline
+/// of a syllable hidden until then.
 public enum KaraokeTagStyle: String, CaseIterable, Codable, Sendable {
-    case k, kf
+    case k, kf, ko
 
     public var tag: String { "\\" + rawValue }
 }
@@ -31,6 +32,8 @@ public enum KaraokeRubyKind: String, CaseIterable, Codable, Sendable {
 
 public enum KaraokeTimingSource: String, CaseIterable, Codable, Sendable {
     case provided, asrWords, asrSegment, estimated
+    /// 19d: every syllable was found in the sound by a forced aligner.
+    case aligned
 }
 
 /// One timed karaoke unit: a mora (or a `っ` geminate pair) with its ASCII Modified Hepburn Romaji.
@@ -202,6 +205,13 @@ public struct KaraokeRenderConfig: Equatable, Codable, Sendable {
     public var highlightColorHex = "#5EC8FF"
     public var baseColorHex = "#FFFFFF"
     public var outlineColorHex = "#141414"
+    /// 19d: the rest of a `KaraokeStyle`. Without a color there is no glow.
+    public var glowColorHex = ""
+    public var glowSize: Double = 0
+    public var outlineWidth: Double = 2.5
+    public var shadowDepth: Double = 1
+    public var isBold = false
+    public var isItalic = false
     /// Advance of one full-width glyph as a fraction of the ASS font size. libass and VSFilter size
     /// fonts by their OS/2 win cell, so Hiragino Sans draws at 0.81× `\fs` and Arial at about 0.9×.
     public var japaneseAdvanceRatio: Double = 0.81
@@ -233,6 +243,12 @@ public struct KaraokeRenderConfig: Equatable, Codable, Sendable {
         highlightColorHex = try c.decodeIfPresent(String.self, forKey: .highlightColorHex) ?? d.highlightColorHex
         baseColorHex = try c.decodeIfPresent(String.self, forKey: .baseColorHex) ?? d.baseColorHex
         outlineColorHex = try c.decodeIfPresent(String.self, forKey: .outlineColorHex) ?? d.outlineColorHex
+        glowColorHex = try c.decodeIfPresent(String.self, forKey: .glowColorHex) ?? d.glowColorHex
+        glowSize = try c.decodeIfPresent(Double.self, forKey: .glowSize) ?? d.glowSize
+        outlineWidth = try c.decodeIfPresent(Double.self, forKey: .outlineWidth) ?? d.outlineWidth
+        shadowDepth = try c.decodeIfPresent(Double.self, forKey: .shadowDepth) ?? d.shadowDepth
+        isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? d.isBold
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? d.isItalic
         japaneseAdvanceRatio = try c.decodeIfPresent(Double.self, forKey: .japaneseAdvanceRatio) ?? d.japaneseAdvanceRatio
         latinAdvanceRatio = try c.decodeIfPresent(Double.self, forKey: .latinAdvanceRatio) ?? d.latinAdvanceRatio
         safeAreaFraction = try c.decodeIfPresent(Double.self, forKey: .safeAreaFraction) ?? d.safeAreaFraction
@@ -258,6 +274,8 @@ public enum KaraokeEngine: Sendable {
     public static let japaneseStyle = "Karaoke-Japanese"
     public static let rubyStyle = "Karaoke-Ruby"
     public static let translationStyle = "Karaoke-Translation"
+    /// 19d: ends the name of the style that draws the glow of another one.
+    public static let glowSuffix = "-Glow"
 
     /// Centiseconds as `ASSExporter.formatTimestamp` rounds them, so `\k` sums match each event.
     public static func centiseconds(_ ms: Int) -> Int {
@@ -338,6 +356,9 @@ public enum KaraokeEngine: Sendable {
             let end = eventEnd(line)
             let (durations, blocks) = prepared[n]
             func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil) {
+                if config.hasGlow, style != translationStyle, !style.hasSuffix(glowSuffix) {
+                    emit(0, style + glowSuffix, m.glowTag + text, margins)
+                }
                 let event = ASSNonDialogueEvent(
                     layer: layer, startMs: start, endMs: end, style: style,
                     marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0), rawText: text
@@ -514,6 +535,7 @@ extension KaraokeEngine {
         let gap: Int
         let outline: Double
         let shadow: Double
+        let glow: Double
 
         init(_ config: KaraokeRenderConfig) {
             width = max(320, config.videoWidth)
@@ -535,13 +557,15 @@ extension KaraokeEngine {
             marginX = Int((Double(width) * safe).rounded())
             marginY = Int((Double(height) * safe).rounded())
             gap = max(2, Int((6 * scale).rounded()))
-            outline = 2.5 * scale
-            shadow = 1.0 * scale
+            outline = clamped(config.outlineWidth, 0...24, 2.5) * scale
+            shadow = clamped(config.shadowDepth, 0...24, 1) * scale
+            glow = clamped(config.glowSize, 0...24, 0) * scale
         }
 
         /// Pixels per em of Japanese text at an ASS font size.
         func unit(_ size: Int) -> Double { Double(size) * japaneseRatio }
         var columnLength: Double { Double(height - 2 * marginY) }
+        var glowTag: String { String(format: "{\\blur%.1f}", glow) }
     }
 
     /// Document-wide vertical column block: columns read right to left, each with a ruby lane on its right.
@@ -815,21 +839,32 @@ extension KaraokeEngine {
         let outlineColor = styleColor(config.outlineColorHex, fallback: "&H00141414")
         let outline = String(format: "%.1f", m.outline)
         let shadow = String(format: "%.1f", m.shadow)
+        let face = "\(config.isBold ? -1 : 0),\(config.isItalic ? -1 : 0)"
         let romajiFont = fontField(config.romajiFontName).isEmpty ? "Arial" : fontField(config.romajiFontName)
         let japaneseFont = config.layout.isVertical
             ? verticalFontName(config.japaneseFontName)
             : (fontField(config.japaneseFontName).isEmpty ? KaraokeRenderConfig().japaneseFontName : fontField(config.japaneseFontName))
         func style(_ name: String, _ font: String, _ size: Int, _ primary: String, _ alignment: Int) -> String {
             // PrimaryColour fills sung syllables; SecondaryColour shows them before the \k reaches them.
-            "Style: \(name),\(font),\(size),\(primary),\(base),\(outlineColor),&H80000000,0,0,0,0,100,100,0,0,1,"
+            "Style: \(name),\(font),\(size),\(primary),\(base),\(outlineColor),&H80000000,\(face),0,0,100,100,0,0,1,"
                 + "\(outline),\(shadow),\(alignment),\(m.marginX),\(m.marginX),\(m.marginY),1"
         }
+        // 19d: the glow is the same text in one color, blurred and in a layer below.
+        func glow(_ name: String, _ font: String, _ size: Int, _ alignment: Int) -> String {
+            let color = styleColor(config.glowColorHex, fallback: "&H00FFFFFF"), width = String(format: "%.1f", m.outline + m.glow / 2)
+            return "Style: \(name)\(glowSuffix),\(font),\(size),\(color),\(color),\(color),&HFF000000,\(face),0,0,100,100,0,0,1,"
+                + "\(width),0.0,\(alignment),\(m.marginX),\(m.marginX),\(m.marginY),1"
+        }
+        let glows = config.hasGlow ? [
+            glow(romajiStyle, romajiFont, m.romajiSize, 8), glow(japaneseStyle, japaneseFont, m.japaneseSize, 2),
+            glow(rubyStyle, japaneseFont, m.rubySize, 2),
+        ] : []
         return [
             style(romajiStyle, romajiFont, m.romajiSize, highlight, 8),
             style(japaneseStyle, japaneseFont, m.japaneseSize, highlight, 2),
             style(rubyStyle, japaneseFont, m.rubySize, highlight, 2),
             style(translationStyle, romajiFont, m.translationSize, base, 2),
-        ]
+        ] + glows
     }
 
     static func styleColor(_ hex: String, fallback: String) -> String {

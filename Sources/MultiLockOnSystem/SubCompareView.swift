@@ -1212,7 +1212,7 @@ struct SubComparePage: View {
 
                         InfoPopoverButton(
                             title: "Interactive Audio Waveform & Shot-Cut Snapping",
-                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red dashed FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video.\n• Detailed adds 1.5–12 s zoom, a time ruler, Peak + RMS bars or a Spectrum view, and a 1×–4× visual boost that never changes playback volume. Super Detailed adds a Japanese / Romaji interval lane — click an interval to audition it."
+                            message: "Displays an 8–10 second audio envelope centered on the active cue with dimmed neighbor spans, red FFmpeg shot-cut lines, and the live PsychoFrame playhead.\n\n• Drag the left/right handles to re-time the cue (commits as a single ⌘Z-undoable manual override).\n• Handles magnetically snap to shot-cut markers within ±120 ms — hold Option while dragging to bypass snapping.\n• Click anywhere on the waveform to seek embedded video.\n• Detailed adds 1.5–12 s zoom, a time ruler, Peak + RMS bars or a Spectrum view, and a 1×–4× visual boost that never changes playback volume. Super Detailed adds a Japanese / Romaji interval lane — click an interval to audition it."
                         )
                     }
                 }

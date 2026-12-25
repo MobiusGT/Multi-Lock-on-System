@@ -1492,6 +1492,22 @@ Acceptance:
 - [snap] `stt-scroll` in a release build: the 95th percentile of a frame stays below 8.33 ms while scrolling in Detailed, Compact and Classic, and in a hard flick in Detailed (7.9 ms, before 14.0). Still just above it: a hard flick in Compact with 8.6 to 8.8 ms (before 10.5), one back up in Classic with 8.6 ms, and a letter in a row of Classic with 10 ms (before 115).
 Status: done
 
+### S-119 Spectrogram, timing tools, karaoke styles & Auto-Time Syllables
+As a timer and typesetter, I see the voice in the sound, put lines on scene cuts, and give songs their syllables and look without leaving Sub Review.
+Checkpoint: `19d`
+Screens: stt-compare, karaoke
+Depends: S-054, S-057, S-118
+Acceptance:
+- [unit] `SpectrogramTileTests`: a tone is in the bin of its frequency, louder is always brighter, and the same part of the timeline is read once. The tiles that were not used for the longest time go first.
+- [unit] `SubReviewSpectrogramTests`: **Show Spectrogram** (`⌥⌘G`, a new shortcut) shows it below the waveform in every view, with the scene cuts. Every button of the editor stays in sight in the smallest window, and without it every pane of Classic is where it was.
+- [unit] `CueTimingToolsTests`: only cuts from 0.30 on count. A line never moves over its neighbors, gets too short, or moves again when it is on its cut. A shift by frames counts the real frames of a video whose frame rate changes.
+- [unit] `SubReviewToolsTests`: snap, split, shift and every syllable tool is one `⌘Z` step. Lines with locked timing stay and are counted in the note.
+- [unit] `KaraokeStylingTests`: `\k`, `\kf` and `\ko` fill the line to the last hundredth, styles have their four colors, and a glow is a blurred layer below the line, without drawings, clips or movement. Without karaoke that belongs to the text, the `.ass` file is the same to the last byte.
+- [unit] `SubReviewToolsTests`: the live subtitle over the video shows the syllables when they are sung. The syllables stay with the sound when only the start of a line moves. Undo, checkpoints and archives keep them.
+- [unit] `WorkerProtocolV130Tests`: `align_karaoke_syllables` is one typed line of the protocol, without credentials. A worker that doesn't know it yet says so in a banner, and no line changes.
+- [unit] `SubReviewToolsTests`: **Auto-Time Syllables** adds the tags of every open line in one `⌘Z` step in Sub Review and on the Karaoke page (with a stand-in for the worker, its real models come with `19a-2`). A line that was edited meanwhile stays as it is, and **Stop** changes nothing.
+Status: done
+
 ---
 
 ## Seed Data

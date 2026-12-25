@@ -519,6 +519,21 @@ public struct AudioPCMSource: Hashable, Sendable {
         if let video = videoURL { return "vid:\(video.path)#\(audioTrackIndex)" }
         return "none"
     }
+
+    /// Mono samples between two times, from the WAV when there is one and from the video otherwise.
+    public func samples(startMs: Int, endMs: Int, sampleRate: Int) async throws -> [Float] {
+        if prefersCachedWAV, let wav = cachedWavURL {
+            let read = try AudioWaveformExtractor.readCachedWAVSamples(wavURL: wav, windowStartMs: startMs, windowEndMs: endMs)
+            return read.sampleRate == sampleRate
+                ? read.samples : AudioWaveformExtractor.resampleLinear(read.samples, from: read.sampleRate, to: sampleRate)
+        }
+        guard let videoURL else { throw AudioWaveformExtractionError.missingMedia }
+        guard let ffmpegPath else { throw AudioWaveformExtractionError.missingFFmpeg }
+        return try await AudioWaveformExtractor.extractPCMViaFFmpeg(
+            ffmpegPath: ffmpegPath, mediaURL: videoURL, audioTrackIndex: audioTrackIndex,
+            windowStartMs: startMs, windowEndMs: endMs, sampleRate: sampleRate
+        )
+    }
 }
 
 /// Bounded LRU of padded Peak + RMS windows and their spectrograms. Zoom and pan inside a cached
@@ -559,27 +574,8 @@ public actor AudioPCMWindowCache {
         let identity = source.identity
         if let hit = cachedWindow(covering: viewport, identity: identity) { return hit }
         let range = WaveformZoom.paddedCacheRange(for: viewport, padFactor: padFactor, mediaDurationMs: mediaDurationMs)
-        let samples: [Float]
-        let kind: AudioWaveformSourceKind
-        if source.prefersCachedWAV, let wav = source.cachedWavURL {
-            let read = try AudioWaveformExtractor.readCachedWAVSamples(
-                wavURL: wav, windowStartMs: range.startMs, windowEndMs: range.endMs
-            )
-            samples = read.sampleRate == Self.sampleRate
-                ? read.samples
-                : AudioWaveformExtractor.resampleLinear(read.samples, from: read.sampleRate, to: Self.sampleRate)
-            kind = .cachedWAV
-        } else if let video = source.videoURL, let ffmpeg = source.ffmpegPath {
-            samples = try await AudioWaveformExtractor.extractPCMViaFFmpeg(
-                ffmpegPath: ffmpeg, mediaURL: video, audioTrackIndex: source.audioTrackIndex,
-                windowStartMs: range.startMs, windowEndMs: range.endMs, sampleRate: Self.sampleRate
-            )
-            kind = .ffmpegSlice
-        } else if source.videoURL != nil {
-            throw AudioWaveformExtractionError.missingFFmpeg
-        } else {
-            throw AudioWaveformExtractionError.missingMedia
-        }
+        let samples = try await source.samples(startMs: range.startMs, endMs: range.endMs, sampleRate: Self.sampleRate)
+        let kind: AudioWaveformSourceKind = source.prefersCachedWAV ? .cachedWAV : .ffmpegSlice
         try Task.checkCancellation()
         let window = AudioWaveformDetailWindow.make(
             samples: samples, sampleRate: Self.sampleRate, startMs: range.startMs, endMs: range.endMs,

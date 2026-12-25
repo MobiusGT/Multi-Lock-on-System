@@ -46,6 +46,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     public var song: SongTag?
     /// 18o: the mark of times set on frames. Nil without one.
     public var frameTiming: FrameTiming?
+    /// 19d: the timed syllables. Nil without any.
+    public var karaoke: CueKaraoke?
 
     public init(
         id: UUID = UUID(),
@@ -67,7 +69,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         isSign: Bool = false,
         signComment: String? = nil,
         song: SongTag? = nil,
-        frameTiming: FrameTiming? = nil
+        frameTiming: FrameTiming? = nil,
+        karaoke: CueKaraoke? = nil
     ) {
         self.id = id
         self.index = index
@@ -89,11 +92,13 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         self.signComment = Self.nonEmpty(signComment)
         self.song = song?.isEmpty == false ? song : nil
         self.frameTiming = frameTiming
+        self.karaoke = karaoke
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, index, startMs, endMs, text, secondaryText, isItalic, zone, isTypeset, isNoise, isVerified
         case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment, song, frameTiming
+        case karaoke
     }
 
     /// Tolerates checkpoints written by newer builds: unknown zones read as `.bottom`, missing flags as off.
@@ -119,7 +124,8 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
             isSign: try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false,
             signComment: try c.decodeIfPresent(String.self, forKey: .signComment),
             song: try? c.decodeIfPresent(SongTag.self, forKey: .song),
-            frameTiming: try? c.decodeIfPresent(FrameTiming.self, forKey: .frameTiming)
+            frameTiming: try? c.decodeIfPresent(FrameTiming.self, forKey: .frameTiming),
+            karaoke: try? c.decodeIfPresent(CueKaraoke.self, forKey: .karaoke)
         )
     }
 
@@ -155,7 +161,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         if isItalic != baseline.isItalic { changes.append(.italic) }
         if zone != baseline.zone { changes.append(.zone) }
         if isTypeset != baseline.isTypeset || isSign != baseline.isSign || signComment != baseline.signComment { changes.append(.typeset) }
-        if song != baseline.song { changes.append(.song) }
+        if song != baseline.song || karaoke != baseline.karaoke { changes.append(.song) }
         if isNoise != baseline.isNoise { changes.append(.noise) }
         return changes
     }
@@ -172,6 +178,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isSign = baseline.isSign
         copy.signComment = baseline.signComment
         copy.song = baseline.song
+        copy.karaoke = baseline.karaoke
         copy.isNoise = baseline.isNoise
         copy.isVerified = baseline.isVerified
         copy.textApproved = baseline.textApproved
@@ -201,6 +208,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.isSign = false
         copy.signComment = nil
         copy.song = nil
+        copy.karaoke = nil
         copy.frameTiming = nil
         copy.isNoise = false
         return copy

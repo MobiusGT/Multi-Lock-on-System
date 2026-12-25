@@ -53,6 +53,8 @@ struct KaraokePage: View {
                     .overlay(alignment: .bottom) { Divider() }
             }
 
+            SubReviewToolBanner()
+
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     lyricsCard
@@ -346,7 +348,7 @@ struct KaraokePage: View {
             "Tag Style",
             options: KaraokeTagStyle.allCases,
             selection: $model.karaokeRenderConfig.tagStyle,
-            help: "\\k highlights each syllable at once. \\kf sweeps the highlight across each syllable."
+            help: "\\k highlights each syllable at once. \\kf sweeps the highlight across each syllable. \\ko shows its outline only once it is sung."
         ) { $0.title }
         .fixedSize()
 
@@ -365,6 +367,7 @@ struct KaraokePage: View {
         let resolved = model.karaokeResolvedConfig
 
         return VStack(alignment: .leading, spacing: Space.sm) {
+            KaraokeStylePresetPicker(config: $model.karaokeRenderConfig)
             HStack(spacing: Space.md) {
                 AdaptiveOptionPicker(
                     "Japanese Font",
@@ -669,6 +672,11 @@ struct KaraokePage: View {
                 .help("Reading source for ASCII Modified Hepburn Romaji")
             }
             Spacer(minLength: Space.sm)
+            Button("Auto-Time Syllables", systemImage: "metronome") { model.autoTimeKaraokeLines(undoManager: undoManager) }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
+                .help("Find when each syllable is sung in every line, with a model on this Mac (undo with ⌘Z)")
         }
     }
 
@@ -1014,7 +1022,7 @@ private struct KaraokeThemeSignaturesPanel: View {
 // MARK: - Font Catalog
 
 /// Installed fonts offered for karaoke. A custom font already in the config stays selectable.
-private enum KaraokeFontCatalog {
+enum KaraokeFontCatalog {
     static let japanese = [
         "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Hiragino Maru Gothic ProN", "Hiragino Mincho ProN",
         "YuGothic", "YuMincho", "Klee", "Tsukushi A Round Gothic", "Toppan Bunkyu Gothic", "BIZ UDPGothic", "Osaka",

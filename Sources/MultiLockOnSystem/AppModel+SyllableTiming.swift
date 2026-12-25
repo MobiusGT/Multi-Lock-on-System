@@ -1,0 +1,247 @@
+import Foundation
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 19d Auto-Time Syllables
+
+/// A line whose syllables the aligner looks for, in Sub Review or on the Karaoke page.
+struct SyllableRequest: Sendable {
+    enum Target: Hashable, Sendable {
+        case cue(UUID)
+        case line(Int)
+    }
+
+    let target: Target
+    let text: String
+    let syllables: [String]
+    let startMs: Int
+    let endMs: Int
+}
+
+/// When each syllable of a line is sung, from the start of the line.
+struct SyllableTiming: Equatable, Sendable {
+    let leadCs: Int
+    let durations: [Int]
+}
+
+/// The sound that the aligner reads: the WAV of Stage 1.5, or a short WAV of the line that goes away again.
+nonisolated struct SyllableSound: Sendable {
+    let url: URL
+    /// Where the file starts in the episode.
+    let offsetMs: Int
+    let isTemporary: Bool
+
+    @concurrent
+    static func make(for request: SyllableRequest, from source: AudioPCMSource) async throws -> SyllableSound {
+        if source.prefersCachedWAV, let wav = source.cachedWavURL { return SyllableSound(url: wav, offsetMs: 0, isTemporary: false) }
+        guard let video = source.videoURL, FileManager.default.fileExists(atPath: video.path) else {
+            throw KaraokeSyllableAlignmentError.unusable("The video of this episode is not available. Relink it in Capture & Queue.")
+        }
+        guard let ffmpeg = source.ffmpegPath, !ffmpeg.isEmpty else {
+            throw KaraokeSyllableAlignmentError.unusable("Install FFmpeg in Settings > Dependencies to read the sound of the video.")
+        }
+        let data = await BackgroundIO.run {
+            AudioClipPlayerService.extractSnippetWithFFmpeg(
+                ffmpegPath: ffmpeg, videoPath: video.path, audioTrackIndex: source.audioTrackIndex, startMs: request.startMs, endMs: request.endMs
+            )
+        }
+        try Task.checkCancellation()
+        guard let data else { throw KaraokeSyllableAlignmentError.unusable("The sound of this line could not be read.") }
+        let url = FileManager.default.temporaryDirectory.appending(path: "mls-syllables-\(UUID().uuidString).wav")
+        try data.write(to: url, options: .atomic)
+        return SyllableSound(url: url, offsetMs: request.startMs, isTemporary: true)
+    }
+
+    func remove() { if isTemporary { try? FileManager.default.removeItem(at: url) } }
+}
+
+extension AppModel {
+    /// The sound of an episode: the WAV of Stage 1.5 when there is one, or its video.
+    func episodeSound(of jobUID: UUID) async -> AudioPCMSource {
+        let job = fetchJob(uid: jobUID), wav = stageCache.stage15AudioURL(for: jobUID)
+        let isValid = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
+        return AudioPCMSource(
+            cachedWavURL: isValid ? wav : nil, videoURL: job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) },
+            audioTrackIndex: job?.selectedAudioTrackIndex ?? 0, ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+        )
+    }
+
+    /// Finds when each syllable of the lines is sung and adds the karaoke tags, all in one `⌘Z` step. The model runs on this Mac.
+    /// Lines with locked timing stay as they are.
+    func autoTimeSyllables(of lines: Set<UUID>, launchOverride: WorkerLaunchConfiguration? = nil, undoManager: UndoManager? = nil) {
+        guard subReviewTools.activity == nil, flushPendingCueEdits() else { return }
+        let cues = lines.compactMap { fetchCue(uid: $0) }.sorted { $0.startMs < $1.startMs }
+        let open = cues.filter { !$0.cueLocks.isTimingLocked }, locked = cues.count - open.count
+        let requests = open.filter { !$0.isNoise && !$0.isDualSpeaker }.compactMap { cue -> SyllableRequest? in
+            let syllables = KaraokeSyllabifier.split(cue.editedText)
+            guard !syllables.isEmpty, cue.endMs > cue.startMs else { return nil }
+            return SyllableRequest(target: .cue(cue.uid), text: cue.editedText, syllables: syllables, startMs: cue.startMs, endMs: cue.endMs)
+        }
+        let nothing = open.count - requests.count
+        guard let jobUID = cues.first?.jobUID, !requests.isEmpty else {
+            lastBatchSkippedLockedCount = locked
+            return reportTool(CueToolResult(skippedLocked: locked, leftAlone: nothing).message("timed", nothing: "No line to time"), on: lines)
+        }
+        let language = fetchJob(uid: jobUID).flatMap { resolvedPreset(for: $0)?.sourceLanguage }
+        timeSyllables(requests, language: language, launchOverride: launchOverride) { [weak self] in
+            await self?.episodeSound(of: jobUID)
+        } then: { [weak self, weak undoManager] found in
+            guard let self else { return }
+            let asked = Dictionary(uniqueKeysWithValues: requests.map { ($0.target, $0) })
+            let (tag, style) = (subReviewTools.tagStyle, subReviewTools.style)
+            let uids = Set(found.keys.compactMap { if case .cue(let uid) = $0 { uid } else { nil } })
+            let changed = changeCues(uids, name: "Auto-Time Syllables", respectsTextLock: false, undoManager: undoManager) { cue in
+                // Someone may have edited or locked the line since then.
+                guard let request = asked[.cue(cue.uid)], let timing = found[.cue(cue.uid)], !cue.cueLocks.isTimingLocked,
+                      cue.editedText == request.text, cue.startMs == request.startMs, cue.endMs == request.endMs
+                else { return }
+                cue.karaoke = CueKaraoke(
+                    leadCs: timing.leadCs, syllables: zip(request.syllables, timing.durations).map { .init(text: $0, durationCs: $1) },
+                    tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
+                )
+            }.changed
+            lastBatchSkippedLockedCount = locked
+            let result = CueToolResult(changed: changed, skippedLocked: locked, leftAlone: open.count - changed)
+            reportTool(result.message("timed", nothing: "Nothing timed"), on: lines)
+        }
+    }
+
+    /// The same for every line of the Karaoke page. Each line then starts and ends with its sound.
+    func autoTimeKaraokeLines(launchOverride: WorkerLaunchConfiguration? = nil, undoManager: UndoManager? = nil) {
+        guard subReviewTools.activity == nil, let document = karaokeDocument else { return }
+        let lines = document.lines.filter { !$0.syllables.isEmpty && $0.endMs > $0.startMs }
+        let requests = lines.map { line in
+            let words = line.syllables.map { $0.romaji.isEmpty ? $0.text : $0.romaji }
+            return SyllableRequest(
+                target: .line(line.index), text: line.romaji.isEmpty ? line.japanese : line.romaji, syllables: words, startMs: line.startMs,
+                endMs: line.endMs
+            )
+        }
+        guard !requests.isEmpty else { return }
+        let jobUID = karaokeJobUID, source = karaokePCMSource
+        timeSyllables(requests, language: "ja", launchOverride: launchOverride) { [weak self] in
+            if let jobUID { await self?.episodeSound(of: jobUID) } else { source }
+        } then: { [weak self, weak undoManager] found in
+            guard let self else { return }
+            let timed = lines.compactMap { line -> KaraokeLine? in
+                guard let timing = found[.line(line.index)], karaokeLine(withIndex: line.index) == line else { return nil }
+                var line = line
+                line.startMs += timing.leadCs * 10
+                line.endMs = max(line.startMs + 10, line.startMs + timing.durations.reduce(0, +) * 10)
+                for (place, duration) in timing.durations.enumerated() { line.syllables[place].durationCs = duration }
+                line.timingSource = .aligned
+                return line
+            }
+            replaceKaraokeLines(timed, actionName: "Auto-Time Syllables", undoManager: undoManager)
+            let left = lines.count - timed.count
+            karaokeStatusMessage = CueToolResult(changed: timed.count, leftAlone: left).message("timed", nothing: "Nothing timed")
+        }
+    }
+
+    /// Asks the worker about one line after the other. A line that it cannot match is left out, and any other failure ends the work
+    /// before a line has changed.
+    private func timeSyllables(
+        _ requests: [SyllableRequest], language: String?, launchOverride: WorkerLaunchConfiguration?,
+        sound: @escaping @MainActor () async -> AudioPCMSource?, then finish: @escaping @MainActor ([SyllableRequest.Target: SyllableTiming]) -> Void
+    ) {
+        let title = "Syllables Not Timed"
+        if launchOverride == nil { workerSync.syncSourcesOnLaunch() }
+        guard var launch = launchOverride ?? workerSync.makeLaunchConfiguration(uvPath: dependencies.probes[.uv]?.executablePath) else {
+            subReviewTools.failure = .init(title: title, detail: LinePolishRunnerError.workerEnvironmentUnavailable.localizedDescription)
+            return
+        }
+        launch.clearEndpointCredentials()
+        let worker = launch, box = WorkerProcessBox()
+        subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { box.terminateTreeAndClear() }) { [weak self] in
+            var found: [SyllableRequest.Target: SyllableTiming] = [:], lastIssue: String?
+            do {
+                guard let source = await sound() else { return }
+                for (place, request) in requests.enumerated() {
+                    try Task.checkCancellation()
+                    self?.subReviewTools.advance(to: .timingSyllables(line: place + 1, of: requests.count))
+                    do {
+                        found[request.target] = try await Self.timing(of: request, language: language, source: source, launch: worker, box: box)
+                    } catch KaraokeSyllableAlignmentError.unusable(let reason) {
+                        lastIssue = reason
+                    }
+                }
+                try Task.checkCancellation()
+                if found.isEmpty, let lastIssue { throw KaraokeSyllableAlignmentError.unusable(lastIssue) }
+                finish(found)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.subReviewTools.failure = .init(title: title, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private nonisolated static func timing(
+        of request: SyllableRequest, language: String?, source: AudioPCMSource, launch: WorkerLaunchConfiguration, box: WorkerProcessBox
+    ) async throws -> SyllableTiming {
+        let sound = try await SyllableSound.make(for: request, from: source)
+        defer { sound.remove() }
+        let payload = WorkerAlignKaraokeSyllablesPayload(
+            audioPath: sound.url.path, startMs: request.startMs - sound.offsetMs, endMs: request.endMs - sound.offsetMs, text: request.text,
+            syllables: request.syllables, model: .recommended(for: request.text, language: language), language: language
+        )
+        let result = try await WorkerProcessClient.alignKaraokeSyllables(payload, launch: launch, processBox: box, deadline: .now() + .seconds(180))
+        let timing = try result.timing(of: request.syllables.count, startMs: payload.startMs, endMs: payload.endMs)
+        return SyllableTiming(leadCs: timing.leadCs, durations: timing.durations)
+    }
+}
+
+// MARK: - The karaoke of a line without the aligner
+
+extension AppModel {
+    /// Gives every syllable the same time, as a start for lines that nobody aligned.
+    @discardableResult
+    func spaceSyllablesEvenly(in lines: Set<UUID>, undoManager: UndoManager? = nil) -> CueToolResult {
+        let (tag, style) = (subReviewTools.tagStyle, subReviewTools.style)
+        return changeKaraoke(of: lines, name: "Space Syllables Evenly", verb: "timed", undoManager: undoManager) { cue in
+            guard !cue.isNoise, !cue.isDualSpeaker else { return }
+            let even = CueKaraoke(
+                evenly: cue.editedText, durationMs: cue.endMs - cue.startMs, tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
+            )
+            if let even { cue.karaoke = even }
+        }
+    }
+
+    @discardableResult
+    func removeKaraokeTiming(from lines: Set<UUID>, undoManager: UndoManager? = nil) -> CueToolResult {
+        changeKaraoke(of: lines, name: "Remove Karaoke Timing", verb: "cleared", undoManager: undoManager) { $0.karaoke = nil }
+    }
+
+    private func changeKaraoke(
+        of lines: Set<UUID>, name: String, verb: String, undoManager: UndoManager?, _ change: (SubtitleCue) -> Void
+    ) -> CueToolResult {
+        guard flushPendingCueEdits() else { return CueToolResult() }
+        let open = lines.filter { fetchCue(uid: $0)?.cueLocks.isTimingLocked == false }
+        let changed = changeCues(open, name: name, respectsTextLock: false, undoManager: undoManager, change).changed
+        let result = CueToolResult(changed: changed, skippedLocked: lines.count - open.count)
+        lastBatchSkippedLockedCount = result.skippedLocked
+        reportTool(result.message(verb, nothing: "Nothing to change"), on: lines)
+        return result
+    }
+
+    /// Changes how the karaoke of the lines looks. The next timed lines look the same. Lines with locked text keep their look.
+    func setKaraokeStyle(_ style: KaraokeStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
+        subReviewTools.style = style
+        restyle(lines, name: "Karaoke Style", undoManager) { $0.style = style }
+    }
+
+    func setKaraokeTag(_ tag: KaraokeTagStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
+        subReviewTools.tagStyle = tag
+        restyle(lines, name: "Karaoke Tag", undoManager) { $0.tagStyle = tag }
+    }
+
+    private func restyle(_ lines: Set<UUID>, name: String, _ undoManager: UndoManager?, _ change: (inout CueKaraoke) -> Void) {
+        let timed = lines.filter { fetchCue(uid: $0)?.karaokeRaw.isEmpty == false }
+        guard !timed.isEmpty else { return reportTool("Used for the next timed line", on: lines) }
+        let result = changeCues(timed, name: name, undoManager: undoManager) { cue in
+            guard var karaoke = cue.karaoke else { return }
+            change(&karaoke)
+            cue.karaoke = karaoke
+        }
+        if let message = result.message { reportTool(message, on: lines) }
+    }
+}

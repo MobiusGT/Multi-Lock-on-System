@@ -71,6 +71,8 @@ enum LayoutMetric {
     /// An editor pane lower than this has smaller buttons and text, so all of its parts stay in sight.
     static let classicRoomyEditorHeight: CGFloat = 284
     static let classicTimeFieldWidth: CGFloat = 72
+    /// 19d: the spectrogram below the filters of Sub Review. In **Classic** it shares the pane of the waveform.
+    static let spectrogramHeight: CGFloat = 80
     /// 18o: six digits, enough for a film at 60 frames per second.
     static let frameFieldWidth: CGFloat = 52
 

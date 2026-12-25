@@ -180,6 +180,7 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
         case .inspectDVD: guard request.inspectDVD != nil else { throw invalid }
         case .decodeBitmapSubtitles: guard request.decodeBitmapSubtitles != nil else { throw invalid }
         case .alignKaraoke: guard request.alignKaraoke != nil else { throw invalid }
+        case .alignKaraokeSyllables: guard request.alignKaraokeSyllables != nil else { throw invalid }
         case .collectFonts: guard request.collectFonts != nil else { throw invalid }
         case .snapFrameTiming: guard request.snapFrameTiming != nil else { throw invalid }
         case .hygieneASS: guard request.hygieneASS != nil else { throw invalid }

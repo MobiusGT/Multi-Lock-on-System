@@ -410,6 +410,10 @@ public enum KeyboardShortcutsCatalog {
 
     private static let playbackAndWaveform: [ShortcutEntry] = [
         ShortcutEntry(
+            id: "sttcompare.spectrogram", title: "Show / Hide Spectrogram", detail: "Show or hide the frequencies of the sound of a line in Sub Review.",
+            keyCaps: ["⌥", "⌘", "G"], category: .playbackAndWaveform, scopes: [.sttCompare]
+        ),
+        ShortcutEntry(
             id: "review.preview", title: "Preview Cue", detail: "Play the selected cue with 1.5 s pre-roll, or stop it. In Gallery and Classic of Sub Review, play or pause the video.",
             keyCaps: ["Space"], category: .playbackAndWaveform, scopes: [.flaggedReview, .sttCompare, .timingFixer]
         ),

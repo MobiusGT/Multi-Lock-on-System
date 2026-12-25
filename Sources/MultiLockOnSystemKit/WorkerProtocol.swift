@@ -22,6 +22,8 @@ public enum WorkerCommand: String, CaseIterable, Codable, Sendable {
     case rawSignOCR = "raw_sign_ocr"
     case translateSubtitles = "translate_subtitles"
     case selectiveReextract = "selective_reextract"
+    /// 19d: `WorkerProtocol+V130.swift` has the payloads of this one.
+    case alignKaraokeSyllables = "align_karaoke_syllables"
 }
 
 // MARK: - Shared Input Data Types
@@ -2203,6 +2205,7 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
     public var rawSignOCR: WorkerRawSignOCRPayload?
     public var translateSubtitles: WorkerTranslateSubtitlesPayload?
     public var selectiveReextract: WorkerSelectiveReextractPayload?
+    public var alignKaraokeSyllables: WorkerAlignKaraokeSyllablesPayload?
     /// `WorkerProcessClient.execute` sets it for local models.
     public var memoryPolicy: WorkerMemoryPolicy?
 
@@ -2213,7 +2216,8 @@ public struct WorkerRequest: Equatable, Codable, Sendable {
             stage25Enrich != nil, stage35QA != nil, inspectDVD != nil, decodeBitmapSubtitles != nil,
             polishLine != nil, judgeConflicts != nil, generateAIDraft != nil, extractGlossary != nil,
             generateChapters != nil, alignKaraoke != nil, collectFonts != nil, snapFrameTiming != nil,
-            hygieneASS != nil, rawSignOCR != nil, translateSubtitles != nil, selectiveReextract != nil
+            hygieneASS != nil, rawSignOCR != nil, translateSubtitles != nil, selectiveReextract != nil,
+            alignKaraokeSyllables != nil
         ].count(where: { $0 }) == 1
     }
 
@@ -3220,6 +3224,7 @@ public struct WorkerEvent: Equatable, Codable, Sendable {
     public var rawSignOCRResult: WorkerRawSignOCRResult?
     public var translateSubtitlesResult: WorkerTranslateSubtitlesResult?
     public var selectiveReextractResult: WorkerSelectiveReextractResult?
+    public var karaokeSyllablesResult: WorkerAlignKaraokeSyllablesResult?
     public var genericResult: WorkerGenericStageResult?
     /// 19f-1: `decodeEventLine` fills this from the flat `root_cause`, `http_status`, `model_id`, `stage` and `log_path`.
     public var errorDetails: WorkerErrorDetails?

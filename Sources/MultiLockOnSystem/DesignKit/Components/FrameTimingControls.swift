@@ -157,7 +157,7 @@ enum FrameStep {
 /// Says over the times of a line why a key or button changed nothing. It goes by itself and moves nothing.
 struct FrameTimingNoteOverlay: ViewModifier {
     @Environment(AppModel.self) private var model
-    let cueUID: UUID
+    let cueUID: UUID?
 
     func body(content: Content) -> some View {
         let note = model.frameTimingNote.flatMap { $0.cueUID == cueUID ? $0 : nil }

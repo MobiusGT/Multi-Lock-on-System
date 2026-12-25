@@ -11,8 +11,8 @@ Read this first to find a file, then look symbols up with `swift-lsp` or a searc
 | Bitmap subtitles | `PGSBitmapEncoder` ⚠ (`.sup`), `NativeBitmapSubtitleAdapter`, `BitmapRoutingPolicy`, `SoftsubExtractor`, `SubtitleTrackBuilderEngine` |
 | Text cleanup and QC | `SubtitleCleanupEngine`, `SubtitleHygieneEngine`, `SubtitleQCLinter`, `SubtitleQCFixEngine`, `SubtitleRewrapper`, `SubtitleNoiseFilter`, `ShowNoiseRules` (**Show Noise**), `RenderedSubtitleQCEngine` ⚠, `AppleSubtitleText`, `MissingLineDetector` |
 | Lines and selections | `CueClusterer`, `CueCoalescingEngine`, `CueListOrderEngine` (list order), `CueMutationEngine` (`CueLockFlags`), `IntelligentCueSplitEngine`, `LineSelection`, `ProjectLockGuard`, `SongTag` (`SongSection`), `CueStillDescriptor`, `SelectiveReextractionEngine` |
-| Times and frames | `SubtitleTime`, `SubtitleTimingAuditEngine`, `SubtitleTimingRefiner`, `TimingRecommendationEngine`, `FansubAutoTimingEngine`, `MagneticTimelineEngine`, `VideoFrameTimeline` (`FrameRange`), `VideoFrameTimelineLoader`, `STTCompareTimingDisplay` |
-| Audio and waveform | `AudioTrackExtractor`, `AudioWaveformExtractor`, `AudioWaveformDetail`, `AudioSpectrogram`, `WaveformTranscriptIntervalBuilder`, `SectionPlaybackState`, `SoundEventSDHEngine`, `AcousticThemeFingerprint` |
+| Times and frames | `SubtitleTime`, `SubtitleTimingAuditEngine`, `SubtitleTimingRefiner`, `TimingRecommendationEngine`, `FansubAutoTimingEngine`, `MagneticTimelineEngine`, `VideoFrameTimeline` (`FrameRange`), `VideoFrameTimelineLoader`, `STTCompareTimingDisplay`, `CueTimingTools` (`SceneCutSnapper`, `CueShift`, `PlayheadSplit`) |
+| Audio and waveform | `AudioTrackExtractor`, `AudioWaveformExtractor`, `AudioWaveformDetail`, `AudioSpectrogram` (the transform), `SpectrogramTiles` (`SpectrogramTileStore`, `SpectrogramPalette`), `WaveformTranscriptIntervalBuilder`, `SectionPlaybackState`, `SoundEventSDHEngine`, `AcousticThemeFingerprint` |
 | Layout solvers | `ClassicWorkspaceLayoutSolver` (panes and dividers of **Classic**), `GalleryLayoutSolver`, `FrameLightboxLayoutSolver` (`fitted`, `grid`), `RowStackLayout`, `STTCompareViewMode` |
 | Capture and Stage 1 | `FFmpegFrameCommand`, `FFmpegStage1Pipeline`, `FFprobeParser`, `Stage1Watchdog`, `CropGeometry`, `CaptureZoneAutoDetector`, `CaptureZoneHitTester`, `DynamicSignTracker`, `TemporalMedianCompositor`, `TypesetSweepEngine`, `HDRColorSamplingSupport`, `SourcePreFlightEngine` ⚠, `SubtitleCoverageInspectorEngine` |
 | Sources and imports | `BatchFolderScanner`, `BDMVSupport`, `SmartDropRouter`, `MediaRelinkEngine`, `BroadcastCaptionParser` ⚠, `SpreadsheetRoundTripEngine` ⚠, `AnimeCastImportEngine`, `BundledSampleProjectEngine`, `ExtractionNextStep` |
@@ -20,9 +20,9 @@ Read this first to find a file, then look symbols up with `swift-lsp` or a searc
 | Sub Compare | `SubCompareEngine` ⚠, `SubCompareSessionStore`, `SubComparePDFExporter`, `FindReplaceTrackEngine`, `HonorificsSourceMatchEngine` |
 | Translation and AI text | `SubtitleRelayTranslationEngine` ⚠, `RawSignTranslationEngine`, `DialoguePolisherHelpers`, `TranslatorNotesEngine`, `GlossaryRomanizationResolver`, `GlossarySpellcheckSupport`, `SpellcheckLanguageResolver` |
 | Season and presets | `ShowSeries`, `ShowPresetFingerprint`, `SeasonIntelligenceEngine` ⚠, `SeasonConsistencyAggregator`, `SeasonProgressMatrixEngine`, `SeasonReleaseReportGenerator`, `SeasonSongMarks`, `SeasonThemeLyrics` (OP/ED reference lyrics), `SeasonThemeTemplateEngine`, `SeasonTranslationMemoryEngine` |
-| Songs and chapters | `KaraokeEngine`, `ChapterHelper`, `ChapterMetadataEngine` ⚠ |
+| Songs and chapters | `KaraokeEngine`, `KaraokeStyling` (`KaraokeStyle`, `CueKaraoke`, `KaraokeSyllabifier`), `ChapterHelper`, `ChapterMetadataEngine` ⚠ |
 | Engines and models | `EngineRegistry`, `EngineReadiness`, `EngineShootoutEngine`, `GeminiModelCatalog`, `LocalLLMSupport`, `LocalModelChoices`, `LocalModelGate`, `LocalModelSections`, `ModelCacheScanner`, `ModelDownloadProgress`, `RemoteServerProfile`, `MemoryBudgetPolicy`, `MetalWiredLimitPlanner`, `MetalWiredLimitLeaseManager` |
-| Worker and processes | `WorkerProtocol` ⚠ (commands, credential bindings), `WorkerProcessClient` ⚠, `WorkerSyncPlan`, `LocalProcessBox`, `DependencyResolver`, `DependencyCommandBuilder`, `BoundedHTTP`, `KeychainStore` |
+| Worker and processes | `WorkerProtocol` ⚠ (commands, credential bindings), `WorkerProtocol+V130` (`align_karaoke_syllables`), `WorkerProcessClient` ⚠, `WorkerSyncPlan`, `LocalProcessBox`, `DependencyResolver`, `DependencyCommandBuilder`, `BoundedHTTP`, `KeychainStore` |
 | Projects and files | `ProjectArchiveEngine` ⚠, `ProjectArchiveArtifacts`, `ProjectArchiveRestore`, `ProjectStorageLayout`, `ZGMFXBundle`, `SafeZipArchive`, `SafeFiles`, `StageCacheManager` ⚠, `EpisodeCheckpointEngine` ⚠ |
 | Theater QC | `TheaterQCEngine` ⚠ |
 | App logic without UI | `AppConstants`, `CommandPaletteEngine`, `KeyboardShortcutsCatalog`, `DiagnosticLogger` (rotating `app.log`, redaction), `DiagnosticReport`, `DockIconPolicy`, `SingleInstancePolicy`, `SpotlightIndexEngine` |
@@ -37,6 +37,7 @@ Read this first to find a file, then look symbols up with `swift-lsp` or a searc
 | Sub Review page | `STTCompareView` (`STTComparePage`, toolbar, **Display**, `LineChangeFollower`), `EpisodeLines` (the lines of the page, read again only when some come or go; `LoadedLineCount`), `STTCompareRows` (`STTCompareList`, `LineActions`, row bodies), `AppModel+STTCompare` (rows, line edits, tags, order), `ReviewContextRailView`, `HonorificsSourceBadge`, `SeasonMemorySuggestionCard` |
 | Sub Review: Classic | `STTCompareClassic` (`ClassicPanes`, `ClassicRow`), `ClassicInlineEdit` (typing in a row) |
 | Sub Review: video | `STTCompareGallery` (`LineVideoView`, filmstrip), `AppModel+STTGallery` (the shared line player), `LineSubtitles` (live `.ass` over the video), `CueStageView` (`CueStageText`), `CueFrameSheet` (**Frame & Subtitle**), `CueStillLoader` (filmstrip pictures), `AppModel+FrameTiming` |
+| Sub Review: tools | `SubReviewTools` (state, menu mirror, scene cuts, snap, shift, split), `SubReviewToolControls` (buttons, menus, sheets, `LineSoundPanels`), `AppModel+SyllableTiming` (**Auto-Time Syllables**, karaoke styles) |
 | Line edits and undo | `AppModel+CueEditing` (`PendingCueEdit`, `flushPendingCueEdits`), `CueEditHistory` (`CueBatchState`, `changeCues`), `AppModel+CombineLines`, `AppModel+Review` ⚠, `AppModel+Spelling`, `AppModel+ClearContents` |
 | Flagged Review | `FlaggedReviewView` ⚠, `AppModel+ShowNoise`, `ShowNoiseViews`, `OnionSkinVerifyOverlay` |
 | Sub Compare | `SubCompareView` ⚠, `AppModel+SubCompare` ⚠, `ConflictJudgeRunner` |
@@ -65,7 +66,7 @@ Read this first to find a file, then look symbols up with `swift-lsp` or a searc
 | Player, `DesignKit/Components/` | `PsychoFramePlayerController` ⚠ (teardown, HDR, frame steps, live `.ass`), `PsychoFramePlayerView`, `VideoZoom` (zoom, pan and **Reset**) |
 | Lists and rows | `ReusedRowList` (`ReusedRows`, `RowPart`, `KeptPart`, `SteadyPart`), `RowReorder` (`RowHandle`, `RowGrip`), `STTCompareCard`, `LineMarks`, `ReviewControls` (`CueReviewIndex`, `ReviewKey`), `SplitDivider`, `EpisodeNotice` |
 | Text and tags | `SubtitleTextField`, `SpellcheckControls` (`SpellcheckIndex`), `SignAndHygieneControls` (`CueHygieneIndex`), `SongTagControls`, `FrameTimingControls`, `OCRDiffStrip` |
-| Audio and pictures | `AudioWaveformStripView` ⚠ (`CueWaveformPanel`), `AudioWaveformDetailViews`, `MagneticTimelineView`, `CachedCropImage` |
+| Audio and pictures | `AudioWaveformStripView` ⚠ (`CueWaveformPanel`), `CueSpectrogramPanel` (`SceneCutTicks`), `AudioWaveformDetailViews`, `MagneticTimelineView`, `CachedCropImage` |
 
 ## Worker: `worker/src/multi_lock_on_system_worker/` (Python, `uv`)
 

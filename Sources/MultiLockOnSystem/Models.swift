@@ -456,6 +456,8 @@ final class AppModel {
     var classicSplits = ClassicWorkspaceLayoutSolver.Splits()
     /// Nil keeps previews and automated runs away from the user's choices.
     @ObservationIgnored var sttCompareDefaults: UserDefaults?
+    /// 19d: the timing tools, the spectrogram and the karaoke of Sub Review.
+    let subReviewTools: SubReviewTools
     /// The line that a jump asked for. STT Compare scrolls to it once. Selecting or editing a line never sets it.
     var cueToReveal: CueReveal?
     /// Changes with every **Clear All**, so the page starts over with no filter, picture or open sheet of the old project.
@@ -1203,6 +1205,7 @@ final class AppModel {
         subCompareWaveformPreferences = SubCompareWaveformPreferences.load(from: waveformDefaults)
         let sttCompareDefaults: UserDefaults? = isEphemeralTestStore ? nil : .standard
         self.sttCompareDefaults = sttCompareDefaults
+        subReviewTools = SubReviewTools(defaults: sttCompareDefaults)
         sttCompareViewMode = STTCompareViewMode.load(from: sttCompareDefaults)
         sttCompareTimingDisplay = STTCompareTimingDisplay.load(from: sttCompareDefaults)
         classicSplits = ClassicWorkspaceLayoutSolver.Splits.load(from: sttCompareDefaults)
@@ -1334,6 +1337,7 @@ final class AppModel {
         timingFixerWordTimingTask?.cancel()
         karaokeShotCutTask?.cancel()
         karaokeShotCutProcessBox.cancel()
+        subReviewTools.stop()
         aiDraftsTask?.cancel()
         glossaryExtractTask?.cancel()
         dialoguePolisherTask?.cancel()

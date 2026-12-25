@@ -1,0 +1,477 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 19d The menus of the timing and karaoke tools
+
+/// The waveform and the spectrogram above the rows, the table and the gallery. In **Classic** they have a pane of their own.
+struct LineSoundPanels: View {
+    @Environment(AppModel.self) private var model
+    let cue: SubtitleCue
+    let neighbors: [WaveformNeighborSpan]
+    let showsWaveform: Bool
+
+    var body: some View {
+        let showsSpectrogram = model.subReviewTools.showsSpectrogram
+        if showsWaveform || showsSpectrogram {
+            Group {
+                if showsWaveform {
+                    CueWaveformPanel(
+                        cue: cue, neighbors: neighbors, showsFrames: true, sceneCutMs: model.sceneCuts(of: cue.jobUID),
+                        spectrogramHeight: showsSpectrogram ? LayoutMetric.spectrogramHeight : nil
+                    )
+                } else {
+                    CueSpectrogramPanel(cue: cue, neighbors: neighbors)
+                        .gridProbe("cue-spectrogram", area: "", edge: "=cue-spectrogram")
+                }
+            }
+            .padding(.horizontal, Space.margin)
+            .padding(.vertical, Space.sm)
+        }
+    }
+}
+
+/// The tools of the line in view, beside its tags. A sung line also has **Auto-Time Syllables**.
+struct LineToolButtons: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+
+    var body: some View {
+        if cue.song.isKaraoke || !cue.karaokeRaw.isEmpty {
+            let isLocked = cue.cueLocks.isTimingLocked
+            // Then the line shows and exports without karaoke, until its syllables are timed again.
+            let isOutdated = cue.karaoke.map { !$0.fits(cue.editedText) } ?? false
+            Button { model.autoTimeSyllables(of: [cue.uid], undoManager: undoManager) } label: {
+                Label("Auto-Time Syllables", systemImage: isOutdated ? "metronome.fill" : "metronome")
+                    .foregroundStyle(isOutdated ? AnyShapeStyle(Surface.warning) : AnyShapeStyle(.primary))
+            }
+            .labelStyle(.iconOnly)
+            .disabled(isLocked || model.subReviewTools.activity != nil)
+            .help(isLocked ? "Unlock the timing to time the syllables"
+                : isOutdated ? "The text changed after its syllables were timed. Click to time them again (undo with ⌘Z)"
+                : "Auto-Time Syllables: find when each one is sung, with a model on this Mac (undo with ⌘Z)")
+        }
+        LineToolsMenu(lines: [cue.uid], cue: cue)
+    }
+}
+
+/// **Timing Tools** as one small button.
+struct LineToolsMenu: View {
+    let lines: Set<UUID>
+    /// The only line, for the marks beside its style and tag.
+    var cue: SubtitleCue? = nil
+
+    var body: some View {
+        Menu("Timing Tools", systemImage: "timer") { LineToolItems(lines: lines, cue: cue) }
+            .labelStyle(.iconOnly)
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Timing Tools: snap to scene cuts, split, shift and time the syllables of a song")
+    }
+}
+
+struct LineToolItems: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let lines: Set<UUID>
+    let cue: SubtitleCue?
+
+    var body: some View {
+        let tools = model.subReviewTools, hasCuts = tools.episode.map { !model.sceneCuts(of: $0).isEmpty } ?? false
+        Section("Timing") {
+            Button("Snap to Scene Cuts", systemImage: "scissors") { model.snapToSceneCuts(lines, undoManager: undoManager) }
+                .disabled(!hasCuts)
+                .help(hasCuts ? "Move the start and end to a scene cut close by, with the usual lead-in and lead-out" : "Find the scene cuts of the video first")
+            if !hasCuts {
+                Button("Find Scene Cuts", systemImage: "film") { if let episode = tools.episode { model.findSceneCuts(of: episode) } }
+                    .disabled(tools.episode == nil || tools.activity != nil)
+                    .help("Read the whole video once with FFmpeg. The cuts are kept for the next time")
+            }
+            Button("Split Cue at Playhead", systemImage: "square.split.2x1") { model.splitCueAtPlayhead(undoManager: undoManager) }
+                .disabled(lines.count != 1 || !model.isGalleryVideoReady)
+                .help("Start a new cue at the frame that the video shows")
+            Button("Shift Times…", systemImage: "arrow.left.and.right") {
+                if let episode = tools.episode { tools.shift = .init(lines: lines, jobUID: episode) }
+            }
+            .help("Move by milliseconds or frames")
+        }
+        Section("Karaoke") {
+            Button("Auto-Time Syllables", systemImage: "metronome") { model.autoTimeSyllables(of: lines, undoManager: undoManager) }
+                .disabled(tools.activity != nil)
+                .help("Find when each syllable is sung, with a model on this Mac")
+            Button("Space Syllables Evenly", systemImage: "equal") { model.spaceSyllablesEvenly(in: lines, undoManager: undoManager) }
+                .help("Give every syllable the same time")
+            styleMenu
+            tagMenu
+            Button("Remove Karaoke Timing", systemImage: "xmark") { model.removeKaraokeTiming(from: lines, undoManager: undoManager) }
+                .disabled(cue?.karaokeRaw.isEmpty == true)
+                .help("Show the line without karaoke again. Its text stays")
+        }
+    }
+
+    private var styleMenu: some View {
+        let tools = model.subReviewTools, current = cue?.karaoke?.style ?? tools.style
+        return Menu("Karaoke Style", systemImage: "paintpalette") {
+            ForEach(tools.styles) { style in
+                Toggle(style.name, isOn: Binding(get: { style == current }, set: { _ in model.setKaraokeStyle(style, of: lines, undoManager: undoManager) }))
+            }
+            Divider()
+            Button("Edit Style…") {
+                if let episode = tools.episode { tools.styling = .init(lines: lines, jobUID: episode) }
+            }
+        }
+    }
+
+    private var tagMenu: some View {
+        let current = cue?.karaoke?.tagStyle ?? model.subReviewTools.tagStyle
+        return Menu("Karaoke Tag", systemImage: "character.cursor.ibeam") {
+            ForEach(KaraokeTagStyle.allCases, id: \.self) { tag in
+                Toggle(tag.title, isOn: Binding(get: { tag == current }, set: { _ in model.setKaraokeTag(tag, of: lines, undoManager: undoManager) }))
+            }
+        }
+    }
+}
+
+/// **Cue ▸ Timing Tools**, for the selected lines or the line in view.
+struct TimingToolCommands: View {
+    let model: AppModel
+    let isEnabled: Bool
+    @ObservedObject private var state = SubReviewMenuState.shared
+
+    var body: some View {
+        Menu("Timing Tools") {
+            Button("Snap to Scene Cuts") { model.snapToSceneCuts(model.subReviewTargets, undoManager: undoManager) }
+                .disabled(!state.hasSceneCuts)
+            Button(state.activity == .findingSceneCuts ? "Stop Finding Scene Cuts" : "Find Scene Cuts") {
+                if model.subReviewTools.activity == .findingSceneCuts {
+                    model.subReviewTools.stop()
+                } else if let episode = model.subReviewTools.episode {
+                    model.findSceneCuts(of: episode)
+                }
+            }
+            .disabled(state.activity != nil && state.activity != .findingSceneCuts)
+            Button("Split Cue at Playhead") { model.splitCueAtPlayhead(undoManager: undoManager) }
+            Button("Shift Times…") {
+                if let episode = model.subReviewTools.episode {
+                    model.subReviewTools.shift = .init(lines: model.subReviewTargets, jobUID: episode)
+                }
+            }
+            Divider()
+            Button("Auto-Time Syllables") { model.autoTimeSyllables(of: model.subReviewTargets, undoManager: undoManager) }
+                .disabled(state.activity != nil)
+            Button("Space Syllables Evenly") { model.spaceSyllablesEvenly(in: model.subReviewTargets, undoManager: undoManager) }
+            Button("Remove Karaoke Timing") { model.removeKaraokeTiming(from: model.subReviewTargets, undoManager: undoManager) }
+        }
+        .disabled(!isEnabled)
+    }
+
+    private var undoManager: UndoManager? { NSApp.keyWindow?.undoManager }
+}
+
+// MARK: - What is going on
+
+/// The work of a tool with a button to stop it, or why it failed. It is a view of its own, so the page does not follow it.
+struct SubReviewToolBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let tools = model.subReviewTools
+        Group {
+            if let activity = tools.activity {
+                InlineBanner(
+                    symbol: activity == .findingSceneCuts ? "film" : "metronome", title: activity.title, detail: activity.detail, tone: .info,
+                    actionTitle: "Stop", actionHelp: "Stop now. No line changes"
+                ) { tools.stop() }
+            } else if let failure = tools.failure {
+                InlineBanner(
+                    symbol: "exclamationmark.triangle.fill", title: failure.title, detail: failure.detail, tone: .error,
+                    actionTitle: "Dismiss", actionHelp: "Hide this message"
+                ) { tools.failure = nil }
+            }
+        }
+        .gridProbe("sub-review-tool", area: "page")
+        .padding(.horizontal, Space.margin)
+        .padding(.vertical, Space.sm)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+extension SubReviewTools.Activity {
+    var title: String { self == .findingSceneCuts ? "Finding Scene Cuts" : "Timing Syllables" }
+
+    var detail: String {
+        switch self {
+        case .findingSceneCuts: "Reading the whole video once. You can keep editing."
+        case .timingSyllables(let line, let count): count == 1 ? "Listening to the line." : "Line \(line) of \(count)"
+        }
+    }
+}
+
+/// Knows the scene cuts of the episode in view, and shows the sheets of the tools.
+struct SubReviewToolSheets: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let jobUID: UUID?
+    let showNote: @MainActor (String) -> Void
+
+    func body(content: Content) -> some View {
+        @Bindable var tools = model.subReviewTools
+        content
+            .task(id: jobUID) {
+                tools.episode = jobUID
+                if let jobUID { await model.loadSceneCuts(of: jobUID) }
+            }
+            .onChange(of: tools.note) { if let note = tools.note { showNote(note.text) } }
+            // The steps belong to the page, so ⌘Z works after the sheet is closed.
+            .sheet(item: $tools.shift) { ShiftTimesSheet(request: $0, undoManager: undoManager).sheetCanvas() }
+            .sheet(item: $tools.styling) { KaraokeStyleSheet(request: $0, undoManager: undoManager).sheetCanvas() }
+    }
+}
+
+// MARK: - Shift Times
+
+struct ShiftTimesSheet: View {
+    private enum Unit: String, CaseIterable {
+        case milliseconds = "Milliseconds", frames = "Frames"
+    }
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let request: SubReviewTools.LinesRequest
+    let undoManager: UndoManager?
+    @State private var unit = Unit.milliseconds
+    @State private var milliseconds = 0
+    @State private var frames = 0
+    @FocusState private var isAmountFocused: Bool
+
+    private var shift: CueShift { unit == .milliseconds ? .milliseconds(milliseconds) : .frames(frames) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            Text("Shift Times")
+                .font(.headline)
+            Picker("Unit", selection: $unit) {
+                ForEach(Unit.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("Frames are those of the video, also when their lengths differ")
+            HStack(spacing: Space.sm) {
+                let amount = unit == .milliseconds ? $milliseconds : $frames
+                TextField("Amount", value: amount, format: .number.grouping(.never).sign(strategy: .always(includingZero: false)))
+                    .textFieldStyle(.roundedBorder)
+                    .monospacedDigit()
+                    .focused($isAmountFocused)
+                    .help("Later with +, earlier with −")
+                Stepper("Amount", value: amount, step: unit == .milliseconds ? 10 : 1)
+                    .labelsHidden()
+                Text(unit == .milliseconds ? "ms" : "frames")
+                    .foregroundStyle(.secondary)
+            }
+            outcome
+            HStack(spacing: Space.sm) {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Shift") {
+                    dismiss()
+                    model.shiftCues(request.lines, by: shift, undoManager: undoManager)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(plan.changes.isEmpty)
+                .help("Move the lines in one step (undo with ⌘Z)")
+            }
+        }
+        .padding(Space.xl)
+        .frame(width: LayoutMetric.sheetCompact)
+        .onAppear { isAmountFocused = true }
+    }
+
+    private var lines: [CueTimingSpan] {
+        request.lines.compactMap { model.fetchCue(uid: $0) }
+            .map { CueTimingSpan(id: $0.uid, startMs: $0.startMs, endMs: $0.endMs, locks: $0.cueLocks) }
+            .sorted { $0.startMs < $1.startMs }
+    }
+
+    private var plan: CueTimingPlan { shift.plan(lines, selected: request.lines, timeline: model.episodeFrames(of: request.jobUID).timeline) }
+
+    private var outcome: some View {
+        let lines = lines, plan = plan, first = lines.first { !$0.isLocked }
+        return VStack(alignment: .leading, spacing: Space.xs) {
+            if let first {
+                LabeledContent(lines.count == 1 ? "Start" : "First start") {
+                    Text(verbatim: "\(SubtitleCue.formatMs(first.startMs)) → \(SubtitleCue.formatMs(plan.changes[first.id]?.lowerBound ?? first.startMs))")
+                        .monospacedDigit()
+                }
+            }
+            if plan.skippedLocked > 0 {
+                Label(CueToolResult(skippedLocked: plan.skippedLocked).message("", nothing: ""), systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+    }
+}
+
+// MARK: - Karaoke Style
+
+struct KaraokeStyleSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let request: SubReviewTools.LinesRequest
+    let undoManager: UndoManager?
+    @State private var style = KaraokeStyle()
+
+    private var isSaved: Bool { model.subReviewTools.savedStyles.contains { $0.name == style.name } }
+    private var hasName: Bool { !style.name.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            Text("Karaoke Style")
+                .font(.headline)
+            preview
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.md, verticalSpacing: Space.sm) {
+                GridRow {
+                    Text("Name").gridColumnAlignment(.trailing)
+                    TextField("Name", text: $style.name)
+                        .textFieldStyle(.roundedBorder)
+                        .help("Save Style keeps the style under this name")
+                }
+                GridRow {
+                    Text("Font")
+                    HStack(spacing: Space.md) {
+                        AdaptiveOptionPicker(
+                            "Font", options: KaraokeFontCatalog.options(KaraokeFontCatalog.latin + KaraokeFontCatalog.japanese, current: style.fontName),
+                            selection: $style.fontName, help: "Font of the sung line"
+                        ) { $0 }
+                        .labelsHidden()
+                        stepper("Size", $style.fontSize, 20...120, step: 2, help: "Size at 1080p. Other video sizes scale it")
+                    }
+                }
+                GridRow {
+                    Text("Look")
+                    HStack(spacing: Space.md) {
+                        Toggle("Bold", isOn: $style.isBold)
+                        Toggle("Italic", isOn: $style.isItalic)
+                        stepper("Outline", $style.outlineWidth, 0...8, step: 0.5, help: "Width of the outline")
+                        stepper("Shadow", $style.shadowDepth, 0...8, step: 0.5, help: "Distance of the shadow")
+                    }
+                }
+                GridRow {
+                    Text("Colors")
+                    HStack(spacing: Space.md) {
+                        color("Sung", $style.primaryHex, help: "What was sung already")
+                        color("Next", $style.secondaryHex, help: "What comes next")
+                        color("Outline", $style.outlineHex, help: "Around the letters")
+                    }
+                }
+                GridRow {
+                    Text("Glow")
+                    HStack(spacing: Space.md) {
+                        Toggle("Glow", isOn: Binding(get: { style.hasGlow }, set: setGlow))
+                            .labelsHidden()
+                            .help("Put a blurred copy of the line below it")
+                        if style.hasGlow {
+                            color("Color", $style.glowHex, help: "Color of the glow")
+                            stepper("Size", $style.glowSize, 1...20, step: 1, help: "How far the glow reaches")
+                        }
+                    }
+                    .frame(minHeight: Space.xxl)
+                }
+            }
+            .toggleStyle(.checkbox)
+            footer
+        }
+        .padding(Space.xl)
+        .frame(width: LayoutMetric.sheetRegular)
+        .onAppear { style = request.lines.lazy.compactMap { model.fetchCue(uid: $0)?.karaoke?.style }.first ?? model.subReviewTools.style }
+    }
+
+    private var footer: some View {
+        HStack(spacing: Space.sm) {
+            Button("Save Style") { model.subReviewTools.save(style) }
+                .disabled(!hasName || model.subReviewTools.savedStyles.contains(style))
+                .help(isSaved ? "Replace the saved style with this name" : "Keep this style for other lines and episodes")
+            if isSaved {
+                Button("Delete Style", role: .destructive) { model.subReviewTools.delete(styleNamed: style.name) }
+                    .help("Take this style out of the list. Lines that use it keep their look")
+            }
+            Spacer()
+            Button("Cancel", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button("Apply") {
+                dismiss()
+                model.setKaraokeStyle(style, of: request.lines, undoManager: undoManager)
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(!hasName)
+            .help("Use it for these lines, and for the next ones that are timed (undo with ⌘Z)")
+        }
+    }
+
+    /// About how it looks. The video shows it exactly, after **Apply**.
+    private var preview: some View {
+        let font = Font.custom(style.fontName, size: style.fontSize / 2).weight(style.isBold ? .bold : .regular)
+        return HStack(spacing: 0) {
+            Text("Kimi no ").foregroundStyle(Self.color(style.primaryHex))
+            Text("koe ga").foregroundStyle(Self.color(style.secondaryHex))
+        }
+        .font(style.isItalic ? font.italic() : font)
+        .shadow(color: Self.color(style.outlineHex), radius: style.outlineWidth / 4)
+        .shadow(color: style.hasGlow ? Self.color(style.glowHex) : .clear, radius: style.glowSize / 2)
+        .lineLimit(1)
+        .frame(maxWidth: .infinity)
+        .frame(height: LayoutMetric.spectrogramHeight)
+        .background(Surface.videoCanvas, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview of the karaoke style")
+    }
+
+    private func setGlow(_ isOn: Bool) {
+        if !isOn { return style.glowHex = "" }
+        style.glowHex = style.primaryHex
+        style.glowSize = max(6, style.glowSize)
+    }
+
+    private func stepper(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, step: Double, help: String) -> some View {
+        Stepper(value: value, in: range, step: step) {
+            Text("\(title) \(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))))").monospacedDigit()
+        }
+        .fixedSize()
+        .help(help)
+    }
+
+    private func color(_ title: String, _ hex: Binding<String>, help: String) -> some View {
+        ColorPicker(title, selection: Binding(
+            get: { Self.assColor(hex.wrappedValue).cgColor },
+            set: { hex.wrappedValue = CharacterDialogueStyleOverride.hexString(from: ASSColor(cgColor: $0)) }
+        ), supportsOpacity: false)
+        .fixedSize()
+        .help(help)
+    }
+
+    private static func assColor(_ hex: String) -> ASSColor { CharacterDialogueStyleOverride.parseColor(hex) ?? .solidWhite }
+    private static func color(_ hex: String) -> Color { Color(cgColor: assColor(hex).cgColor) }
+}
+
+/// The same styles for every line of the Karaoke page.
+struct KaraokeStylePresetPicker: View {
+    @Environment(AppModel.self) private var model
+    @Binding var config: KaraokeRenderConfig
+
+    var body: some View {
+        let styles = model.subReviewTools.styles, current = styles.first { config.matches($0) }?.name
+        AdaptiveOptionPicker(
+            "Style", options: (current == nil ? [nil] : []) + styles.map { Optional($0.name) },
+            selection: Binding(get: { current }, set: { name in
+                if let style = styles.first(where: { $0.name == name }) { config.apply(style) }
+            }),
+            help: "Colors, outline and glow of the karaoke. Styles that you saved in Sub Review are here too"
+        ) { $0 ?? "Custom" }
+        .fixedSize()
+        .gridProbe("karaoke-style", area: "", edge: "=karaoke-style")
+    }
+}

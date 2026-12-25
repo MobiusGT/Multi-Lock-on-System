@@ -33,6 +33,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var song: SongTag
     /// 18o: set on frames in STT Compare, so `.ass` shows the line on exactly these frames. Nil rounds the times as always.
     public var frameTiming: FrameTiming?
+    /// 19d: timed syllables with their look. `.ass` writes them while they belong to `text`; other formats have only the text.
+    public var karaoke: CueKaraoke?
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -68,7 +70,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         isSign: Bool = false,
         signComment: String = "",
         song: SongTag = SongTag(),
-        frameTiming: FrameTiming? = nil
+        frameTiming: FrameTiming? = nil,
+        karaoke: CueKaraoke? = nil
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -97,6 +100,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.signComment = signComment
         self.song = song
         self.frameTiming = frameTiming
+        self.karaoke = karaoke
     }
 }
 
@@ -597,7 +601,8 @@ public enum ASSExporter: Sendable {
             baseStyle: options.assStyleProfile?.defaultStyle ?? ShowPresetASSStyleProfile.mlsDefault(from: styleCfg).defaultStyle,
             playResY: playResY
         )
-        let taggedStyles = (valid.contains(where: \.isSign) ? [signStyleName] : []) + songStyleNames(in: valid)
+        let taggedStyles = (valid.contains(where: \.isSign) ? [signStyleName] : []) + songStyleNames(in: valid.filter { $0.shownKaraoke == nil })
+        let karaokeStyles = CueKaraokeStyles(valid, playResY: playResY, marginLR: marginLR, marginV: marginV)
 
         // `LayoutResX/Y` always mirror `PlayResX/Y` so libass 0.17+ scales the master and every merged
         // `assStyleMerge` / `extraASSBundles` package (which leave `[Script Info]` untouched) identically.
@@ -643,6 +648,7 @@ public enum ASSExporter: Sendable {
                     ?? "Style: \(name),\(plainStyle)"
             )
         }
+        lines += karaokeStyles.lines
         if !resolvedSpeakers.styleLines.isEmpty {
             lines += resolvedSpeakers.styleLines
         }
@@ -671,8 +677,11 @@ public enum ASSExporter: Sendable {
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)
 
+            let karaoke = cue.shownKaraoke
             let style: String = if cue.isSign {
                 signStyleName
+            } else if let karaoke {
+                karaokeStyles.name(of: karaoke.style)
             } else if let song = cue.songStyleName {
                 song
             } else if cue.isTypeset {
@@ -731,12 +740,21 @@ public enum ASSExporter: Sendable {
                 continue
             }
 
-            var tags = blurTags(cue.zone == .top ? .top : .default)
+            // The blur of a profile belongs to its own styles. A karaoke style has a glow instead.
+            var tags = karaoke == nil ? blurTags(cue.zone == .top ? .top : .default) : []
             if cue.zone == .top {
                 tags.append("\\an8")
             }
             if cue.isItalic {
                 tags.append("\\i1")
+            }
+            if let karaoke {
+                // The event may start a moment before the line, on its first frame. The syllables stay where they are.
+                let lead = max(0, karaoke.leadCs + (SubtitleTime.clamp(cue.startMs) - SubtitleTime.clamp(startMs) + 5) / 10)
+                lines += karaokeStyles.events(
+                    karaoke, start: start, end: end, actor: actorName, tags: tags, leadCs: lead, playResY: playResY, escape: escapeASSSyllable
+                )
+                continue
             }
             let prefix = tags.isEmpty ? "" : "{\(tags.joined())}"
 
@@ -813,6 +831,15 @@ public enum ASSExporter: Sendable {
             .replacingOccurrences(of: "{", with: "\\{")
             .replacingOccurrences(of: "}", with: "\\}")
             .replacingOccurrences(of: "\n", with: "\\N")
+    }
+
+    /// Keeps the spaces around a syllable, which are the spaces between the words of the line.
+    private static func escapeASSSyllable(_ text: String) -> String {
+        text.components(separatedBy: .newlines)
+            .map { $0.components(separatedBy: .controlCharacters).joined(separator: " ") }
+            .joined(separator: "\\N")
+            .replacingOccurrences(of: "{", with: "\\{")
+            .replacingOccurrences(of: "}", with: "\\}")
     }
 
     private static func sanitizeHeaderField(_ text: String) -> String {

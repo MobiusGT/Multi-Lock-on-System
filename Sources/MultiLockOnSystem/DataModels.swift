@@ -495,6 +495,8 @@ nonisolated final class SubtitleCue {
     var cueLocksRawValue: Int = 0
     /// 18o: `FrameTiming`, empty for a line whose times were never set on frames.
     var frameTimingRaw: String = ""
+    /// 19d: `CueKaraoke`, empty for a line without timed syllables.
+    var karaokeRaw: String = ""
 
     var cueLocks: CueLockFlags {
         get { CueLockFlags(intRawValue: cueLocksRawValue) }
@@ -517,6 +519,12 @@ nonisolated final class SubtitleCue {
     var frameTiming: FrameTiming? {
         get { FrameTiming(rawValue: frameTimingRaw) }
         set { frameTimingRaw = newValue?.rawValue ?? "" }
+    }
+
+    /// 19d: the timed syllables of the line with their look. They show and export while they belong to its text.
+    var karaoke: CueKaraoke? {
+        get { CueKaraoke(rawValue: karaokeRaw) }
+        set { karaokeRaw = newValue?.rawValue ?? "" }
     }
 
     /// 18e: a lyric that a person corrected, or that came from the season. OCR of the same place never replaces it again.

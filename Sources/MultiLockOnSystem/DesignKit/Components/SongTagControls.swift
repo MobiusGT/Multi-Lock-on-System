@@ -154,6 +154,8 @@ struct LineSelectionBar: View {
     var isTimingLocked = false
     /// 18p: the tags are symbols, as in the lines below.
     var isCompact = false
+    /// 19d: timing and karaoke.
+    var tools: LineToolsMenu? = nil
     let combine: @MainActor () -> Void
     var snapToFrames: @MainActor () -> Void = {}
     let delete: @MainActor () -> Void
@@ -177,6 +179,7 @@ struct LineSelectionBar: View {
                     .fixedSize()
             }
             HStack(spacing: Space.sm) {
+                tools
                 Button("Snap Selected to Frames", systemImage: "rectangle.split.3x1", action: snapToFrames)
                     .labelStyle(.iconOnly)
                     .disabled(isTimingLocked)

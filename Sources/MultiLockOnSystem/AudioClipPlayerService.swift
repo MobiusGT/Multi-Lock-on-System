@@ -181,7 +181,7 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         return buildWaveContainer(pcm: pcmSlice, sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample)
     }
 
-    private nonisolated static func extractSnippetWithFFmpeg(
+    nonisolated static func extractSnippetWithFFmpeg(
         ffmpegPath: String,
         videoPath: String,
         audioTrackIndex: Int,
