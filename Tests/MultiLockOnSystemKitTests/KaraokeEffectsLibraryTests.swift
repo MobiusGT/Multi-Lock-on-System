@@ -7,9 +7,9 @@ import Testing
 
 @Suite("19g Karaoke effects, slot by slot")
 struct KaraokeEffectSlotTests {
-    @Test("There are 38 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
+    @Test("There are 42 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
     func counts() {
-        #expect(KaraokeLineEffect.allCases.count == 38 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
+        #expect(KaraokeLineEffect.allCases.count == 42 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
         #expect(KaraokeParticleShape.allCases.count == 18 && KaraokeParticlePath.allCases.count == 11)
         for mode in KaraokeFillMode.allCases { #expect(KaraokeFillMode(tag: mode.tag, effect: mode.effect) == mode) }
     }
@@ -250,7 +250,7 @@ struct KaraokeEffectSlotTests {
             var config = KaraokeRenderConfig()
             (config.layout, config.tagStyle, config.animation) = (layout, preset.fill ?? .kf, preset.animation)
             let events = KaraokeEngine.script(KaraokeDocument(lines: [line]), config: config).split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
-            #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
+            #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name)")
             let window = Song.window(preset.animation, end: 4_000)
             for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(preset.name): \(event)") }
             let translation = events.filter { $0.letters.contains("Blooming") }
@@ -263,11 +263,11 @@ struct KaraokeEffectSlotTests {
 
 @Suite("19g Karaoke gallery")
 struct KaraokeGalleryTests {
-    @Test("There are 319 presets in 29 categories, all different, with names of their own")
+    @Test("There are 349 presets in 32 categories, all different, with names of their own")
     func gallery() {
         let curated = KaraokeAnimationPreset.curated
-        #expect(curated.count == 319 && Set(curated.map(\.name)).count == 319 && Set(curated.map(\.animation)).count == 319)
-        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18, 12, 11, 10, 8, 8, 8, 8, 7, 8, 7, 7, 7, 15, 12, 12, 16, 8, 12, 14])
+        #expect(curated.count == 349 && Set(curated.map(\.name)).count == 349 && Set(curated.map(\.animation)).count == 349)
+        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18, 12, 11, 10, 8, 8, 8, 8, 7, 8, 7, 7, 7, 15, 12, 12, 16, 8, 12, 14, 17, 5, 8])
         #expect(curated.allSatisfy { $0.fill != nil && !$0.animation.isEmpty && KaraokePresetCategory(of: $0.name) != nil })
         #expect(KaraokePresetCategory(of: "Classic Sweep") == nil && KaraokePresetCategory(of: "Falling Sakura") == .romancePetals)
         #expect(Set(curated.compactMap(\.animation.particles?.path)) == Set(KaraokeParticlePath.allCases))
@@ -283,12 +283,12 @@ struct KaraokeGalleryTests {
                     let karaoke = Song.karaoke(preset.animation, preset.fill ?? .kf, lead: lead, style: style), events = Song.events(karaoke, end: end, width: width, height: height)
                     let window = Song.window(preset.animation, end: end)
                     for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(event)") }
-                    #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
+                    #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name)")
                     #expect(events.count <= KaraokeAnimation.maxEventsPerLine)
                     // The line is there from its start to its end, unless its letters fall away.
                     let text = events.filter { !$0.isShape }
                     #expect(text.map(\.start).min() == window.lowerBound)
-                    if preset.animation.popOff?.structure != .detachOnly { #expect(text.map(\.end).max() == window.upperBound) }
+                    if preset.animation.popOff?.structure != .detachOnly, !preset.animation.scattersSyllables { #expect(text.map(\.end).max() == window.upperBound) }
                 }
             }
         }

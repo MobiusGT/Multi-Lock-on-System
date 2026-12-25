@@ -24,6 +24,7 @@ extension KaraokeSignatureFXKind {
         case .cameraBeatPulse: "Camera Beat"
         case .carouselOrbit3D: "Orbit Turn"
         case .dominoWaveFlip: "Domino Flip"
+        case .rotateDown360: "360° Rotate-Down"
         case .growingGlowWake: "Growing Glow"
         case .ghostLaunchDirectional: "Ghost Launch"
         case .chromaticFanSplit: "Pastel Fan"
@@ -51,6 +52,7 @@ extension KaraokeSignatureFXKind {
         case .cameraBeatPulse: "All of the line comes a little closer on each syllable"
         case .carouselOrbit3D: "Each syllable turns past you while it is sung"
         case .dominoWaveFlip: "One syllable after the other turns over once"
+        case .rotateDown360: "Each sung syllable turns once around, falls faster and faster and is gone"
         case .growingGlowWake: "A soft copy grows behind each sung syllable and sinks"
         case .ghostLaunchDirectional: "Copies of each sung syllable fly off, to one side or to all of them"
         case .chromaticFanSplit: "A red, a green and a blue copy open to one side like a fan"
@@ -76,6 +78,7 @@ extension KaraokeSignatureFXKind {
         switch self {
         case .seesaw3D: "Rhythm"
         case .doubleFlipVanish720, .dominoWaveFlip, .rotatingMergeBackground: "Turns"
+        case .rotateDown360: "Falls"
         case .ghostLaunchDirectional: "Direction"
         case .chromaticFanSplit, .detachingLetterAuras: "Side"
         case .dropInCollisionExplode: "Comes From"
@@ -93,6 +96,7 @@ extension KaraokeSignatureFXKind {
         switch self {
         case .cameraBeatPulse: ("Follow the Voice", "Louder syllables bring the line closer. The exported .ass keeps the result and needs no audio")
         case .dominoWaveFlip: ("On the Way Out", "The syllables turn over after the line was sung, not before it")
+        case .rotateDown360: ("Counter-Clockwise", "It turns the other way around")
         case .chromaticFanSplit: ("Wide Fan", "The copies go from 7 to 11 o’clock. Off, they go from 8 to 10")
         case .verticalRubberStretch: ("Keep the Volume", "A syllable gets narrower while it is tall")
         case .syllableToMist: ("Sweep Back", "The mist blows back over the syllables that were sung. Off, it rises")
@@ -136,6 +140,10 @@ extension KaraokeSignatureOption {
         case .crimsonDrive: "Crimson Light"
         case .transAura: "Golden Aura"
         case .ownColor: "Own Color"
+        case .cartwheel: "Cartwheel"
+        case .somersault: "Somersault"
+        case .spiralDrift: "Spiral Drift"
+        case .afterLine: "After the Line"
         }
     }
 }

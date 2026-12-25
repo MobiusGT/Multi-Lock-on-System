@@ -85,7 +85,7 @@ extension AppModel {
         let language = fetchJob(uid: jobUID).flatMap { resolvedPreset(for: $0)?.sourceLanguage }
         timeSyllables(requests, language: language, episode: jobUID, launchOverride: launchOverride) { [weak self] in
             // 19k: a look that follows the sound is there with the times, in the same step.
-            if let self, newKaraokeLook.style.animation.audioReactive != nil { await readKaraokeSound(for: lines) }
+            if let self, newKaraokeLook.style.animation.needsSound { await readKaraokeSound(for: lines) }
             return await self?.episodeSound(of: jobUID)
         } then: { [weak self, weak undoManager] found in
             guard let self else { return }
@@ -344,7 +344,7 @@ private extension CueKaraoke {
     /// 19k: with the sound of its line when its animation follows one.
     func following(_ sound: KaraokeSoundEnvelope?) -> Self {
         var copy = self
-        copy.sound = animation.audioReactive == nil ? nil : sound
+        copy.sound = animation.needsSound ? sound : nil
         return copy
     }
 }

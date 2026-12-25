@@ -145,6 +145,10 @@ extension KaraokeLineAnimator {
                 cells += [whole([lead, 0..<0, 0..<0])] + detached(piece, number: place, shares: shares?[place], reach: reaches[place], motion: motion)
                 continue
             }
+            if animation.scattersSyllables, end > start {
+                cells += [whole([lead, start..<leavesAt(piece), 0..<0])] + scattered(piece, number: place, shares: shares?[place], reach: reaches[place], motion: motion)
+                continue
+            }
             if let wave = wave(piece, reach: reaches[place], shares: shares?[place], motion: motion, on: own, until: max(end, until)) {
                 cells += [whole([lead, 0..<0, wave.end..<max(wave.end, until)])] + wave.cells
             } else {
@@ -159,9 +163,9 @@ extension KaraokeLineAnimator {
     }
 
     /// Whether something of a syllable is left when it was sung.
-    private var detachesNothing: Bool { animation.popOff?.structure != .detachOnly }
+    private var detachesNothing: Bool { !animation.detachesSyllables }
     /// Whether a syllable that was sung looks different from the usual color, so it cannot be one text with the others.
-    private var changesSungText: Bool { animation.glowOutline != nil || animation.popOff != nil || animation.beats[.fadeSung] != nil || animation.fillEffect == .reverseFade || animation.signatures.contains(where: \.changesSungText) }
+    private var changesSungText: Bool { animation.glowOutline != nil || animation.popOff != nil || animation.scattersSyllables || animation.beats[.fadeSung] != nil || animation.fillEffect == .reverseFade || animation.signatures.contains(where: \.changesSungText) }
 
     private func rowRanges(_ range: Range<Int>, _ pieces: [KaraokeLineLayout.Piece], _ rows: [CGRect]) -> [Range<Int>] {
         var ranges: [Range<Int>] = []

@@ -18,7 +18,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public static let videoWidth = 1_280
     public static let videoHeight = 720
     /// Another number draws all pictures again, after a change of what an effect looks like.
-    static let version = 6
+    static let version = 7
 
     public let name: String
     public let fill: KaraokeTagStyle
@@ -47,7 +47,9 @@ public struct KaraokePreviewSample: Hashable, Sendable {
         // 19h: the animation has its colors already. The shapes around a syllable and behind it can have different ones.
         let style = palette.color(KaraokeStyle(name: "Preview", fontSize: 60, isBold: true)).animated(animation)
         // The third syllable is in its middle when the picture at rest is taken.
-        let karaoke = CueKaraoke(leadCs: 19, syllables: ["Ka-", "ra-", "o-", "ke"].map { .init(text: $0, durationCs: 25) }, tagStyle: fill, style: style)
+        // 19r: it is held for an impact that waits for held ones.
+        let lengths = animation.bounceImpact?.trigger == .heldSyllables ? [20, 20, 40, 20] : [25, 25, 25, 25]
+        let karaoke = CueKaraoke(leadCs: 19, syllables: zip(["Ka-", "ra-", "o-", "ke"], lengths).map { .init(text: $0, durationCs: $1) }, tagStyle: fill, style: style)
         let cue = ExportableSubtitleCue(index: 1, startMs: 0, endMs: Self.durationMs, text: karaoke.text, karaoke: karaoke)
         let styles = CueKaraokeStyles([cue], playResX: Self.videoWidth, playResY: Self.videoHeight, marginLR: 0, marginV: 0)
         // 19i: a choreography gets the time around the syllables, so the sample is as long as the others.

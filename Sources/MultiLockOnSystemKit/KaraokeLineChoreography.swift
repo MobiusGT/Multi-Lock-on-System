@@ -25,6 +25,8 @@ public enum EasingCurve: String, CaseIterable, Codable, Sendable {
     case linear, easeOutSnap, easeInRush, gentleDecel
     /// Two `\t` in a row: a little too far, and back.
     case springOvershoot
+    /// 19r: like something that falls.
+    case gravity
 
     /// Of the first part, for the one with two.
     public var accel: Double {
@@ -34,6 +36,7 @@ public enum EasingCurve: String, CaseIterable, Codable, Sendable {
         case .easeInRush: 2.4
         case .gentleDecel: 0.6
         case .springOvershoot: 0.45
+        case .gravity: KaraokeRotateDown.gravity
         }
     }
 
@@ -45,7 +48,7 @@ public enum EasingCurve: String, CaseIterable, Codable, Sendable {
         switch self {
         case .linear, .springOvershoot: self
         case .easeOutSnap, .gentleDecel: .easeInRush
-        case .easeInRush: .easeOutSnap
+        case .easeInRush, .gravity: .easeOutSnap
         }
     }
 }
@@ -182,6 +185,9 @@ public struct LineTransitionSpec: Codable, Equatable, Hashable, Sendable {
         case .splitCharStagger, .carouselArc3D, .typewriterReveal: spec.unit = .perCharacter
         case .scatterAssemble, .shatterScatterOut, .tornadoVortex, .freezeShatter: (spec.unit, spec.durationMs, spec.staggerMs) = (.perCharacter, 450, 15)
         case .mosaicTileReveal: (spec.unit, spec.order, spec.durationMs) = (.perCharacter, .seededRandom, 180)
+        // 19r: out of a picture they fall, and into it they slow down.
+        case .cartwheelDrop360, .somersaultDrop360, .spiralDrop360: (spec.easing, spec.unit, spec.durationMs, spec.staggerMs) = (isExit ? .gravity : .gentleDecel, .perSyllable, 520, 45)
+        case .lineDrop360: (spec.easing, spec.durationMs, spec.staggerMs) = (isExit ? .gravity : .gentleDecel, 620, 45)
         default: break
         }
         return spec
@@ -459,11 +465,13 @@ extension LineTransitionSpec {
         case .wipe: [.left, .right, .up, .down, .centerOut, .edgesIn]
         case .curtainSplitCenter, .centerOutSplitCurtain: [.centerOut, .edgesIn, .up]
         case .diagonalWipe, .diagonalKatanaSlash, .pageTurnFold3D: [.left, .right]
+        // Which way it turns, like a wheel that rolls there.
+        case .cartwheelDrop360, .spiralDrop360, .lineDrop360: [.left, .right]
         case .flip3D: [.left, .right, .up, .down]
         case .dropBounce: [.up, .down]
         case .fade, .blur, .blurDissolveExit, .filmBurnFlicker, .splitHalfConverge, .irisCircleExpand, .blindsVenetian, .venetianBlinds, .movingSpotlightWindow,
              .typewriterReveal, .scale, .zoomOutSlam, .elasticAccordion, .tracking, .mosaicTileReveal, .mirrorReflection, .tornadoVortex, .scatterAssemble,
-             .shatterScatterOut, .freezeShatter, .vhsTrackingWarp, .glitchTearSnapOut, .chromaticSplitExit: []
+             .shatterScatterOut, .freezeShatter, .vhsTrackingWarp, .glitchTearSnapOut, .chromaticSplitExit, .somersaultDrop360: []
         }
     }
 }

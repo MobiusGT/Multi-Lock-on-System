@@ -86,6 +86,14 @@ struct KaraokeAnimationEffects: View {
                 KaraokeGuideMotionRow(steps: steps)
                 KaraokeGuideContactRow(steps: steps)
                 KaraokeGuideTrackRow(steps: steps)
+                // 19r
+                let motion = choice.animation.guideMotion ?? .plain
+                row(.bounceImpact, title: KaraokeBounceImpactEditor.title, used: motion.impact.isActive ? [motion.impact.kind.title] : [], help: KaraokeBounceImpactEditor.help, none: "None") {
+                    KaraokeBounceImpactEditor(steps: steps)
+                }
+                row(.flutterDrop, title: KaraokeFlutterDropEditor.title, used: motion.flutterDrop.map { [$0.flight.title] } ?? [], help: KaraokeFlutterDropEditor.help, none: "Off") {
+                    KaraokeFlutterDropEditor(steps: steps)
+                }
             }
             if category == .gradients { KaraokeGradientEditor(steps: steps) }
         case .beat(let category):

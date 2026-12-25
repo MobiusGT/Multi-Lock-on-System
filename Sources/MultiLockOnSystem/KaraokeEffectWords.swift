@@ -44,6 +44,10 @@ extension KaraokeLineEffect {
         case .glitchTearSnapOut: "Glitch Tear"
         case .pageTurnFold3D: "Page Turn"
         case .chromaticSplitExit: "Chromatic Split"
+        case .cartwheelDrop360: "Cartwheel Drop"
+        case .somersaultDrop360: "Somersault Drop"
+        case .spiralDrop360: "Spiral Drift Drop"
+        case .lineDrop360: "360° Line Drop"
         }
     }
 
@@ -87,6 +91,10 @@ extension KaraokeLineEffect {
         case .glitchTearSnapOut: isExit ? "Tears into three bands and is gone" : "Three torn bands snap together"
         case .pageTurnFold3D: isExit ? "Folds away around its edge like a page" : "Folds open around its edge like a page"
         case .chromaticSplitExit: isExit ? "Splits into cyan and magenta copies" : "Cyan and magenta copies come together"
+        case .cartwheelDrop360: isExit ? "Syllables turn once around like wheels, fall faster and faster and fade" : "Syllables turn once around like wheels as they come down into place"
+        case .somersaultDrop360: isExit ? "Syllables tumble head over heels, get smaller and fall away" : "Syllables tumble head over heels into place"
+        case .spiralDrop360: isExit ? "Syllables turn as they sway down like leaves, out of focus" : "Syllables sway and turn down into place"
+        case .lineDrop360: isExit ? "The finished line turns once around as one piece and falls" : "The line turns once around as one piece and lands"
         }
     }
 }
@@ -516,6 +524,7 @@ extension EasingCurve {
         case .easeInRush: "Rush"
         case .gentleDecel: "Gentle"
         case .springOvershoot: "Spring"
+        case .gravity: "Gravity"
         }
     }
 
@@ -526,6 +535,7 @@ extension EasingCurve {
         case .easeInRush: "Slow at first, then faster and faster"
         case .gentleDecel: "Slows down softly toward the end"
         case .springOvershoot: "A little too far, and back"
+        case .gravity: "Falls faster and faster, as things do"
         }
     }
 }

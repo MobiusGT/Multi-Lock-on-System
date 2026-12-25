@@ -34,7 +34,7 @@ extension KaraokeLineEffect {
         case .wipe, .curtainSplitCenter, .centerOutSplitCurtain, .diagonalWipe, .diagonalKatanaSlash, .blindsVenetian, .venetianBlinds, .irisCircleExpand,
              .movingSpotlightWindow, .typewriterReveal: .masks
         case .scale, .zoomOutSlam, .dropBounce, .elasticAccordion, .tracking, .mosaicTileReveal: .scale
-        case .flip3D, .carouselArc3D, .pageTurnFold3D, .mirrorReflection, .tornadoVortex: .perspective
+        case .flip3D, .carouselArc3D, .pageTurnFold3D, .mirrorReflection, .tornadoVortex, .cartwheelDrop360, .somersaultDrop360, .spiralDrop360, .lineDrop360: .perspective
         case .splitCharStagger, .scatterAssemble, .shatterScatterOut, .freezeShatter: .scatter
         case .vhsTrackingWarp, .glitchTearSnapOut, .chromaticSplitExit: .glitch
         }

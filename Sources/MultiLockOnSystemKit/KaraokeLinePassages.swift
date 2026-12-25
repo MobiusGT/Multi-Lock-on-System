@@ -478,6 +478,25 @@ extension KaraokeLineAnimator {
             motion.add(\.angle, way((isArrival ? 180 : -180) * force))
             motion.grow(way(0.05, rest: 1))
             show()
+        // 19r: full turns that fall
+        case .cartwheelDrop360, .spiralDrop360, .lineDrop360, .somersaultDrop360:
+            // It comes from above, and leaves below.
+            let far = (isArrival ? -92 : 92) * px, isRolling = spec.effect != .somersaultDrop360, clock = isRolling && side == .left ? 1.0 : -1, around = clock * KaraokeRotateDown.degrees
+            if isRolling {
+                motion.add(\.angle, way(around))
+            } else {
+                motion.add(\.lean, way(around))
+                motion.grow(way(KaraokeRotateDown.smallest, rest: 1))
+            }
+            if spec.effect == .spiralDrop360 { blur(3 * px) }
+            show()
+            guard canCut else { return isVertical ? shift(far, 0) : shift(0, -far) }
+            let gone = way(1), fall = fallingWay(
+                isRolling ? center : nil, of: unit.box, turn: around, far: far, sway: spec.effect == .spiralDrop360 ? -clock * 15 * px : 0, in: window, isOne: passage.units.count == 1
+            ) { gone.value(at: $0) }
+            motion.add(\.slide, fall.slide)
+            motion.add(\.hop, fall.hop)
+            motion.cuts += fall.hop.points.map(\.ms)
         // Letters
         case .splitCharStagger:
             move(isArrival ? .down : .up, along: 0.3 * fontSize * force, across: 0.3 * fontSize * force)

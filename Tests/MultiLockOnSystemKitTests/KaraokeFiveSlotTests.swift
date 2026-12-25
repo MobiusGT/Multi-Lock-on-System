@@ -465,7 +465,7 @@ struct KaraokeFiveSlotStorageTests {
 
     @Test("The gallery has every family and variant of 19h") func everything() {
         let all = KaraokeAnimationPreset.curated.map(\.animation), modes = Set(KaraokeAnimationPreset.curated.map { KaraokeFillMode(tag: $0.fill ?? .kf, effect: $0.animation.fillEffect) })
-        #expect(KaraokePresetCategory.allCases.count == 29 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
+        #expect(KaraokePresetCategory.allCases.count == 32 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
         let ways = all.flatMap { Array($0.entrances.keys) + Array($0.exits.keys) + [$0.choreography?.entrance?.effect, $0.choreography?.exit?.effect].compactMap(\.self) }
         #expect(Set(ways) == Set(KaraokeLineEffect.allCases) && modes == Set(KaraokeFillMode.allCases))
         #expect(Set(all.flatMap { $0.beats.keys }).isSuperset(of: KaraokeSungEffectTests.newBeats))

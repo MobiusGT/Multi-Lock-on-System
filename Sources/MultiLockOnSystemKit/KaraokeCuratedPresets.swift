@@ -16,6 +16,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case signatureKinetics, multiGhost, mistAndEmblems, lineHandoffs, flowingGradients
     // 19w
     case foodAndTreats, animalsAndTracks
+    // 19r
+    case bounceImpacts, butterflyDrops, fullTurnDrops
 
     public var title: String {
         switch self {
@@ -48,6 +50,9 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .flowingGradients: "Flowing & Synced Gradients"
         case .foodAndTreats: "Food & Culinary"
         case .animalsAndTracks: "Animals & Guide Tracks"
+        case .bounceImpacts: "Bounce Impacts"
+        case .butterflyDrops: "Butterfly Flutter-Drops"
+        case .fullTurnDrops: "360° Rotate-Downs"
         }
     }
 
@@ -62,12 +67,15 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     /// 19w: Food & Animal bounce guides, guide tracks and impact FX.
     public static let foodAndAnimals: [KaraokePresetCategory] = [.foodAndTreats, .animalsAndTracks]
 
+    /// 19r: guides that set something off, butterflies, and texts that turn as they fall.
+    public static let impactsAndDrops: [KaraokePresetCategory] = [.bounceImpacts, .butterflyDrops, .fullTurnDrops]
+
     public var presets: [KaraokeAnimationPreset] { Self.shelves[self] ?? [] }
 
     /// 19q: their shapes take turns.
     private static let shelves = Dictionary(uniqueKeysWithValues: allCases.map { category in
         let own = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
-            ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? []
+            ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category] ?? []
         return (category, own.map { preset in
             var preset = preset
             preset.animation = preset.animation.varied
@@ -121,7 +129,7 @@ extension KaraokeAnimation {
     public func complexity(fill: KaraokeTagStyle) -> KaraokeComplexity {
         let cutsLetters = gradient?.mode == .vertical && popOff?.granularity == .singleCharacter
         return KaraokeComplexity(
-            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || (fillEffect == .bouncingBallGuide && guideMotion?.trackKind.isActive == true), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
+            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || (fillEffect == .bouncingBallGuide && (guideMotion?.trackKind.isActive == true || guideMotion?.impact.isActive == true || guideMotion?.flutterDrop != nil)), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
         )
     }
 }

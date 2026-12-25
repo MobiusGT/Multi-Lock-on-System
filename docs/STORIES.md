@@ -1704,6 +1704,21 @@ Acceptance:
 - [unit] `KaraokeBouncingGuideTests`, `KaraokeGATXCodecTests`, golden `ASSExporter` suites: what was saved before has the guide of before and the same shape on every syllable, to the last byte.
 Status: done
 
+### S-134: 25 Bounce Impacts, a Butterfly Guide That Drops from Syllable to Syllable, and 360° Rotate-Downs (`19r`)
+As a karaoke typesetter, I want something to jump out of the exact point where the bouncing guide touches a letter, a luminous butterfly that really flies from syllable to syllable, and syllables or whole lines that turn once around and fall away, so a song looks made by hand in mpv and IINA.
+Checkpoint: `19r`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), Song Blocks
+Depends: S-127, S-130, S-133, S-139
+Acceptance:
+- [unit] `KaraokeBounceImpactTests`: 25 impacts in four groups start at the optical contact point of each landing at 720p, 1080p and 2160p, and beside a column at the right edge of the ink. No two landings in a row have the same silhouette, and an export is the same to the last byte. **Trigger** takes every syllable, held ones only, or the hits of the `KaraokeSoundEnvelope` with an example curve without sound. The four color modes and three intensities do what they say.
+- [unit] `KaraokeBounceImpactTests`: together with all kinds of guide tracks, a full guide, beats and a Rotate-Down on 7, 24 and 48 syllables a line stays within 600 events and 400 shapes, by `PlayerRules`.
+- [unit] `KaraokeFlutterDropTests`: the wings close to 45 % and open again on every hop while the body keeps its width. The butterfly flies in arcs, leans up to 13° into its way and lands level on the ink, with **Push Syllables Down** and guide tracks too. A swarm has two smaller ones behind it. Scattered letters come off once they were sung, tumble down to the left and leave pollen.
+- [unit] `KaraokeRotateDownTests`: a sung syllable turns 360° as it falls with an acceleration of 1.8, as **Cartwheel** (either way around), **Somersault** (down to 70 %), **Spiral Drift** (sway and blur) or **After the Line**. The same four are exits of a whole line, in one piece, from the left or from its middle.
+- [unit] `KaraokeImpactPresetTests`, `Milestone19rRenderTests`, `KaraokeGalleryTests`: 30 presets in **Bounce Impacts** (17), **Butterfly Flutter-Drops** (5) and **360° Rotate-Downs** (8) show every impact, which makes 349 presets in 32 categories. All pass `PlayerRules`, `inspectASS` and `rasterizeASSBitmaps`, and come back from a `.gatx` file without a change. `KaraokePreviewSample.version` is 7.
+- [unit] `Milestone19rAppTests`: each change in **Bounce Impact** and **Butterfly Flutter-Drop** is one `⌘Z` step, and lines with locked text keep their look.
+- [unit] `KaraokeBounceImpactTests`, golden `ASSExporter` suites: a guide without them, and everything that was saved before, is what it was to the last byte.
+Status: done
+
 ### S-135: MOSS `[Sxx]` Speaker Mapping, Pre-Export & Karaoke QC Gate, SRT/VTT Dedup, SwiftData Backup & Recovery, Archive Flush, Sheet `⌘Z` & Helium Badge (`19s`)
 As a subtitler finishing an episode, I want to map canonical MOSS `[S01]`, `[S02]`, … speaker tags to Character Sheet entries or custom names across cues and Song Block vocalists in one atomic `⌘Z` step while preserving raw `[Sxx]` tags, audit Karaoke & `libass` parity and strict font attachments (`allowSystemFontFallback: false`) in a unified Pre-Export QC Gate card inside Export, export clean deduplicated `.srt`/`.vtt` files while keeping `ASSExporter` byte-identical, protect my SwiftData store with rotating pre-open backups and quarantine recovery outside `Cache/`, flush all pending debounced saves before `.stts` archive export, use `⌘Z` / `⇧⌘Z` reliably inside modal editing sheets without breaking text field undo, see the **Helium** tier badge consistently alongside model tier indicators, and keep `docs/reference/` gitignored without deleting local files.
 Checkpoint: `19s`

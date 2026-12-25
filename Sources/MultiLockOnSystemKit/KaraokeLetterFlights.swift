@@ -199,6 +199,10 @@ extension KaraokeLineAnimator {
                 // Nothing of it is left to leave with the line.
                 return arriving + [whole(motion, [lead, 0..<0, 0..<0])] + detached(piece, number: number, shares: shares?[number], reach: reach, motion: motion)
             }
+            if animation.scattersSyllables, end > start {
+                let leaves = leavesAt(piece)
+                return arriving + [whole(motion, [lead, start..<leaves, 0..<0])] + scattered(piece, number: number, shares: shares?[number], reach: reach, motion: motion)
+            }
             let leaving = leavesInLetters ? letters(departures, isLead: false) { apart..<max(apart, goes($0)) } : []
             guard let wave = wave(piece, reach: reach, shares: shares?[number], motion: motion, on: own, until: max(end, apart)) else {
                 return arriving + [whole(motion, [lead, start..<end, end..<max(end, apart)])] + leaving

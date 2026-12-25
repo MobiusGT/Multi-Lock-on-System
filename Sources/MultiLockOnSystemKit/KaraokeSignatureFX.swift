@@ -49,6 +49,9 @@ public enum KaraokeSignatureFXKind: String, CaseIterable, Codable, Sendable {
     case emblemBannerFrame
     /// Large and shaking at first, in two colors.
     case microJitterPop
+    // New ones go last: `KaraokeSignatureShapes` deals the shapes of an effect by its place in this list.
+    /// 19r, of the first group: `\frz` or `\frx` once around while it falls, once a syllable was sung.
+    case rotateDown360
 }
 
 /// The groups of the gallery.
@@ -63,6 +66,8 @@ public enum KaraokeSignatureOption: String, CaseIterable, Codable, Sendable {
     case staysFilled, hollowAgain
     case vapor, sakura, frost, ember, starlight, water
     case solarDrive, crimsonDrive, transAura, ownColor
+    // 19r
+    case cartwheel, somersault, spiralDrift, afterLine
 }
 
 /// A number of an effect, with its range.
@@ -92,7 +97,7 @@ public struct KaraokeSignatureDial: Equatable, Sendable {
 extension KaraokeSignatureFXKind {
     public var category: KaraokeSignatureCategory {
         switch self {
-        case .seesaw3D, .doubleFlipVanish720, .cameraBeatPulse, .carouselOrbit3D, .dominoWaveFlip: .depth
+        case .seesaw3D, .doubleFlipVanish720, .cameraBeatPulse, .carouselOrbit3D, .dominoWaveFlip, .rotateDown360: .depth
         case .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail: .ghosts
         case .hollowOutlineFill, .verticalRubberStretch, .slingshotDipBurst, .rotatingMergeBackground, .dropInCollisionExplode: .impacts
         case .windSweptStardust, .syllableToMist, .driveParticleSurge, .emblemBannerFrame, .microJitterPop: .particles
@@ -104,6 +109,7 @@ extension KaraokeSignatureFXKind {
         switch self {
         case .seesaw3D: [.perSyllable, .steadyBeat]
         case .doubleFlipVanish720, .dominoWaveFlip: [.aroundX, .aroundY]
+        case .rotateDown360: [.cartwheel, .somersault, .spiralDrift, .afterLine]
         case .ghostLaunchDirectional: [.northEast, .northWest, .southEast, .southWest, .upAndDown, .fourWays, .eightWays]
         case .chromaticFanSplit, .emblemBannerFrame: [.left, .right]
         case .detachingLetterAuras: [.left, .top, .right]
@@ -124,6 +130,7 @@ extension KaraokeSignatureFXKind {
         case .cameraBeatPulse: [.init(.size, 103...120, 108, .percent, rest: 100)]
         case .carouselOrbit3D: [.init(.angle, 20...75, 50, step: 5, .degrees), .init(.depth, 0...40, 15, step: 5, .percent)]
         case .dominoWaveFlip: [.init(.stagger, 20...120, 50, step: 10, .milliseconds)]
+        case .rotateDown360: [.init(.distance, 30...180, 96, step: 2, .pixels), .init(.time, 300...1_200, 600, step: 50, .milliseconds)]
         case .growingGlowWake: [.init(.size, 110...180, 135, step: 5, .percent, rest: 100), .init(.blur, 1...10, 6, .pixels), .init(.drift, 0...30, 10, step: 2, .pixels)]
         case .ghostLaunchDirectional: [.init(.distance, 12...80, 36, step: 2, .pixels), .init(.blur, 0...10, 3, .pixels), .init(.time, 200...1_000, 450, step: 50, .milliseconds)]
         case .chromaticFanSplit: [.init(.distance, 8...48, 24, step: 2, .pixels)]
@@ -160,6 +167,8 @@ extension KaraokeSignatureFXKind {
         case .cameraBeatPulse: false
         // On the way out in place of the way in.
         case .dominoWaveFlip: false
+        // Against the clock.
+        case .rotateDown360: false
         // From 7 to 11 o'clock in place of 8 to 10.
         case .chromaticFanSplit: false
         // Whether a syllable gets thinner as it gets taller.
@@ -175,7 +184,7 @@ extension KaraokeSignatureFXKind {
     /// Whether every syllable needs events of its own.
     public var splitsSyllables: Bool {
         switch self {
-        case .doubleFlipVanish720, .carouselOrbit3D, .dominoWaveFlip, .hollowOutlineFill, .verticalRubberStretch, .slingshotDipBurst, .rotatingMergeBackground,
+        case .doubleFlipVanish720, .carouselOrbit3D, .dominoWaveFlip, .rotateDown360, .hollowOutlineFill, .verticalRubberStretch, .slingshotDipBurst, .rotatingMergeBackground,
              .dropInCollisionExplode, .syllableToMist, .driveParticleSurge, .microJitterPop: true
         case .seesaw3D, .cameraBeatPulse, .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection,
              .echoStrobeTrail, .windSweptStardust, .emblemBannerFrame: false
@@ -192,7 +201,7 @@ extension KaraokeSignatureFXKind {
         case .cameraBeatPulse, .carouselOrbit3D, .verticalRubberStretch, .slingshotDipBurst, .microJitterPop: .pop
         case .growingGlowWake, .ghostLaunchDirectional, .chromaticFanSplit, .echoStrobeTrail: .glow
         case .windSweptStardust, .syllableToMist, .driveParticleSurge: .particles
-        case .seesaw3D, .doubleFlipVanish720, .dominoWaveFlip, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .hollowOutlineFill, .rotatingMergeBackground,
+        case .seesaw3D, .doubleFlipVanish720, .dominoWaveFlip, .rotateDown360, .detachingLetterAuras, .spiralVortexPeel, .mirrorFloorReflection, .hollowOutlineFill, .rotatingMergeBackground,
              .dropInCollisionExplode, .emblemBannerFrame: nil
         }
     }
@@ -243,7 +252,7 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
     /// Whether a syllable that was sung looks different from the usual color.
     var changesSungText: Bool {
         switch kind {
-        case .doubleFlipVanish720, .slingshotDipBurst, .syllableToMist, .driveParticleSurge: true
+        case .doubleFlipVanish720, .rotateDown360, .slingshotDipBurst, .syllableToMist, .driveParticleSurge: true
         case .hollowOutlineFill: option == .hollowAgain
         default: false
         }

@@ -158,7 +158,7 @@ extension AppModel {
 
     /// Listens to the song of the page when its animation follows the sound. The lines keep what was found, so an export needs no audio.
     func refreshKaraokeSound() {
-        guard let document = karaokeDocument, karaokeRenderConfig.animation.audioReactive != nil, let start = document.lines.map(\.startMs).min(),
+        guard let document = karaokeDocument, karaokeRenderConfig.animation.needsSound, let start = document.lines.map(\.startMs).min(),
               let end = document.lines.map(\.endMs).max(), karaokeVideoURL != nil || Store.isOverridden
         else { return }
         let shelf = karaokeSound, episode = karaokeSongEpisode
@@ -179,7 +179,7 @@ extension AppModel {
 
     /// The sound of a song whose vocalists have effects that follow it.
     func karaokeSound(for song: ImportedKaraokeBlock, of episode: UUID) async -> KaraokeSoundEnvelope? {
-        guard song.cast?.profiles.contains(where: { $0.style.animation.audioReactive != nil }) == true else { return nil }
+        guard song.cast?.profiles.contains(where: { $0.style.animation.needsSound }) == true else { return nil }
         return await karaokeEnvelope(of: episode, fromMs: song.startMs, toMs: song.endMs)
     }
 }

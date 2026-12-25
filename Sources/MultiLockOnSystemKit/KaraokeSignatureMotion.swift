@@ -77,6 +77,7 @@ extension KaraokeLineAnimator {
                 let arc = effect.value(.angle), depth = effect.value(.depth) / 100, before = max(0, start - 200), middle = start + max(20, length / 20 * 10), after = max(middle + 20, end + 50)
                 motion.add(\.spin, course([(before, 0), (max(before + 10, start), arc), (after, -arc), (after + 220, 0)]))
                 motion.grow(course([(before, 1), (max(before + 10, start), 1 - depth / 2), (middle, 1 + depth), (after, 1 - depth / 2), (after + 220, 1)]))
+            case .rotateDown360: rotateDown(effect, piece, start: start, end: end, &motion)
             case .dominoWaveFlip: domino(effect, piece, start: start, end: end, &motion)
             case .hollowOutlineFill:
                 let back = effect.option == .hollowAgain, fades = min(150, max(10, length / 20 * 10))

@@ -281,6 +281,7 @@ public enum KaraokeGATXCodec {
         }
         if var guide = copy.guideMotion {
             guide.trackColorHex = color(guide.trackColorHex)
+            guide.impact.accentHex = color(guide.impact.accentHex)
             copy.guideMotion = guide
         }
         if !copy.foodAnimalFX.isEmpty {

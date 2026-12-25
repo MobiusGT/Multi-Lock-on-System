@@ -166,18 +166,20 @@ public enum KaraokeEffectFamily: String, CaseIterable, Sendable {
 /// Three to five drawings that stand for the same thing, so a heart takes turns with other hearts and never with a note.
 public enum KaraokeSilhouetteDeck: String, CaseIterable, Sendable {
     case bolts, blasts, flames, petals, hearts, stars, notes, splashes, inkBlots, inkStrokes, shards, snowflakes, puffs, glints, blades
+    // 19r: what lands with a guide
+    case rings, blossoms, feathers, leaves, bubbles, confetti, paws, sigils, wisps
 
     public var family: KaraokeEffectFamily {
         switch self {
         case .bolts: .electricity
-        case .blasts, .flames: .explosions
-        case .petals: .flowers
-        case .hearts, .stars, .notes: .heartsStarsNotes
-        case .splashes: .waterSplashes
+        case .blasts, .flames, .rings: .explosions
+        case .petals, .blossoms, .feathers, .leaves: .flowers
+        case .hearts, .stars, .notes, .confetti, .paws: .heartsStarsNotes
+        case .splashes, .bubbles: .waterSplashes
         case .inkBlots, .inkStrokes: .inkSplatters
         case .shards, .snowflakes: .crystalShards
-        case .puffs: .smokeMist
-        case .glints, .blades: .slashesGlints
+        case .puffs, .wisps: .smokeMist
+        case .glints, .blades, .sigils: .slashesGlints
         }
     }
 
@@ -187,10 +189,10 @@ public enum KaraokeSilhouetteDeck: String, CaseIterable, Sendable {
     /// Degrees to each side. Flames and drops know where up is, and a blade follows its cut.
     var maxTilt: Double {
         switch self {
-        case .blasts, .petals, .inkBlots, .shards, .snowflakes, .puffs: 25
-        case .bolts, .stars: 18
-        case .hearts, .notes, .splashes, .glints: 12
-        case .flames: 8
+        case .blasts, .petals, .inkBlots, .shards, .snowflakes, .puffs, .rings, .blossoms, .feathers, .leaves, .confetti, .sigils: 25
+        case .bolts, .stars, .paws: 18
+        case .hearts, .notes, .splashes, .glints, .bubbles: 12
+        case .flames, .wisps: 8
         case .inkStrokes: 3
         case .blades: 0
         }
@@ -250,7 +252,7 @@ extension KaraokeAnimation {
     public var canVary: Bool {
         if let particles, particles.icon == nil, KaraokeSilhouetteDeck(particles.shape) != nil { return true }
         if let backdrop, backdrop.shownIcon == nil, KaraokeSilhouetteDeck(backdrop) != nil { return true }
-        if fillEffect == .bouncingBallGuide, guideMotion?.trackKind.usesVariation == true { return true }
+        if fillEffect == .bouncingBallGuide, guideMotion?.trackKind.usesVariation == true || guideMotion?.impact.isActive == true { return true }
         return !foodAnimalFX.isEmpty || signatures.contains { KaraokeSilhouetteDeck($0) != nil } || choreography?.transition?.handoffMode == .slashIntoPieces
     }
 

@@ -83,7 +83,7 @@ struct KaraokeChoreographyTests {
         #expect(entrance.shownExit == nil && Song.events(Song.karaoke(KaraokeAnimation(choreography: entrance)))[0].text.matches(of: /\\t\((\d+),/).map(\.output.1) == ["0", "0"])
     }
 
-    @Test("Each curve is the number of its table, and a spring goes through its place", arguments: zip(EasingCurve.allCases, [1, 0.4, 2.4, 0.6, 0.45]))
+    @Test("Each curve is the number of its table, and a spring goes through its place", arguments: zip(EasingCurve.allCases, [1, 0.4, 2.4, 0.6, 0.45, 1.8]))
     func easing(_ curve: EasingCurve, _ accel: Double) throws {
         #expect(curve.accel == accel)
         let text = try #require(Song.events(Song.karaoke(animation(LineTransitionSpec(.elasticAccordion, durationMs: 400, easing: curve), nil, linked: false))).first).text

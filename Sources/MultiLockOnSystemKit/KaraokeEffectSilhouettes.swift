@@ -33,6 +33,15 @@ extension KaraokeSilhouetteDeck {
         case .puffs: Drawings.puffs
         case .glints: Drawings.glints
         case .blades: Drawings.blades
+        case .rings: Drawings.rings
+        case .blossoms: Drawings.blossoms
+        case .feathers: Drawings.feathers
+        case .leaves: Drawings.leaves
+        case .bubbles: Drawings.bubbles
+        case .confetti: Drawings.confetti
+        case .paws: Drawings.paws
+        case .sigils: Drawings.sigils
+        case .wisps: Drawings.wisps
         }
         return (deck, drawings.map(fitted))
     })
@@ -187,6 +196,89 @@ private enum Drawings {
         [Art.poly([(-100, 0), (56, -3), (100, 0), (56, 3)])],
         [Art.poly([(-100, 1), (-10, -3), (100, -1), (14, 2)]), Art.poly([(-52, 3), (20, 2), (64, 3)])],
     ]
+
+    // MARK: 19r Where a guide lands
+
+    /// Waves of pressure: each has a broken edge of its own.
+    static let rings: [[Art.Contour]] = [
+        Art.ring(100, 9),
+        [10.0, 130, 250].map { Art.band(100, 86, $0, $0 + 96) } + [70.0, 190, 310].map { Art.band(76, 70, $0, $0 + 64) },
+        Art.ring(82, 8) + stride(from: 0.0, to: 360, by: 45).map { Art.wedge(100, 86, 5, $0) },
+        [20.0, 200].map { Art.band(100, 88, $0, $0 + 140) } + Art.ring(66, 5),
+    ]
+
+    static let blossoms: [[Art.Contour]] = [
+        Art.blossom(0, 0, 100, 0) + [Art.disc(0, 0, 15, isHole: true)],
+        // A daisy
+        (0..<6).map { Art.oval(Art.point(58, Double($0) * 60).x, Art.point(58, Double($0) * 60).y, 21, 42, Double($0) * 60) } + [Art.disc(0, 0, 22)],
+        // Round petals, as of a plum
+        (0..<5).map { Art.disc(Art.point(54, Double($0) * 72).x, Art.point(54, Double($0) * 72).y, 42) } + [Art.star(5, 30, 11, isHole: true)],
+        // A lily with six tips
+        (0..<3).map { Art.glint(100, 26, 20, turn: Double($0) * 60) },
+    ]
+
+    static let feathers: [[Art.Contour]] = [
+        [Art.poly([
+            (2, -100), (22, -78), (33, -44), (35, -14), (19, -6), (34, 2), (29, 26), (15, 31), (23, 42), (5, 62), (3, 100), (-3, 100), (-4, 62), (-21, 46), (-31, 16), (-17, 8), (-33, -2), (-32, -36), (-20, -72),
+        ])],
+        // One with a gap between its barbs
+        [Art.poly([(6, -100), (34, -62), (38, -18), (14, -10), (34, 2), (22, 44), (3, 62), (2, 100), (-3, 100), (-3, 60), (-24, 36), (-30, -10), (-24, -58)])],
+        [Art.soft([(30, -100), (44, -46), (24, 14), (-6, 54), (-20, 58), (-30, 40), (-22, -8), (0, -58)]), Art.poly([(-18, 46), (-12, 50), (-34, 100), (-38, 97)])],
+        // One with an eye
+        [
+            Art.soft([(0, -100), (30, -78), (40, -36), (27, 6), (5, 36), (-5, 36), (-27, 6), (-40, -36), (-30, -78)]), Art.disc(0, -44, 15, isHole: true),
+            Art.poly([(-3, 26), (3, 26), (5, 100), (0, 100)]),
+        ],
+    ]
+
+    static let leaves: [[Art.Contour]] = [
+        [Art.soft([(0, -100), (44, -46), (46, 12), (0, 68), (-46, 12), (-44, -46)]), Art.poly([(-3, 52), (3, 52), (4, 100), (-2, 100)])],
+        // Maple
+        [Art.poly([
+            (0, -100), (18, -58), (42, -72), (38, -30), (86, -44), (72, -8), (92, 8), (48, 34), (54, 54), (6, 44), (5, 100), (-5, 100), (-6, 44), (-54, 54), (-48, 34), (-92, 8), (-72, -8), (-86, -44), (-38, -30),
+            (-42, -72), (-18, -58),
+        ])],
+        [Art.soft([(30, -100), (40, -30), (14, 44), (-22, 92), (-34, 88), (-38, 20), (-14, -50)])],
+        // Ginkgo
+        [Art.soft([(-88, -40), (-46, -78), (-6, -72), (0, -34), (6, -72), (46, -78), (88, -40), (50, 6), (8, 34), (-8, 34), (-50, 6)]), Art.poly([(-4, 22), (4, 22), (8, 96), (2, 98)])],
+    ]
+
+    static let bubbles: [[Art.Contour]] = [
+        Art.ring(100, 11) + [Art.oval(-44, -44, 18, 10, 45)],
+        Art.ring(100, 8) + [Art.band(78, 66, 200, 262), Art.disc(48, 48, 8)],
+        Art.ring(78, 9) + [Art.oval(-32, -32, 13, 8, 45), Art.disc(82, -64, 24), Art.disc(82, -64, 17, isHole: true)],
+        Art.ring(100, 14) + [Art.band(74, 58, 300, 330), Art.band(74, 58, 338, 348)],
+    ]
+
+    static let confetti: [[Art.Contour]] = [
+        [Art.poly([(-44, -92), (44, -100), (44, 92), (-44, 100)])],
+        // Streamers
+        [Art.soft([(-30, -100), (34, -66), (-22, -18), (36, 32), (-18, 100), (-34, 92), (4, 36), (-46, -14), (4, -64), (-44, -92)])],
+        [Art.poly([(0, -92), (88, 70), (4, 54), (-92, 66)])],
+        [Art.disc(0, 0, 100)],
+        [Art.poly([(-96, -30), (-40, -52), (10, -18), (60, -40), (98, -14), (60, 24), (8, 38), (-42, 10), (-84, 34)])],
+    ]
+
+    static let paws: [[Art.Contour]] = [
+        Art.paw(0),
+        Art.paw(8),
+        [Art.oval(0, 34, 50, 40, 0), Art.oval(-62, -12, 18, 24, -24), Art.oval(-22, -50, 18, 27, -8), Art.oval(22, -50, 18, 27, 8), Art.oval(62, -12, 18, 24, 24)],
+    ]
+
+    /// Circles with signs that belong to no story but the one of the song.
+    static let sigils: [[Art.Contour]] = [
+        Art.ring(100, 6) + Art.frame(3, 90, 80) + Art.frame(3, 90, 80, turn: 60),
+        Art.ring(100, 5) + Art.ring(84, 4) + Art.frame(4, 78, 70) + [Art.star(4, 40, 12)],
+        Art.ring(100, 7) + stride(from: 0.0, to: 360, by: 60).map { Art.star(4, 16, 6, at: 78, $0) } + Art.frame(6, 56, 49),
+        [0.0, 90, 180, 270].map { Art.band(100, 92, $0 + 8, $0 + 82) } + Art.ring(74, 5) + [Art.star(8, 58, 28)] + [Art.star(8, 40, 18, isHole: true)],
+    ]
+
+    static let wisps: [[Art.Contour]] = [
+        [Art.soft([(8, -100), (32, -52), (10, -20), (52, 16), (44, 70), (0, 96), (-44, 70), (-48, 18), (-14, -18), (-22, -54)])],
+        [Art.soft([(-30, -100), (22, -66), (4, -28), (50, 6), (54, 58), (14, 94), (-34, 84), (-50, 36), (-20, 2), (-30, -40), (-4, -72)])],
+        [Art.soft([(34, -96), (24, -48), (44, -4), (42, 56), (4, 92), (-40, 72), (-46, 24), (-18, -16), (-12, -64)]), Art.disc(-44, -46, 9)],
+        [Art.soft([(0, -88), (26, -34), (46, 20), (34, 72), (0, 90), (-34, 72), (-46, 20), (-22, -26)]), Art.disc(0, 34, 17, isHole: true)],
+    ]
 }
 
 // MARK: - More of what drawings are made of
@@ -247,8 +339,9 @@ extension KaraokeIconArt {
     }
 
     /// Four tips with hollow sides between them.
-    static func glint(_ high: Double, _ wide: Double, _ waist: Double, x: Double = 0, y: Double = 0) -> Contour {
-        func at(_ px: Double, _ py: Double) -> CGPoint { CGPoint(x: x + px, y: y + py) }
+    static func glint(_ high: Double, _ wide: Double, _ waist: Double, x: Double = 0, y: Double = 0, turn degrees: Double = 0) -> Contour {
+        let (cosine, sine) = (cos(degrees * .pi / 180), sin(degrees * .pi / 180))
+        func at(_ px: Double, _ py: Double) -> CGPoint { degrees == 0 ? CGPoint(x: x + px, y: y + py) : CGPoint(x: x + px * cosine - py * sine, y: y + px * sine + py * cosine) }
         return Contour(start: at(0, -high), steps: [
             .curve(at(waist * 0.4, -waist), at(waist, -waist * 0.4), at(wide, 0)), .curve(at(waist, waist * 0.4), at(waist * 0.4, waist), at(0, high)),
             .curve(at(-waist * 0.4, waist), at(-waist, waist * 0.4), at(-wide, 0)), .curve(at(-waist, -waist * 0.4), at(-waist * 0.4, -waist), at(0, -high)),

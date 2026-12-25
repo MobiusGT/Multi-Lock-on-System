@@ -65,13 +65,16 @@ extension KaraokeLineAnimator {
     ) -> [[KaraokeAnimatedEvent]] {
         // 19n: what is drawn around the syllables of a text that pans goes with it.
         let pieces = panned(layout.pieces)
+        var guides = 0
         var events = looks.map { look in
             let text = isSplit && !detail.isWhole && !(look.colors == nil && detail.hasWholeGlow) ? syllableEvents(layout.pieces, rows: layout.rows, look: look, escape: escape)
                 : lineEvents(syllables, layout: layout, anchor: anchor, look: look, escape: escape)
             guard look.colors != nil, !detail.isWhole else { return text }
             // In the same layer, what comes first is below. The events of the glow keep to the text.
+            let guide = ball(pieces, look: look)
+            guides += guide.count
             return reflection(syllables, layout: layout, look: look, escape: escape) + echoes(pieces, look: look, escape: escape) + text
-                + copies(layout.pieces, rows: layout.rows, look: look, escape: escape) + ball(pieces, look: look)
+                + copies(layout.pieces, rows: layout.rows, look: look, escape: escape) + guide
         }
         // Without room for the text alone, there is no need for the shapes.
         guard let place = looks.lastIndex(where: { $0.colors != nil }), detail.isLast || events.reduce(0, { $0 + $1.count }) <= eventLimit else { return events }
@@ -86,10 +89,13 @@ extension KaraokeLineAnimator {
         // 19w: Food & Animal impact FX share the shape budget fairly.
         let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left)
         left = detail.isThin ? left - themed.below.count - themed.above.count : left
+        // 19r: what the guide sets off as it lands. Together with the guide and its track it stays below the limit for shapes.
+        let struck = landingEvents(pieces, look: looks[place], limit: min(max(0, particleLimit - guides), detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left))
+        left = detail.isThin ? left - struck.below.count - struck.above.count : left
         // Both kinds of shapes get their part.
         let behind = backdropEvents(pieces, look: looks[place], limit: detail.isThin && animation.particles != nil ? left / 2 : left)
         left = detail.isThin ? left - behind.count : left
-        events[place] = behind + frame.below + drawn.below + themed.below + ghosts.below + events[place] + ghosts.above + drawn.above + themed.above + frame.above
+        events[place] = behind + frame.below + drawn.below + themed.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + frame.above
             + particleEvents(pieces, look: looks[place], limit: min(particleLimit, left))
         return events
     }

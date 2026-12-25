@@ -32,6 +32,10 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     public var trackOpacity: Double
     /// 19w: base width of the track in 720p pixels (`1.0...10.0`).
     public var trackWidthPx: Double
+    /// 19r: what jumps out of the point where it lands. `.none` in everything saved before.
+    public var impact: KaraokeBounceImpact
+    /// 19r: it flies like a butterfly from syllable to syllable. Nil in everything saved before.
+    public var flutterDrop: KaraokeFlutterDrop?
 
     public static let contactOffsetRange = -4.0...8.0
     public static let trackOpacityRange = 0.15...1.0
@@ -44,7 +48,7 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     public init(
         squashes: Bool = false, spins: Bool = false, flashes: Bool = false, wobbles: Bool = false, pushesDown: Bool = false, opticalHitboxEnabled: Bool = true, contactOffsetPx: Double = 0,
         guidePartColorOverrides: [String: ASSColor] = [:], trackKind: KaraokeGuideTrackKind = .none, trackColorHex: String = "", trackOpacity: Double = defaultTrackOpacity,
-        trackWidthPx: Double = defaultTrackWidthPx
+        trackWidthPx: Double = defaultTrackWidthPx, impact: KaraokeBounceImpact = .none, flutterDrop: KaraokeFlutterDrop? = nil
     ) {
         (self.squashes, self.spins, self.flashes, self.wobbles, self.pushesDown) = (squashes, spins, flashes, wobbles, pushesDown)
         (self.opticalHitboxEnabled, self.contactOffsetPx, self.guidePartColorOverrides) = (opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides)
@@ -52,11 +56,12 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
         self.trackColorHex = ASSExporter.assColorCode(fromHex: trackColorHex) == nil ? "" : trackColorHex
         self.trackOpacity = trackOpacity.isFinite ? min(max(trackOpacity, Self.trackOpacityRange.lowerBound), Self.trackOpacityRange.upperBound) : Self.defaultTrackOpacity
         self.trackWidthPx = trackWidthPx.isFinite ? min(max(trackWidthPx, Self.trackWidthRange.lowerBound), Self.trackWidthRange.upperBound) : Self.defaultTrackWidthPx
+        (self.impact, self.flutterDrop) = (impact, flutterDrop)
     }
 
     public var isEmpty: Bool { self == .plain }
     /// Whether it does anything but hop.
-    var moves: Bool { squashes || spins || flashes || wobbles || pushesDown }
+    var moves: Bool { squashes || spins || flashes || wobbles || pushesDown || flutterDrop != nil }
     /// Also for values from a file that someone edited.
     var contactOffset: Double { contactOffsetPx.isFinite ? min(max(contactOffsetPx, Self.contactOffsetRange.lowerBound), Self.contactOffsetRange.upperBound) : 0 }
     var safeTrackColorHex: String { ASSExporter.assColorCode(fromHex: trackColorHex) == nil ? "" : trackColorHex }
@@ -68,6 +73,7 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case squashes, spins, flashes, wobbles, pushesDown, opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides
         case trackKind, trackColorHex, trackOpacity, trackWidthPx
+        case impact, flutterDrop
     }
 
     /// A color that can't be read is left out, and the others stay.
@@ -91,12 +97,13 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
             trackKind: track,
             trackColorHex: (try? c.decodeIfPresent(String.self, forKey: .trackColorHex)) ?? "",
             trackOpacity: (try? c.decodeIfPresent(Double.self, forKey: .trackOpacity)) ?? Self.defaultTrackOpacity,
-            trackWidthPx: (try? c.decodeIfPresent(Double.self, forKey: .trackWidthPx)) ?? Self.defaultTrackWidthPx
+            trackWidthPx: (try? c.decodeIfPresent(Double.self, forKey: .trackWidthPx)) ?? Self.defaultTrackWidthPx,
+            impact: (try? c.decodeIfPresent(KaraokeBounceImpact.self, forKey: .impact)) ?? .none, flutterDrop: try? c.decodeIfPresent(KaraokeFlutterDrop.self, forKey: .flutterDrop)
         )
         contactOffsetPx = contactOffset
     }
 
-    /// What is new since 19q/19w is only there when it is used, so a preset of before is the same file as before.
+    /// What is new since 19q is only there when it is used, so a preset of before is the same file as before.
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(squashes, forKey: .squashes)
@@ -111,6 +118,8 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
         if !safeTrackColorHex.isEmpty { try c.encode(safeTrackColorHex, forKey: .trackColorHex) }
         if abs(clampedTrackOpacity - Self.defaultTrackOpacity) > 1e-6 { try c.encode(clampedTrackOpacity, forKey: .trackOpacity) }
         if abs(clampedTrackWidth - Self.defaultTrackWidthPx) > 1e-6 { try c.encode(clampedTrackWidth, forKey: .trackWidthPx) }
+        if impact.isActive { try c.encode(impact, forKey: .impact) }
+        try c.encodeIfPresent(flutterDrop, forKey: .flutterDrop)
     }
 }
 
@@ -256,6 +265,17 @@ extension KaraokeLineAnimator {
         isVertical ? CGPoint(x: piece.center.x + away, y: piece.center.y) : CGPoint(x: piece.center.x, y: piece.center.y - away)
     }
 
+    /// How far the ink of each syllable reaches away from its middle, with its outline: where a guide touches it.
+    private func contactHeights(_ sung: [KaraokeLineLayout.Piece], _ guide: KaraokeGuideMotion, look: Look) -> [Double] {
+        guard guide.opticalHitboxEnabled else { return Array(repeating: 0.42 * fontSize, count: sung.count) }
+        return KaraokeOpticalHitbox.smooth(sung.map { $0.inkReach.map { $0 * (isVertical ? fontScale.width : fontScale.height) + look.outline } }, usual: 0.42 * fontSize)
+    }
+
+    /// 19r: the point where the guide lands on each syllable.
+    func guideContacts(_ sung: [KaraokeLineLayout.Piece], _ guide: KaraokeGuideMotion, look: Look) -> [CGPoint] {
+        zip(sung, contactHeights(sung, guide, look: look)).map { above($0, $1) }
+    }
+
     /// One straight part of the way of the guide. Sizes are shares of its own, and angles are degrees.
     private struct Leg {
         var startCs: Int
@@ -270,6 +290,9 @@ extension KaraokeLineAnimator {
         var angle = 0.0
         var angles: [(from: Int, to: Int, angle: Double)] = []
         var fade = ""
+        /// 19r: how far its wings are open, from 1. Everything but its body gets as narrow as they are.
+        var wing = 1.0
+        var wings: [(from: Int, to: Int, share: Double)] = []
     }
 
     /// 19l: the guide with what its landings do. It flies along a parabola that is cut into straight parts, two for a line with many
@@ -281,35 +304,59 @@ extension KaraokeLineAnimator {
         // One that only hops is as large and as high as without any of this.
         let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
         // Half of the line is for the guide (and its optional 19w track), and the rest for everything else.
-        let totalRoom = max(1, eventLimit / 2)
-        let room = guide.trackKind == .none ? totalRoom : max(1, totalRoom * 2 / 3)
-        let colors = min(icon?.layers.count ?? 1, detail.bands)
+        // 19r: with butterflies or impacts it leaves some of the shapes for what happens as it lands, also when two texts share them.
+        let shares = (guide.impact.isActive || guide.flutterDrop != nil) && particleLimit > 0
+        let totalRoom = max(1, shares ? min(eventLimit / 2, particleLimit * 3 / 4) : eventLimit / 2)
+        let wholeRoom = guide.trackKind == .none ? totalRoom : max(1, totalRoom * 2 / 3)
+        // 19r: the two butterflies that follow get what the first one leaves.
+        let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(1, wholeRoom * 3 / 5) : wholeRoom
+        let colors = min(icon?.layers.count ?? 1, detail.bands, isSwarm ? 4 : .max)
         let parts = (detail.bands > 4 && guide.moves ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
         let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? [], rim = icon == nil ? 1.5 * unit : 0
-        let layers: [(paint: String, drawing: String)] = icon == nil
-            ? [("\\1c\(sungColor)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
-            : inks.map { ("\\1c\($0.color ?? sungColor)\($0.opacity < 1 ? "\\1a\($0.alpha())" : "")\\bord0\\shad0", $0.drawing) }
+        typealias Paint = (paint: String, drawing: String, hasWings: Bool)
+        let layers: [Paint] = icon == nil
+            ? [("\\1c\(sungColor)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0", Self.fromCorner(KaraokeParticleShape.bokeh.drawing), true)]
+            : inks.enumerated().map { number, ink in
+                ("\\1c\(ink.color ?? sungColor)\(ink.opacity < 1 ? "\\1a\(ink.alpha())" : "")\\bord0\\shad0", ink.drawing, icon?.layers[number].partLabel != "Body")
+            }
 
         func point(_ point: CGPoint) -> String { "\(Self.pixels(point.x)),\(Self.pixels(point.y))" }
         func size(_ size: CGSize) -> String { "\\fscx\(Self.pixels(usual * size.width))\\fscy\(Self.pixels(usual * size.height))" }
-        func fly(_ leg: Leg) -> [KaraokeAnimatedEvent] {
+        /// 19r: the size of a butterfly. Its wings close while it gives way, so its width and its height each have changes of their own.
+        func flapping(_ leg: Leg, _ paint: Paint, _ part: Double) -> (first: String, changes: [String]) {
+            guard flutter != nil, paint.hasWings else {
+                func own(_ size: CGSize) -> CGSize { CGSize(width: size.width * part, height: size.height * part) }
+                return (size(own(leg.size)), leg.sizes.map { "\\t(\($0.from),\($0.to),\(size(own($0.size))))" })
+            }
+            return (
+                size(CGSize(width: leg.wing * part, height: leg.size.height * part)),
+                leg.wings.map { "\\t(\($0.from),\($0.to),\\fscx\(Self.pixels(usual * part * $0.share)))" } + leg.sizes.map { "\\t(\($0.from),\($0.to),\\fscy\(Self.pixels(usual * part * $0.size.height)))" }
+            )
+        }
+        func fly(_ leg: Leg, as own: [Paint]? = nil, at part: Double = 1) -> [KaraokeAnimatedEvent] {
             guard leg.startCs >= 0, leg.endCs > leg.startCs, leg.endCs <= durationCs else { return [] }
             let place = leg.from == leg.to ? "\\pos(\(point(leg.from)))" : "\\move(\(point(leg.from)),\(point(leg.to))\(leg.moveMs.map { ",0,\($0)" } ?? ""))"
             let turns = guide.spins || !leg.angles.isEmpty ? "\\frz\(Self.pixels(leg.angle))" : ""
-            let changes = leg.sizes.map { "\\t(\($0.from),\($0.to),\(size($0.size)))" } + leg.angles.map { "\\t(\($0.from),\($0.to),\\frz\(Self.pixels($0.angle)))" }
-            return layers.map { layer in
-                KaraokeAnimatedEvent(
+            let turning = leg.angles.map { "\\t(\($0.from),\($0.to),\\frz\(Self.pixels($0.angle)))" }
+            return (own ?? layers).map { layer in
+                let size = flapping(leg, layer, part)
+                return KaraokeAnimatedEvent(
                     startCs: leg.startCs, endCs: leg.endCs, layer: look.layer + 2,
-                    text: "{\\an5\(place)\(leg.fade)\(layer.paint)\(size(leg.size))\(turns)\(changes.joined())\\p1}\(layer.drawing){\\p0}"
+                    text: "{\\an5\(place)\(leg.fade)\(layer.paint)\(size.first)\(turns)\((size.changes + turning).joined())\\p1}\(layer.drawing){\\p0}"
                 )
             }
+        }
+        /// The wings go on beating from one part of a way to the next one.
+        func flap(_ leg: inout Leg, from startCs: Int, to endCs: Int) {
+            guard flutter != nil, leg.endCs > leg.startCs, endCs > startCs else { return }
+            let beat = KaraokeFlutterDrop.flaps(over: (endCs - startCs) * 10, in: ((leg.startCs - startCs) * 10)..<((leg.endCs - startCs) * 10))
+            (leg.wing, leg.wings) = (beat.first, beat.changes)
         }
 
         let height = (guide.moves ? 22 : 16) * unit, squashed = CGSize(width: 1.22, height: 0.78), tall = CGSize(width: 0.94, height: 1.08), whole = CGSize(width: 1, height: 1) // grid: ok shares of the size of a drawing
         // What touches: the paint of the guide, and the letters with their outline. Beside a column it is the left edge of the guide.
         let isOptical = guide.opticalHitboxEnabled, hitbox = !isOptical ? nil : icon == nil ? KaraokeOpticalHitbox.ball : icon.flatMap { KaraokeOpticalHitbox($0) }
-        let heights: [Double] = !isOptical ? Array(repeating: 0.42 * fontSize, count: sung.count)
-            : KaraokeOpticalHitbox.smooth(sung.map { $0.inkReach.map { $0 * (isVertical ? fontScale.width : fontScale.height) + look.outline } }, usual: 0.42 * fontSize)
+        let heights = contactHeights(sung, guide, look: look)
         func reach(_ size: CGSize, _ angles: [Double]) -> Double {
             guard let hitbox else { return radius }
             let side = isVertical ? CGVector(dx: -1, dy: 0) : CGVector(dx: 0, dy: 1)
@@ -328,6 +375,8 @@ extension KaraokeLineAnimator {
             var leg = Leg(startCs: piece.startCs, endCs: piece.startCs + stays, from: spot(place), to: low(place), moveMs: half)
             // An event moves only once. A guide that would get tall while it still stands there would sink into the letters.
             if guide.squashes { leg.sizes = [(0, half, squashed)] + (isOptical ? [] : [(half, stays * 10, tall)]) }
+            // 19r: a butterfly folds its wings halfway while it sits.
+            if flutter != nil { leg.wings = [(0, half, 0.7), (half, stays * 10, 1)] }
             return (guide.flashes ? [light(at: above(piece, heights[place]), piece.startCs, look: look)].compactMap(\.self) : []) + (stays > 0 ? fly(leg) : [])
         }
         /// Out of its flat shape as it leaves.
@@ -337,7 +386,14 @@ extension KaraokeLineAnimator {
         }
 
         let last = sung.count - 1
-        var events = fly(Leg(startCs: max(0, sung[0].startCs - 25), endCs: sung[0].startCs, from: spot(0, 1.5 * height), to: spot(0), fade: "\\fad(100,0)"))
+        var arrival = Leg(startCs: max(0, sung[0].startCs - 25), endCs: sung[0].startCs, from: spot(0, 1.5 * height), to: spot(0), fade: "\\fad(100,0)")
+        if flutter != nil {
+            // 19r: down from the side that the line begins on.
+            arrival.startCs = max(0, sung[0].startCs - 40)
+            arrival.from = isVertical ? CGPoint(x: arrival.from.x + height, y: arrival.from.y - 2 * height) : CGPoint(x: arrival.from.x - 2 * height, y: arrival.from.y - height)
+            flap(&arrival, from: arrival.startCs, to: arrival.endCs)
+        }
+        var events = fly(arrival)
         var hopArcs: [KaraokeGuideHopArc] = []
         for place in 0..<last {
             events += land(place)
@@ -352,19 +408,31 @@ extension KaraokeLineAnimator {
             }
             // Forward like a wheel, and back when the next syllable is on a new row. A very short hop has no time for it.
             let turn = guide.spins && length >= 16 ? (isVertical || to.x >= from.x ? -360.0 : 360) : 0
+            // 19r: a butterfly leans into its way instead, and is level again as it lands.
+            let bank = flutter != nil && turn == 0 ? (isVertical || to.x >= from.x ? -1 : 1) * KaraokeFlutterDrop.bank : 0
             func way(_ part: Int) -> (cs: Int, point: CGPoint, angle: Double) {
                 let share = Double(part) / Double(count), up = 4 * height * share * (1 - share)
                 let line = CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share)
-                return (start + length * part / count, isVertical ? CGPoint(x: line.x + up, y: line.y) : CGPoint(x: line.x, y: line.y - up), turn * share)
+                return (start + length * part / count, isVertical ? CGPoint(x: line.x + up, y: line.y) : CGPoint(x: line.x, y: line.y - up), turn == 0 && bank != 0 && part > 0 && part < count ? bank * sin(.pi * share) : turn * share)
             }
             for part in 0..<count {
                 let (one, other) = (way(part), way(part + 1)), life = (other.cs - one.cs) * 10
                 var leg = Leg(startCs: one.cs, endCs: other.cs, from: one.point, to: other.point, angle: one.angle)
-                if turn != 0 { leg.angles = [(0, life, other.angle)] }
+                if turn != 0 || bank != 0 { leg.angles = [(0, life, other.angle)] }
+                // A hop in one part has no end of its own to lean at.
+                if bank != 0, count == 1 { leg.angles = [(0, life / 2, bank), (life / 2, life, 0)] }
                 if part == 0, isFlat(place) { springs(&leg, over: life) }
+                flap(&leg, from: start, to: next.startCs)
                 events += fly(leg)
             }
         }
+        // 19r: the others are behind the first one, so they come before it in the same layer.
+        let followers = isSwarm ? swarm(behind: hopArcs, room: wholeRoom - events.count - 4 * colors) { step in
+            var leg = Leg(startCs: step.startCs, endCs: step.endCs, from: step.from, to: step.to, fade: step.fade)
+            (leg.wing, leg.wings, leg.angle) = (step.flaps.first, step.flaps.changes, step.angles.first)
+            leg.angles = [(0, (step.endCs - step.startCs) * 10, step.angles.last)]
+            return fly(leg, as: Array(layers.prefix(step.layers)), at: step.size)
+        } : []
         if hopArcs.isEmpty, guide.trackKind != .none {
             // Single-syllable line: trace the entry drop into the syllable so tracks still preview cleanly.
             let entryStart = max(0, sung[0].startCs - 25)
@@ -378,7 +446,7 @@ extension KaraokeLineAnimator {
         }
         let trackEvents: [KaraokeAnimatedEvent]
         if guide.trackKind != .none {
-            let free = max(0, totalRoom - events.count)
+            let free = max(0, totalRoom - events.count - followers.count)
             let budget = detail.bands <= 1 ? min(free, max(1, hopArcs.count)) : (detail.isThin ? free / 2 : free)
             trackEvents = guideTrackEvents(hops: hopArcs, guide: guide, look: look, sungColor: sungColor, budget: budget)
         } else {
@@ -389,14 +457,16 @@ extension KaraokeLineAnimator {
         guard guide.wobbles, left >= 30 else {
             var leg = Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, height), fade: "\\fad(0,150)")
             if isOptical, isFlat(last) { springs(&leg, over: 120) }
-            return trackEvents + events + fly(leg)
+            flap(&leg, from: start, to: start + 30)
+            return trackEvents + followers + events + fly(leg)
         }
         // Four times to the side and back, as fast as the line allows. 19q: high enough for its lowest corner on both sides.
         let swing = min(120, left * 6 / 50 * 10), lean = 18.0
         var rest = Leg(startCs: start, endCs: start + left, from: low(last), to: spot(last, angles: isOptical ? [0, lean, -lean] : [0]), moveMs: 60, fade: "\\fad(0,150)")
         rest.angles = [lean, -lean, lean, -lean, 0].enumerated().map { ($0.offset * swing, ($0.offset + 1) * swing, $0.element) }
         if isFlat(last) { springs(&rest, over: 60) }
-        return trackEvents + events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
+        flap(&rest, from: start, to: start + left)
+        return trackEvents + followers + events + fly(rest) + stars(around: spot(last, radius), start + 5 * swing / 10, until: start + left, look: look)
     }
 
     /// A white light that spreads out on the syllable.

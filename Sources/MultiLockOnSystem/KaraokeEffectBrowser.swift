@@ -152,7 +152,7 @@ final class KaraokeEffectBrowser {
             case .fill(let category):
                 category.modes.map { Option($0.title, $0.help) }
                     + (category == .gradients ? [Option(KaraokeAnimationEffects.Slot.gradient)] + GradientMode.allCases.map { Option($0.title, $0.help) } : [])
-                    + (category.modes.contains(.bouncingBallGuide) ? KaraokeGuideTrackKind.activeCases.map { Option($0.title, $0.help) } : [])
+                    + (category.modes.contains(.bouncingBallGuide) ? KaraokeGuideTrackKind.activeCases.map { Option($0.title, $0.help) } + KaraokeBounceImpactEditor.options + KaraokeFlutterDropEditor.options : [])
             case .beat(let category): category.beats.map { Option($0.title, $0.help) } + category.variants
             case .shape(let category): category.shapes.map { Option($0.title) }
             case .path(let category): category.paths.map { Option($0.title, $0.help) }
@@ -200,6 +200,8 @@ final class KaraokeEffectBrowser {
         case part(Part), group(Group)
         /// 19k: what follows the sound. It is not a slot of its own but changes the others.
         case sound
+        /// 19r: parts of the guide, below its other settings.
+        case bounceImpact, flutterDrop
     }
 
     var search = "" { didSet { if search != oldValue { folded = [] } } }
@@ -264,6 +266,10 @@ final class KaraokeEffectBrowser {
         }
         open.insert(row)
         if case .part(let part) = row { open.formUnion(part.groups.filter { !$0.used(in: choice).isEmpty }.map(Row.group)) }
+        if row == .part(.fill), choice.animation.fillEffect == .bouncingBallGuide, let motion = choice.animation.guideMotion {
+            if motion.impact.isActive { open.insert(.bounceImpact) }
+            if motion.flutterDrop != nil { open.insert(.flutterDrop) }
+        }
     }
 
     /// Opens only what an animation uses. Without any effect, the first category of the first slot shows how it works.

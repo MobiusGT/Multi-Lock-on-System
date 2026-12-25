@@ -93,8 +93,8 @@ struct KaraokeAnimationSheet: View {
         .noInitialFocus()
         .modifier(LineVideoOwner(cue: shown, isAnimationSheet: true))
         // 19k: the stage follows the sound as soon as it was read.
-        .task(id: model.subReviewTools.animations.draft?.choice.animation.audioReactive != nil) {
-            if model.subReviewTools.animations.draft?.choice.animation.audioReactive != nil { await model.readKaraokeSound(for: request.lines) }
+        .task(id: model.subReviewTools.animations.draft?.choice.animation.needsSound == true) {
+            if model.subReviewTools.animations.draft?.choice.animation.needsSound == true { await model.readKaraokeSound(for: request.lines) }
         }
         .task(id: shown?.uid) { neighbors = shown.map(model.karaokeNeighbors) ?? [] }
     }

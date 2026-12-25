@@ -55,7 +55,7 @@ struct KaraokeBrowserTests {
         #expect(Set(titles(.beat)).isSuperset(of: PopReturnVariant.allCases.map(\.title) + GlowOutlineVariant.allCases.map(\.title) + PopOffStructure.allCases.map(\.title)))
         #expect(titles(.particles).count == KaraokeParticleShape.allCases.count + KaraokeParticlePath.allCases.count)
         // 19n
-        #expect(titles(.signature).count == 22 && Set(titles(.signature)) == Set(KaraokeSignatureFXKind.allCases.map(\.title)))
+        #expect(titles(.signature).count == 23 && Set(titles(.signature)) == Set(KaraokeSignatureFXKind.allCases.map(\.title)))
         for part in KaraokeEffectBrowser.Part.allCases { #expect(Set(part.groups.map(\.title)).count == part.groups.count) }
 
         // Closed at first. A part opens with what is used in it.
@@ -76,7 +76,7 @@ struct KaraokeBrowserTests {
         browser.search = "nothing like this"
         #expect(browser.parts.isEmpty)
         browser.search = ""
-        #expect(browser.parts.count == 10 && browser.isOpen(.part(.beat)) && !browser.isOpen(.part(.exit)), "As it was before the search")
+        #expect(browser.parts.count == 11 && browser.isOpen(.part(.beat)) && !browser.isOpen(.part(.exit)), "As it was before the search")
 
         browser.open(for: plain)
         #expect(browser.isOpen(.part(.entrance)) && browser.isOpen(.group(.entrance(.fades))) && !browser.isOpen(.part(.beat)))

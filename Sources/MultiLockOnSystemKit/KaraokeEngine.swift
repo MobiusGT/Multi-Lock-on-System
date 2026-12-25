@@ -388,7 +388,7 @@ public enum KaraokeEngine: Sendable {
             func emit(_ part: Part, _ margins: (left: Int, right: Int)? = nil) {
                 guard !config.animation.isEmpty else { return emit(part.layer, part.style, part.text(config.tagStyle), margins) }
                 var part = part
-                if config.animation.audioReactive != nil { part.sound = document.sound?.from(centiseconds(start) * 10) }
+                if config.animation.needsSound { part.sound = document.sound?.from(centiseconds(start) * 10) }
                 if let choreography {
                     var place = part.style == romajiStyle ? romajiPlaces[n] : japanesePlaces[n]
                     // Two lines of the song are no pair, only the two texts of one.

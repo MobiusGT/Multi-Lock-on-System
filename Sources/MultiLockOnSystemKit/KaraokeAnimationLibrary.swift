@@ -83,6 +83,15 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
     case pageTurnFold3D
     /// Cyan and magenta copies part from the line.
     case chromaticSplitExit
+    // 19r: full turns down and away
+    /// `\frz` once around like a wheel.
+    case cartwheelDrop360
+    /// `\frx` once around, and smaller.
+    case somersaultDrop360
+    /// Down in a soft curve from side to side.
+    case spiralDrop360
+    /// The whole line as one body, or one piece after the other.
+    case lineDrop360
 
     /// 19g: whether a stronger or weaker one looks different. The others are there or not.
     public var hasIntensity: Bool {
@@ -91,7 +100,8 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
              .centerOutSplitCurtain, .diagonalKatanaSlash, .venetianBlinds, .irisCircleExpand, .movingSpotlightWindow, .pageTurnFold3D: false
         case .blur, .tracking, .scale, .slide, .splitCharStagger, .dropBounce, .splitHalfConverge, .shearSkewSlide, .scatterAssemble, .zoomOutSlam,
              .elasticAccordion, .blurDissolveExit, .carouselArc3D, .tornadoVortex, .freezeShatter, .vhsTrackingWarp, .filmBurnFlicker,
-             .whipPanBlur, .shatterScatterOut, .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .chromaticSplitExit: true
+             .whipPanBlur, .shatterScatterOut, .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .chromaticSplitExit, .cartwheelDrop360, .somersaultDrop360,
+             .spiralDrop360, .lineDrop360: true
         }
     }
 
@@ -108,7 +118,7 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
     var isPassage: Bool {
         switch self {
         case .centerOutSplitCurtain, .diagonalKatanaSlash, .venetianBlinds, .irisCircleExpand, .movingSpotlightWindow, .whipPanBlur, .shatterScatterOut,
-             .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .pageTurnFold3D, .chromaticSplitExit: true
+             .gravityCurtainDrop, .smokeMistEvaporate, .glitchTearSnapOut, .pageTurnFold3D, .chromaticSplitExit, .cartwheelDrop360, .somersaultDrop360, .spiralDrop360, .lineDrop360: true
         default: false
         }
     }
@@ -343,7 +353,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     /// A beat belongs to one syllable, so each syllable needs events of its own. Effects of the whole line fit into one event, and
     /// what is drawn around it is an event of its own.
     public var splitsSyllables: Bool {
-        !beats.isEmpty || pushesDown || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || popOff?.structure == .detachOnly
+        !beats.isEmpty || pushesDown || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || detachesSyllables
             || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) || choreography?.splitsLine == true
             || signatures.contains(where: \.kind.splitsSyllables)
     }
@@ -357,7 +367,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     var needsLetters: Bool {
         func moves(_ effect: KaraokeLineEffect) -> Bool { effect.movesLetters || effect == .typewriterReveal }
         return entrances.keys.contains(where: moves) || exits.keys.contains(where: moves) || movesSungLetters || gradient?.mode.isAlong == true
-            || popOff.map { $0.granularity != .wholeSyllable } == true || choreography?.needsLetters == true || signatures.contains(where: \.kind.needsLetters)
+            || popOff.map { $0.granularity != .wholeSyllable } == true || scattersSyllables || choreography?.needsLetters == true || signatures.contains(where: \.kind.needsLetters)
     }
 
     /// 19h: whether the letters of a syllable have events of their own while it is sung.
@@ -483,7 +493,8 @@ public struct KaraokeAnimationPreset: Identifiable, Codable, Equatable, Hashable
         .line("Split Curtain", .centerOutSplitCurtain), .line("Katana Slash", .diagonalKatanaSlash), .line("Four Slats", .venetianBlinds),
         .line("Iris", .irisCircleExpand), .line("Spotlight Pass", .movingSpotlightWindow), .line("Whip Pan", .whipPanBlur), .line("Shatter", .shatterScatterOut),
         .line("Curtain Drop", .gravityCurtainDrop), .line("Smoke", .smokeMistEvaporate), .line("Glitch Tear", .glitchTearSnapOut),
-        .line("Page Turn", .pageTurnFold3D), .line("Chromatic Split", .chromaticSplitExit),
+        .line("Page Turn", .pageTurnFold3D), .line("Chromatic Split", .chromaticSplitExit), .line("Cartwheel Drop", .cartwheelDrop360),
+        .line("Somersault Drop", .somersaultDrop360), .line("Spiral Drop", .spiralDrop360), .line("360 Line Drop", .lineDrop360),
     ]
 
     /// Several effects that go well together.
