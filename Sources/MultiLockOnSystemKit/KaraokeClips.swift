@@ -34,13 +34,15 @@ extension KaraokeLineAnimator {
     /// - Parameters:
     ///   - cell: 19h: a text that is sung now, whose bands can have moves of their own.
     ///   - slices: 19h: of a single letter with a gradient along it.
-    func bands(_ look: Look, _ shot: Shot, cell: Cell?, slices: [Band] = []) -> [Band?] {
-        let isColored = look.colors != nil && !shot.stroke.isSolid, gradient = animation.gradient?.mode == .vertical ? animation.gradient : nil
-        let hasTint = isColored && !shot.isNext && animation.fillEffect == .verticalGradient
-        let hasGradient = isColored && gradient.map { !shot.isNext || $0.target.hasOutline } ?? false, hasColors = hasTint || hasGradient
+    ///   - motion: 19n: of the text. While it turns, a gradient that follows it is one color, because a clip never turns.
+    func bands(_ look: Look, _ shot: Shot, cell: Cell?, slices: [Band] = [], motion: Motion) -> [Band?] {
+        let isColored = look.colors != nil && !shot.stroke.isSolid, gradient = animation.gradient?.mode.isAcross == true ? animation.gradient : nil
+        let hasTint = isColored && !shot.isNext && animation.fillEffect == .verticalGradient, isFlat = isFlat(motion, in: shot.window)
+        let hasGradient = isColored && gradient.map { shows($0, shot) } ?? false, hasColors = hasTint || hasGradient
         func ink(_ number: Int, of count: Int) -> Ink? {
-            guard hasColors, let colors = look.colors else { return nil }
-            var ink = hasGradient ? self.ink(at: count > 1 ? Double(number) / Double(count - 1) : 0.5, look) : nil
+            // 19n: with colors in both directions, the letters have them.
+            guard hasColors, let colors = look.colors, !(hasGradient && gradient?.mode.isAlong == true) else { return nil }
+            var ink = hasGradient ? self.ink(at: count > 1 && !isFlat ? Double(number) / Double(count - 1) : 0.5, look) : nil
             // The colors of a gradient come before the usual second color.
             if hasTint, gradient?.target.hasFill != true {
                 ink = Ink(sung: Self.mix(colors.sung, colors.next, (Double(number) + 0.5) / Double(count)), outline: ink?.outline ?? colors.outline)
@@ -49,7 +51,7 @@ extension KaraokeLineAnimator {
         }
         var count = 1
         func needs(_ number: Int) { count = max(count, min(number, detail.bands)) }
-        if hasGradient, let gradient { needs(gradient.bands) }
+        if hasGradient, !isFlat, let gradient { needs(gradient.bands) }
         if hasTint || leans(in: shot.window) { needs(Self.bandCount) }
         if isMoving(slats, in: shot.window) { needs(5) }
         for veil in shot.veils where veil.bands > 1 { needs(veil.bands) }
@@ -57,6 +59,8 @@ extension KaraokeLineAnimator {
         if isMoving(shift.slide, in: shot.window) { needs(3) }
         if isMoving(shift.hop, in: shot.window) { needs(isMoving(shift.slide, in: shot.window) ? 6 : 2) }
         if let strips = shot.stroke.strips { needs(strips) }
+        // 19n: what a letter with a gradient of its own along it is cut into turns with it no better.
+        let slices = isFlat ? [] : slices
         // A letter that flies takes its color along. A clip would stay where it is.
         if shot.isFree { return [ink(0, of: 1).map { Band(ink: $0) }] }
         guard !shot.reach.rows.isEmpty, count > 1 else { return slices.isEmpty ? [ink(0, of: 1).map { Band(ink: $0) }] : slices }
@@ -86,9 +90,9 @@ extension KaraokeLineAnimator {
     }
 
     /// 19h: a syllable of one letter with a gradient of its own along it.
-    func slices(_ cell: Cell, isNext: Bool, stroke: Stroke, look: Look) -> [Band] {
-        guard let gradient = animation.gradient, gradient.mode == .horizontalPerSyllable, cell.piece.text.count == 1, look.colors != nil, !stroke.isSolid,
-              !cell.motion.isFree, !isNext || gradient.target.hasOutline, detail.bands > 1 else { return [] }
+    func slices(_ cell: Cell, _ shot: Shot, look: Look) -> [Band] {
+        guard let gradient = animation.gradient, gradient.mode == .horizontalPerSyllable, cell.piece.text.count == 1, look.colors != nil, !shot.stroke.isSolid,
+              !cell.motion.isFree, shows(gradient, shot), detail.bands > 1, !isFlat(cell.motion, in: shot.window) else { return [] }
         let count = 4, middle = isVertical ? cell.center.y : cell.center.x, low = middle - cell.piece.length / 2, frame = stage
         func edge(_ number: Int) -> Double {
             switch number {
@@ -224,11 +228,17 @@ extension KaraokeLineAnimator {
             if let part = part.along { (from, to) = (from.merged(with: part.from, max), to.merged(with: part.to, min)) }
             if let part = part.across { (low, high) = (low.merged(with: part.from, max), high.merged(with: part.to, min)) }
         }
-        if let hop = shot.shift.hop {
+        // 19n: a band that belongs to its letters goes where they go.
+        if let own = follow(motion, shot, band) {
+            (low, high) = (low.merged(with: own.low, +), high.merged(with: own.high, +))
+        } else if let hop = shot.shift.hop {
             low = low.merged(with: hop) { isVertical ? $0 + $1 : $0 - $1 }
             high = high.merged(with: hop) { isVertical ? $0 + $1 : $0 - $1 }
         }
-        if let along = band?.along { (from, to) = (from.map { max($0, along.lowerBound) }, to.map { min($0, along.upperBound) }) }
+        if let along = band?.along {
+            let own = followAlong(motion, shot, along)
+            (from, to) = (from.merged(with: own.from, max), to.merged(with: own.to, min))
+        }
         let isWhole = band == nil && Self.changes([from, to], in: window).isEmpty && from.value(at: window.lowerBound) == (isVertical ? frame.minY : frame.minX)
             && to.value(at: window.lowerBound) == (isVertical ? frame.maxY : frame.maxX)
         if let own {
@@ -275,7 +285,7 @@ extension KaraokeLineAnimator {
         // 19g: some effects go below the line too.
         let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), peak(\.press), needsLetters && isSplit ? 0.6 * fontSize : 0)
         let side = wide * longest / 2 + max(0, peak(\.spacing)) * letters / 2 + turn * across / 2, top = tall * across + turn * longest / 2 + near + below
-        let hop = peak(\.hop), back = motions.map(\.slide.floor).min() ?? 0, forth = motions.map(\.slide.peak).max() ?? 0
+        let hop = peak(\.hop), back = (motions.map(\.slide.floor).min() ?? 0) + line.pan.floor, forth = (motions.map(\.slide.peak).max() ?? 0) + line.pan.peak
         let grown = isVertical
             ? CGRect(x: box.minX - top, y: box.minY - side + back, width: box.width + 2 * top + hop, height: box.height + 2 * side + forth - back)
             : CGRect(x: box.minX - side + back, y: box.minY - top - hop, width: box.width + 2 * side + forth - back, height: box.height + 2 * top + hop)

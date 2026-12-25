@@ -8,6 +8,8 @@ extension KaraokeLineChoreography {
     func following(_ song: Self) -> Self {
         var copy = self
         (copy.staging, copy.collisionMode, copy.mirrorsExit, copy.pairedSync) = (song.staging, song.collisionMode, song.mirrorsExit, song.pairedSync)
+        // 19n: Romaji and Japanese have one pair of colors in all of the song.
+        copy.pairedFX = song.pairedFX
         return copy
     }
 
@@ -49,9 +51,12 @@ struct KaraokeSongStaging: View {
     @State private var isOpen = false
     @State private var part = Part.song
     @State private var draft: Draft?
+    // 19n
+    @State private var showsTransitions = false
+    @State private var showsPairs = false
 
     var body: some View {
-        let used = KaraokeAnimationEffects.Slot.choreography.used(in: KaraokeAnimation(choreography: song.choreography)).joined(separator: ", ")
+        let used = [.choreography, .transition, .paired].flatMap { (slot: KaraokeAnimationEffects.Slot) in slot.used(in: KaraokeAnimation(choreography: song.choreography)) }.joined(separator: ", ")
         FullRowDisclosure(
             "Choreography", collapsedTitle: "Choreography · \(used.isEmpty ? "None" : used)", help: "How every line of the song comes in and goes out", isExpanded: $isOpen
         ) {
@@ -66,6 +71,11 @@ struct KaraokeSongStaging: View {
             .fixedSize()
             .help("The chorus has a choreography of its own. Click the star of a lyric to make it a chorus line")
             KaraokeChoreographyEditor(steps: steps(of: part), isChorus: part == .chorus)
+            slot(.transition, KaraokeTransitionEditor.title, KaraokeTransitionEditor.help, isOpen: $showsTransitions) { KaraokeTransitionEditor(steps: steps(of: part), isInSong: true) }
+            // A song with one text has nothing that could go against it.
+            if part == .song, song.hasPairedTracks {
+                slot(.paired, KaraokePairedTrackEditor.title, KaraokePairedTrackEditor.help, isOpen: $showsPairs) { KaraokePairedTrackEditor(steps: steps(of: part), isInSong: true) }
+            }
             WrappingRow(spacing: Space.sm) {
                 Button("Apply to Song", systemImage: "wand.and.stars") { apply(draft) }
                     .disabled(model.subReviewTools.songs.working != nil || draft.choreography(.song) == nil || !hasChanges(draft))
@@ -83,6 +93,14 @@ struct KaraokeSongStaging: View {
         // A step back changes the song, and the editor shows what it has then.
         .onChange(of: song.choreography) { if let draft, !draft.fits(song) { self.draft = nil } }
         .onChange(of: song.chorusChoreography) { if let draft, !draft.fits(song) { self.draft = nil } }
+    }
+
+    /// 19n: closed, it says what is chosen in it.
+    private func slot(_ slot: KaraokeAnimationEffects.Slot, _ title: String, _ help: String, isOpen: Binding<Bool>, @ViewBuilder content: () -> some View) -> some View {
+        let used = slot.used(in: current.choices[part]?.animation ?? .none)
+        return FullRowDisclosure(title, collapsedTitle: "\(title) · \(used.isEmpty ? "None" : used.joined(separator: ", "))", help: help, isExpanded: isOpen) {
+            VStack(alignment: .leading, spacing: Space.sm, content: content)
+        }
     }
 
     private var current: Draft { draft ?? Draft(song, chorus: model.subReviewTools.songs.chorus) }

@@ -697,7 +697,7 @@ public enum ASSExporter: Sendable {
             return (startMs, shiftedStart, max(shiftedStart + 10, SubtitleTime.clamp(endMs) + SubtitleTime.clamp(timingOffset)))
         }
         // 19i: nil unless a line has a choreography.
-        let staging = KaraokeCueStaging(valid, context: options.karaokeContext, songs: songs) { cue in
+        let staging = KaraokeCueStaging(valid, context: options.karaokeContext, songs: songs, length: karaokeStyles.length) { cue in
             let times = times(of: cue)
             return (KaraokeEngine.centiseconds(times.startMs) * 10, KaraokeEngine.centiseconds(times.endMs) * 10)
         }

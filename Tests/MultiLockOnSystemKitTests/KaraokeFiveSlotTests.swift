@@ -43,11 +43,14 @@ struct KaraokeGradientTests {
             let animation = KaraokeAnimation(gradient: KaraokeGradientConfig(stops: stops, target: target, mode: mode))
             for fill in KaraokeTagStyle.allCases { check(animation, fill, "\(mode) \(target) \(fill)") }
             let events = Song.events(Song.karaoke(animation)), text = events.map(\.text).joined()
-            #expect(events.allSatisfy { $0.letters == "sora ni saku hana" } && events.count == (mode == .vertical ? 8 : 1))
-            for (tag, isColored) in [("1c", target != .outline), ("3c", target != .fill)] {
+            // 19n: letters with bands of their own have five of them.
+            #expect(events.allSatisfy { $0.letters == "sora ni saku hana" } && events.count == (mode == .vertical ? 8 : mode.isAcross ? 5 : 1))
+            for (tag, isColored) in [("1c", target.hasFill), ("2c", target.hasNext), ("3c", target.hasOutline)] {
                 let found = colors(tag, in: text)
-                if isColored {
-                    #expect(mode == .horizontalLine ? isNear(found.first, first) && isNear(found.last, last) : found.first == first && found.last == last, "\(target) \(found)")
+                if isColored, mode == .wave {
+                    #expect(found.contains { isNear($0, first) } && found.contains { isNear($0, last) }, "\(target) \(found)")
+                } else if isColored {
+                    #expect(mode == .horizontalLine || mode == .diagonal ? isNear(found.first, first) && isNear(found.last, last) : found.first == first && found.last == last, "\(target) \(found)")
                 } else {
                     #expect(!found.contains(first) && !found.contains(last))
                 }
@@ -462,7 +465,7 @@ struct KaraokeFiveSlotStorageTests {
 
     @Test("The gallery has every family and variant of 19h") func everything() {
         let all = KaraokeAnimationPreset.curated.map(\.animation), modes = Set(KaraokeAnimationPreset.curated.map { KaraokeFillMode(tag: $0.fill ?? .kf, effect: $0.animation.fillEffect) })
-        #expect(KaraokePresetCategory.allCases.count == 22 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
+        #expect(KaraokePresetCategory.allCases.count == 27 && KaraokePresetCategory.allCases.map(\.title).contains("Pop-Off & Fall") && KaraokePresetCategory.allCases.map(\.title).contains("Gradients & Hollow Glow"))
         let ways = all.flatMap { Array($0.entrances.keys) + Array($0.exits.keys) + [$0.choreography?.entrance?.effect, $0.choreography?.exit?.effect].compactMap(\.self) }
         #expect(Set(ways) == Set(KaraokeLineEffect.allCases) && modes == Set(KaraokeFillMode.allCases))
         #expect(Set(all.flatMap { $0.beats.keys }).isSuperset(of: KaraokeSungEffectTests.newBeats))

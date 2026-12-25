@@ -10,6 +10,8 @@ extension KaraokeAnimationEffects {
         case choreography = "Whole Line"
         case entrance = "Entrance", exit = "Exit", fill = "Fill", gradient = "Gradient", beat = "Beat", popReturn = "Pop & Return", glowOutline = "Glow Outline"
         case popOff = "Pop-Off & Fall", particles = "Particles", backdrop = "Backdrop"
+        // 19n: the last two belong to the choreography, but are chosen on their own.
+        case signature = "Signature FX", transition = "Transitions", paired = "Paired Tracks"
 
         var help: String {
             switch self {
@@ -24,6 +26,9 @@ extension KaraokeAnimationEffects {
             case .popOff: "How the letters of each sung syllable fall away"
             case .particles: "Small shapes around each sung syllable"
             case .backdrop: "A shape behind each sung syllable"
+            case .signature: "Effects of well-known fansubs, such as ghosts, flips and mist"
+            case .transition: KaraokeTransitionEditor.help
+            case .paired: KaraokePairedTrackEditor.help
             }
         }
 
@@ -32,19 +37,30 @@ extension KaraokeAnimationEffects {
             switch self {
             case .choreography:
                 animation.choreography.map { choreography in
-                    let ways = [choreography.entrance, choreography.shownExit].map { $0?.effect.title ?? "None" }
-                    return [ways[0] == ways[1] ? ways[0] : ways.joined(separator: " → ")] + (choreography.staging == .none ? [] : [choreography.staging.title])
+                    let ways = [choreography.entrance, choreography.shownExit].map { $0?.effect.title ?? "None" }, staging = choreography.staging == .none ? [] : [choreography.staging.title]
+                    // 19n: one that is only there for its transitions has nothing of its own.
+                    if ways == ["None", "None"], choreography.transition != nil || choreography.pairedFX != nil { return staging }
+                    return [ways[0] == ways[1] ? ways[0] : ways.joined(separator: " → ")] + staging
                 } ?? []
             case .entrance: KaraokeLineEffect.allCases.filter { animation.entrances[$0] != nil }.map(\.title)
             case .exit: KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)
             case .fill: animation.fillEffect.map { [KaraokeFillMode(tag: .kf, effect: $0).title] } ?? []
-            case .gradient: animation.gradient.map { ["\($0.mode.title), \($0.target.title)"] } ?? []
+            case .gradient: animation.gradient.map { ["\($0.mode.title(isReversed: $0.isReversed)), \($0.target.title)"] } ?? []
             case .beat: KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)
             case .popReturn: animation.popReturn.map { [$0.kind.title] } ?? []
             case .glowOutline: animation.glowOutline.map { [$0.kind.title] } ?? []
             case .popOff: animation.popOff.map { ["\($0.structure.title), \($0.physics.title)"] } ?? []
             case .particles: animation.particles.map { ["\($0.shape.title), \($0.path.title)"] } ?? []
             case .backdrop: animation.backdrop.map { [$0.variant.usesShape ? "\($0.shape.title), \($0.variant.title)" : $0.variant.title] } ?? []
+            case .signature: animation.signatures.map(\.kind.title)
+            case .transition:
+                animation.lineTransition.map { transition in
+                    let ways = [transition.entryTransition, transition.exitTransition].map { $0?.title ?? "None" }
+                    return (ways == ["None", "None"] ? [] : [ways[0] == ways[1] ? ways[0] : ways.joined(separator: " → ")])
+                        + (transition.handoffMode == .none ? [] : [transition.handoffMode == .knockOff ? "\(transition.handoffMode.title) \(transition.knockOffDirection.title)" : transition.handoffMode.title])
+                } ?? []
+            case .paired:
+                animation.pairedTrackFX.map { paired in (paired.opposingColorInversion ? ["Swapped Colors"] : []) + (paired.counterPanDeltaPx > 0 ? ["Counter-Pan"] : []) } ?? []
             }
         }
 
@@ -58,18 +74,22 @@ extension KaraokeAnimationEffects {
 
 // MARK: - 19i Categories
 
-/// The search and the open rows of the **Customize** page: seven parts, and the effects of each in categories.
+/// The search and the open rows of the **Customize** page: ten parts, and the effects of each in categories.
 @MainActor
 @Observable
 final class KaraokeEffectBrowser {
-    /// The five slots, with both ends of the first one, and the whole line before them.
+    /// The five slots, with both ends of the first one, and the whole line before them. 19n: signature effects are between them.
     enum Part: String, CaseIterable {
-        case choreography = "Whole Line", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat", particles = "Particles", backdrop = "Backdrop"
+        case choreography = "Whole Line", transition = "Line Entry, Exit & Handoff", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat"
+        case signature = "Signature Kinetics", particles = "Particles", backdrop = "Backdrop", paired = "Paired Track Counter-FX"
 
         /// The ones that this part shows together.
         var slots: [KaraokeAnimationEffects.Slot] {
             switch self {
             case .choreography: [.choreography]
+            case .transition: [.transition]
+            case .signature: [.signature]
+            case .paired: [.paired]
             case .entrance: [.entrance]
             case .exit: [.exit]
             case .fill: [.fill, .gradient]
@@ -83,7 +103,8 @@ final class KaraokeEffectBrowser {
 
         var groups: [Group] {
             switch self {
-            case .choreography: []
+            case .choreography, .transition, .paired: []
+            case .signature: KaraokeSignatureCategory.allCases.map(Group.signature)
             case .entrance: KaraokeLineEffectCategory.allCases.map(Group.entrance)
             case .exit: KaraokeLineEffectCategory.allCases.map(Group.exit)
             case .fill: KaraokeFillCategory.allCases.map(Group.fill)
@@ -103,6 +124,7 @@ final class KaraokeEffectBrowser {
     enum Group: Hashable {
         case entrance(KaraokeLineEffectCategory), exit(KaraokeLineEffectCategory), fill(KaraokeFillCategory), beat(KaraokeBeatCategory)
         case shape(KaraokeParticleShapeCategory), path(KaraokeParticlePathCategory), backdrop(KaraokeBackdropCategory)
+        case signature(KaraokeSignatureCategory)
 
         var title: String {
             switch self {
@@ -112,6 +134,7 @@ final class KaraokeEffectBrowser {
             case .shape(let category): category.title
             case .path(let category): category.title
             case .backdrop(let category): category.title
+            case .signature(let category): category.title
             }
         }
 
@@ -127,6 +150,7 @@ final class KaraokeEffectBrowser {
             case .shape(let category): category.shapes.map { Option($0.title) }
             case .path(let category): category.paths.map { Option($0.title, $0.help) }
             case .backdrop(let category): category.variants.map { Option($0.title, $0.help) }
+            case .signature(let category): category.kinds.map { Option($0.title, $0.help) }
             }
         }
 
@@ -149,6 +173,7 @@ final class KaraokeEffectBrowser {
             case .shape(let category): return animation.particles.map { $0.shape.category == category ? [$0.shape.title] : [] } ?? []
             case .path(let category): return animation.particles.map { $0.path.category == category ? [$0.path.title] : [] } ?? []
             case .backdrop(let category): return animation.backdrop.map { $0.variant.category == category ? [$0.variant.title] : [] } ?? []
+            case .signature(let category): return animation.signatures.filter { $0.kind.category == category }.map(\.kind.title)
             }
         }
     }
@@ -194,16 +219,22 @@ final class KaraokeEffectBrowser {
     /// The parts with something to show.
     var parts: [Part] {
         guard isSearching else { return Part.allCases }
-        return Part.allCases.filter { !groups(of: $0).isEmpty || ($0 == .choreography && findsChoreography) || ($0 == .backdrop && findsBackdropShape) }
+        return Part.allCases.filter { part in
+            switch part {
+            case .choreography: finds(KaraokeChoreographyEditor.options, in: part)
+            case .transition: finds(KaraokeTransitionEditor.options, in: part)
+            case .paired: finds(KaraokePairedTrackEditor.options, in: part)
+            case .backdrop: !groups(of: part).isEmpty || findsBackdropShape
+            case .entrance, .exit, .fill, .beat, .signature, .particles: !groups(of: part).isEmpty
+            }
+        }
     }
 
     /// 19k
     var showsSound: Bool { !isSearching || KaraokeAudioReactiveEditor.options.contains { finds($0) } }
 
     /// The controls of the whole line stay together, so one of them brings all of them.
-    private var findsChoreography: Bool {
-        KaraokeChoreographyEditor.options.contains { finds($0, below: Part.choreography.rawValue) }
-    }
+    private func finds(_ options: [Option], in part: Part) -> Bool { options.contains { finds($0, below: part.rawValue) } }
 
     /// The shapes have a picker below the categories.
     var findsBackdropShape: Bool { KaraokeBackdropShape.allCases.contains { finds(Option($0.title), below: "Backdrop Shape") } }

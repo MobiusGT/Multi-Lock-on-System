@@ -278,8 +278,19 @@ extension GradientTarget {
     var title: String {
         switch self {
         case .fill: "Letters"
+        case .secondary: "Next Letters"
         case .outline: "Outline"
         case .both: "Both"
+        }
+    }
+
+    // 19n
+    var help: String {
+        switch self {
+        case .fill: "Sung letters have the colors"
+        case .secondary: "Letters that come next have the colors until they are sung"
+        case .outline: "The edges of the letters have the colors"
+        case .both: "Sung letters and their edges have the colors"
         }
     }
 }
@@ -291,6 +302,20 @@ extension GradientMode {
         case .horizontalLine: "Along the Line"
         case .horizontalPerSyllable: "In Each Syllable"
         case .perCharacterStep: "Letter by Letter"
+        case .diagonal: "Corner to Corner"
+        case .wave: "Wave"
+        }
+    }
+
+    /// 19n: with the first color where the last one was.
+    func title(isReversed: Bool) -> String { !isReversed ? title : self == .vertical ? "Bottom to Top" : "\(title), Backward" }
+
+    /// 19n: the way that **Flip Direction** turns around.
+    var flipSymbol: String {
+        switch self {
+        case .vertical, .wave: "arrow.up.arrow.down"
+        case .diagonal: "arrow.up.left.and.arrow.down.right"
+        case .horizontalLine, .horizontalPerSyllable, .perCharacterStep: "arrow.left.arrow.right"
         }
     }
 
@@ -300,8 +325,12 @@ extension GradientMode {
         case .horizontalLine: "The colors go from one end of a row to the other"
         case .horizontalPerSyllable: "Every syllable has all of the colors"
         case .perCharacterStep: "Every letter is one step further, also in the next row"
+        case .diagonal: "The colors go from the top of the first letter to the foot of the last one"
+        case .wave: "The colors go from the top to the bottom, up and down along the row"
         }
     }
+
+    func help(isReversed: Bool) -> String { !isReversed ? help : self == .vertical ? "The colors go from the foot of the letters to the top (stacked \\clip)" : "\(help), the last color first" }
 }
 
 extension PopReturnVariant {

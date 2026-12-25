@@ -98,12 +98,28 @@ struct KaraokeSliderRow: View {
         case percent, times
         /// 19i: in steps of a few milliseconds.
         case milliseconds(step: Double)
+        // 19n
+        case seconds
+        /// The number of a signature effect, which is not a share of 1.
+        case amount(KaraokeSignatureDial.Unit, step: Double)
 
         func text(_ value: Double) -> String {
             switch self {
             case .percent: value.formatted(.percent.precision(.fractionLength(0)))
             case .times: "\(value.formatted(.number.precision(.fractionLength(0...2))))×"
             case .milliseconds: "\(value.formatted(.number.precision(.fractionLength(0)).grouping(.never))) ms"
+            case .seconds: "\(value.formatted(.number.precision(.fractionLength(1)))) s"
+            case .amount(let unit, _): value.formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) + Self.sign(of: unit)
+            }
+        }
+
+        private static func sign(of unit: KaraokeSignatureDial.Unit) -> String {
+            switch unit {
+            case .degrees: "°"
+            case .percent: "%"
+            case .pixels: " px"
+            case .milliseconds: " ms"
+            case .count: ""
             }
         }
 
@@ -111,7 +127,8 @@ struct KaraokeSliderRow: View {
         func rounded(_ value: Double) -> Double {
             switch self {
             case .percent, .times: (value * 20).rounded() / 20
-            case .milliseconds(let step): (value / step).rounded() * step
+            case .milliseconds(let step), .amount(_, let step): (value / step).rounded() * step
+            case .seconds: (value * 10).rounded() / 10
             }
         }
     }

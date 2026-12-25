@@ -210,15 +210,21 @@ public struct KaraokeLineChoreography: Codable, Equatable, Hashable, Sendable {
     /// Whether a line that takes turns leaves on the side that it came from.
     public var mirrorsExit: Bool
     public var pairedSync: PairedTrackSyncMode
+    // 19n: nil without any, as in everything that was saved before.
+    /// Ways in and out with bars, sparks or light, and what happens between two lines that are close.
+    public var transition: KaraokeLineTransitionConfig?
+    /// What this line and another one do that are sung together.
+    public var pairedFX: KaraokePairedTrackFXConfig?
 
     public init(
         entrance: LineTransitionSpec? = LineTransitionSpec(), exit: LineTransitionSpec? = nil, isLinked: Bool? = nil, leadInMs: Int = usualLeadMs,
         leadOutMs: Int = usualLeadMs, collisionMode: LineCollisionMode = .allowCrossfadeInDualRow, staging: AlternatingStagingMode = .none, mirrorsExit: Bool = false,
-        pairedSync: PairedTrackSyncMode = .off
+        pairedSync: PairedTrackSyncMode = .off, transition: KaraokeLineTransitionConfig? = nil, pairedFX: KaraokePairedTrackFXConfig? = nil
     ) {
         (self.entrance, self.exit, self.isLinked) = (entrance, exit, isLinked ?? (exit == nil))
         (self.leadInMs, self.leadOutMs, self.collisionMode) = (leadInMs, leadOutMs, collisionMode)
         (self.staging, self.mirrorsExit, self.pairedSync) = (staging, mirrorsExit, pairedSync)
+        (self.transition, self.pairedFX) = (transition, pairedFX)
     }
 
     /// The way out that the line has.
@@ -233,7 +239,8 @@ public struct KaraokeLineChoreography: Codable, Equatable, Hashable, Sendable {
         self.init(
             entrance: try? c.decodeIfPresent(LineTransitionSpec.self, forKey: .entrance), exit: try? c.decodeIfPresent(LineTransitionSpec.self, forKey: .exit),
             isLinked: read(.isLinked, usual.isLinked), leadInMs: lead(.leadInMs), leadOutMs: lead(.leadOutMs), collisionMode: read(.collisionMode, usual.collisionMode),
-            staging: read(.staging, usual.staging), mirrorsExit: read(.mirrorsExit, false), pairedSync: read(.pairedSync, usual.pairedSync)
+            staging: read(.staging, usual.staging), mirrorsExit: read(.mirrorsExit, false), pairedSync: read(.pairedSync, usual.pairedSync),
+            transition: try? c.decodeIfPresent(KaraokeLineTransitionConfig.self, forKey: .transition), pairedFX: try? c.decodeIfPresent(KaraokePairedTrackFXConfig.self, forKey: .pairedFX)
         )
     }
 }
@@ -252,9 +259,19 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
         public var isSung: Bool
         /// Lines in different parts of the picture, such as its top and its bottom, do not wait for each other.
         public var zone: Int
+        // 19n
+        /// Romaji hands over to Romaji, and Japanese to Japanese.
+        public var track: Int
+        /// Of the text, in pixels of the script. 0 when nobody measured it.
+        public var length: Double
+        public var transition: KaraokeLineTransitionConfig?
+        public var pairedFX: KaraokePairedTrackFXConfig?
 
-        public init(startMs: Int, endMs: Int, hasLanes: Bool = false, isSung: Bool = true, zone: Int = 0) {
+        public init(
+            startMs: Int, endMs: Int, hasLanes: Bool = false, isSung: Bool = true, zone: Int = 0, track: Int = 0, length: Double = 0, choreography: KaraokeLineChoreography? = nil
+        ) {
             (self.startMs, self.endMs, self.hasLanes, self.isSung, self.zone) = (startMs, max(startMs, endMs), hasLanes, isSung, zone)
+            (self.track, self.length, transition, pairedFX) = (track, length, choreography?.transition, choreography?.pairedFX)
         }
     }
 
@@ -266,6 +283,12 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
     /// Only to lines on the same row, which are two places away.
     public var laneGapBeforeMs: Int?
     public var laneGapAfterMs: Int?
+    // 19n
+    /// With the line before it, and with the one after it. Nil for a line that comes or goes on its own.
+    public var handoffBefore: KaraokeLineHandoff?
+    public var handoffAfter: KaraokeLineHandoff?
+    /// Nil for a line that nobody sings another text to.
+    public var pair: KaraokeTrackPair?
 
     public init(index: Int = 0, gapBeforeMs: Int? = nil, gapAfterMs: Int? = nil, laneGapBeforeMs: Int? = nil, laneGapAfterMs: Int? = nil) {
         (self.index, self.gapBeforeMs, self.gapAfterMs) = (index, gapBeforeMs, gapAfterMs)
@@ -289,6 +312,7 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
             if let last, isPaired(last, span) { next = max(0, next - 1) }
             (numbers[place], next, last) = (next, next + 1, span)
         }
+        let handoffs = handoffs(spans, order)
         return spans.indices.map { place in
             let own = spans[place]
             var all: (before: Int?, after: Int?) = (nil, nil), lane = all
@@ -300,8 +324,32 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
                 let isOnOtherLane = own.hasLanes && spans[other].hasLanes && spans[other].isSung && !(numbers[other] - numbers[place]).isMultiple(of: 2)
                 if !isOnOtherLane { lane = (least(lane.before, gap.before), least(lane.after, gap.after)) }
             }
-            return Self(index: numbers[place], gapBeforeMs: all.before, gapAfterMs: all.after, laneGapBeforeMs: lane.before, laneGapAfterMs: lane.after)
+            var result = Self(index: numbers[place], gapBeforeMs: all.before, gapAfterMs: all.after, laneGapBeforeMs: lane.before, laneGapAfterMs: lane.after)
+            (result.handoffBefore, result.handoffAfter) = (handoffs[place]?.before, handoffs[place]?.after)
+            // 19n: of three texts that are sung together, the third one does what the first one does.
+            if own.isSung, let config = own.pairedFX, !config.isEmpty {
+                let partners = order.filter { $0 != place && spans[$0].isSung && isPaired(own, spans[$0]) }
+                if !partners.isEmpty { result.pair = KaraokeTrackPair(config: config, isSecond: !partners.count { $0 < place }.isMultiple(of: 2)) }
+            }
+            return result
         }
+    }
+
+    /// 19n: every line that hands over to the next one of its track. Both of them need a handoff of their own, so no line moves that
+    /// nobody chose one for. Lines on two rows never meet.
+    private static func handoffs(_ spans: [Span], _ order: [Int]) -> [Int: (before: KaraokeLineHandoff?, after: KaraokeLineHandoff?)] {
+        func hands(_ span: Span) -> Bool { span.isSung && !span.hasLanes && span.transition.map { $0.handoffMode != .none } == true }
+        var result: [Int: (before: KaraokeLineHandoff?, after: KaraokeLineHandoff?)] = [:]
+        for (number, place) in order.enumerated() where hands(spans[place]) {
+            let own = spans[place], later = order[(number + 1)...].filter { spans[$0].isSung && spans[$0].zone == own.zone && !isPaired(own, spans[$0]) && spans[$0].endMs > own.endMs }
+            guard let config = own.transition, let next = later.min(by: { (spans[$0].startMs, spans[$0].track == own.track ? 0 : 1) < (spans[$1].startMs, spans[$1].track == own.track ? 0 : 1) }),
+                  hands(spans[next]), result[next]?.before == nil else { continue }
+            let gap = spans[next].startMs - own.endMs
+            guard (0...config.handoffWindowMs).contains(gap) else { continue }
+            result[place, default: (nil, nil)].after = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: spans[next].length)
+            result[next, default: (nil, nil)].before = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: own.length)
+        }
+        return result
     }
 
     /// The time between a line and one before or after it. None is left when one of them starts before the other one ends. A line that
@@ -331,8 +379,9 @@ extension KaraokeLineChoreography {
     /// - Parameter usesLanes: False for a text that is on the same row each time, whatever the sung line does.
     public func leads(at place: KaraokeLinePlace, startMs: Int = .max, usesLanes: Bool = true) -> (inMs: Int, outMs: Int) {
         let crosses = usesLanes && hasLanes && collisionMode == .allowCrossfadeInDualRow
-        let before = Self.clamped(leadInMs, gapMs: crosses ? place.laneGapBeforeMs : place.gapBeforeMs)
-        let after = Self.clamped(leadOutMs, gapMs: crosses ? place.laneGapAfterMs : place.gapAfterMs)
+        // 19n: two lines that meet share all of the time between them.
+        let before = (handsOver ? place.handoffBefore?.leadInMs : nil) ?? Self.clamped(leadInMs, gapMs: crosses ? place.laneGapBeforeMs : place.gapBeforeMs)
+        let after = (handsOver ? place.handoffAfter?.leadOutMs : nil) ?? Self.clamped(leadOutMs, gapMs: crosses ? place.laneGapAfterMs : place.gapAfterMs)
         return (min(before, max(0, startMs)) / 10 * 10, after / 10 * 10)
     }
 
@@ -373,16 +422,22 @@ extension KaraokeLineChoreography {
                 spec.map { LineTransitionSpec(.slide, direction: $0.direction, durationMs: max(300, $0.durationMs), easing: $0.easing == .springOvershoot ? .gentleDecel : $0.easing, intensity: 0.2) }
             }
             (copy.entrance, copy.exit, copy.isLinked) = (soft(entrance), soft(shownExit), false)
+            copy.transition = nil
         }
+        // 19n: only sung texts are pairs.
+        copy.pairedFX = nil
         // It stays on its own row and only takes the same turns.
         if copy.staging == .dualRowStaging { copy.staging = .alternateSides }
         return copy
     }
 
     /// Whether a side needs events for single words, syllables or letters.
-    var splitsLine: Bool { [entrance, shownExit].contains { $0.map { $0.shownUnit != .wholeLine || $0.effect == .splitHalfConverge } ?? false } }
+    var splitsLine: Bool { [entrance, shownExit].contains { $0.map { $0.shownUnit != .wholeLine || $0.effect == .splitHalfConverge } ?? false } || hasLetterTransition }
     /// Whether the places of single letters count.
-    var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } }
+    var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasLetterTransition }
+    /// 19n: whether it has something to do with a line that is close.
+    var handsOver: Bool { transition.map { $0.handoffMode != .none } == true }
+    private var hasLetterTransition: Bool { transition?.entryTransition == .shatterReassembly || transition?.exitTransition == .shatterReassembly }
 }
 
 extension KaraokeAnimation {

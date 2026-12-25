@@ -12,6 +12,12 @@ extension ImportedKaraokeBlock {
     /// What a line does: its own way, or the one of the song. Nil for a song that its template draws.
     public func choreography(for line: UUID) -> KaraokeLineChoreography? { choreography.map { lineChoreographyOverrides[line] ?? $0 } }
 
+    /// 19n: whether some of its lines are sung to other ones, such as Romaji to Japanese. Only such lines can do something against each other.
+    public var hasPairedTracks: Bool {
+        let spans = lines.filter(\.isTimed).map { KaraokeLinePlace.Span(startMs: $0.startMs, endMs: $0.endMs) }.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        return zip(spans, spans.dropFirst()).contains { KaraokeLinePlace.isPaired($0, $1) }
+    }
+
     /// Puts the rows of the template back in the place of those that the app drew.
     mutating func wakeTemplate() {
         guard let resting else { return }
@@ -60,6 +66,8 @@ extension ImportedKaraokeBlockEngine {
         var lane = KaraokeLaneStaging.Place(lane: 0, group: -1)
         /// Whether a template draws it. It still keeps its place.
         var isElsewhere = false
+        /// 19n: of its text, in pixels of the script.
+        var length = 0.0
     }
 
     static func choreographedRows(_ block: ImportedKaraokeBlock) -> [KaraokeScriptEvent] { drawnRows(block).rows }
@@ -89,6 +97,7 @@ extension ImportedKaraokeBlockEngine {
             return Staged(line: line, karaoke: karaoke, isTimed: line.isTimed, look: look, room: 0...0, sung: sung, isElsewhere: elsewhere.contains(line.id))
         }
         if let cast, cast.hasLanes { stageLanes(&staged, cast, spacing: spacing) }
+        let tracks = Dictionary(uniqueKeysWithValues: Set(staged.map(\.line.event.style)).sorted().enumerated().map { ($0.element, $0.offset) })
         // Lines of the same moment that would be on top of each other get out of the way, in the order of the script.
         for place in staged.indices {
             let hasLanes = staged[place].isTimed && staged[place].lane.group < 0 && choreography(for: staged[place].line)?.hasLanes == true
@@ -96,6 +105,7 @@ extension ImportedKaraokeBlockEngine {
                 let box = staged[place].sung?.box(at: look) ?? look.layout(staged[place].karaoke.syllables.map { KaraokeTimedText(text: $0.text, startCs: 0, endCs: 0) }).layout.box
                 let step = hasLanes ? step(look) : 0
                 guard !box.isNull else { return 0...0 }
+                staged[place].length = box.width
                 return look.alignment > 6 ? box.minY...(box.maxY + step) : (box.minY - step)...box.maxY
             }
             staged[place].room = room(staged[place].look)
@@ -117,7 +127,9 @@ extension ImportedKaraokeBlockEngine {
                 isSung: line.isTimed,
                 // 19j: a row of a vocalist is a zone of its own, however high the rows below it are at this moment.
                 zone: line.lane.group < 0 ? Int(line.look.margins.vertical + line.look.away) * 10 + line.look.alignment
-                    : -(line.lane.lane * 1_000_000 + Int(line.look.margins.vertical) * 10 + line.look.alignment)
+                    : -(line.lane.lane * 1_000_000 + Int(line.look.margins.vertical) * 10 + line.look.alignment),
+                // 19n: Romaji and Japanese have styles of their own.
+                track: tracks[line.line.event.style] ?? 0, length: line.length, choreography: line.isTimed ? choreography(for: line.line) : nil
             )
         }
         /// The time until something else is at the height of a line in a row of its own.

@@ -20,7 +20,7 @@ private enum Verse {
 
     /// From the first moment to the last one of the events that have one of the letters. They can come one by one, in any order.
     static func window(_ events: [ScriptEvent], _ letters: String) -> ClosedRange<Int>? {
-        let own = events.filter { event in event.letters.contains(where: letters.contains) }
+        let own = events.filter { event in !event.text.contains("\\p1") && event.letters.contains(where: letters.contains) }
         guard let start = own.map(\.start).min(), let end = own.map(\.end).max() else { return nil }
         return start...end
     }
@@ -171,7 +171,7 @@ struct KaraokeChoreographyTests {
     ] as [(Int, Int?, Int)])
     func clamped(_ lead: Int, _ gap: Int?, _ expected: Int) { #expect(KaraokeLineChoreography.clamped(lead, gapMs: gap) == expected) }
 
-    @Test("Lines on one row never overlap, whatever they do", arguments: KaraokeAnimationPreset.curated.filter { $0.animation.choreography?.hasLanes == false })
+    @Test("Lines on one row never overlap, whatever they do", arguments: KaraokeAnimationPreset.curated.filter { $0.animation.choreography?.hasLanes == false && ($0.animation.lineTransition?.handoffMode ?? KaraokeLineHandoffMode.none) == KaraokeLineHandoffMode.none })
     func neighbors(_ preset: KaraokeAnimationPreset) throws {
         let choreography = try #require(preset.animation.choreography), names = ["ba", "di", "fu", "ge", "ko"]
         // Gaps of 0, 10, 30, 400 and 2,000 milliseconds.
@@ -185,6 +185,21 @@ struct KaraokeChoreographyTests {
         #expect(windows[3].upperBound == 600 + min(190, choreography.leadOutMs) / 10 && windows[4].lowerBound == 640 - min(190, choreography.leadInMs) / 10)
         // Before the start of the video there is nothing.
         #expect(windows[0].lowerBound == max(0, 200 - choreography.leadInMs) / 10)
+    }
+
+    /// 19n: the one exception, and only for two lines that both ask for it.
+    @Test("Lines that hand over share the row only for as long as that takes", arguments: KaraokeAnimationPreset.curated.filter { ($0.animation.lineTransition?.handoffMode ?? KaraokeLineHandoffMode.none) != KaraokeLineHandoffMode.none })
+    func handoffs(_ preset: KaraokeAnimationPreset) throws {
+        let choreography = try #require(preset.animation.choreography), transition = try #require(choreography.transition), names = ["ba", "di", "fu", "ge", "ko"]
+        let times = [(200, 1_700), (1_700, 3_200), (3_210, 4_700), (4_730, 6_000), (6_400, 8_000)]
+        let events = Verse.events(zip(names, times).enumerated().map { Verse.cue($0, $1.1.0, $1.1.1, [$1.0], choreography) }), windows = names.map { Verse.window(events, $0) }.compactMap(\.self)
+        try #require(windows.count == 5)
+        for (place, last) in windows.enumerated().dropLast() {
+            let end = times[place].1, handoff = KaraokeLineHandoff(config: transition, gapMs: times[place + 1].0 - end)
+            // With a short gap, the next line comes in a little before the last one is over.
+            #expect(last.upperBound <= (end + handoff.leadOutMs) / 10 && windows[place + 1].lowerBound >= (end - handoff.earlyMs) / 10, "\(place): \(windows) \(handoff.lengthMs)")
+        }
+        for (first, third) in zip(windows, windows.dropFirst(2)) { #expect(first.upperBound < third.lowerBound) }
     }
 
     @Test("On two rows, a line comes in while the last one is still sung")

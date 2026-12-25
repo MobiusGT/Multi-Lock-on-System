@@ -177,6 +177,7 @@ extension KaraokeAnimation {
         if !Self.popBeats.isDisjoint(with: beats.keys) || popReturn != nil { targets.insert(.pop) }
         if particles != nil { targets.insert(.particles) }
         if backdrop != nil { targets.insert(.backdrop) }
+        targets.formUnion(signatures.compactMap(\.kind.reactiveTarget))
         return targets
     }
 
@@ -194,6 +195,8 @@ extension KaraokeAnimation {
         }
         if targets.contains(.glow) { copy.glowOutline = glowOutline.map { KaraokeVariant($0.kind, scaled($0.amount)) } }
         if targets.contains(.pop) { copy.popReturn = popReturn.map { KaraokeVariant($0.kind, scaled($0.amount)) } }
+        // 19n
+        copy.signatures = signatures.map { effect in effect.kind.reactiveTarget.map(targets.contains) == true ? effect.scaled(by: gain) : effect }
         return copy
     }
 }

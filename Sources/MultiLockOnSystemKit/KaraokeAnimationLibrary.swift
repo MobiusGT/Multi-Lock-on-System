@@ -308,17 +308,21 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var audioReactive: KaraokeAudioReactiveConfig?
     /// 19l: what the guide does as it lands. Nil for one that only hops, as in everything that was saved before.
     public var guideMotion: KaraokeGuideMotion?
+    /// 19n: each kind once. Empty in everything that was saved before.
+    public internal(set) var signatures: [KaraokeSignatureFX]
 
     public init(
         entrances: [KaraokeLineEffect: KaraokeEffectAmount] = [:], exits: [KaraokeLineEffect: KaraokeEffectAmount] = [:],
         beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
         popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
-        guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil
+        guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil,
+        signatures: [KaraokeSignatureFX] = []
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
         (self.choreography, self.guideIcon, self.audioReactive, self.guideMotion) = (choreography, guideIcon, audioReactive, guideMotion)
+        self.signatures = Self.ordered(signatures)
     }
 
     /// 19k: a sound to follow does nothing without an effect.
@@ -334,18 +338,19 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var splitsSyllables: Bool {
         !beats.isEmpty || pushesDown || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || popOff?.structure == .detachOnly
             || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) || choreography?.splitsLine == true
+            || signatures.contains(where: \.kind.splitsSyllables)
     }
 
     public var effectCount: Int {
         let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil]
-        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self)
+        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count
     }
 
     /// Whether the places of single letters count.
     var needsLetters: Bool {
         func moves(_ effect: KaraokeLineEffect) -> Bool { effect.movesLetters || effect == .typewriterReveal }
         return entrances.keys.contains(where: moves) || exits.keys.contains(where: moves) || movesSungLetters || gradient?.mode.isAlong == true
-            || popOff.map { $0.granularity != .wholeSyllable } == true || choreography?.needsLetters == true
+            || popOff.map { $0.granularity != .wholeSyllable } == true || choreography?.needsLetters == true || signatures.contains(where: \.kind.needsLetters)
     }
 
     /// 19h: whether the letters of a syllable have events of their own while it is sung.
@@ -365,7 +370,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive, guideMotion
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive, guideMotion, signatures
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -380,7 +385,8 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
             fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
             gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop),
-            choreography: one(.choreography), guideIcon: one(.guideIcon), audioReactive: one(.audioReactive), guideMotion: one(.guideMotion)
+            choreography: one(.choreography), guideIcon: one(.guideIcon), audioReactive: one(.audioReactive), guideMotion: one(.guideMotion),
+            signatures: one(.signatures).map { (stored: StoredSignatures) in stored.effects } ?? []
         )
     }
 
@@ -403,6 +409,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(guideIcon, forKey: .guideIcon)
         try c.encodeIfPresent(audioReactive, forKey: .audioReactive)
         try c.encodeIfPresent(guideMotion, forKey: .guideMotion)
+        if !signatures.isEmpty { try c.encode(signatures, forKey: .signatures) }
     }
 }
 

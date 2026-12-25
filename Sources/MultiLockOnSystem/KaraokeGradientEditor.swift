@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - 19h The gradient of a line
 
-/// Twelve palettes, two to five colors to mix, what they color, and which way they run.
+/// Twelve palettes, two to five colors to mix, what they color, and which way they run. 19n: also backward, flowing, and with the letters.
 struct KaraokeGradientEditor: View {
     let steps: KaraokeChoiceSteps
 
@@ -19,15 +19,20 @@ struct KaraokeGradientEditor: View {
             stops(gradient.stops, of: "Color", \.stops)
             AdaptiveOptionPicker(
                 "Direction", options: GradientMode.allCases, selection: steps.binding({ $0.animation.gradient?.mode ?? .vertical }, { $0.animation.gradient?.mode = $1 }),
-                help: gradient.mode.help
-            ) { $0.title }
+                help: gradient.mode.help(isReversed: gradient.isReversed)
+            ) { $0.title(isReversed: gradient.isReversed) }
             .fixedSize()
-            KaraokeSlotNote(gradient.mode.help + ".")
+            Button("Flip Direction", systemImage: gradient.mode.flipSymbol) { steps.change { $0.animation.gradient?.flip() } }
+                .controlSize(.small)
+                .accessibilityValue(gradient.mode.title(isReversed: gradient.isReversed))
+                .help("Put the first color where the last one is")
+            KaraokeSlotNote(gradient.mode.help(isReversed: gradient.isReversed) + ".")
             AdaptiveOptionPicker(
                 "Applies To", options: GradientTarget.allCases, selection: steps.binding({ $0.animation.gradient?.target ?? .fill }, { $0.animation.gradient?.target = $1 }),
-                help: "What the gradient colors: the letters, their outline, or both"
+                help: gradient.target.help
             ) { $0.title }
             .fixedSize()
+            motion(gradient)
             if gradient.mode == .vertical {
                 Toggle("Ultra", isOn: steps.binding({ $0.animation.gradient?.isUltra == true }, { $0.animation.gradient?.isUltra = $1 }))
                     .toggleStyle(.checkbox)
@@ -45,10 +50,32 @@ struct KaraokeGradientEditor: View {
         }
     }
 
-    /// Mixed colors stay for the direction and the target, and a palette only brings its own.
+    // MARK: 19n Movement
+
+    @ViewBuilder
+    private func motion(_ gradient: KaraokeGradientConfig) -> some View {
+        WrappingRow(spacing: Space.md) {
+            Toggle("Flowing Colors", isOn: steps.binding({ $0.animation.gradient?.flowSeconds != nil }, { $0.animation.gradient?.flowSeconds = $1 ? KaraokeGradientConfig.usualFlow : nil }))
+                .help("The colors run through the letters, from the first one to the last one and back")
+            Toggle("Follow Movement", isOn: steps.binding({ $0.animation.gradient?.isMotionSynced == true }, { $0.animation.gradient?.isMotionSynced = $1 }))
+                .help("The colors move with letters that jump or slide. While letters turn, they have one color, so no edge cuts them")
+        }
+        .toggleStyle(.checkbox)
+        if let flow = gradient.flowSeconds {
+            Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                KaraokeSliderRow(
+                    name: "Flow", title: "Gradient", value: flow, range: KaraokeGradientConfig.flowRange, help: "How long the colors take from the first one to the last one and back", format: .seconds, steps: steps
+                ) { steps.choice.wrappedValue.animation.gradient?.flowSeconds = $0 }
+            }
+            .font(.caption)
+            .controlSize(.small)
+        }
+    }
+
+    /// Mixed colors stay for the direction and the target, and a palette only brings its own. 19n: a new gradient moves with its letters.
     private func use(_ palette: KaraokeGradientPalette) {
         steps.change { choice in
-            if choice.animation.gradient == nil { choice.animation.gradient = KaraokeGradientConfig(palette) } else { choice.animation.gradient?.stops = palette.stops }
+            if choice.animation.gradient == nil { choice.animation.gradient = KaraokeGradientConfig(palette, isMotionSynced: true) } else { choice.animation.gradient?.stops = palette.stops }
         }
     }
 

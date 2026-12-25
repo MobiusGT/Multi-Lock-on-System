@@ -1651,6 +1651,22 @@ Acceptance:
 - [unit] `KaraokeAnimeGenreTests`, `KaraokeAnimeGenreRenderTests`: every new preset keeps the rules of mpv and IINA: no vector `\clip` in `\t`, `\blur` of 10 at most, `\an` and a place on every `\p1`, all five header lines, 600 events at most. libass draws each of them, and `inspectASS` sees its shapes.
 Status: done
 
+### S-130 Signature karaoke effects, line-to-line handoffs, paired tracks and gradients that move
+As a typesetter, I give a song the ghosts, 3D turns, mist and emblems of hand-made karaoke, let one line knock the next one off the screen or cut it into pieces, and let its colors flow and stay on the letters, without a script, and mpv and IINA draw all of it.
+Checkpoint: `19n`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), Song Blocks
+Depends: S-124, S-125, S-127, S-129
+Acceptance:
+- [unit] `KaraokeSignatureFXTests`, `KaraokeSignatureRenderTests`: 22 signature effects in four groups, each with its own sliders, choices and colors, can be combined with each other and with every slot. **Camera Beat** can follow the sound, **Ghost Launch** flies in seven ways, **Turn to Mist** has six kinds and **Banner & Crest** takes any icon. The bouncing guide is the one of `S-129`. The same line always gets the same events, 600 at most, whatever is stacked.
+- [unit] `KaraokeLineTransitionTests`, `KaraokeSignatureRenderTests`: a line is knocked off its place in 8 directions and 5 ways and never before it is touched, or cut into 2 to 4 bands that drift apart, each with one plain rectangle for a `\clip`. Two lines hand over only when both have a handoff, share a row and are close enough. Any other line does what it does alone, with one of 7 ways in and out.
+- [unit] `KaraokeChoreographyTests`: lines on one row never overlap, except for the time of a handoff.
+- [unit] `KaraokeLineTransitionTests`: Romaji and Japanese that are sung together can swap their colors and drift to different sides, on the Karaoke page, in a Song Block and in an export. One track alone stands still, and readings above kanji keep clear.
+- [unit] `KaraokeGradientMotionTests`: colors go down, along the line, along each syllable, from letter to letter, from corner to corner or in a wave, each way around, on the letters, their outline, both, or the letters that come next. They can flow. The bands move with letters that move, and letters that turn have one color, so no edge cuts them.
+- [unit] `KaraokeGradientMotionTests`: no event of a built-in preset is pushed aside by another one. Gradients from top to bottom that stand still have a place of their own now. Before, libass put their bands next to each other.
+- [unit] `KaraokeSignatureFXTests`, `KaraokeSignatureRenderTests`, `KaraokeGalleryTests`: 63 presets in five categories bring the app to 293, with names of their own. Each keeps the rules of mpv and IINA in 720p, 1080p and 4K, and libass draws it. Animations of before read and write as they did, and a line without one is the same to the last byte.
+- [unit] `KaraokeSignatureAppTests`: **Signature Kinetics**, **Line Entry, Exit & Handoff**, **Paired Track Counter-FX**, **Flip Direction**, **Flowing Colors** and **Follow Movement** work through accessibility, one `⌘Z` step each, and are found by the search. Lines with locked text keep their look, and a Song Block shows the paired tracks only when two of its lines are sung together.
+Status: done
+
 ### S-131 MLX vocal separation, de-reverb, forced alignment, 30s shootout and Stage 3 `[Sxx]` injection
 As a typesetter, the local Python worker isolates and de-reverbs vocals in pure MLX with single-model unified-memory discipline, aligns Japanese and multilingual karaoke syllables with `mms-300m` and `Qwen3-ForcedAligner`, benchmarks vocal separators over a 30-second window, and carries MOSS `[Sxx]` speaker tags cleanly through Stage 3 without adding any Python dependencies.
 Checkpoint: `19o`
@@ -1685,7 +1701,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-129` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-130` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

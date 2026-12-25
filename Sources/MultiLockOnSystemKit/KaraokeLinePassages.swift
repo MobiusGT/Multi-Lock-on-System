@@ -8,9 +8,11 @@ extension KaraokeLineAnimator {
     struct Ways: Equatable {
         var entrances: [LineTransitionSpec] = []
         var exits: [LineTransitionSpec] = []
+        /// 19n: at most one for each side.
+        var stages: [Stage] = []
 
-        var isEmpty: Bool { entrances.isEmpty && exits.isEmpty }
-        var needsLetters: Bool { (entrances + exits).contains { $0.shownUnit == .perCharacter } }
+        var isEmpty: Bool { entrances.isEmpty && exits.isEmpty && stages.isEmpty }
+        var needsLetters: Bool { (entrances + exits + stages.map(\.spec)).contains { $0.shownUnit == .perCharacter } }
     }
 
     /// A part of the text that moves as one.
@@ -31,6 +33,8 @@ extension KaraokeLineAnimator {
         /// How long each unit takes, and when it starts.
         var length: Int
         var starts: [Int]
+        /// 19n: nil for a way of `LineTransitionSpec`.
+        var stage: Stage?
 
         func unit(_ piece: Int, _ letter: Int = 0) -> Int { places[piece].isEmpty ? 0 : places[piece][min(letter, places[piece].count - 1)] }
         func start(_ piece: Int, _ letter: Int = 0) -> Int { starts[unit(piece, letter)] }
@@ -47,12 +51,16 @@ extension KaraokeLineAnimator {
     /// that a line cannot have its letters in two places.
     mutating func takeWays() {
         if splits == nil { splits = animation.splitsSyllables }
-        let turns = animation.choreography?.transitions(at: place)
+        let own = stages
+        ways.stages = own
+        var turns = animation.choreography?.transitions(at: place)
+        // 19n: one side has one way.
+        for stage in own { if stage.isArrival { turns?.entrance = nil } else { turns?.exit = nil } }
         func divide(_ effects: [KaraokeLineEffect: KaraokeEffectAmount], _ spec: LineTransitionSpec?, isExit: Bool) -> ([KaraokeLineEffect: KaraokeEffectAmount], [LineTransitionSpec]) {
             var rest = effects, ways = spec.map { [$0] } ?? []
             if let spec { rest[spec.effect] = nil }
             for effect in KaraokeLineEffect.allCases {
-                guard let amount = rest[effect]?.safe, effect.isPassage || spec != nil && (effect.splitsLine || effect == .typewriterReveal) else { continue }
+                guard let amount = rest[effect]?.safe, effect.isPassage || (spec != nil || own.contains { $0.isArrival != isExit }) && (effect.splitsLine || effect == .typewriterReveal) else { continue }
                 var way = LineTransitionSpec.usual(effect, isExit: isExit)
                 (way.durationMs, way.intensity) = (Int(Double(way.durationMs) / amount.speed), way.intensity * amount.intensity)
                 rest[effect] = nil
@@ -131,9 +139,17 @@ extension KaraokeLineAnimator {
         guard !ways.isEmpty, !pieces.isEmpty, durationCs >= 4 else { return [] }
         return ways.entrances.compactMap { passage($0, isArrival: true, units($0, pieces, rows: rows), pieces) }
             + ways.exits.compactMap { passage($0, isArrival: false, units($0, pieces, rows: rows), pieces) }
+            + ways.stages.compactMap { stage in
+                var passage = passage(stage.spec, isArrival: stage.isArrival, units(stage.spec, pieces, rows: rows), pieces, isPatient: stage.isHandoff)
+                passage?.stage = stage
+                return passage
+            }
     }
 
-    private func passage(_ spec: LineTransitionSpec, isArrival: Bool, _ parts: (units: [Unit], places: [[Int]]), _ pieces: [KaraokeLineLayout.Piece]) -> Passage? {
+    /// - Parameter isPatient: 19n: whether it takes its time even when a syllable is sung meanwhile.
+    private func passage(
+        _ spec: LineTransitionSpec, isArrival: Bool, _ parts: (units: [Unit], places: [[Int]]), _ pieces: [KaraokeLineLayout.Piece], isPatient: Bool = false
+    ) -> Passage? {
         let count = parts.units.count, half = durationCs / 2 * 10, isTyped = spec.effect == .typewriterReveal
         guard count > 0 else { return nil }
         var ranks = Array(repeating: 0, count: count)
@@ -147,7 +163,7 @@ extension KaraokeLineAnimator {
             let needed: Double = step * Double(rank) + Double(length)
             return Double(spare(pieces[unit.pieces], isArrival: isArrival)) / needed
         }
-        let squeeze: Double = shares.filter { $0 >= 0.5 && $0 < 1 }.min() ?? 1
+        let squeeze: Double = isPatient ? 1 : shares.filter { $0 >= 0.5 && $0 < 1 }.min() ?? 1
         (length, step) = (max(10, Int(Double(length) * squeeze / 10) * 10), step * squeeze)
         let starts = ranks.map { rank in
             let late = Int(step * Double(rank) / 10) * 10
@@ -174,7 +190,27 @@ extension KaraokeLineAnimator {
                 add(passage, 0, at: start, isClear: free >= length, to: &motion)
             }
         }
+        for passage in wholeStages(sung: sung) { add(passage, 0, at: passage.starts[0], isClear: isClear(passage, sung: sung), to: &motion) }
         return motion
+    }
+
+    /// 19n: the ways of a line in one text that move all of it.
+    func wholeStages(sung: Range<Int>?) -> [Passage] {
+        ways.stages.map { stage in
+            let half = durationCs / 2 * 10, free = sung.map { stage.isArrival ? $0.lowerBound : durationMs - $0.upperBound } ?? half
+            var length = min(max(10, stage.spec.durationMs / 10 * 10), half), stage = stage
+            if !stage.isHandoff, free < length, free * 2 >= length { length = max(10, free / 10 * 10) }
+            stage.spec.unit = .wholeLine
+            return Passage(
+                spec: stage.spec, isArrival: stage.isArrival, units: [Unit(pieces: 0..<0, box: box, share: 0)], places: [], length: length,
+                starts: [stage.isArrival ? 0 : durationMs - length], stage: stage
+            )
+        }
+    }
+
+    private func isClear(_ passage: Passage, sung: Range<Int>?) -> Bool {
+        guard let sung else { return true }
+        return passage.isArrival ? passage.length <= sung.lowerBound : passage.starts[0] >= sung.upperBound
     }
 }
 
@@ -199,6 +235,8 @@ extension KaraokeLineAnimator {
             case slats(Int, fromMiddle: Bool)
             /// Three bands that jump from side to side, and three that drift apart. Pixels.
             case tear(Double), drift(Double)
+            /// 19n: a row in pieces that move apart: how many, and how far the first one goes along the row and away from it. Pixels.
+            case slices(Int, along: Double, rise: Double)
             /// Cyan and magenta copies, and how far they go.
             case ghosts(Double)
             /// A window with light that passes over a faint line.
@@ -216,7 +254,7 @@ extension KaraokeLineAnimator {
         /// Whether the text is not where the line says.
         var movesText: Bool {
             switch kind {
-            case .tear, .drift, .ghosts: true
+            case .tear, .drift, .ghosts, .slices: true
             default: false
             }
         }
@@ -226,13 +264,17 @@ extension KaraokeLineAnimator {
     struct Pivot {
         var window: Range<Int>
         var point: CGPoint
+        /// 19n: whether `\frx` turns around it too, not only `\frz` and `\fry`.
+        var isForLean = false
     }
 
     /// Adds a way to the motion of a text. Numbers are pixels of a 720p video at the usual intensity.
     /// - Parameters:
     ///   - time: When it starts.
     ///   - isClear: Whether nothing of the text is sung meanwhile. Then its events can be cut, for what a player cannot do in one.
-    func add(_ passage: Passage, _ place: Int, at time: Int, isClear: Bool, to motion: inout Motion) {
+    ///   - center: 19n: the middle of the text, for one that is only a part of the line.
+    func add(_ passage: Passage, _ place: Int, at time: Int, isClear: Bool, to motion: inout Motion, center: CGPoint? = nil) {
+        if let stage = passage.stage { return add(stage, passage, place, at: time, isClear: isClear, to: &motion, center: center) }
         let spec = passage.spec, isArrival = passage.isArrival, unit = passage.units[place], force = spec.intensity / LineTransitionSpec.usualIntensity
         let end = time + passage.length, px = self.unit * force, window = time..<end, isSpring = spec.easing == .springOvershoot && passage.length >= 60
         let bend = isSpring ? 1 : spec.easing.accel, canCut = isClear && !detail.isThin

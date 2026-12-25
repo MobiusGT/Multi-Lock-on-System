@@ -225,6 +225,6 @@ struct KaraokeFiveSlotAppTests {
         check(LineCollisionMode.allCases.map { ($0.title, $0.help) })
         check(AlternatingStagingMode.allCases.map { ($0.title, $0.help) })
         check(PairedTrackSyncMode.allCases.map { ($0.title, $0.help) })
-        #expect(Set(KaraokeBackdropShape.allCases.map(\.title)).count == 23 && Set(DetachGranularity.allCases.map(\.title)).count == 3 && Set(GradientTarget.allCases.map(\.title)).count == 3)
+        #expect(Set(KaraokeBackdropShape.allCases.map(\.title)).count == 23 && Set(DetachGranularity.allCases.map(\.title)).count == 3 && Set(GradientTarget.allCases.map(\.title)).count == 4)
     }
 }

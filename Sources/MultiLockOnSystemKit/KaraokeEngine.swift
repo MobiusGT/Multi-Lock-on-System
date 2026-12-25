@@ -356,9 +356,15 @@ public enum KaraokeEngine: Sendable {
         let translationLines = translations.map(\.lines).max() ?? 0
         // 19i: a column has no second row to go to.
         let choreography = config.animation.choreography, hasLanes = choreography?.hasLanes == true && frame == nil
-        let places = choreography == nil ? [] : KaraokeLinePlace.places(of: document.lines.map {
-            KaraokeLinePlace.Span(startMs: centiseconds($0.startMs) * 10, endMs: centiseconds(eventEnd($0)) * 10, hasLanes: hasLanes)
-        })
+        // 19n: Romaji pushes Romaji away, and Japanese pushes Japanese, so each has lengths of its own.
+        func places(_ length: (Int) -> Double) -> [KaraokeLinePlace] {
+            choreography == nil ? [] : KaraokeLinePlace.places(of: document.lines.enumerated().map { number, line in
+                KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes, length: length(number), choreography: choreography)
+            })
+        }
+        let touches = choreography?.transition.map { $0.handoffMode != .none } == true
+        let romajiPlaces = places { touches && config.showRomaji ? min(available, advance(romajiBlocks(document.lines[$0], durations: prepared[$0].durations)) * Double(m.romajiSize) * m.latinRatio) : 0 }
+        let japanesePlaces = places { !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }
 
         var events: [(order: Int, event: ASSNonDialogueEvent)] = []
         for (n, line) in document.lines.enumerated() {
@@ -383,7 +389,13 @@ public enum KaraokeEngine: Sendable {
                 guard !config.animation.isEmpty else { return emit(part.layer, part.style, part.text(config.tagStyle), margins) }
                 var part = part
                 if config.animation.audioReactive != nil { part.sound = document.sound?.from(centiseconds(start) * 10) }
-                if let choreography { part.stage(choreography, at: places[n], startMs: centiseconds(start) * 10, hasLanes: hasLanes, metrics: m, hasRuby: rubyLane) }
+                if let choreography {
+                    var place = part.style == romajiStyle ? romajiPlaces[n] : japanesePlaces[n]
+                    // Two lines of the song are no pair, only the two texts of one.
+                    place.pair = config.showRomaji && drawsJapanese && !blocks.isEmpty && part.isSung
+                        ? choreography.pairedFX.flatMap { $0.isEmpty ? nil : KaraokeTrackPair(config: $0, isSecond: part.style != romajiStyle) } : nil
+                    part.stage(choreography, at: place, startMs: centiseconds(start) * 10, hasLanes: hasLanes, metrics: m, hasRuby: rubyLane)
+                }
                 parts.append((part, margins))
             }
 
@@ -1012,6 +1024,8 @@ extension KaraokeEngine {
             particleLimit: particleLimit, eventLimit: eventLimit, splits: splits, place: part.linePlace
         )
         if part.companion != nil { (animator.isSung, animator.plainText) = (false, text) }
+        // 19n: ruby goes around the middle of its letters.
+        animator.wholeBox = part.curtain?.offsetBy(dx: 0, dy: -lane)
         animator.sound = part.sound?.from(-part.leads.inCs * 10)
         let events = animator.events(
             part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: point, isFixed: isFixed), looks: looks

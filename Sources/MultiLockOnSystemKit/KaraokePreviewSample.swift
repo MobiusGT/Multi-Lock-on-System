@@ -18,7 +18,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public static let videoWidth = 1_280
     public static let videoHeight = 720
     /// Another number draws all pictures again, after a change of what an effect looks like.
-    static let version = 3
+    static let version = 4
 
     public let name: String
     public let fill: KaraokeTagStyle
@@ -52,7 +52,12 @@ public struct KaraokePreviewSample: Hashable, Sendable {
         let styles = CueKaraokeStyles([cue], playResX: Self.videoWidth, playResY: Self.videoHeight, marginLR: 0, marginV: 0)
         // 19i: a choreography gets the time around the syllables, so the sample is as long as the others.
         let isStaged = animation.choreography != nil, start = isStaged ? karaoke.leadCs : 0, end = isStaged ? karaoke.durationCs : Self.durationMs / 10
-        let place = KaraokeLinePlace(gapBeforeMs: 2 * start * 10 + KaraokeLineChoreography.clearanceMs, gapAfterMs: 2 * (Self.durationMs - end * 10) + KaraokeLineChoreography.clearanceMs)
+        var place = KaraokeLinePlace(gapBeforeMs: 2 * start * 10 + KaraokeLineChoreography.clearanceMs, gapAfterMs: 2 * (Self.durationMs - end * 10) + KaraokeLineChoreography.clearanceMs)
+        // 19n: as if other lines were sung right before it and after it, and another text at the same time.
+        if let transition = animation.choreography?.transition, transition.handoffMode != .none {
+            (place.handoffBefore, place.handoffAfter) = (KaraokeLineHandoff(config: transition, gapMs: start * 10), KaraokeLineHandoff(config: transition, gapMs: 260))
+        }
+        place.pair = animation.choreography?.pairedFX.flatMap { $0.isEmpty ? nil : KaraokeTrackPair(config: $0, isSecond: false) }
         let events = styles.animatedEvents(
             karaoke, startCs: start, endCs: end, actor: "", isTop: false, isItalic: false, leadCs: karaoke.leadCs - start, isCentered: true, entry: .init(place: place), escape: { $0 }
         )

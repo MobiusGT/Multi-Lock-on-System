@@ -12,6 +12,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case wholeLine, asymmetricCinema
     // 19l
     case mechaSciFi, battleShonen, monsterTamer, magicalTransformation, isekaiFantasy, idolStage, sliceOfLife, darkFantasy, samuraiManga, retroOVA
+    // 19n
+    case signatureKinetics, multiGhost, mistAndEmblems, lineHandoffs, flowingGradients
 
     public var title: String {
         switch self {
@@ -37,6 +39,11 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .darkFantasy: "Dark Fantasy & Supernatural"
         case .samuraiManga: "Samurai & Manga"
         case .retroOVA: "Retro OVA & City Pop"
+        case .signatureKinetics: "Signature Kinetics"
+        case .multiGhost: "Multi-Ghost & Auras"
+        case .mistAndEmblems: "Mist, Dust & Emblems"
+        case .lineHandoffs: "Line Handoffs & Transitions"
+        case .flowingGradients: "Flowing & Synced Gradients"
         }
     }
 
@@ -45,8 +52,11 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         .mechaSciFi, .battleShonen, .monsterTamer, .magicalTransformation, .isekaiFantasy, .idolStage, .sliceOfLife, .darkFantasy, .samuraiManga, .retroOVA,
     ]
 
+    /// 19n: the ones with signature effects, another group of the gallery.
+    public static let signatures: [KaraokePresetCategory] = [.signatureKinetics, .multiGhost, .mistAndEmblems, .lineHandoffs, .flowingGradients]
+
     public var presets: [KaraokeAnimationPreset] {
-        KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? KaraokeAnimationPreset.animeGenres[self] ?? []
+        KaraokeAnimationPreset.gallery[self] ?? KaraokeAnimationPreset.choreographed[self] ?? KaraokeAnimationPreset.animeGenres[self] ?? KaraokeAnimationPreset.signature[self] ?? []
     }
 
     /// Nil for a preset that is not one of the gallery.
@@ -95,7 +105,7 @@ extension KaraokeAnimation {
     public func complexity(fill: KaraokeTagStyle) -> KaraokeComplexity {
         let cutsLetters = gradient?.mode == .vertical && popOff?.granularity == .singleCharacter
         return KaraokeComplexity(
-            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil, hasManyClips: cutsLetters || beats[.glitchSlice] != nil
+            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
         )
     }
 }

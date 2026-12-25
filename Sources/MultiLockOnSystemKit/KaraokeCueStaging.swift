@@ -20,9 +20,11 @@ struct KaraokeCueStaging {
     /// - Parameters:
     ///   - context: Cues that are not written, but whose time counts.
     ///   - songs: Their lines are drawn already, and a translation can come and go with them too.
+    ///   - length: 19n: how long the text of a line is, for lines that push each other away.
     ///   - time: When a cue is on screen, in milliseconds.
     init?(
-        _ cues: [ExportableSubtitleCue], context: [ExportableSubtitleCue] = [], songs: [ImportedKaraokeBlock] = [], time: (ExportableSubtitleCue) -> (startMs: Int, endMs: Int)
+        _ cues: [ExportableSubtitleCue], context: [ExportableSubtitleCue] = [], songs: [ImportedKaraokeBlock] = [], length: (CueKaraoke) -> Double = { _ in 0 },
+        time: (ExportableSubtitleCue) -> (startMs: Int, endMs: Int)
     ) {
         let everything = cues + context, numbers = everything.indices.filter { !everything[$0].isTypeset }, all = numbers.map { everything[$0] }
         // 19j: a vocalist can have a choreography too, and it counts here when a translation follows it.
@@ -30,10 +32,14 @@ struct KaraokeCueStaging {
             song.choreography != nil || song.hasVocalists && song.cast?.profiles.contains { $0.style.animation.choreography?.paired != nil } == true
         }
         guard !blocks.isEmpty || sung.contains(where: { $0?.animation.choreography != nil }) else { return nil }
+        // 19n: two texts that are sung together have styles of their own, and each hands over to the next one of its style.
+        let tracks = Dictionary(uniqueKeysWithValues: Set(sung.compactMap { $0?.style.name }).sorted().enumerated().map { ($0.element, $0.offset) })
         let spans = zip(all, sung).map { cue, karaoke in
-            let time = time(cue)
+            let time = time(cue), choreography = karaoke?.animation.choreography
             return KaraokeLinePlace.Span(
-                startMs: time.startMs, endMs: time.endMs, hasLanes: karaoke?.animation.choreography?.hasLanes == true, isSung: karaoke != nil, zone: cue.zone == .top ? 1 : 0
+                startMs: time.startMs, endMs: time.endMs, hasLanes: choreography?.hasLanes == true, isSung: karaoke != nil, zone: cue.zone == .top ? 1 : 0,
+                track: karaoke.flatMap { tracks[$0.style.name] } ?? 0, length: choreography?.transition.map { $0.handoffMode != .none } == true ? karaoke.map(length) ?? 0 : 0,
+                choreography: choreography
             )
         }
         let places = KaraokeLinePlace.places(of: spans)
@@ -72,6 +78,15 @@ extension CueKaraokeStyles {
             let span = Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), layout = KaraokeLineLayout.horizontal(syllables, config: config, alignment: 2, span: span, y: 0)
             return height + layout.box.height + (karaoke.animation.choreography?.hasLanes == true ? Self.laneStep(Double(font.size)) : 0)
         }
+    }
+
+    /// 19n: the length of its text in one row, in pixels of the script.
+    func length(of karaoke: CueKaraoke) -> Double {
+        let font = Self.font(karaoke.style, canvas.height / 1080)
+        let config = RenderedWidthMeasureConfig(
+            fontName: font.name, fontSize: Double(font.size), bold: karaoke.style.isBold, italic: karaoke.style.isItalic, playResX: Int(canvas.width), playResY: Int(canvas.height)
+        )
+        return min(canvas.width - 2 * Double(marginLR), RenderedWidthMeasureEngine.measureSyllables(karaoke.syllables.map(\.text), config: config).reduce(0) { $0 + $1.advance })
     }
 
     /// A line without syllables, in the look of its own style, that comes and goes with a sung one.

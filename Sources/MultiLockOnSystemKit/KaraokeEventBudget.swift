@@ -43,12 +43,14 @@ extension KaraokeLineAnimator {
     func events(
         _ syllables: [KaraokeTimedText], layout: KaraokeLineLayout, anchor: Anchor, looks: [Look], curtain: CGRect? = nil, escape: (String) -> String = { $0 }
     ) -> [[KaraokeAnimatedEvent]] {
-        var animator = self, looks = looks
+        var animator = self, looks = paired(looks)
         // 19i: a line without them writes what it always did.
         if animation.choreography != nil || (Array(animation.entrances.keys) + Array(animation.exits.keys)).contains(where: \.isPassage) { animator.takeWays() }
+        // 19n: what the line does on each syllable, and which one comes when.
+        if !animation.signatures.isEmpty { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
         if animator.usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
         // The shapes behind the syllables have the lowest layer for themselves.
-        if hasBackdrop { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1) } }
+        if hasBackdrop { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
         var events: [[KaraokeAnimatedEvent]] = []
         for detail in Detail.ladder {
             animator.detail = detail
@@ -61,21 +63,31 @@ extension KaraokeLineAnimator {
     private func everything(
         _ syllables: [KaraokeTimedText], layout: KaraokeLineLayout, anchor: Anchor, looks: [Look], escape: (String) -> String
     ) -> [[KaraokeAnimatedEvent]] {
+        // 19n: what is drawn around the syllables of a text that pans goes with it.
+        let pieces = panned(layout.pieces)
         var events = looks.map { look in
             let text = isSplit && !detail.isWhole && !(look.colors == nil && detail.hasWholeGlow) ? syllableEvents(layout.pieces, rows: layout.rows, look: look, escape: escape)
                 : lineEvents(syllables, layout: layout, anchor: anchor, look: look, escape: escape)
             guard look.colors != nil, !detail.isWhole else { return text }
             // In the same layer, what comes first is below. The events of the glow keep to the text.
-            return reflection(syllables, layout: layout, look: look, escape: escape) + echoes(layout.pieces, look: look, escape: escape) + text
-                + copies(layout.pieces, rows: layout.rows, look: look, escape: escape) + ball(layout.pieces, look: look)
+            return reflection(syllables, layout: layout, look: look, escape: escape) + echoes(pieces, look: look, escape: escape) + text
+                + copies(layout.pieces, rows: layout.rows, look: look, escape: escape) + ball(pieces, look: look)
         }
         // Without room for the text alone, there is no need for the shapes.
         guard let place = looks.lastIndex(where: { $0.colors != nil }), detail.isLast || events.reduce(0, { $0 + $1.count }) <= eventLimit else { return events }
         var left = detail.isThin ? max(0, eventLimit - events.reduce(0) { $0 + $1.count }) : .max
+        // 19n: copies of the text come before every shape, because some effects are nothing without them.
+        let frame = stageShapes(syllables, layout: layout, look: looks[place], limit: left, escape: escape)
+        left = detail.isThin ? left - frame.below.count - frame.above.count : left
+        let ghosts = ghosts(pieces, rows: layout.rows, look: looks[place], limit: left, escape: escape)
+        left = detail.isThin ? left - ghosts.below.count - ghosts.above.count : left
+        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: detail.isThin && (animation.particles != nil || hasBackdrop) ? left / 2 : left)
+        left = detail.isThin ? left - drawn.below.count - drawn.above.count : left
         // Both kinds of shapes get their part.
-        let behind = backdropEvents(layout.pieces, look: looks[place], limit: detail.isThin && animation.particles != nil ? left / 2 : left)
+        let behind = backdropEvents(pieces, look: looks[place], limit: detail.isThin && animation.particles != nil ? left / 2 : left)
         left = detail.isThin ? left - behind.count : left
-        events[place] = behind + events[place] + particleEvents(layout.pieces, look: looks[place], limit: min(particleLimit, left))
+        events[place] = behind + frame.below + drawn.below + ghosts.below + events[place] + ghosts.above + drawn.above + frame.above
+            + particleEvents(pieces, look: looks[place], limit: min(particleLimit, left))
         return events
     }
 }

@@ -136,13 +136,18 @@ private struct KaraokeFilterPills: View {
     @Binding var filter: KaraokeGallery.Filter
 
     private static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
-    /// 19l: the genres are in one menu, so the cards keep their room.
-    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) }
+    /// 19n
+    private static let signatures = KaraokePresetCategory.signatures.map(KaraokeGallery.Filter.category)
+    /// 19l: the genres are in one menu, so the cards keep their room. 19n: so are the signature effects.
+    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) && !signatures.contains($0) }
 
     var body: some View {
         WrappingRow(spacing: Space.xs) {
             ForEach(Self.pills, id: \.self) { pill in
-                if pill == .custom { genres }
+                if pill == .custom {
+                    menu("Signature FX", Self.signatures, help: "Show the presets with ghosts, mist, emblems, handoffs or flowing colors")
+                    menu("Anime Genres", Self.genres, help: "Show the presets of one genre, from Mecha & Sci-Fi to Retro OVA & City Pop")
+                }
                 let isOn = pill == filter
                 Button { filter = pill } label: { label(pill.title, isOn: isOn) }
                     .buttonStyle(.plain)
@@ -153,22 +158,23 @@ private struct KaraokeFilterPills: View {
         }
     }
 
-    private var genres: some View {
-        let isOn = Self.genres.contains(filter)
+    /// Several filters below one title.
+    private func menu(_ title: String, _ filters: [KaraokeGallery.Filter], help: String) -> some View {
+        let isOn = filters.contains(filter)
         return Menu {
-            ForEach(Self.genres, id: \.self) { genre in
-                Toggle(genre.title, isOn: Binding(get: { filter == genre }, set: { if $0 { filter = genre } }))
+            ForEach(filters, id: \.self) { one in
+                Toggle(one.title, isOn: Binding(get: { filter == one }, set: { if $0 { filter = one } }))
             }
         } label: {
-            label(isOn ? filter.title : "Anime Genres", isOn: isOn, symbol: "chevron.down")
+            label(isOn ? filter.title : title, isOn: isOn, symbol: "chevron.down")
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel(isOn ? "Anime Genres, \(filter.title)" : "Anime Genres")
+        .accessibilityLabel(isOn ? "\(title), \(filter.title)" : title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
-        .help(isOn ? filter.help : "Show the presets of one genre, from Mecha & Sci-Fi to Retro OVA & City Pop")
+        .help(isOn ? filter.help : help)
     }
 
     private func label(_ title: String, isOn: Bool, symbol: String? = nil) -> some View {

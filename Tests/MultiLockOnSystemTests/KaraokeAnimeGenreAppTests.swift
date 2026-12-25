@@ -12,17 +12,17 @@ import UniformTypeIdentifiers
 /// 19l: every new preset and icon goes through the renderer that mpv and IINA have.
 @Suite("19l Anime genres in libass", .serialized)
 struct KaraokeAnimeGenreRenderTests {
-    private static let size = VideoSize(width: 1_280, height: 720)
+    static let size = VideoSize(width: 1_280, height: 720)
 
     /// From 1 s to 4 s, and sung from 1.5 s to 3.5 s.
-    private static func script(_ text: String, _ preset: KaraokeAnimationPreset, style: KaraokeStyle = KaraokeStyle()) throws -> String {
+    static func script(_ text: String, _ preset: KaraokeAnimationPreset, style: KaraokeStyle = KaraokeStyle()) throws -> String {
         var karaoke = try #require(CueKaraoke(evenly: text, durationMs: 2_000, tagStyle: preset.fill ?? .kf, style: style.animated(preset.animation)))
         karaoke.leadCs = 50
         let cue = ExportableSubtitleCue(index: 1, startMs: 1_000, endMs: 4_000, text: text, karaoke: karaoke)
         return ASSExporter.render([cue], options: SubtitleExportOptions(videoWidth: size.width, videoHeight: size.height))
     }
 
-    private static func frames(_ script: String, at times: [Double]) async throws -> [ASSRasterizedBitmapFrame] {
+    static func frames(_ script: String, at times: [Double]) async throws -> [ASSRasterizedBitmapFrame] {
         let request = ASSBitmapRasterizationRequest(
             script: .string(script), canvasSize: size, times: .seconds(times), configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
         )
@@ -31,7 +31,7 @@ struct KaraokeAnimeGenreRenderTests {
         return found
     }
 
-    private static func ink(_ frame: ASSRasterizedBitmapFrame) -> Int {
+    static func ink(_ frame: ASSRasterizedBitmapFrame) -> Int {
         guard !frame.isEmpty else { return 0 }
         let (width, height, row) = (frame.width, frame.height, frame.bytesPerRow)
         return frame.rgbaData.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int in

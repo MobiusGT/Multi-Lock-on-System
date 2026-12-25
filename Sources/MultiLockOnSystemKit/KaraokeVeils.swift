@@ -42,12 +42,25 @@ extension KaraokeLineAnimator {
             case .tear(let reach):
                 let steps = max(1, min(4, veil.window.count / 30)), step = min(steps - 1, (shot.window.lowerBound - veil.window.lowerBound) * steps / max(1, veil.window.count))
                 own = .constant(reach * [1, -1, 1][third] * [1, -0.7, 0.9, -1][veil.isArrival ? steps - 1 - step : step])
+            case .slices(let count, let reach, _): own = veil.open.map { reach * Veil.side(band.share, of: count) * (1 - $0) }
             case .drift(let px): own = veil.open.map { (veil.isArrival ? 1 : -1) * [14.0, -9, 6][third] * px * (1 - $0) }
             default: break
             }
         }
         guard let own else { return slide }
         return slide?.merged(with: own, +) ?? own
+    }
+
+    /// 19n: how far a band rises from its row, on top of everything else.
+    func lift(_ shot: Shot, adding hop: KaraokeTrack?) -> KaraokeTrack? {
+        guard let band = shot.band, band.across != nil else { return hop }
+        for veil in shot.veils {
+            guard case .slices(let count, _, let rise) = veil.kind else { continue }
+            // In a column, the first band is the one on the left.
+            let own = veil.open.map { (isVertical ? -rise : rise) * Veil.side(band.share, of: count) * (1 - $0) }
+            return hop?.merged(with: own, +) ?? own
+        }
+        return hop
     }
 
     /// `\iclip` for a text whose middle is hidden: it opens from both ends, or a hole in it grows. Nil when something else hides a part
@@ -138,6 +151,9 @@ extension KaraokeLineAnimator {
 }
 
 extension KaraokeLineAnimator.Veil {
+    /// 19n: from 1 for the first piece of a row to -1 for the last one.
+    static func side(_ share: Double, of count: Int) -> Double { count > 1 ? 1 - 2 * Double(min(count - 1, max(0, Int(share * Double(count))))) / Double(count - 1) : 0 }
+
     var isGhost: Bool { if case .ghosts = kind { true } else { false } }
     var hasOutline: Bool {
         switch kind {
@@ -150,6 +166,7 @@ extension KaraokeLineAnimator.Veil {
         switch kind {
         case .slats(let count, _): count
         case .tear, .drift: 3
+        case .slices(let count, _, _): count
         default: 1
         }
     }

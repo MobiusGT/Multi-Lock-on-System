@@ -59,7 +59,7 @@ extension KaraokeLineAnimator {
                 }
                 return carriers
             }
-            guard isArrival ? animation.beats[.dimUnsung] == nil : !changesSungText else { return carriers }
+            guard isArrival ? animation.beats[.dimUnsung] == nil && !animation.signatures.contains(where: \.kind.changesNextText) : !changesSungText else { return carriers }
             for unit in finest.units where unit.pieces.count > 1 {
                 let first = unit.pieces.lowerBound, last = unit.pieces.upperBound - 1
                 let settled = isArrival ? arrives(first) : leaves(first), edge = isArrival ? unit.pieces.map { sung[$0].lowerBound }.min() ?? 0 : unit.pieces.map { sung[$0].upperBound }.max() ?? 0
@@ -75,9 +75,9 @@ extension KaraokeLineAnimator {
         }
         let entering = carriers(arrivals, isArrival: true), leaving = carriers(departures, isArrival: false)
 
-        func moving(_ base: Motion, _ side: [Passage], _ piece: Int, _ letter: Int = 0, isClear: Bool = true) -> Motion {
+        func moving(_ base: Motion, _ side: [Passage], _ piece: Int, _ letter: Int = 0, isClear: Bool = true, center: CGPoint? = nil) -> Motion {
             var motion = base
-            for passage in side { add(passage, passage.unit(piece, letter), at: passage.start(piece, letter), isClear: isClear, to: &motion) }
+            for passage in side { add(passage, passage.unit(piece, letter), at: passage.start(piece, letter), isClear: isClear, to: &motion, center: center) }
             if motion.presence == nil { motion.presence = .constant(1) }
             return motion
         }
@@ -86,7 +86,7 @@ extension KaraokeLineAnimator {
             let low = (isVertical ? own[first].center.y : own[first].center.x) - own[first].length / 2, high = (isVertical ? last.center.y : last.center.x) + last.length / 2
             let text = own.enumerated().map { ($0 > 0 ? $1.space : "") + $1.text }.joined(), middle = (low + high) / 2, center = isVertical ? CGPoint(x: own[first].center.x, y: middle) : CGPoint(x: middle, y: own[first].center.y)
             return Cell(
-                text: text, center: center, motion: moving(line, side, first), reach: Reach(rows: reaches[first].rows), phases: phases,
+                text: text, center: center, motion: moving(line, side, first, center: center), reach: Reach(rows: reaches[first].rows), phases: phases,
                 piece: .init(text: text, startCs: own[first].startCs, endCs: last.endCs, center: center, length: high - low),
                 shares: shares.map { shares in group.pieces.flatMap { place in (place > first ? pieces[place].space.map { _ in 0 } : []) + shares[place] } }
             )
@@ -103,7 +103,7 @@ extension KaraokeLineAnimator {
                 // Whatever happens, a syllable is there when it is sung.
                 for passage in arrivals {
                     let letter = passage.lead(place), time = passage.start(place, letter)
-                    add(passage, passage.unit(place, letter), at: min(time, start), isClear: time + passage.length <= start, to: &own)
+                    add(passage, passage.unit(place, letter), at: min(time, start), isClear: time + passage.length <= start, to: &own, center: piece.center)
                 }
                 from = min(arrivals.map { $0.start(place, $0.lead(place)) }.max() ?? 0, start)
             }
@@ -112,7 +112,7 @@ extension KaraokeLineAnimator {
             } else {
                 for passage in departures {
                     let letter = passage.lead(place), time = min(max(passage.start(place, letter), end - passage.length), durationMs - passage.length)
-                    add(passage, passage.unit(place, letter), at: time, isClear: time >= end, to: &own)
+                    add(passage, passage.unit(place, letter), at: time, isClear: time >= end, to: &own, center: piece.center)
                 }
                 until = max(departures.map { $0.start(place, $0.lead(place)) + $0.length }.min() ?? durationMs, end)
             }
@@ -127,7 +127,7 @@ extension KaraokeLineAnimator {
                     let window = window(number)
                     guard !window.isEmpty else { return nil }
                     var letter = letter
-                    letter.motion = moving(motion, side, place, number)
+                    letter.motion = moving(motion, side, place, number, center: letter.center)
                     letter.phases = isLead ? [window, 0..<0, 0..<0] : [0..<0, 0..<0, window]
                     return letter
                 }
@@ -161,7 +161,7 @@ extension KaraokeLineAnimator {
     /// Whether something of a syllable is left when it was sung.
     private var detachesNothing: Bool { animation.popOff?.structure != .detachOnly }
     /// Whether a syllable that was sung looks different from the usual color, so it cannot be one text with the others.
-    private var changesSungText: Bool { animation.glowOutline != nil || animation.popOff != nil || animation.beats[.fadeSung] != nil || animation.fillEffect == .reverseFade }
+    private var changesSungText: Bool { animation.glowOutline != nil || animation.popOff != nil || animation.beats[.fadeSung] != nil || animation.fillEffect == .reverseFade || animation.signatures.contains(where: \.changesSungText) }
 
     private func rowRanges(_ range: Range<Int>, _ pieces: [KaraokeLineLayout.Piece], _ rows: [CGRect]) -> [Range<Int>] {
         var ranges: [Range<Int>] = []

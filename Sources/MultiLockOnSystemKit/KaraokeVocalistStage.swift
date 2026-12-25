@@ -409,7 +409,7 @@ struct KaraokeSungLine {
         }
         let layout = layout(at: look, times: timeline, hasLetters: parts.contains { moving($0).needsLetters })
         /// - Parameter limits: Of all events, and of the shapes among them.
-        func draw(_ part: KaraokeSungLook, _ pieces: [KaraokeLineLayout.Piece], isWhole: Bool, limits: (all: Int, shapes: Int)) -> [(style: String, event: KaraokeAnimatedEvent)] {
+        func draw(_ part: KaraokeSungLook, _ pieces: [KaraokeLineLayout.Piece], isWhole: Bool, isFirst: Bool = false, limits: (all: Int, shapes: Int)) -> [(style: String, event: KaraokeAnimatedEvent)] {
             guard !pieces.isEmpty else { return [] }
             let rows: [CGRect] = isWhole ? layout.letters.rows : pieces.chunked { abs($0.center.y - $1.center.y) < 1 }.map { row in
                 row.reduce(CGRect.null) { $0.union(CGRect(x: $1.center.x - $1.length / 2, y: $1.center.y - part.font.fontSize / 2, width: $1.length, height: part.font.fontSize)) }
@@ -424,6 +424,8 @@ struct KaraokeSungLine {
             )
             (animator.fontScale, animator.fontSpacing) = (CGSize(width: part.font.scaleX / 100, height: part.font.scaleY / 100), part.font.spacing)
             animator.sound = sound
+            // 19n: all parts of a line go around its middle, and one of them has its frame.
+            (animator.wholeBox, animator.drawsFrame) = (layout.letters.box, isFirst)
             let anchor = isWhole ? look.room.point : CGPoint(x: own.box.midX, y: own.box.midY)
             // The whole line as the player lays it out itself, with every syllable of it.
             let sung = isWhole ? zip(entries, times(of: layout.letters, timeline)).map { KaraokeTimedText(text: $0.text, startCs: $1.lowerBound, endCs: $1.upperBound) } : texts
@@ -439,7 +441,7 @@ struct KaraokeSungLine {
         let left = limit - rows.count, pieces = layout.letters.pieces, isWhole = parts.count == 1 && !hasRuby
         for number in parts.indices {
             let own = isWhole ? pieces : pieces.filter { entries[$0.syllable].part == number }
-            rows += draw(parts[number], own, isWhole: isWhole, limits: (max(1, left * own.count / max(1, pieces.count)), KaraokeParticleLayer.maxEventsPerLine * own.count / max(1, pieces.count)))
+            rows += draw(parts[number], own, isWhole: isWhole, isFirst: number == 0, limits: (max(1, left * own.count / max(1, pieces.count)), KaraokeParticleLayer.maxEventsPerLine * own.count / max(1, pieces.count)))
         }
         return rows
     }

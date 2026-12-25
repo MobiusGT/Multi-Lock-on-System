@@ -1,0 +1,239 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - 19n Whole lines that enter, leave, and knock each other away
+
+/// A way in or out that moves all of a line, with bars, sparks or light around it. After section 4 of
+/// `docs/reference/karaoke_signature_fx_line_to_line_transitions_reference.md`, like everything in this file.
+public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable {
+    /// From one edge of the picture to the other, with a faint wake.
+    case conveyorRibbon
+    /// Falls, gives way and springs up. A trapdoor opens below it at the end.
+    case gravitySlamBounce
+    /// Letters from the edges of the picture lock into place.
+    case shatterReassembly
+    /// Two thin bars open and uncover the line.
+    case cinematicLetterbox
+    /// Pulled in and stretched, and drawn together into one spark.
+    case magneticVacuum
+    /// Around its own middle, so the next line takes the same place.
+    case pageFlipRevolving
+    /// Behind a seam of light.
+    case crossWipeCurtain
+}
+
+/// What happens between two lines that are close.
+public enum KaraokeLineHandoffMode: String, CaseIterable, Codable, Sendable {
+    case none
+    /// The next line pushes this one out of its place.
+    case knockOff
+    /// A blade of light cuts this line into bands, and the next line is behind it.
+    case slashIntoPieces
+}
+
+/// Where the line that leaves is knocked to. The next one comes from the other side.
+public enum KaraokeKnockOffDirection: String, CaseIterable, Codable, Sendable {
+    case left, right, top, bottom, topLeft, topRight, bottomLeft, bottomRight
+
+    /// Right and down on the screen, one long.
+    public var vector: CGVector {
+        let half = 0.5.squareRoot()
+        return switch self {
+        case .left: CGVector(dx: -1, dy: 0)
+        case .right: CGVector(dx: 1, dy: 0)
+        case .top: CGVector(dx: 0, dy: -1)
+        case .bottom: CGVector(dx: 0, dy: 1)
+        case .topLeft: CGVector(dx: -half, dy: -half)
+        case .topRight: CGVector(dx: half, dy: -half)
+        case .bottomLeft: CGVector(dx: -half, dy: half)
+        case .bottomRight: CGVector(dx: half, dy: half)
+        }
+    }
+}
+
+/// How two lines hit each other.
+public enum KaraokeKnockOffPhysics: String, CaseIterable, Codable, Sendable {
+    /// The next line stops at its place, and this one speeds away.
+    case billiardBump
+    /// This line falls over its far corner.
+    case dominoTopple
+    /// Both move together, edge to edge.
+    case slidingPush
+    /// The next line goes a little too far and comes back.
+    case springRicochet
+    /// This line spins and falls out of the picture.
+    case tumbleKnockAway
+}
+
+/// How a line comes in, goes out, and hands over to the next one.
+public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendable {
+    public static let bandRange = 2...4
+    public static let windowRange = 100...1_000
+    public static let durationRange = 150...1_200
+    public static let usualWindowMs = 450
+    public static let usualDurationMs = 450
+
+    /// Nil leaves the side to the entrance and the exit of the choreography.
+    public var entryTransition: KaraokeWholeLineTransition?
+    public var exitTransition: KaraokeWholeLineTransition?
+    /// Between two lines that both have one, and in place of the transitions above.
+    public var handoffMode: KaraokeLineHandoffMode
+    public var knockOffDirection: KaraokeKnockOffDirection
+    public var knockOffPhysics: KaraokeKnockOffPhysics
+    /// Of a line that is cut.
+    public var slashBandCount: Int
+    /// Lines that are further apart than this come and go on their own.
+    public var handoffWindowMs: Int
+    /// Of an entry or an exit.
+    public var durationMs: Int
+
+    public init(
+        entry: KaraokeWholeLineTransition? = nil, exit: KaraokeWholeLineTransition? = nil, handoff: KaraokeLineHandoffMode = .none, direction: KaraokeKnockOffDirection = .left,
+        physics: KaraokeKnockOffPhysics = .billiardBump, bands: Int = 3, windowMs: Int = usualWindowMs, durationMs: Int = usualDurationMs
+    ) {
+        func clamped(_ value: Int, _ range: ClosedRange<Int>) -> Int { min(max(value, range.lowerBound), range.upperBound) }
+        (entryTransition, exitTransition, handoffMode, knockOffDirection, knockOffPhysics) = (entry, exit, handoff, direction, physics)
+        (slashBandCount, handoffWindowMs, self.durationMs) = (clamped(bands, Self.bandRange), clamped(windowMs, Self.windowRange), clamped(durationMs, Self.durationRange))
+    }
+
+    public var isEmpty: Bool { entryTransition == nil && exitTransition == nil && handoffMode == .none }
+
+    /// What this version does not know is left out, and numbers are put into their ranges.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), usual = Self()
+        func read<Value: Decodable>(_ key: CodingKeys, _ usual: Value) -> Value { (try? c.decodeIfPresent(Value.self, forKey: key)) ?? usual }
+        self.init(
+            entry: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .entryTransition), exit: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .exitTransition),
+            handoff: read(.handoffMode, .none), direction: read(.knockOffDirection, usual.knockOffDirection), physics: read(.knockOffPhysics, usual.knockOffPhysics),
+            bands: read(.slashBandCount, usual.slashBandCount), windowMs: read(.handoffWindowMs, usual.handoffWindowMs), durationMs: read(.durationMs, usual.durationMs)
+        )
+    }
+}
+
+// MARK: - Two lines and the time between them
+
+/// A line that hands over to the next one. Both of them know the same times.
+public struct KaraokeLineHandoff: Equatable, Hashable, Sendable {
+    /// Two lines that follow each other at once still need some time, half of it before and half of it after the change.
+    static let shortestMs = 360
+
+    /// Of the line that leaves.
+    public var config: KaraokeLineTransitionConfig
+    /// From the end of one line to the start of the other, in whole hundredths of a second.
+    public var gapMs: Int
+    /// How long the text of the other line is, in pixels of the script. 0 when nobody measured it.
+    public var partnerLength: Double
+
+    public init(config: KaraokeLineTransitionConfig, gapMs: Int, partnerLength: Double = 0) {
+        (self.config, self.gapMs, self.partnerLength) = (config, max(0, gapMs) / 10 * 10, partnerLength)
+    }
+
+    /// From when the next line can be seen to when this one is gone.
+    var lengthMs: Int { max(gapMs, Self.shortestMs) }
+    /// How long the next line can be seen before this one was sung.
+    var earlyMs: Int { (lengthMs - gapMs) / 20 * 10 }
+    /// When they touch, from the start of the handoff: never before this line was sung.
+    var contactMs: Int { earlyMs + gapMs / 20 * 10 }
+    /// Before the next line is sung, and after this one was.
+    var leadInMs: Int { gapMs + earlyMs }
+    var leadOutMs: Int { lengthMs - earlyMs }
+}
+
+/// A line of a pair, such as Romaji and Japanese that are sung together.
+public struct KaraokeTrackPair: Equatable, Hashable, Sendable {
+    public var config: KaraokePairedTrackFXConfig
+    /// False for the first one of the script, and for Romaji on the Karaoke page.
+    public var isSecond: Bool
+
+    public init(config: KaraokePairedTrackFXConfig, isSecond: Bool) { (self.config, self.isSecond) = (config, isSecond) }
+}
+
+/// What two texts do against each other while they are sung together. It does nothing to a line that is alone.
+public struct KaraokePairedTrackFXConfig: Codable, Equatable, Hashable, Sendable {
+    /// Pixels of a 720p video.
+    public static let panRange = 0.0...60.0
+    public static let usualPan = 18.0
+
+    /// The second text goes from the color of sung syllables to the one of those that come next.
+    public var opposingColorInversion: Bool
+    /// How far the first text goes to the right of its place, and starts to the left of it. The second one goes the other way. 0 for still ones.
+    public var counterPanDeltaPx: Double
+
+    public init(opposingColorInversion: Bool = true, counterPanDeltaPx: Double = usualPan) {
+        self.opposingColorInversion = opposingColorInversion
+        self.counterPanDeltaPx = counterPanDeltaPx.isFinite ? min(max(counterPanDeltaPx, Self.panRange.lowerBound), Self.panRange.upperBound) : 0
+    }
+
+    public var isEmpty: Bool { !opposingColorInversion && counterPanDeltaPx == 0 }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            opposingColorInversion: (try? c.decodeIfPresent(Bool.self, forKey: .opposingColorInversion)) ?? false,
+            counterPanDeltaPx: (try? c.decodeIfPresent(Double.self, forKey: .counterPanDeltaPx)) ?? 0
+        )
+    }
+}
+
+// MARK: - In an animation
+
+extension KaraokeAnimation {
+    /// The transitions of its choreography. A line without a choreography gets an empty one for them, which goes away with them.
+    public var lineTransition: KaraokeLineTransitionConfig? {
+        get { choreography?.transition }
+        set { change(\.transition, newValue.flatMap { $0.isEmpty ? nil : $0 }) }
+    }
+
+    /// What its choreography does with a line that is sung at the same time.
+    public var pairedTrackFX: KaraokePairedTrackFXConfig? {
+        get { choreography?.pairedFX }
+        set { change(\.pairedFX, newValue.flatMap { $0.isEmpty ? nil : $0 }) }
+    }
+
+    private mutating func change<Value>(_ part: WritableKeyPath<KaraokeLineChoreography, Value?>, _ value: Value?) {
+        let empty = KaraokeLineChoreography(entrance: nil)
+        guard choreography != nil || value != nil else { return }
+        var choreography = choreography ?? empty
+        choreography[keyPath: part] = value
+        self.choreography = value == nil && choreography == empty ? nil : choreography
+    }
+}
+
+// MARK: - In the animator
+
+extension KaraokeLineAnimator {
+    /// Around the whole line, also for a part of it.
+    var frameBox: CGRect { wholeBox ?? box }
+
+    /// The way of a text that has a partner, over all of its time: `\move(x-Δ,y,x+Δ,y)`, or the other way round.
+    var pan: KaraokeTrack {
+        guard let pair = place.pair, pair.config.counterPanDeltaPx > 0, durationMs > 0 else { return .constant(0) }
+        let reach = pair.config.counterPanDeltaPx * unit * (pair.isSecond ? 1 : -1)
+        return KaraokeTrack([(0, reach), (durationMs, -reach)])
+    }
+
+    /// The looks of the second text of a pair, with its two colors changed for each other.
+    func paired(_ looks: [Look]) -> [Look] {
+        guard let pair = place.pair, pair.isSecond, pair.config.opposingColorInversion, isSung else { return looks }
+        return looks.map { look in
+            guard var colors = look.colors else { return look }
+            var look = look
+            (colors.sung, colors.next) = (colors.next, colors.sung)
+            look.colors = colors
+            look.tags.append("\\1c\(colors.sung)\\2c\(colors.next)")
+            return look
+        }
+    }
+
+    /// Syllables where they are while they are sung, for everything that is drawn around them.
+    func panned(_ pieces: [KaraokeLineLayout.Piece]) -> [KaraokeLineLayout.Piece] {
+        let pan = pan
+        guard pan.points.count > 1 else { return pieces }
+        return pieces.map { piece in
+            let away = pan.value(at: (piece.startCs + piece.endCs) * 5)
+            var piece = piece
+            if isVertical { piece.center.y += away } else { piece.center.x += away }
+            return piece
+        }
+    }
+}

@@ -7,12 +7,16 @@ import Foundation
 public enum GradientTarget: String, CaseIterable, Codable, Sendable {
     /// `\1c`: the letters.
     case fill
+    /// 19n: `\2c`: the letters that come next.
+    case secondary
     /// `\3c`: their edges.
     case outline
     case both
 
-    var hasFill: Bool { self != .outline }
-    var hasOutline: Bool { self != .fill }
+    var hasFill: Bool { self == .fill || self == .both }
+    var hasOutline: Bool { self == .outline || self == .both }
+    /// 19n
+    var hasNext: Bool { self == .secondary }
 }
 
 /// Which way a gradient runs.
@@ -25,9 +29,26 @@ public enum GradientMode: String, CaseIterable, Codable, Sendable {
     case horizontalPerSyllable
     /// The same step from letter to letter, also into the next row.
     case perCharacterStep
+    // 19n
+    /// From the top of the first letter to the foot of the last one: every letter has bands of its own.
+    case diagonal
+    /// From the top to the bottom, up and down along the row.
+    case wave
 
     /// Whether single letters have colors of their own.
     var isAlong: Bool { self != .vertical }
+    /// 19n: whether it needs bands with a `\clip` each.
+    var isAcross: Bool { self == .vertical || self == .diagonal || self == .wave }
+
+    /// 19n: the place in the colors for a place along the row and one across it, all from 0 to 1.
+    func place(_ along: Double, _ across: Double) -> Double {
+        switch self {
+        case .vertical: across
+        case .horizontalLine, .horizontalPerSyllable, .perCharacterStep: along
+        case .diagonal: 0.65 * along + 0.35 * across
+        case .wave: min(1, max(0, across + 0.35 * sin(4 * .pi * along)))
+        }
+    }
 }
 
 /// Two to five colors in place of the one color of sung syllables, of the edges, or of both.
@@ -36,6 +57,11 @@ public struct KaraokeGradientConfig: Codable, Equatable, Hashable, Sendable {
     /// Of a gradient from the top to the bottom.
     public static let bandCount = 8
     public static let ultraBandCount = 12
+    /// 19n: of one with bands and letters at once.
+    static let letterBandCount = 5
+    /// 19n: seconds from the first color to the last one and back.
+    public static let flowRange = 0.5...8.0
+    public static let usualFlow = 2.4 // grid: ok seconds, not layout
 
     /// `#RRGGBB`, from the top or from the start of the line.
     public var stops: [String]
@@ -45,14 +71,30 @@ public struct KaraokeGradientConfig: Codable, Equatable, Hashable, Sendable {
     public var mode: GradientMode
     /// Twelve bands in place of eight.
     public var isUltra: Bool
+    // 19n: all three are off in everything that was saved before.
+    /// From the bottom to the top, or from the end of the line to its start.
+    public var isReversed: Bool
+    /// Seconds from the first color to the last one and back, while they run through the letters. Nil for colors that stay.
+    public var flowSeconds: Double?
+    /// Whether the bands go up and down with the letters, and make way for one color while the letters turn.
+    public var isMotionSynced: Bool
 
-    public init(stops: [String], outlineStops: [String] = [], target: GradientTarget = .fill, mode: GradientMode = .vertical, isUltra: Bool = false) {
+    public init(
+        stops: [String], outlineStops: [String] = [], target: GradientTarget = .fill, mode: GradientMode = .vertical, isUltra: Bool = false, isReversed: Bool = false,
+        flowSeconds: Double? = nil, isMotionSynced: Bool = false
+    ) {
         (self.stops, self.outlineStops, self.target, self.mode, self.isUltra) = (stops, outlineStops, target, mode, isUltra)
+        (self.isReversed, self.flowSeconds, self.isMotionSynced) = (isReversed, flowSeconds, isMotionSynced)
     }
 
-    public init(_ palette: KaraokeGradientPalette, target: GradientTarget = .fill, mode: GradientMode = .vertical, isUltra: Bool = false) {
-        self.init(stops: palette.stops, target: target, mode: mode, isUltra: isUltra)
+    public init(
+        _ palette: KaraokeGradientPalette, target: GradientTarget = .fill, mode: GradientMode = .vertical, isUltra: Bool = false, isReversed: Bool = false,
+        flowSeconds: Double? = nil, isMotionSynced: Bool = false
+    ) {
+        self.init(stops: palette.stops, target: target, mode: mode, isUltra: isUltra, isReversed: isReversed, flowSeconds: flowSeconds, isMotionSynced: isMotionSynced)
     }
+
+    private enum CodingKeys: String, CodingKey { case stops, outlineStops, target, mode, isUltra, isReversed, flowSeconds, isMotionSynced }
 
     /// Without two colors there is no gradient, and the animation then goes without one.
     public init(from decoder: Decoder) throws {
@@ -62,7 +104,10 @@ public struct KaraokeGradientConfig: Codable, Equatable, Hashable, Sendable {
         }
         self.init(
             stops: colors(.stops), outlineStops: colors(.outlineStops), target: try c.decode(GradientTarget.self, forKey: .target),
-            mode: try c.decode(GradientMode.self, forKey: .mode), isUltra: (try? c.decodeIfPresent(Bool.self, forKey: .isUltra)) ?? false
+            mode: try c.decode(GradientMode.self, forKey: .mode), isUltra: (try? c.decodeIfPresent(Bool.self, forKey: .isUltra)) ?? false,
+            isReversed: (try? c.decodeIfPresent(Bool.self, forKey: .isReversed)) ?? false,
+            flowSeconds: (try? c.decodeIfPresent(Double.self, forKey: .flowSeconds)).flatMap { $0.isFinite ? min(max($0, Self.flowRange.lowerBound), Self.flowRange.upperBound) : nil },
+            isMotionSynced: (try? c.decodeIfPresent(Bool.self, forKey: .isMotionSynced)) ?? false
         )
         guard stops.count >= Self.stopRange.lowerBound else {
             throw DecodingError.dataCorruptedError(forKey: .stops, in: c, debugDescription: "A gradient has two to five colors")
@@ -70,7 +115,26 @@ public struct KaraokeGradientConfig: Codable, Equatable, Hashable, Sendable {
         if outlineStops.count < Self.stopRange.lowerBound { outlineStops = [] }
     }
 
-    public var bands: Int { isUltra ? Self.ultraBandCount : Self.bandCount }
+    /// What it does not have is not written, so a gradient of before is the same text as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(stops, forKey: .stops)
+        try c.encode(outlineStops, forKey: .outlineStops)
+        try c.encode(target, forKey: .target)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(isUltra, forKey: .isUltra)
+        if isReversed { try c.encode(true, forKey: .isReversed) }
+        try c.encodeIfPresent(flowSeconds, forKey: .flowSeconds)
+        if isMotionSynced { try c.encode(true, forKey: .isMotionSynced) }
+    }
+
+    public var bands: Int { mode.isAlong ? Self.letterBandCount : isUltra ? Self.ultraBandCount : Self.bandCount }
+
+    /// 19n: **Flip Direction**: the first color is where the last one was.
+    public mutating func flip() { isReversed.toggle() }
+
+    /// 19n: the place in the colors for one from the top or the start of the line.
+    func place(_ share: Double) -> Double { isReversed ? 1 - share : share }
 
     /// One more color, halfway between the last two, so the others stay as they are.
     public static func addStop(to stops: inout [String]) {
@@ -130,15 +194,26 @@ extension KaraokeLineAnimator {
     struct Ink: Equatable {
         var sung: String
         var outline: String
+        // 19n
+        /// Before the syllable is sung. Nil for the usual second color.
+        var next: String?
+        /// Its place in a gradient that flows.
+        var place: Double?
     }
 
     /// The colors at a place of the gradient. What it does not color stays as it is.
     func ink(at share: Double, _ look: Look) -> Ink? {
         guard let colors = look.colors else { return nil }
         guard let gradient = animation.gradient else { return Ink(sung: colors.sung, outline: colors.outline) }
-        return Ink(
-            sung: gradient.target.hasFill ? gradient.fillColor(at: share) : colors.sung,
-            outline: gradient.target.hasOutline ? gradient.outlineColor(at: share) : colors.outline
+        return ink(gradient, at: gradient.place(share), colors)
+    }
+
+    /// 19n: at a place that is turned around already.
+    func ink(_ gradient: KaraokeGradientConfig, at place: Double, _ colors: (sung: String, next: String, outline: String, flash: String, flashOutline: String)) -> Ink {
+        Ink(
+            sung: gradient.target.hasFill ? gradient.fillColor(at: place) : colors.sung,
+            outline: gradient.target.hasOutline ? gradient.outlineColor(at: place) : colors.outline,
+            next: gradient.target.hasNext ? gradient.fillColor(at: place) : nil, place: gradient.flowSeconds == nil ? nil : place
         )
     }
 
@@ -158,7 +233,7 @@ extension KaraokeLineAnimator {
                 switch mode {
                 case .vertical, .perCharacterStep: return total > 1 ? Double(number) / Double(total - 1) : 0
                 case .horizontalPerSyllable: return visible > 1 ? Double(own) / Double(visible - 1) : 0.5
-                case .horizontalLine:
+                case .horizontalLine, .diagonal, .wave:
                     let row = rows.first { $0.insetBy(dx: -1, dy: -1).contains(piece.center) } ?? box
                     let (low, length) = isVertical ? (row.minY, row.height) : (row.minX, row.width)
                     return length > 0 ? min(1, max(0, (middle - low) / length)) : 0
@@ -173,13 +248,14 @@ extension KaraokeLineAnimator {
     }
 
     /// The colors of every letter of a line in one event, and how wide each letter is. Nil without a gradient along it.
-    func lineInks(_ layout: KaraokeLineLayout, _ look: Look) -> (inks: [Ink], widths: [Double])? {
+    /// - Parameter across: 19n: where the band of the event is in its row, from 0 to 1.
+    func lineInks(_ layout: KaraokeLineLayout, _ look: Look, across: Double = 0.5) -> (inks: [Ink], widths: [Double])? {
         guard look.colors != nil, let shares = shares(layout.pieces, rows: layout.rows) else { return nil }
         var inks: [Ink] = [], widths: [Double] = []
         for (piece, shares) in zip(layout.pieces, shares) {
             var left = (isVertical ? piece.center.y : piece.center.x) - piece.length / 2
             for ((letter, edge), share) in zip(zip(piece.text, piece.edges(isVertical: isVertical)), shares) {
-                if !letter.isWhitespace, let ink = ink(at: share, look) {
+                if !letter.isWhitespace, let ink = ink(at: animation.gradient?.mode.place(share, across) ?? share, look) {
                     inks.append(ink)
                     widths.append(edge - left)
                 }
@@ -190,10 +266,16 @@ extension KaraokeLineAnimator {
     }
 
     /// The colors of every character of a text with a place of its own.
-    func letterInks(of cell: Cell, isNext: Bool, stroke: Stroke, look: Look) -> [Ink]? {
-        guard look.colors != nil, !stroke.isSolid, let gradient = animation.gradient, !isNext || gradient.target.hasOutline,
-              let shares = cell.shares, shares.count == cell.text.count, slices(cell, isNext: isNext, stroke: stroke, look: look).isEmpty else { return nil }
-        return Self.distinct(shares.compactMap { ink(at: $0, look) })
+    /// - Parameter across: 19n: where the band of the event is in its row, from 0 to 1.
+    func letterInks(of cell: Cell, _ shot: Shot, look: Look, across: Double = 0.5) -> [Ink]? {
+        guard look.colors != nil, !shot.stroke.isSolid, let gradient = animation.gradient, shows(gradient, shot),
+              let shares = cell.shares, shares.count == cell.text.count, slices(cell, shot, look: look).isEmpty else { return nil }
+        return Self.distinct(shares.compactMap { ink(at: gradient.mode.place($0, across), look) })
+    }
+
+    /// 19n: whether anything of a gradient can be seen in an event.
+    func shows(_ gradient: KaraokeGradientConfig, _ shot: Shot) -> Bool {
+        gradient.target.hasOutline || !shot.isNext && gradient.target.hasFill || shot.showsNext && gradient.target.hasNext
     }
 
     /// How wide the characters of a text are, as shares of a sweep.

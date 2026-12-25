@@ -50,7 +50,9 @@ struct KaraokeAnimationEffects: View {
     private func rows(of part: Browser.Part) -> some View {
         switch part {
         case .choreography: KaraokeChoreographyEditor(steps: steps)
-        case .entrance, .exit, .fill, .beat: groups(browser.groups(of: part), of: part)
+        case .transition: KaraokeTransitionEditor(steps: steps)
+        case .paired: KaraokePairedTrackEditor(steps: steps)
+        case .entrance, .exit, .fill, .beat, .signature: groups(browser.groups(of: part), of: part)
         case .particles: particles
         case .backdrop: backdrop
         }
@@ -96,6 +98,9 @@ struct KaraokeAnimationEffects: View {
         case .backdrop(let category):
             pills(category.variants, in: group, of: part, title: \.title, help: \.help, chosen: choice.animation.backdrop?.variant, set: Self.setBackdrop)
             if let variant = choice.animation.backdrop?.variant, variant.category == category { KaraokeSlotNote(variant.help + ".") }
+        // 19n
+        case .signature(let category):
+            ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeSignatureRow(kind: $0, steps: steps) }
         }
     }
 
