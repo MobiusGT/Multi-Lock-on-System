@@ -370,16 +370,11 @@ public enum KaraokeEngine: Sendable {
             }
             // 19g: the texts of a line share what one line may draw. Ruby is too small for shapes.
             let texts = (config.showRomaji ? 1 : 0) + (!drawsJapanese || blocks.isEmpty ? 0 : frame == nil ? 1 : columnCount(blocks, metrics: m))
+            var parts: [(part: Part, margins: (left: Int, right: Int)?)] = []
             /// 19d-2: a part of the line that stands still, or its events with the effects of the page.
             func emit(_ part: Part, _ margins: (left: Int, right: Int)? = nil) {
                 guard !config.animation.isEmpty else { return emit(part.layer, part.style, part.text(config.tagStyle), margins) }
-                let from = centiseconds(start), limit = part.style == rubyStyle ? 0 : KaraokeParticleLayer.maxEventsPerLine / max(1, texts)
-                for (style, event) in animated(part, totalCs: max(1, centiseconds(end) - from), margins: margins, config: config, metrics: m, particleLimit: limit) {
-                    events.append((events.count, ASSNonDialogueEvent(
-                        layer: event.layer, startMs: (from + event.startCs) * 10, endMs: (from + event.endCs) * 10, style: style,
-                        marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0), rawText: event.text
-                    )))
-                }
+                parts.append((part, margins))
             }
 
             if drawsJapanese, !blocks.isEmpty {
@@ -407,6 +402,16 @@ public enum KaraokeEngine: Sendable {
                     layer: 0, style: translationStyle, tags: fs, isSung: false,
                     blocks: words.enumerated().map { Block(cs: 0, body: $1, trail: $0 < words.count - 1 ? " " : "") }, size: translation.size, place: .bottom
                 ), margins)
+            }
+            // 19h: together they stay within what one line may draw.
+            let from = centiseconds(start)
+            for (part, animated) in zip(parts, animated(parts, totalCs: max(1, centiseconds(end) - from), config: config, metrics: m, texts: texts)) {
+                for (style, event) in animated {
+                    events.append((events.count, ASSNonDialogueEvent(
+                        layer: event.layer, startMs: (from + event.startCs) * 10, endMs: (from + event.endCs) * 10, style: style,
+                        marginL: String(part.margins?.left ?? 0), marginR: String(part.margins?.right ?? 0), rawText: event.text
+                    )))
+                }
             }
         }
 
@@ -898,10 +903,30 @@ extension KaraokeEngine {
 
     // MARK: 19d-2 Animation
 
+    /// 19h: the events of all texts of one line. When they are too many together, ruby and the translation get less than the lyrics.
+    /// - Parameter texts: How many of them share the shapes.
+    private static func animated(
+        _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics: Metrics, texts: Int
+    ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
+        func events(_ limit: (Part) -> Int) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
+            parts.map { part, margins in
+                animated(part, totalCs: totalCs, margins: margins, config: config, metrics: metrics,
+                         particleLimit: part.style == rubyStyle ? 0 : KaraokeParticleLayer.maxEventsPerLine / max(1, texts), eventLimit: limit(part))
+            }
+        }
+        let limit = KaraokeAnimation.maxEventsPerLine, all = events { _ in limit }
+        guard all.reduce(0, { $0 + $1.count }) > limit else { return all }
+        func weight(_ part: Part) -> Int { !part.isSung ? 1 : part.style == rubyStyle ? 2 : 6 }
+        let whole = parts.reduce(0) { $0 + weight($1.part) }
+        return events { limit * weight($0) / max(1, whole) }
+    }
+
     /// The events of one text with its glow. The translation is not sung, so it only comes in and goes out with the others.
-    /// - Parameter particleLimit: 19g: how many events the shapes of this text may have.
+    /// - Parameters:
+    ///   - particleLimit: 19g: how many events the shapes of this text may have.
+    ///   - eventLimit: 19h: how many it may have in all.
     static func animated(
-        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int
+        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int, eventLimit: Int
     ) -> [(style: String, event: KaraokeAnimatedEvent)] {
         let syllables = KaraokeTimedText.timeline(part.blocks.map { ($0.display, $0.cs) }, leadCs: part.delayCs, totalCs: totalCs)
         let isJapanese = part.style == japaneseStyle || part.style == rubyStyle, japanese = fontField(config.japaneseFontName), latin = fontField(config.romajiFontName)
@@ -939,7 +964,7 @@ extension KaraokeEngine {
         let splits = part.isSung && KaraokeLineAnimator.splits(animation, layout)
         var looks = [KaraokeLineAnimator.Look(
             colors: KaraokeLineAnimator.colors(
-                sung: config.highlightColorHex, next: config.baseColorHex, outline: config.outlineColorHex, glow: config.hasGlow ? config.glowColorHex : ""
+                sung: part.isSung ? config.highlightColorHex : config.baseColorHex, next: config.baseColorHex, outline: config.outlineColorHex, glow: config.hasGlow ? config.glowColorHex : ""
             ),
             outline: m.outline, shadow: m.shadow, blur: 0, layer: part.layer
         )]
@@ -948,8 +973,8 @@ extension KaraokeEngine {
         let animator = KaraokeLineAnimator(
             animation: animation, fill: config.tagStyle, durationCs: totalCs, box: part.curtain.map { layout.box.union($0) } ?? layout.box, isVertical: isVertical,
             canvas: CGSize(width: m.width, height: m.height), fontSize: Double(part.size),
-            tags: [splits ? "" : alignment, part.tags].filter { !$0.isEmpty }, seed: KaraokeDice.seed(part.blocks.map(\.display).joined()),
-            particleLimit: particleLimit, splits: splits
+            tags: [part.tags].filter { !$0.isEmpty }, alignment: alignment, seed: KaraokeDice.seed(part.blocks.map(\.display).joined()),
+            particleLimit: particleLimit, eventLimit: eventLimit, splits: splits
         )
         let events = animator.events(
             part.isSung ? syllables : [], layout: layout, anchor: .init(point: point, isFixed: isFixed), looks: looks

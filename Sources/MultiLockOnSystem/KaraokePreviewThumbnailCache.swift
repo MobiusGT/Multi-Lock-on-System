@@ -14,7 +14,7 @@ actor KaraokePreviewThumbnailCache {
 
     static let maxRenders = 2
     /// Folders that stay when there are more: every preset in about ten sets of colors.
-    static let maxFolders = 400
+    static let maxFolders = 1_300
 
     /// One preset that is being drawn, for everybody who asked for it.
     private struct Render {
@@ -76,8 +76,8 @@ actor KaraokePreviewThumbnailCache {
     }
 
     private func keep(_ image: CGImage, _ name: String) {
-        // Some 100 KB each. A few sets of colors stay at hand.
-        if stills.count >= 160 { stills = [:] }
+        // Some 100 KB each. Every preset stays at hand, in one or two sets of colors.
+        if stills.count >= 320 { stills = [:] }
         stills[name] = image
     }
 

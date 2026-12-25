@@ -359,7 +359,7 @@ struct CueKaraokeStyles {
         let splits = KaraokeLineAnimator.splits(karaoke.animation, layout)
         let animator = KaraokeLineAnimator(
             animation: karaoke.animation, fill: karaoke.tagStyle, durationCs: total, box: layout.box, canvas: canvas, fontSize: Double(font.size),
-            tags: (splits ? [] : isCentered ? ["\\an5"] : isTop ? ["\\an8"] : []) + (isItalic ? ["\\i1"] : []), seed: KaraokeDice.seed(karaoke.text), splits: splits
+            tags: isItalic ? ["\\i1"] : [], alignment: isCentered ? "\\an5" : isTop ? "\\an8" : "", seed: KaraokeDice.seed(karaoke.text), splits: splits
         )
         let events = animator.events(
             syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered), looks: looks, escape: escape

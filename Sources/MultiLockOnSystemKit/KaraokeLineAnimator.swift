@@ -17,6 +17,10 @@ struct KaraokeAnimatedEvent: Equatable {
 ///
 /// 19g: a gradient and a leaning curtain cut an event into bands with a `\clip` each. Glows, afterimages and shapes are events of
 /// their own, below or above those of the line.
+///
+/// 19h: this file has the motion of a line and writes the tags. What makes the cells of a line is in `KaraokeLetterFlights` and
+/// `KaraokePopOff`, the bands and clips in `KaraokeClips`, the rest by the name of its slot. `KaraokeEventBudget` puts all of it
+/// together and keeps a line within its limit.
 struct KaraokeLineAnimator {
     /// How a layer of the line is drawn. The glow is a layer of its own below the line.
     struct Look {
@@ -48,20 +52,27 @@ struct KaraokeLineAnimator {
     let fontSize: Double
     /// Tags for every event, such as `\i1`.
     var tags: [String] = []
+    /// 19h: `\an8` or nothing, for an event with the whole line. Syllables have `\an5`.
+    var alignment = ""
     /// 19g: for the shapes, so each line has its own and always the same ones.
     var seed: UInt64 = 0
     var particleLimit = KaraokeParticleLayer.maxEventsPerLine
+    /// 19h: for everything together.
+    var eventLimit = KaraokeAnimation.maxEventsPerLine
     /// 19g: whether every syllable has events of its own. Nil decides by the animation alone.
     var splits: Bool?
+    /// 19h: less of everything when a line has too many events.
+    var detail = Detail.full
 
     /// Text that is typed over two rows needs a clip for each syllable, because one for the line would open both rows at once.
     static func splits(_ animation: KaraokeAnimation, _ layout: KaraokeLineLayout) -> Bool {
-        animation.splitsSyllables || layout.rows.count > 1 && (animation.entrances[.typewriterReveal] != nil || animation.exits[.typewriterReveal] != nil)
+        animation.splitsSyllables || needsSlices(animation, layout) || layout.rows.count > 1 && (animation.entrances[.typewriterReveal] != nil || animation.exits[.typewriterReveal] != nil)
     }
 
-    private var isSplit: Bool { splits ?? animation.splitsSyllables }
-    private var durationMs: Int { durationCs * 10 }
-    private var scale: Double { canvas.height / 1080 }
+    var isSplit: Bool { splits ?? animation.splitsSyllables }
+    var durationMs: Int { durationCs * 10 }
+    /// Pixels of a 1080p video in pixels of the script.
+    var scale: Double { canvas.height / 1080 }
 
     /// The colors of a style, and those of its flash: white letters with the color of the glow or of the letters around them. White
     /// letters flash in the color of the glow instead.
@@ -73,7 +84,7 @@ struct KaraokeLineAnimator {
 
     // MARK: Tracks
 
-    private struct Motion {
+    struct Motion {
         var scale = KaraokeTrack.constant(100)
         /// Added to what the look has.
         var blur = KaraokeTrack.constant(0)
@@ -100,13 +111,33 @@ struct KaraokeLineAnimator {
         var faded = KaraokeTrack.constant(0)
         /// How much of a letter is there. Nil when all of the line comes and goes together.
         var presence: KaraokeTrack?
+        // 19h
+        /// Whether the shadow stays as light as the one of the style while the letters come and go.
+        var keepsShadow = false
+        /// `\fax`: how far the letters lean.
+        var shear = KaraokeTrack.constant(0)
+        /// From 0 to 1: white edges, edges in the color of the glow, and black ones.
+        var whiteEdge = KaraokeTrack.constant(0)
+        var glowEdge = KaraokeTrack.constant(0)
+        var blackEdge = KaraokeTrack.constant(0)
+        /// From 0 to 1: how much of the inside of the letters is gone.
+        var hollow = KaraokeTrack.constant(0)
+        /// Added to the shadow, which then has the color of the glow.
+        var drop = KaraokeTrack.constant(0)
+        /// From 0 to 1, how much the letters have of another color: ice or warm light.
+        var tint = KaraokeTrack.constant(0)
+        var tintColor = "&HFFFFFF&"
+        /// Around what a text turns when it is not its own middle.
+        var origin: CGPoint?
+        /// Whether the text may leave the curtain.
+        var isFree = false
     }
 
     /// Whole hundredths of a second, and never more than half of the line.
-    private func length(_ amount: KaraokeEffectAmount, _ usual: Double) -> Int { min(max(1, Int((usual / amount.safe.speed / 10).rounded())), durationCs / 2) * 10 }
+    func length(_ amount: KaraokeEffectAmount, _ usual: Double) -> Int { min(max(1, Int((usual / amount.safe.speed / 10).rounded())), durationCs / 2) * 10 }
 
     /// From a value to the usual one while the line comes in, and to another one while it goes out.
-    private func track(
+    func track(
         _ effect: KaraokeLineEffect, _ usualMs: Double, rest: Double, from: (Double) -> Double, to: (Double) -> Double, overshoot: Double = 0
     ) -> KaraokeTrack {
         var points: [(Int, Double)] = []
@@ -122,7 +153,7 @@ struct KaraokeLineAnimator {
         return points.isEmpty ? .constant(rest) : KaraokeTrack(points)
     }
 
-    private var fades: (in: Int, out: Int) {
+    var fades: (in: Int, out: Int) {
         (animation.entrances[.fade].map { length($0, 250) } ?? 0, animation.exits[.fade].map { length($0, 250) } ?? 0)
     }
 
@@ -133,12 +164,12 @@ struct KaraokeLineAnimator {
     }
 
     /// How far the curtain is open, and how far it has closed again from the other side.
-    private var curtain: (open: KaraokeTrack, closed: KaraokeTrack) {
+    var curtain: (open: KaraokeTrack, closed: KaraokeTrack) {
         let start = animation.entrances[.wipe].map { length($0, 500) }, end = animation.exits[.wipe].map { length($0, 500) }
         return (start.map { KaraokeTrack([(0, 0), ($0, 1)]) } ?? .constant(1), end.map { KaraokeTrack([(durationMs - $0, 0), (durationMs, 1)]) } ?? .constant(0))
     }
 
-    private var lineMotion: Motion {
+    var lineMotion: Motion {
         var motion = Motion()
         motion.scale = track(.scale, 300, rest: 100, from: { max(5, 100 - 50 * $0) }, to: { max(5, 100 - 50 * $0) }, overshoot: 8)
         motion.blur = track(.blur, 350, rest: 0, from: { 12 * scale * $0 }, to: { 12 * scale * $0 })
@@ -146,6 +177,7 @@ struct KaraokeLineAnimator {
         motion.slide = track(.slide, 400, rest: 0, from: { -0.08 * canvas.width * $0 }, to: { 0.08 * canvas.width * $0 })
         motion.lean = track(.flip3D, 420, rest: 0, from: { _ in 90 }, to: { _ in -90 })
         drop(&motion)
+        addNewEffects(&motion)
         return motion
     }
 
@@ -168,7 +200,7 @@ struct KaraokeLineAnimator {
     }
 
     /// 19g: the two halves of a row come from outside and leave the same way.
-    private func converge(_ piece: KaraokeLineLayout.Piece, rows: [CGRect], _ motion: inout Motion) {
+    func converge(_ piece: KaraokeLineLayout.Piece, rows: [CGRect], _ motion: inout Motion) {
         guard animation.entrances[.splitHalfConverge] != nil || animation.exits[.splitHalfConverge] != nil else { return }
         let row = rows.first { $0.insetBy(dx: -1, dy: -1).contains(piece.center) } ?? box
         let side: Double = (isVertical ? piece.center.y < row.midY : piece.center.x < row.midX) ? -1 : 1
@@ -183,7 +215,7 @@ struct KaraokeLineAnimator {
         return KaraokeTrack([(start, 0), (start + half, usual * amount.intensity), (start + 2 * half, 0)])
     }
 
-    private func motion(of piece: KaraokeLineLayout.Piece, on line: Motion) -> Motion {
+    func motion(of piece: KaraokeLineLayout.Piece, on line: Motion) -> Motion {
         let syllable = (piece.startCs * 10)..<(piece.endCs * 10)
         var motion = line
         if let pop = beat(.pop, syllable, 0.22) { motion.scale = line.scale.merged(with: pop) { $0 * (1 + $1) } }
@@ -193,7 +225,7 @@ struct KaraokeLineAnimator {
         }
         if let flash = beat(.flash, syllable, 1) { motion.flash = flash.map { min(1, $0) } }
         if let breath = beat(.breathe, syllable, 0.08 * fontSize) { motion.spacing = line.spacing.merged(with: breath, +) }
-        if let tilt = beat(.tilt, syllable, 6) { motion.angle = tilt }
+        if let tilt = beat(.tilt, syllable, 6) { motion.angle = line.angle.merged(with: tilt, +) }
         if let dim = animation.beats[.dimUnsung]?.safe {
             let clear = max(10, Int((Double(syllable.count) / 2 / dim.speed).rounded()))
             motion.alpha = KaraokeTrack([(syllable.lowerBound, min(230, 150 * dim.intensity)), (syllable.lowerBound + clear, 0)])
@@ -205,6 +237,7 @@ struct KaraokeLineAnimator {
         let hop = hop(syllable, on: line)
         motion.hop = line.hop.points.count > 1 ? line.hop.merged(with: hop, +) : hop
         addNewBeats(syllable, piece, on: line, &motion)
+        addSungEffects(syllable, piece, on: line, &motion)
         return motion
     }
 
@@ -225,7 +258,7 @@ struct KaraokeLineAnimator {
         }
         if let turn = animation.beats[.spin3D]?.safe {
             let around = KaraokeTrack([(start, 0), (start + span(turn, atLeast: 80), 360)])
-            if turn.intensity > 1.25 { motion.lean = line.lean.merged(with: around, +) } else { motion.spin = around }
+            if turn.intensity > 1.25 { motion.lean = line.lean.merged(with: around, +) } else { motion.spin = line.spin.merged(with: around, +) }
         }
         if let rainbow = animation.beats[.rainbowHueCycle]?.safe {
             let span = span(rainbow, atLeast: 40)
@@ -275,7 +308,7 @@ struct KaraokeLineAnimator {
     /// Up and down once. One event moves only once, so the way down is an event of its own. A sweep must not be cut in two, so the
     /// syllable then lands right after it was sung. A syllable that still slides does not hop.
     private func hop(_ syllable: Range<Int>, on line: Motion) -> KaraokeTrack {
-        guard let amount = animation.beats[.hop]?.safe, syllable.count >= 20 else { return .constant(0) }
+        guard !hasRipple, let amount = animation.beats[.hop]?.safe, syllable.count >= 20 else { return .constant(0) }
         let height = 0.3 * fontSize * amount.intensity, half = syllable.count / 20 * 10
         let rise = min(half, max(10, Int((Double(syllable.count) / 2 / amount.speed / 10).rounded()) * 10)), start = syllable.lowerBound, end = syllable.upperBound
         let settles = fill == .kf && durationMs - end >= 40
@@ -289,7 +322,7 @@ struct KaraokeLineAnimator {
     // MARK: Events
 
     /// 19g: what the clips of an event need to know about its text.
-    private struct Reach {
+    struct Reach {
         /// Where the letters are along the direction of reading, and the place of the first of them in the line.
         var edges: [Double] = []
         var first = 0
@@ -298,14 +331,41 @@ struct KaraokeLineAnimator {
         var rows: [ClosedRange<Double>] = []
     }
 
-    private func across(_ box: CGRect) -> ClosedRange<Double> { isVertical ? box.minX...box.maxX : box.minY...box.maxY }
+    /// 19h: everything that the tags of one event depend on.
+    struct Shot {
+        /// Milliseconds from the start of the line.
+        var window: Range<Int>
+        /// Before the syllable is sung.
+        var isLead = false
+        /// Whether the text has the color of syllables that come next.
+        var isNext = false
+        var usesAlpha = false
+        var band: Band?
+        var reach = Reach()
+        var stroke = Stroke.usual
+        /// Whether every letter has colors of its own, so the text as a whole has none.
+        var hasInks = false
+        /// Whether the text flies on its own, away from every clip.
+        var isFree = false
+        /// How far its band is from where it belongs.
+        var shift: (slide: KaraokeTrack?, hop: KaraokeTrack?) = (nil, nil)
+
+        func with(stroke: Stroke) -> Self {
+            var copy = self
+            copy.stroke = stroke
+            return copy
+        }
+    }
+
+    func across(_ box: CGRect) -> ClosedRange<Double> { isVertical ? box.minX...box.maxX : box.minY...box.maxY }
 
     /// The whole line in one event. A line that slides in and out again needs two, because an event moves only once.
     func lineEvents(
         _ syllables: [KaraokeTimedText], layout: KaraokeLineLayout = KaraokeLineLayout(), anchor: Anchor, look: Look, escape: (String) -> String = { $0 }
     ) -> [KaraokeAnimatedEvent] {
         guard durationCs > 0 else { return [] }
-        let motion = lineMotion, moves = motion.slide.changes(in: 0..<durationMs) + motion.hop.changes(in: 0..<durationMs)
+        let motion = lineMotion, warp = bandShift(0, of: nil).slide
+        let moves = motion.slide.changes(in: 0..<durationMs) + motion.hop.changes(in: 0..<durationMs) + (warp?.changes(in: 0..<durationMs) ?? [])
         var cut: Int?
         if let entered = moves.filter({ $0.start < durationMs / 2 }).map(\.end).max(), let leaves = moves.map(\.start).filter({ $0 >= durationMs / 2 }).min() {
             // Between two syllables, so no sweep is cut. Without such a moment, the last sweep is a little faster.
@@ -313,15 +373,21 @@ struct KaraokeLineAnimator {
             cut = edges.last { $0 >= entered && $0 <= leaves } ?? leaves
         }
         let windows = cut.map { [0..<$0, $0..<durationMs] } ?? [0..<durationMs]
-        let usesAlpha = windows.contains { fade(in: $0) == nil }
+        let usesAlpha = motion.presence != nil || windows.contains { fade(in: $0) == nil }
         // Rows that are typed at the same time follow the longest one.
         let rows = layout.rows.isEmpty ? [box] : layout.rows, longest = rows.max { (isVertical ? $0.height : $0.width) < (isVertical ? $1.height : $1.width) } ?? box
         let edges = animation.needsLetters ? layout.pieces.filter { across(longest).contains(isVertical ? $0.center.x : $0.center.y) }.flatMap { $0.edges(isVertical: isVertical) } : []
-        let reach = Reach(edges: edges, count: edges.count, rows: rows.map(across))
+        let reach = Reach(edges: edges, count: edges.count, rows: rows.map(across)), inks = look.colors == nil ? nil : lineInks(layout, look)
         return windows.filter { !$0.isEmpty }.flatMap { window in
-            let place = self.place(anchor.point, motion, in: window, isMoving: anchor.isFixed || !moves.isEmpty), text = fillText(syllables, in: window, escape: escape)
-            return bands(look, reach, in: window, isLead: false).map { band in
-                let head = tags + place + overrides(motion, look, in: window, isLead: false, usesAlpha: usesAlpha, band: band, reach: reach)
+            let shot = Shot(window: window, usesAlpha: usesAlpha, reach: reach, hasInks: inks != nil)
+            let letters = inks.map { inks in inks.inks.map { colorTags(motion, look, $0, shot).joined() } } ?? []
+            let text = fillText(syllables, in: window, inks: letters, widths: inks?.widths ?? [], escape: escape)
+            return bands(look, shot, cell: nil).map { band in
+                var shot = shot
+                shot.band = band
+                if let band, band.across != nil { shot.shift = bandShift(band.share, of: nil) }
+                let place = self.place(anchor.point, motion, in: window, isMoving: anchor.isFixed || !moves.isEmpty, shift: shot.shift)
+                let head = [alignment].filter { !$0.isEmpty } + tags + place + overrides(motion, look, shot)
                 return KaraokeAnimatedEvent(
                     startCs: window.lowerBound / 10, endCs: window.upperBound / 10, layer: look.layer, text: (head.isEmpty ? "" : "{\(head.joined())}") + text
                 )
@@ -330,13 +396,22 @@ struct KaraokeLineAnimator {
     }
 
     /// A text with a place of its own: a syllable, or one letter of it while it comes in or goes out.
-    private struct Cell {
+    struct Cell {
         var text: String
         var center: CGPoint
         var motion: Motion
         var reach: Reach
         /// Before the syllable is sung, while it is, and after it.
         var phases: [Range<Int>]
+        // 19h
+        /// The syllable that it belongs to.
+        var piece: KaraokeLineLayout.Piece
+        /// Its places in a gradient along the line, one for each character.
+        var shares: [Double]?
+        /// Above the usual one.
+        var layer = 0
+        /// When its part of a sweep starts and how long it is, in hundredths of a second. Nil for all of the time that it is sung.
+        var sweep: (startCs: Int, lengthCs: Int)?
     }
 
     /// Every syllable alone, at the place that it has in the line.
@@ -344,131 +419,99 @@ struct KaraokeLineAnimator {
         _ pieces: [KaraokeLineLayout.Piece], rows: [CGRect] = [], look: Look, escape: (String) -> String = { $0 }
     ) -> [KaraokeAnimatedEvent] {
         guard durationCs > 0 else { return [] }
-        let cells = cells(pieces, rows: rows).map { cell in (cell, cell.phases.map { moves(cell.motion, in: $0) }) }
+        return events(of: cells(pieces, rows: rows), look: look, escape: escape)
+    }
+
+    /// 19h: every cell in each of its parts, as often as its fill, its gradient and its clips need it.
+    func events(of cells: [Cell], look: Look, escape: (String) -> String) -> [KaraokeAnimatedEvent] {
+        let cells = cells.map { cell in (cell, cell.phases.enumerated().map { phase, window in moves(cell.motion, in: window, shift: phase == 1 ? cell : nil) }) }
         let usesAlpha = !animation.beats.keys.allSatisfy { $0 != .dimUnsung && $0 != .fadeSung }
             || cells.contains { $0.0.motion.presence != nil || $0.1.joined().contains { fade(in: $0) == nil } }
-        return cells.flatMap { cell, phases in
-            phases.enumerated().flatMap { phase, windows in
-                windows.enumerated().flatMap { place, window in
-                    let isLead = phase == 0, isSung = phase == 1
-                    return bands(look, cell.reach, in: window, isLead: isLead).map { band in
-                        var head = ["\\an5"] + self.place(cell.center, cell.motion, in: window, isMoving: true) + tags
-                        if isLead, let next = look.colors?.next { head.append("\\1c\(next)") }
-                        head += overrides(cell.motion, look, in: window, isLead: isLead, usesAlpha: usesAlpha, band: band, reach: cell.reach)
-                        if isSung, place == 0, look.colors != nil { head.append("\(fill.tag)\(window.count / 10)") }
-                        return KaraokeAnimatedEvent(
-                            startCs: window.lowerBound / 10, endCs: window.upperBound / 10, layer: look.layer + (isSung && look.colors != nil ? 1 : 0),
-                            text: "{\(head.joined())}\(escape(cell.text))"
-                        )
+        var events: [KaraokeAnimatedEvent] = []
+        for (cell, phases) in cells {
+            // Nobody will see any of it, because the line is made again with less in it.
+            if events.count > eventLimit, !detail.isLast { break }
+            for (phase, windows) in phases.enumerated() {
+                for (place, window) in windows.enumerated() {
+                    for stroke in strokes(of: cell, phase: phase, look: look) {
+                        events += cellEvents(cell, phase: phase, isFirst: place == 0, in: window, stroke: stroke, look: look, usesAlpha: usesAlpha, escape: escape)
                     }
                 }
             }
         }
+        return events
     }
 
-    private func cells(_ pieces: [KaraokeLineLayout.Piece], rows: [CGRect]) -> [Cell] {
-        let line = lineMotion, count = animation.needsLetters ? pieces.reduce(0) { $0 + $1.text.count } : 0
-        let arrival = stagger(animation.entrances[.splitCharStagger], letters: count), departure = stagger(animation.exits[.splitCharStagger], letters: count)
-        var first = 0
-        return pieces.flatMap { piece -> [Cell] in
-            var own = line
-            converge(piece, rows: rows, &own)
-            let start = piece.startCs * 10, end = piece.endCs * 10, edges = animation.needsLetters ? piece.edges(isVertical: isVertical) : []
-            // The middle of the letters of a row is the middle of the row.
-            let middle = isVertical ? piece.center.x : piece.center.y, height = (rows.first.map(across) ?? across(box)).upperBound - (rows.first.map(across) ?? across(box)).lowerBound
-            var reach = Reach(edges: edges, first: first, count: count, rows: [(middle - height / 2)...(middle + height / 2)])
-            defer { first += piece.text.count }
-            guard arrival != nil || departure != nil, !edges.isEmpty else {
-                return [Cell(text: piece.text, center: piece.center, motion: motion(of: piece, on: own), reach: reach, phases: [0..<start, start..<end, end..<durationMs])]
-            }
-            // Letters come alone only when all of them are there before the syllable is sung. Otherwise it comes as a whole.
-            let last = first + edges.count - 1, arrives = arrival.map { $0.time(first)...($0.time(last) + $0.rise) }
-            let exitStart = departure.map { durationMs - $0.time(count - 1) - $0.rise } ?? durationMs, leaves = departure.map { (exitStart + $0.time(first))...(exitStart + $0.time(last) + $0.rise) }
-            let comesInLetters = arrives.map { $0.upperBound <= start } ?? false, leavesInLetters = leaves.map { $0.lowerBound >= end } ?? false
-            var there: [(Int, Double)] = [], away: [(Int, Double)] = []
-            if let arrival, let arrives, !comesInLetters {
-                there += [(arrives.lowerBound, 0), (arrives.lowerBound + arrival.rise, 1)]
-                away += [(arrives.lowerBound, -arrival.height), (arrives.lowerBound + arrival.rise, 0)]
-            }
-            if let departure, let leaves, !leavesInLetters {
-                there += [(leaves.lowerBound, 1), (leaves.lowerBound + departure.rise, 0)]
-                away += [(leaves.lowerBound, 0), (leaves.lowerBound + departure.rise, departure.height)]
-            }
-            if !away.isEmpty { own.hop = own.hop.merged(with: KaraokeTrack(away), +) }
-            var motion = motion(of: piece, on: own)
-            motion.presence = there.isEmpty ? .constant(1) : KaraokeTrack(there)
-            // A syllable in one piece looks better than its letters side by side, so they stay alone no longer than they have to.
-            let whole = comesInLetters ? arrives.map { start - $0.upperBound >= 100 ? $0.upperBound : start } ?? 0 : 0
-            let apart = leavesInLetters ? leaves.map { $0.lowerBound - end >= 100 ? $0.lowerBound : end } ?? durationMs : durationMs
-            func letters(_ window: (Int) -> Range<Int>, isLead: Bool, _ change: (Int) -> (there: KaraokeTrack, away: KaraokeTrack)) -> [Cell] {
-                var left = (isVertical ? piece.center.y : piece.center.x) - piece.length / 2
-                return zip(piece.text, edges).enumerated().compactMap { place, letter in
-                    let middle = (left + letter.1) / 2, window = window(first + place), change = change(first + place)
-                    defer { left = letter.1 }
-                    guard !letter.0.isWhitespace, !window.isEmpty else { return nil }
-                    var single = motion, spot = reach
-                    single.presence = change.there
-                    single.hop = motion.hop.merged(with: change.away, +)
-                    (spot.edges, spot.first) = ([letter.1], first + place)
-                    return Cell(
-                        text: String(letter.0), center: isVertical ? CGPoint(x: piece.center.x, y: middle) : CGPoint(x: middle, y: piece.center.y), motion: single, reach: spot,
-                        phases: isLead ? [window, 0..<0, 0..<0] : [0..<0, 0..<0, window]
-                    )
-                }
-            }
-            var cells: [Cell] = []
-            if comesInLetters, let arrival {
-                cells += letters({ arrival.time($0)..<max(arrival.time($0), whole) }, isLead: true) {
-                    let time = arrival.time($0)
-                    return (KaraokeTrack([(time, 0), (time + arrival.rise, 1)]), KaraokeTrack([(time, -arrival.height), (time + arrival.rise, 0)]))
-                }
-            }
-            reach.edges = edges
-            cells.append(Cell(text: piece.text, center: piece.center, motion: motion, reach: reach, phases: [whole..<max(whole, start), start..<end, end..<max(end, apart)]))
-            if leavesInLetters, let departure {
-                cells += letters({ apart..<max(apart, exitStart + departure.time($0) + departure.rise) }, isLead: false) {
-                    let time = exitStart + departure.time($0)
-                    return (KaraokeTrack([(time, 1), (time + departure.rise, 0)]), KaraokeTrack([(time, 0), (time + departure.rise, departure.height)]))
-                }
-            }
-            return cells
+    private func cellEvents(
+        _ cell: Cell, phase: Int, isFirst: Bool, in window: Range<Int>, stroke: Stroke, look: Look, usesAlpha: Bool, escape: (String) -> String
+    ) -> [KaraokeAnimatedEvent] {
+        let isSung = phase == 1, isNext = phase == 0 || stroke.paint == .next
+        var shot = Shot(window: window, isLead: phase == 0, isNext: isNext, usesAlpha: usesAlpha, reach: cell.reach, stroke: stroke, isFree: cell.motion.isFree)
+        let inks = letterInks(of: cell, isNext: isNext, stroke: stroke, look: look), sweep = stroke.isInstant ? nil : cell.sweep
+        shot.hasInks = inks != nil
+        let isTimed = isSung && isFirst && look.colors != nil && stroke.hasTime, time = sweep?.lengthCs ?? window.count / 10, name = stroke.isInstant ? "\\k" : fill.tag
+        var text = inks.map { inks in
+            letters(cell.text, inks.map { colorTags(cell.motion, look, $0, shot).joined() }, widths: widths(of: cell), cs: isTimed ? time : nil, tag: name, escape: escape)
+        } ?? escape(cell.text)
+        // A letter that moves alone waits for its part of the sweep.
+        if isTimed, let sweep { text = (sweep.startCs > 0 ? "{\\k\(sweep.startCs)}" : "") + (inks == nil ? "{\(name)\(time)}" : "") + text }
+        return bands(look, shot, cell: isSung ? cell : nil, slices: slices(cell, isNext: isNext, stroke: stroke, look: look)).map { band in
+            shot.band = band
+            shot.shift = band?.across == nil ? (nil, nil) : bandShift(band?.share ?? 0, of: isSung ? cell : nil)
+            var shift = shot.shift
+            if let slide = stroke.slide { shift.slide = shift.slide?.merged(with: slide, +) ?? slide }
+            var head = ["\\an5"] + place(cell.center, cell.motion, in: window, isMoving: true, shift: shift) + tags
+            if isNext, let next = look.colors?.next { head.append("\\1c\(next)") }
+            head += overrides(cell.motion, look, shot) + [stroke.tags].filter { !$0.isEmpty }
+            if isTimed, sweep == nil, inks == nil { head.append("\(name)\(time)") }
+            return KaraokeAnimatedEvent(
+                startCs: window.lowerBound / 10, endCs: window.upperBound / 10,
+                layer: look.layer + (isSung && look.colors != nil ? 1 : 0) + cell.layer + stroke.layer, text: "{\(head.joined())}\(text)"
+            )
         }
     }
 
-    /// 19g: letters that come or go one after the other, within half of the line.
-    private struct Stagger {
-        var step: Double
-        /// How long each of them takes, and from how far it comes.
-        var rise: Int
-        var height: Double
-
-        func time(_ letter: Int) -> Int { Int(step * Double(letter) / 10) * 10 }
-    }
-
-    private func stagger(_ amount: KaraokeEffectAmount?, letters: Int) -> Stagger? {
-        let half = durationCs / 2 * 10
-        guard let amount = amount?.safe, letters > 0, half >= 20 else { return nil }
-        let rise = min(half, max(20, Int((18 / amount.speed).rounded()) * 10))
-        return Stagger(step: min(35 / amount.speed, Double(half - rise) / Double(max(1, letters - 1))), rise: rise, height: 0.3 * fontSize * amount.intensity) // grid: ok how far a letter rises in a script, not layout
+    /// 19g: what the clips need to know about the letters of a syllable.
+    func reach(of piece: KaraokeLineLayout.Piece, rows: [CGRect], first: Int, count: Int) -> Reach {
+        // The middle of the letters of a row is the middle of the row.
+        let middle = isVertical ? piece.center.x : piece.center.y, row = rows.first.map(across) ?? across(box), height = row.upperBound - row.lowerBound
+        return Reach(
+            edges: animation.needsLetters ? piece.edges(isVertical: isVertical) : [], first: first, count: count, rows: [(middle - height / 2)...(middle + height / 2)]
+        )
     }
 
     /// Divides a part of the line where a second move starts.
-    private func moves(_ motion: Motion, in window: Range<Int>) -> [Range<Int>] {
+    /// - Parameter cell: 19h: one that is sung now, whose bands can have moves of their own.
+    private func moves(_ motion: Motion, in window: Range<Int>, shift cell: Cell?) -> [Range<Int>] {
         guard !window.isEmpty else { return [] }
-        let starts = (motion.slide.changes(in: window) + motion.hop.changes(in: window)).map(\.start).sorted().dropFirst()
+        let shift = bandShift(0, of: cell), own = [shift.slide, shift.hop].compactMap { $0?.changes(in: window) }.joined()
+        let starts = Set((motion.slide.changes(in: window) + motion.hop.changes(in: window) + own).map(\.start)).sorted().dropFirst()
         let edges = [window.lowerBound] + starts + [window.upperBound]
         return zip(edges, edges.dropFirst()).filter { $0 < $1 }.map { $0..<$1 }
     }
 
     /// `{\k12}{\kf20}ko{\kf31}no `, from a moment of the line on. Syllables that were sung before it are `\k0`.
-    private func fillText(_ syllables: [KaraokeTimedText], in window: Range<Int>, escape: (String) -> String) -> String {
+    /// - Parameter inks: 19h: the tags of every letter of the line that is no space, or nothing.
+    func fillText(
+        _ syllables: [KaraokeTimedText], in window: Range<Int>, inks: [String] = [], widths: [Double] = [], escape: (String) -> String
+    ) -> String {
         let from = window.lowerBound / 10, to = window.upperBound / 10
         let next = syllables.firstIndex { from == 0 || $0.startCs >= from && $0.endCs > from } ?? syllables.count
+        var first = 0
         return syllables.enumerated().map { place, syllable in
-            let text = escape(syllable.text)
-            guard place >= next else { return "{\\k0}\(text)" }
-            let lead = place == next ? syllable.startCs - from : 0, end = syllable.startCs < to ? min(syllable.endCs, to) : syllable.endCs
-            return (lead > 0 ? "{\\k\(lead)}" : "") + "{\(fill.tag)\(end - syllable.startCs)}\(text)"
+            var own: [String] = [], wide: [Double] = []
+            if !inks.isEmpty {
+                for character in syllable.text {
+                    let isLetter = !character.isWhitespace && inks.indices.contains(first)
+                    own.append(isLetter ? inks[first] : "")
+                    wide.append(isLetter ? widths[first] : 0)
+                    if isLetter { first += 1 }
+                }
+            }
+            guard place >= next else { return "{\\k0}" + (own.isEmpty ? escape(syllable.text) : letters(syllable.text, own, widths: wide, cs: nil, tag: fill.tag, escape: escape)) }
+            let lead = place == next ? syllable.startCs - from : 0, end = syllable.startCs < to ? min(syllable.endCs, to) : syllable.endCs, time = end - syllable.startCs
+            return (lead > 0 ? "{\\k\(lead)}" : "")
+                + (own.isEmpty ? "{\(fill.tag)\(time)}\(escape(syllable.text))" : letters(syllable.text, own, widths: wide, cs: time, tag: fill.tag, escape: escape))
         }.joined()
     }
 
@@ -477,23 +520,31 @@ struct KaraokeLineAnimator {
     static func pixels(_ value: Double) -> String { ASSNumber.format(value, maxFractionDigits: 1) }
 
     /// `\pos`, or `\move` while the text slides or hops. Hops go away from the line: up, and to the right of a column.
-    private func place(_ center: CGPoint, _ motion: Motion, in window: Range<Int>, isMoving: Bool) -> [String] {
+    /// - Parameter shift: 19h: what a band or a copy adds to it.
+    private func place(
+        _ center: CGPoint, _ motion: Motion, in window: Range<Int>, isMoving: Bool, shift: (slide: KaraokeTrack?, hop: KaraokeTrack?)
+    ) -> [String] {
         guard isMoving else { return [] }
+        let slide = shift.slide.map { motion.slide.merged(with: $0, +) } ?? motion.slide, hop = shift.hop.map { motion.hop.merged(with: $0, +) } ?? motion.hop
+        let origin = motion.origin.flatMap { motion.angle.value(at: window.lowerBound) != 0 || !motion.angle.changes(in: window).isEmpty ? $0 : nil }
         func point(at ms: Int) -> String {
-            let along = motion.slide.value(at: ms), away = motion.hop.value(at: ms)
-            return isVertical ? "\(Self.pixels(center.x + away)),\(Self.pixels(center.y + along))"
-                : "\(Self.pixels(center.x + along)),\(Self.pixels(center.y - away))"
+            let along = slide.value(at: ms), away = hop.value(at: ms)
+            var point = isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away)
+            // A column is turned already, and would turn around the new middle too. This is the place that brings it back.
+            if let origin, isVertical { point = CGPoint(x: origin.x + (point.y - origin.y), y: origin.y - (point.x - origin.x)) }
+            return "\(Self.pixels(point.x)),\(Self.pixels(point.y))"
         }
+        let turn = origin.map { ["\\org(\(Self.pixels($0.x)),\(Self.pixels($0.y)))"] } ?? []
         // 19g: two moves at the same time are one, from where the first starts to where the last ends.
-        let moves = motion.slide.changes(in: window) + motion.hop.changes(in: window)
+        let moves = slide.changes(in: window) + hop.changes(in: window)
         guard let start = moves.map(\.start).min(), let end = moves.map(\.end).max(), point(at: start) != point(at: end) else {
-            return ["\\pos(\(point(at: window.lowerBound)))"]
+            return ["\\pos(\(point(at: window.lowerBound)))"] + turn
         }
-        return ["\\move(\(point(at: start)),\(point(at: end)),\(start - window.lowerBound),\(end - window.lowerBound))"]
+        return ["\\move(\(point(at: start)),\(point(at: end)),\(start - window.lowerBound),\(end - window.lowerBound))"] + turn
     }
 
     /// Nil when an event starts or ends in the middle of a fade, which `\fad` cannot say. The event then has `\alpha` for it.
-    private func fade(in window: Range<Int>) -> [String]? {
+    func fade(in window: Range<Int>) -> [String]? {
         let (start, end) = fades
         guard window.lowerBound == 0 || window.lowerBound >= start, window.upperBound == durationMs || window.upperBound <= durationMs - end else { return nil }
         let (opening, closing) = (window.lowerBound == 0 ? start : 0, window.upperBound == durationMs ? end : 0)
@@ -501,9 +552,8 @@ struct KaraokeLineAnimator {
     }
 
     /// Every value at the start of an event, and a `\t` for each change in it. Changes at the same time share one.
-    private func overrides(
-        _ motion: Motion, _ look: Look, in window: Range<Int>, isLead: Bool, usesAlpha: Bool, band: Band? = nil, reach: Reach = Reach()
-    ) -> [String] {
+    private func overrides(_ motion: Motion, _ look: Look, _ shot: Shot) -> [String] {
+        let window = shot.window
         var start: [String] = [], steps: [(from: Int, to: Int, tags: String)] = []
         func write(_ first: String, _ changes: [(start: Int, end: Int, tag: String)], _ rest: String?) {
             var last = first, isChanged = false
@@ -527,12 +577,27 @@ struct KaraokeLineAnimator {
             write("\\\(name)\(Self.pixels(track.value(at: window.lowerBound).truncatingRemainder(dividingBy: 360)))",
                   track.changes(in: window).map { ($0.start, $0.end, "\\\(name)\(Self.pixels($0.to))") }, "\\\(name)0")
         }
-        let fade = fade(in: window)
+        func alphaCode(_ value: Double) -> String { String(format: "&H%02X&", Int(min(255, max(0, value)).rounded())) }
+        /// 19h: the styles have a shadow that is half there.
+        func shadowCode(_ alpha: Double) -> String { alphaCode(128 + 127 * alpha / 255) }
+        let fade = fade(in: window), isHollow = motion.hollow.peak > 0 && look.colors != nil
         start += fade ?? []
-        if usesAlpha {
+        if shot.usesAlpha {
             var alpha = fade == nil ? motion.alpha.merged(with: opacity) { 255 - (255 - $0) * $1 } : motion.alpha
             if let presence = motion.presence { alpha = alpha.merged(with: presence) { 255 - (255 - $0) * $1 } }
-            add(alpha, rest: nil) { String(format: "\\alpha&H%02X&", Int(min(255, max(0, $0)).rounded())) }
+            if isHollow {
+                // `\alpha` is for the inside of the letters too, so both are written each time. The shadow would show through it.
+                add([alpha, motion.hollow], rest: nil) {
+                    let inside = 255 - (255 - $0[0]) * (1 - $0[1])
+                    return "\\alpha\(alphaCode($0[0]))\\1a\(alphaCode(inside))\\4a\(shadowCode(inside))"
+                }
+            } else {
+                // `\alpha` is for the shadow too, which would be darker than the one of the style.
+                let keepsShadow = motion.keepsShadow && motion.drop.peak == 0
+                add(alpha, rest: nil) { "\\alpha\(alphaCode($0))\(keepsShadow ? "\\4a\(shadowCode($0))" : "")" }
+            }
+        } else if isHollow {
+            add(motion.hollow, rest: 0) { "\\1a\(alphaCode(255 * $0))\\4a\(shadowCode(255 * $0))" }
         }
         if motion.wide.points.count > 1 {
             add([motion.scale, motion.wide, motion.tall], rest: [100, 1, 1]) { "\\fscx\(Self.pixels($0[0] * $0[1]))\\fscy\(Self.pixels($0[0] * $0[2]))" }
@@ -542,26 +607,63 @@ struct KaraokeLineAnimator {
         add(motion.spacing, rest: 0) { "\\fsp\(Self.pixels($0))" }
         add(motion.blur.map { $0 + look.blur }, rest: 0) { "\\blur\(Self.pixels($0))" }
         // `\ko` shows the outline of a syllable only once it is sung.
-        let outline = isLead && fill == .ko ? KaraokeTrack.constant(0) : motion.outline.map { $0 + look.outline }
+        let outline = shot.isLead && fill == .ko ? KaraokeTrack.constant(0) : motion.outline.map { max(0, $0 + look.outline) }
         add(outline, rest: look.outline) { "\\bord\(Self.pixels($0))" }
         if isVertical { add(motion.angle.map { $0 - 90 }, rest: nil) { "\\frz\(Self.pixels($0))" } } else { add(motion.angle, rest: 0) { "\\frz\(Self.pixels($0))" } }
         // A column is turned already, so what leans in a row spins in it.
         addTurn(motion.lean, isVertical ? "fry" : "frx")
         addTurn(motion.spin, isVertical ? "frx" : "fry")
-        if let colors = look.colors, !isLead {
-            let sung = band?.tint.map { Self.mix(colors.sung, colors.next, $0) } ?? colors.sung
-            let hues = motion.hue.points.count > 1 ? Self.rainbow(sung, intensity: animation.beats[.rainbowHueCycle]?.safe.intensity ?? 1) : []
-            add([motion.flash, motion.hue, motion.faded], rest: sung == colors.sung ? [0, 0, 0] : nil) { values in
-                let stop = min(3, Int(values[1])), base = hues.isEmpty ? Self.mix(sung, colors.next, values[2]) : Self.mix(hues[stop], hues[stop + 1], values[1] - Double(stop))
-                return "\\1c\(Self.mix(base, colors.flash, values[0]))\\3c\(Self.mix(colors.outline, colors.flashOutline, values[0]))"
-            }
+        add(motion.shear, rest: 0) { "\\fax\(ASSNumber.format($0, maxFractionDigits: 3))" }
+        if let colors = look.colors, motion.drop.peak > 0 {
+            if motion.drop.value(at: window.upperBound) > 0 { start.append("\\4c\(colors.flashOutline)\\4a&H00&") }
+            add(motion.drop.map { $0 + look.shadow }, rest: look.shadow) { "\\shad\(Self.pixels($0))" }
         }
-        if let clip = band != nil || opensInSteps ? clipTags(in: window, band: band, reach: reach) : curtainTags(in: window) { write(clip.first, clip.changes, nil) }
+        if case .solid(let color) = shot.stroke.paint {
+            start.append("\\1c\(color)\\3c\(color)")
+        } else if let colors = look.colors, !shot.hasInks {
+            let ink = shot.band?.ink ?? Ink(sung: colors.sung, outline: colors.outline), paint = paint(motion, colors, ink, isNext: shot.isNext)
+            let isUsual = ink.outline == colors.outline && (shot.isNext || ink.sung == colors.sung)
+            add(paint.tracks, rest: isUsual ? paint.tracks.map { _ in 0 } : nil, paint.tag)
+        }
+        if let clip = clip(motion, shot) { write(clip.first, clip.changes, nil) }
         return start + steps.sorted { ($0.from, $0.to) < ($1.from, $1.to) }.map { "\\t(\($0.from),\($0.to),\($0.tags))" }
     }
 
+    /// 19h: what the colors of a text depend on, and their tags for some values of it.
+    private func paint(
+        _ motion: Motion, _ colors: (sung: String, next: String, outline: String, flash: String, flashOutline: String), _ ink: Ink, isNext: Bool
+    ) -> (tracks: [KaraokeTrack], tag: ([Double]) -> String) {
+        let hues = motion.hue.points.count > 1 && !isNext ? Self.rainbow(ink.sung, intensity: animation.beats[.rainbowHueCycle]?.safe.intensity ?? 1) : []
+        // Edges of a hollow letter glow in the colors of its gradient.
+        let glow = animation.gradient == nil ? colors.flashOutline : animation.gradient?.target.hasOutline == true ? ink.outline : ink.sung
+        // Before a syllable of a whole line is sung, a player shows its second color.
+        let hasSecond = !isSplit && motion.tint.peak > 0
+        return ([motion.flash, motion.hue, motion.faded, motion.tint, motion.whiteEdge, motion.glowEdge, motion.blackEdge], { values in
+            func mixed(_ color: String, _ other: String, _ part: Double) -> String { part > 0 ? Self.mix(color, other, part) : color }
+            let stop = min(3, Int(values[1]))
+            let base = isNext ? colors.next : hues.isEmpty ? Self.mix(ink.sung, colors.next, values[2]) : Self.mix(hues[stop], hues[stop + 1], values[1] - Double(stop))
+            let edge = mixed(mixed(Self.mix(ink.outline, colors.flashOutline, values[0]), glow, values[5]), "&HFFFFFF&", values[4])
+            return "\\1c\(mixed(Self.mix(base, colors.flash, values[0]), motion.tintColor, values[3]))"
+                + (hasSecond ? "\\2c\(mixed(colors.next, motion.tintColor, values[3]))" : "") + "\\3c\(mixed(edge, "&H000000&", values[6]))"
+        })
+    }
+
+    /// 19h: the colors of one letter in the middle of a text, with everything that changes them.
+    func colorTags(_ motion: Motion, _ look: Look, _ ink: Ink, _ shot: Shot) -> [String] {
+        guard let colors = look.colors else { return [] }
+        let paint = paint(motion, colors, ink, isNext: shot.isNext), start = shot.window.lowerBound
+        var last = paint.tag(paint.tracks.map { $0.value(at: start) }), tags = [last]
+        for change in Self.changes(paint.tracks, in: shot.window) {
+            let tag = paint.tag(change.to)
+            guard tag != last else { continue }
+            tags.append("\\t(\(change.start - start),\(change.end - start),\(tag))")
+            last = tag
+        }
+        return tags
+    }
+
     /// The straight parts of several values together, each to what all of them are at its end.
-    private static func changes(_ tracks: [KaraokeTrack], in window: Range<Int>) -> [(start: Int, end: Int, to: [Double])] {
+    static func changes(_ tracks: [KaraokeTrack], in window: Range<Int>) -> [(start: Int, end: Int, to: [Double])] {
         let times = Set(tracks.flatMap { $0.points.map(\.ms) }).sorted()
         return zip(times, times.dropFirst()).compactMap { from, to in
             let start = max(from, window.lowerBound), end = min(to, window.upperBound)
@@ -580,214 +682,6 @@ struct KaraokeLineAnimator {
         return "&H" + zip(parts(a), parts(b)).map { String(format: "%02X", Int(($0 + ($1 - $0) * share).rounded())) }.joined() + "&"
     }
 
-    // MARK: The curtain
-
-    /// The text with everything around it that is drawn, so the curtain never cuts an outline, a glow or a syllable that moves.
-    func curtainBox(looks: [Look], pieces: [KaraokeLineLayout.Piece]) -> CGRect {
-        let line = lineMotion
-        let motions = isSplit ? pieces.map { piece in
-            var own = line
-            converge(piece, rows: [], &own)
-            return motion(of: piece, on: own)
-        } : [line]
-        func peak(_ track: KeyPath<Motion, KaraokeTrack>) -> Double { motions.map { $0[keyPath: track].peak }.max() ?? 0 }
-        // A blur reaches about twice as far as its number says.
-        let around = looks.map { $0.outline + peak(\.outline) + $0.shadow + 2 * ($0.blur + peak(\.blur)) }.max() ?? 0
-        let pad = (around + 2).rounded(.up)
-        // A line grows as a whole, and a syllable of a split line only around its own middle.
-        let along = isVertical ? box.height : box.width, across = isVertical ? box.width : box.height
-        let longest = isSplit ? pieces.map(\.length).max() ?? 0 : along, letters = Double(isSplit ? pieces.map(\.text.count).max() ?? 0 : pieces.reduce(0) { $0 + $1.text.count })
-        let turn = sin(peak(\.angle) * .pi / 180), wide = max(0, peak(\.scale) / 100 * peak(\.wide) - 1), tall = max(0, peak(\.scale) / 100 * peak(\.tall) - 1)
-        // 19g: what turns toward you gets larger.
-        let near = motions.contains { $0.lean.points.count > 1 || $0.spin.points.count > 1 } ? 0.2 * across : 0
-        // 19g: some effects go below the line too.
-        let below = max(0, -(motions.map(\.hop.floor).min() ?? 0), animation.needsLetters && isSplit ? 0.6 * fontSize : 0)
-        let side = wide * longest / 2 + max(0, peak(\.spacing)) * letters / 2 + turn * across / 2, top = tall * across + turn * longest / 2 + near + below
-        let hop = peak(\.hop), back = motions.map(\.slide.floor).min() ?? 0, forth = motions.map(\.slide.peak).max() ?? 0
-        let grown = isVertical
-            ? CGRect(x: box.minX - top, y: box.minY - side + back, width: box.width + 2 * top + hop, height: box.height + 2 * side + forth - back)
-            : CGRect(x: box.minX - side + back, y: box.minY - top - hop, width: box.width + 2 * side + forth - back, height: box.height + 2 * top + hop)
-        return grown.insetBy(dx: -pad, dy: -pad).integral
-    }
-
     /// Set by the caller, so the line, its glow and its ruby all have the same curtain.
     var curtainFrame: CGRect = .null
-
-    /// Nil while it is open, because it hides nothing then.
-    private func curtainTags(in window: Range<Int>) -> (first: String, changes: [(start: Int, end: Int, tag: String)])? {
-        guard !curtainFrame.isNull else { return nil }
-        let curtain = curtain, frame = curtainFrame
-        func clip(at ms: Int) -> String {
-            let from = curtain.closed.value(at: ms), to = curtain.open.value(at: ms)
-            func edge(_ part: Double) -> Int { Int((isVertical ? frame.minY + frame.height * part : frame.minX + frame.width * part).rounded()) }
-            let (minX, minY, maxX, maxY) = (Int(frame.minX), Int(frame.minY), Int(frame.maxX), Int(frame.maxY))
-            return isVertical ? "\\clip(\(minX),\(edge(from)),\(maxX),\(edge(to)))" : "\\clip(\(edge(from)),\(minY),\(edge(to)),\(maxY))"
-        }
-        let changes = curtain.open.changes(in: window) + curtain.closed.changes(in: window)
-        let isOpen = curtain.open.value(at: window.lowerBound) == 1 && curtain.closed.value(at: window.lowerBound) == 0
-        if isOpen, changes.isEmpty { return nil }
-        return (clip(at: window.lowerBound), changes.map { (start: $0.start, end: $0.end, tag: clip(at: $0.end)) })
-    }
-
-    // MARK: 19g Bands and steps
-
-    /// A part of a text across the direction of reading, as an event of its own.
-    private struct Band {
-        var across: ClosedRange<Double>
-        /// How far down its row it is, from 0 to 1.
-        var share: Double
-        /// How much of the second color it has. Nil when it keeps the first.
-        var tint: Double?
-    }
-
-    static let bandCount = 6
-
-    /// Whether the curtain has other shapes than one straight edge.
-    private var opensInSteps: Bool {
-        [.typewriterReveal, .diagonalWipe].contains { animation.entrances[$0] != nil || animation.exits[$0] != nil }
-    }
-
-    private var usesClips: Bool { opensInSteps || animation.entrances[.wipe] != nil || animation.exits[.wipe] != nil }
-
-    /// Everything that the clips of the line may show.
-    private var stage: CGRect { curtainFrame.isNull ? CGRect(origin: .zero, size: canvas) : curtainFrame }
-
-    /// Nil alone for an event that stays whole.
-    private func bands(_ look: Look, _ reach: Reach, in window: Range<Int>, isLead: Bool) -> [Band?] {
-        let hasColors = animation.fillEffect == .verticalGradient && look.colors != nil && !isLead
-        guard !reach.rows.isEmpty, hasColors || leans(in: window) else { return [nil] }
-        let outer = across(stage)
-        return reach.rows.enumerated().flatMap { place, row in
-            // Letters fill only the middle of their row. The first and the last band also have what is around them.
-            let height = row.upperBound - row.lowerBound, low = row.lowerBound + (hasColors ? 0.16 * height : 0), high = row.upperBound - (hasColors ? 0.14 * height : 0)
-            func edge(_ number: Int) -> Double {
-                switch number {
-                case 0: place == 0 ? outer.lowerBound : row.lowerBound
-                case Self.bandCount: place == reach.rows.count - 1 ? outer.upperBound : row.upperBound
-                default: (low + (high - low) * Double(number) / Double(Self.bandCount)).rounded()
-                }
-            }
-            return (0..<Self.bandCount).map { number in
-                let share = (Double(number) + 0.5) / Double(Self.bandCount), from = edge(number)
-                return Band(across: from...max(from, edge(number + 1)), share: share, tint: hasColors ? share : nil)
-            }
-        }
-    }
-
-    private var diagonal: (in: Int, out: Int) {
-        (animation.entrances[.diagonalWipe].map { length($0, 550) } ?? 0, animation.exits[.diagonalWipe].map { length($0, 550) } ?? 0)
-    }
-
-    /// Whether the edge of a leaning curtain goes through the text in a part of the line.
-    private func leans(in window: Range<Int>) -> Bool {
-        let (start, end) = diagonal
-        return window.lowerBound < start || end > 0 && window.upperBound > durationMs - end
-    }
-
-    /// Where a text can be seen along the direction of reading: a curtain, a leaning curtain and a typewriter at once.
-    private func opening(_ share: Double, _ reach: Reach) -> (from: KaraokeTrack, to: KaraokeTrack) {
-        let frame = stage, low = isVertical ? frame.minY : frame.minX, high = isVertical ? frame.maxY : frame.maxX, length = high - low, curtain = curtain
-        var from = curtain.closed.map { low + length * $0 }, to = curtain.open.map { low + length * $0 }
-        // The edge goes twice as far along the row as the row is high. The top is first.
-        let slope = 2 * (reach.rows.first.map { $0.upperBound - $0.lowerBound } ?? fontSize), late = min(0.5, slope / max(1, length + slope))
-        func edge(_ start: Int, _ ms: Int) -> KaraokeTrack {
-            let lag = Double(ms) * late
-            return KaraokeTrack([(start + Int(lag * share / 10) * 10, low), (start + ms - Int(lag * (1 - share) / 10) * 10, high)])
-        }
-        let (opens, closes) = diagonal
-        if opens > 0 { to = to.merged(with: edge(0, opens), min) }
-        if closes > 0 { from = from.merged(with: edge(durationMs - closes, closes), max) }
-        if let step = typing(animation.entrances[.typewriterReveal], letters: reach.count) {
-            to = to.merged(with: .steps(from: low, reach.edges.enumerated().map { place, edge in
-                (Int(step * Double(reach.first + place + 1) / 10) * 10, place == reach.edges.count - 1 ? high : edge)
-            }), min)
-        }
-        if let step = typing(animation.exits[.typewriterReveal], letters: reach.count) {
-            from = from.merged(with: .steps(from: low, reach.edges.enumerated().map { place, edge in
-                (durationMs - Int(step * Double(reach.count - 1 - reach.first - place) / 10) * 10, place == reach.edges.count - 1 ? high : edge)
-            }), max)
-        }
-        return (from, to)
-    }
-
-    /// Milliseconds from letter to letter, so all of them take no more than half of the line.
-    private func typing(_ amount: KaraokeEffectAmount?, letters: Int) -> Double? {
-        guard let amount = amount?.safe, letters > 0 else { return nil }
-        return min(45 / amount.speed, Double(durationCs / 2 * 10) / Double(letters))
-    }
-
-    private func clipTags(in window: Range<Int>, band: Band?, reach: Reach) -> (first: String, changes: [(start: Int, end: Int, tag: String)])? {
-        let opening = opening(band?.share ?? 0.5, reach), frame = stage, across: ClosedRange<Double> = band?.across ?? self.across(frame)
-        let isMoving = !Self.changes([opening.from, opening.to], in: window).isEmpty
-        func clip(_ edges: [Double]) -> String {
-            // While a clip moves, libass cuts off the fractions of all its sides, so bands share a pixel and leave no seam.
-            let (low, high) = (Int(across.lowerBound.rounded()), Int(across.upperBound.rounded()) + (band != nil && isMoving ? 1 : 0)), (from, to) = (Int(edges[0].rounded()), Int(max(edges[0], edges[1]).rounded()))
-            return isVertical ? "\\clip(\(low),\(from),\(high),\(to))" : "\\clip(\(from),\(low),\(to),\(high))"
-        }
-        let first = clip([opening.from.value(at: window.lowerBound), opening.to.value(at: window.lowerBound)])
-        let changes = Self.changes([opening.from, opening.to], in: window).map { (start: $0.start, end: $0.end, tag: clip($0.to)) }
-        let isOpen = first == clip(isVertical ? [frame.minY, frame.maxY] : [frame.minX, frame.maxX])
-        if band == nil, isOpen, changes.isEmpty { return nil }
-        return (first, changes)
-    }
-
-    // MARK: 19g Below the line
-
-    /// When the line is where it belongs. A glow or an afterimage of its own would not follow it before and after that.
-    private var settled: Range<Int> {
-        let effects: [(KaraokeLineEffect, Double)] = [
-            (.scale, 300), (.tracking, 450), (.slide, 400), (.wipe, 500), (.flip3D, 420), (.dropBounce, 400), (.diagonalWipe, 550), (.splitHalfConverge, 420),
-        ]
-        func longest(_ amounts: [KaraokeLineEffect: KaraokeEffectAmount]) -> Int { effects.compactMap { effect, usual in amounts[effect].map { length($0, usual) } }.max() ?? 0 }
-        let start = longest(animation.entrances)
-        return start..<max(start, durationMs - longest(animation.exits))
-    }
-
-    /// The glow of `dualLayerGlow` and the afterimage of a syllable, both around its middle.
-    private func echoes(_ pieces: [KaraokeLineLayout.Piece], look: Look, escape: (String) -> String) -> [KaraokeAnimatedEvent] {
-        let ghost = animation.beats[.ghostAfterimage]?.safe, hasGlow = animation.fillEffect == .dualLayerGlow, stays = settled
-        guard let colors = look.colors, ghost != nil || hasGlow else { return [] }
-        let shared = tags.filter { !$0.hasPrefix("\\an") }.joined() + (isVertical ? "\\frz-90" : "")
-        func event(_ piece: KaraokeLineLayout.Piece, _ window: Range<Int>, _ tags: (Int) -> String) -> KaraokeAnimatedEvent? {
-            let start = max(window.lowerBound, stays.lowerBound), end = min(window.upperBound, stays.upperBound)
-            guard end - start >= 100 else { return nil }
-            return KaraokeAnimatedEvent(
-                startCs: start / 10, endCs: end / 10, layer: look.layer,
-                text: "{\\an5\\pos(\(Self.pixels(piece.center.x)),\(Self.pixels(piece.center.y)))\(shared)\(tags(end - start))}\(escape(piece.text))"
-            )
-        }
-        func blur(_ size: Double) -> String { "\\blur\(Self.pixels(size * unit))" }
-        func glow(_ piece: KaraokeLineLayout.Piece) -> KaraokeAnimatedEvent? {
-            event(piece, (piece.startCs * 10)..<(piece.endCs * 10 + 200)) { length in
-                let color = colors.flashOutline, half = length / 2
-                return "\\1c\(color)\\3c\(color)\\1a&H80&\\3a&H80&\\shad0\\bord\(Self.pixels(look.outline + 2 * unit))\(blur(4))"
-                    + "\\t(0,\(half),\\3a&H40&\(blur(7)))\\t(\(half),\(length),\\1a&HFF&\\3a&HFF&\(blur(4)))"
-            }
-        }
-        func echo(_ piece: KaraokeLineLayout.Piece, _ amount: KaraokeEffectAmount) -> KaraokeAnimatedEvent? {
-            let start = piece.startCs * 10, length = Double(max(400, piece.endCs * 10 - start)) / amount.speed, size = Self.pixels(100 + 30 * amount.intensity)
-            return event(piece, start..<(start + Int(length / 10) * 10)) { _ in
-                "\\1c\(colors.sung)\\3c\(colors.flashOutline)\\shad0\\alpha&H90&\(blur(2))\\t(\\fscx\(size)\\fscy\(size)\\alpha&HFF&)"
-            }
-        }
-        return pieces.filter { $0.endCs > $0.startCs }.flatMap { piece in
-            [hasGlow ? glow(piece) : nil, ghost.flatMap { echo(piece, $0) }].compactMap(\.self)
-        }
-    }
-
-    // MARK: All of a line
-
-    /// The events of every look of a line, from the lowest layer up.
-    func events(
-        _ syllables: [KaraokeTimedText], layout: KaraokeLineLayout, anchor: Anchor, looks: [Look], curtain: CGRect? = nil, escape: (String) -> String = { $0 }
-    ) -> [[KaraokeAnimatedEvent]] {
-        var animator = self
-        if usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
-        return looks.map { look in
-            let text = isSplit ? animator.syllableEvents(layout.pieces, rows: layout.rows, look: look, escape: escape)
-                : animator.lineEvents(syllables, layout: layout, anchor: anchor, look: look, escape: escape)
-            // In the same layer, what comes first is below. The events of the glow keep to the text.
-            return look.colors == nil ? text : animator.echoes(layout.pieces, look: look, escape: escape) + text + animator.particleEvents(layout.pieces, look: look)
-        }
-    }
 }

@@ -29,17 +29,54 @@ public enum KaraokeLineEffect: String, CaseIterable, Codable, Sendable {
     case diagonalWipe
     /// `\move`: both halves of the line meet in the middle.
     case splitHalfConverge
+    // 19h
+    /// `\fax` and `\move`: the line leans forward as it comes, and then snaps upright.
+    case shearSkewSlide
+    /// `\frx180`: a faint copy below the line, upside down.
+    case mirrorReflection
+    /// Letters fly together from places around the line, and turn as they do.
+    case scatterAssemble
+    /// `\fscx`, `\fscy`, `\blur` and `\alpha`: from much too large down to its size.
+    case zoomOutSlam
+    /// `\fscx`: the line is pressed together and springs open.
+    case elasticAccordion
+    /// `\blur` and `\alpha` together, as at the end of many an ending.
+    case blurDissolveExit
+    /// `\clip` from the middle of the line to both sides.
+    case curtainSplitCenter
+    /// `\clip` in slats that open together.
+    case blindsVenetian
+    /// `\fry` and `\move`: letters come around a curve.
+    case carouselArc3D
+    /// `\org` in the middle of the line and `\frz`: letters spiral in.
+    case tornadoVortex
+    /// Letters turn white like ice and break apart.
+    case freezeShatter
+    /// `\clip` in bands that sit beside each other and `\fax`, until the picture locks in.
+    case vhsTrackingWarp
+    /// `\1c` and `\blur`: warm light that flickers.
+    case filmBurnFlicker
+    /// `\fscx` and `\fscy`: letters pop up in an order that looks random.
+    case mosaicTileReveal
 
     /// 19g: whether a stronger or weaker one looks different. The others are there or not.
     public var hasIntensity: Bool {
         switch self {
-        case .fade, .wipe, .flip3D, .typewriterReveal, .diagonalWipe: false
-        case .blur, .tracking, .scale, .slide, .splitCharStagger, .dropBounce, .splitHalfConverge: true
+        case .fade, .wipe, .flip3D, .typewriterReveal, .diagonalWipe, .mirrorReflection, .curtainSplitCenter, .blindsVenetian, .mosaicTileReveal: false
+        case .blur, .tracking, .scale, .slide, .splitCharStagger, .dropBounce, .splitHalfConverge, .shearSkewSlide, .scatterAssemble, .zoomOutSlam,
+             .elasticAccordion, .blurDissolveExit, .carouselArc3D, .tornadoVortex, .freezeShatter, .vhsTrackingWarp, .filmBurnFlicker: true
         }
     }
 
     /// 19g: letters and halves have places of their own, so the line cannot stay in one event.
-    var splitsLine: Bool { self == .splitCharStagger || self == .splitHalfConverge }
+    var splitsLine: Bool { self == .splitHalfConverge || movesLetters }
+    /// 19h: each letter comes and goes alone.
+    var movesLetters: Bool {
+        switch self {
+        case .splitCharStagger, .scatterAssemble, .carouselArc3D, .tornadoVortex, .freezeShatter, .mosaicTileReveal: true
+        default: false
+        }
+    }
 }
 
 /// What a syllable does while it is sung. All of them can be combined.
@@ -71,6 +108,32 @@ public enum KaraokeBeatEffect: String, CaseIterable, Codable, Sendable {
     case ghostAfterimage
     /// `\1c` through the colors of the rainbow.
     case rainbowHueCycle
+    // 19h
+    /// Letters go up and down one after the other.
+    case waveRipple
+    /// `\org` above the syllable and `\frz`: it swings like a sign.
+    case pendulumSwing
+    /// `\fscx` and `\fscy` twice in a row.
+    case heartbeatDoublePulse
+    /// Three bands of the syllable sit beside each other for a moment.
+    case glitchSlice
+    /// A copy below the syllable that spreads out like ink.
+    case inkBleedBloom
+    /// `\1c` and `\3c` on and off.
+    case strobeFlash
+    /// `\move`: up while it is sung, and down after it.
+    case typeJumpHold
+    /// Three faint copies that catch up with the syllable.
+    case motionEchoRibbon
+    /// `\fscx` against `\fscy`: pulled wide, then narrow.
+    case rubberBandStretch
+    /// `\fax` from side to side.
+    case wobbleJello
+    /// The upper and the lower half part and snap shut.
+    case verticalSplitSnap
+
+    /// 19h: letters have places of their own while they are sung.
+    var movesLetters: Bool { self == .waveRipple }
 }
 
 /// 19g: how a syllable takes on its color, beyond what `\k`, `\kf` and `\ko` can do.
@@ -81,41 +144,63 @@ public enum KaraokeFillEffect: String, CaseIterable, Codable, Sendable {
     case dualLayerGlow
     /// A syllable lights up at once and fades back while it is sung.
     case reverseFade
+    // 19h
+    /// `\clip` from the middle of the syllable to both sides.
+    case centerOutWipe
+    /// `\clip` from the bottom up.
+    case liquidFill
+    /// A narrow band of light that passes over the syllable.
+    case glossLightSweep
+    /// Cyan and magenta copies that come together.
+    case chromaticSplitSweep
+    /// White edges with a wide halo around them.
+    case dualBorderNeonTube
+    /// A band of color that passes over a faint syllable (`\iclip` and `\clip`).
+    case spotlightCutout
+    /// A thin line of light from the top down.
+    case laserScanline
+    /// A ball that lands on each syllable as it is sung.
+    case bouncingBallGuide
+    /// `\clip` in three strips, one after the other, as with a brush.
+    case calligraphyBrushReveal
+    /// Black edges and a colored shadow that snap in.
+    case halftonePopFill
+
+    /// Whether each syllable needs events of its own.
+    var splitsSyllables: Bool {
+        switch self {
+        case .verticalGradient, .dualLayerGlow, .bouncingBallGuide: false
+        default: true
+        }
+    }
 }
 
-/// 19g: every fill to choose from: a karaoke tag, and an effect on top of it.
+/// 19g: every fill to choose from: a karaoke tag, and an effect on top of it. Those with an effect have its name.
 public enum KaraokeFillMode: String, CaseIterable, Codable, Sendable {
     case instant, smoothSweep, outlineLead, verticalGradient, dualLayerGlow, reverseFade
+    // 19h
+    case centerOutWipe, liquidFill, glossLightSweep, chromaticSplitSweep, dualBorderNeonTube, spotlightCutout, laserScanline, bouncingBallGuide,
+         calligraphyBrushReveal, halftonePopFill
 
     public init(tag: KaraokeTagStyle, effect: KaraokeFillEffect?) {
-        self = switch effect {
-        case .verticalGradient: .verticalGradient
-        case .dualLayerGlow: .dualLayerGlow
-        case .reverseFade: .reverseFade
-        case nil: switch tag {
-            case .k: .instant
-            case .kf: .smoothSweep
-            case .ko: .outlineLead
-            }
+        let usual: Self = switch tag {
+        case .k: .instant
+        case .kf: .smoothSweep
+        case .ko: .outlineLead
         }
+        self = effect.flatMap { Self(rawValue: $0.rawValue) } ?? usual
     }
 
     public var tag: KaraokeTagStyle {
         switch self {
-        case .instant, .reverseFade: .k
-        case .smoothSweep, .verticalGradient, .dualLayerGlow: .kf
+        case .smoothSweep, .verticalGradient, .dualLayerGlow, .chromaticSplitSweep, .bouncingBallGuide: .kf
         case .outlineLead: .ko
+        case .instant, .reverseFade, .centerOutWipe, .liquidFill, .glossLightSweep, .dualBorderNeonTube, .spotlightCutout, .laserScanline,
+             .calligraphyBrushReveal, .halftonePopFill: .k
         }
     }
 
-    public var effect: KaraokeFillEffect? {
-        switch self {
-        case .instant, .smoothSweep, .outlineLead: nil
-        case .verticalGradient: .verticalGradient
-        case .dualLayerGlow: .dualLayerGlow
-        case .reverseFade: .reverseFade
-        }
-    }
+    public var effect: KaraokeFillEffect? { KaraokeFillEffect(rawValue: rawValue) }
 }
 
 /// How strong and how fast an effect is, as factors of its usual amount.
@@ -143,8 +228,25 @@ public struct KaraokeEffectAmount: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// 19h: one of several ways to do the same thing, with its strength and speed.
+public struct KaraokeVariant<Kind: Codable & Hashable & Sendable>: Codable, Equatable, Hashable, Sendable {
+    public var kind: Kind
+    public var amount: KaraokeEffectAmount
+
+    public init(_ kind: Kind, _ amount: KaraokeEffectAmount = KaraokeEffectAmount()) { (self.kind, self.amount) = (kind, amount) }
+
+    /// A kind that this version does not know is an error, and the animation then goes without.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(try c.decode(Kind.self, forKey: .kind), (try? c.decodeIfPresent(KaraokeEffectAmount.self, forKey: .amount)) ?? KaraokeEffectAmount())
+    }
+}
+
 /// Any mix of effects for a line of karaoke. How its syllables fill with color is the `KaraokeTagStyle` of the line, and `fillEffect`
 /// on top of it.
+///
+/// 19h: five slots. How the line comes and goes, how its syllables fill (with a gradient if there is one), what a sung syllable does
+/// (beats, `popReturn`, `glowOutline` and `popOff`), the shapes around it, and the ones behind it.
 public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public static let none = KaraokeAnimation()
 
@@ -155,35 +257,63 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var fillEffect: KaraokeFillEffect?
     /// 19g: nil without any.
     public var particles: KaraokeParticleLayer?
+    // 19h: nil without any.
+    public var gradient: KaraokeGradientConfig?
+    public var popReturn: KaraokeVariant<PopReturnVariant>?
+    public var glowOutline: KaraokeVariant<GlowOutlineVariant>?
+    public var popOff: PopOffFallConfig?
+    public var backdrop: BehindSyllableBackdrop?
 
     public init(
         entrances: [KaraokeLineEffect: KaraokeEffectAmount] = [:], exits: [KaraokeLineEffect: KaraokeEffectAmount] = [:],
-        beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil
+        beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
+        gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
+        popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
+        (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
     }
 
-    public var isEmpty: Bool { entrances.isEmpty && exits.isEmpty && beats.isEmpty && fillEffect == nil && particles == nil }
+    public var isEmpty: Bool { self == .none }
+
     /// A beat belongs to one syllable, so each syllable needs events of its own. Effects of the whole line fit into one event, and
     /// what is drawn around it is an event of its own.
-    public var splitsSyllables: Bool { !beats.isEmpty || fillEffect == .reverseFade || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) }
-    public var effectCount: Int { Set(entrances.keys).union(exits.keys).count + beats.count + (fillEffect == nil ? 0 : 1) + (particles == nil ? 0 : 1) }
+    public var splitsSyllables: Bool {
+        !beats.isEmpty || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || popOff?.structure == .detachOnly
+            || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine)
+    }
+
+    public var effectCount: Int {
+        let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil]
+        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self)
+    }
 
     /// Whether the places of single letters count.
-    var needsLetters: Bool { [.splitCharStagger, .typewriterReveal].contains { entrances[$0] != nil || exits[$0] != nil } }
+    var needsLetters: Bool {
+        func moves(_ effect: KaraokeLineEffect) -> Bool { effect.movesLetters || effect == .typewriterReveal }
+        return entrances.keys.contains(where: moves) || exits.keys.contains(where: moves) || movesSungLetters || gradient?.mode.isAlong == true
+            || popOff.map { $0.granularity != .wholeSyllable } == true
+    }
+
+    /// 19h: whether the letters of a syllable have events of their own while it is sung.
+    var movesSungLetters: Bool { beats.keys.contains(where: \.movesLetters) || popReturn?.kind == .perCharacterWavePop }
 
     /// 19g: for a text that nobody sings, such as a translation. It comes in and goes out with the others, and nothing else.
     var unsung: Self {
         func whole(_ effects: [KaraokeLineEffect: KaraokeEffectAmount]) -> [KaraokeLineEffect: KaraokeEffectAmount] {
-            guard let split = effects.first(where: { $0.key.splitsLine }) else { return effects }
-            return effects.filter { !$0.key.splitsLine }.merging([.fade: KaraokeEffectAmount(speed: split.value.speed)]) { own, _ in own }
+            func isOwn(_ effect: KaraokeLineEffect) -> Bool { !effect.splitsLine && effect != .mirrorReflection }
+            // The slowest one, so the text does not come at another speed each time.
+            guard let split = effects.filter({ !isOwn($0.key) }).min(by: { $0.value.safe.speed < $1.value.safe.speed }) else { return effects }
+            return effects.filter { isOwn($0.key) }.merging([.fade: KaraokeEffectAmount(speed: split.value.speed)]) { own, _ in own }
         }
         return Self(entrances: whole(entrances), exits: whole(exits))
     }
 
     // MARK: Storage
 
-    private enum CodingKeys: String, CodingKey { case entrances, exits, beats, fillEffect, particles }
+    private enum CodingKeys: String, CodingKey {
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop
+    }
 
     /// Effects that this version does not know are left out, and the others stay.
     public init(from decoder: Decoder) throws {
@@ -192,10 +322,11 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             let stored = (try? c.decodeIfPresent([String: KaraokeEffectAmount].self, forKey: key)) ?? [:]
             return Dictionary(uniqueKeysWithValues: stored.compactMap { name, amount in Effect(rawValue: name).map { ($0, amount) } })
         }
+        func one<Slot: Decodable>(_ key: CodingKeys) -> Slot? { try? c.decodeIfPresent(Slot.self, forKey: key) }
         self.init(
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
-            fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) },
-            particles: try? c.decodeIfPresent(KaraokeParticleLayer.self, forKey: .particles)
+            fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
+            gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop)
         )
     }
 
@@ -209,6 +340,11 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(names(beats), forKey: .beats)
         try c.encodeIfPresent(fillEffect, forKey: .fillEffect)
         try c.encodeIfPresent(particles, forKey: .particles)
+        try c.encodeIfPresent(gradient, forKey: .gradient)
+        try c.encodeIfPresent(popReturn, forKey: .popReturn)
+        try c.encodeIfPresent(glowOutline, forKey: .glowOutline)
+        try c.encodeIfPresent(popOff, forKey: .popOff)
+        try c.encodeIfPresent(backdrop, forKey: .backdrop)
     }
 }
 
@@ -256,6 +392,14 @@ public struct KaraokeAnimationPreset: Identifiable, Codable, Equatable, Hashable
         .line("Typewriter", .typewriterReveal), .line("Diagonal Wipe", .diagonalWipe), .line("Meet in the Middle", .splitHalfConverge),
         .beat("Elastic Squash", .elasticSquashStretch), .beat("Shake", .shakeJitter), .beat("3D Spin", .spin3D),
         .beat("Afterimage", .ghostAfterimage), .beat("Rainbow", .rainbowHueCycle),
+        // 19h
+        .line("Lean & Snap", .shearSkewSlide), .line("Mirror", .mirrorReflection), .line("Scatter", .scatterAssemble), .line("Zoom Slam", .zoomOutSlam),
+        .line("Accordion", .elasticAccordion), .line("Blur Dissolve", .blurDissolveExit), .line("Center Curtain", .curtainSplitCenter),
+        .line("Blinds", .blindsVenetian), .line("Carousel", .carouselArc3D), .line("Vortex", .tornadoVortex), .line("Freeze & Shatter", .freezeShatter),
+        .line("VHS Tracking", .vhsTrackingWarp), .line("Film Burn", .filmBurnFlicker), .line("Mosaic", .mosaicTileReveal),
+        .beat("Wave Ripple", .waveRipple), .beat("Pendulum", .pendulumSwing), .beat("Heartbeat", .heartbeatDoublePulse), .beat("Glitch Slice", .glitchSlice),
+        .beat("Ink Bleed", .inkBleedBloom), .beat("Strobe", .strobeFlash), .beat("Jump & Hold", .typeJumpHold), .beat("Echo Ribbon", .motionEchoRibbon),
+        .beat("Rubber Band", .rubberBandStretch), .beat("Jello", .wobbleJello), .beat("Split Snap", .verticalSplitSnap),
     ]
 
     /// Several effects that go well together.

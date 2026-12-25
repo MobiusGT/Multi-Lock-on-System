@@ -129,7 +129,8 @@ struct KaraokeAnimationSheet: View {
     }
 
     private func colors(of cue: SubtitleCue) -> KaraokeColorPalette {
-        KaraokeColorPalette(of: cue.karaoke?.style ?? model.subReviewTools.style, particles: choice.wrappedValue.animation.particles)
+        let animation = choice.wrappedValue.animation
+        return KaraokeColorPalette(of: cue.karaoke?.style ?? model.subReviewTools.style, particles: animation.particles, backdrop: animation.backdrop)
     }
 
     private func video(of cue: SubtitleCue) -> KaraokeThemeColors.Video? {

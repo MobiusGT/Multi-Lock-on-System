@@ -6,6 +6,8 @@ import Foundation
 /// What a curated preset feels like. The gallery has a filter for each.
 public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case cleanBroadcast, magicalGirl, shonenAction, neonCyber, romancePetals, retroPop, perspective3D, minimalist
+    // 19h
+    case popOffFall, gradientsHollow
 
     public var title: String {
         switch self {
@@ -17,6 +19,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .retroPop: "Retro Pop"
         case .perspective3D: "3D Perspective"
         case .minimalist: "Minimalist"
+        case .popOffFall: "Pop-Off & Fall"
+        case .gradientsHollow: "Gradients & Hollow Glow"
         }
     }
 
@@ -44,7 +48,12 @@ public enum KaraokeComplexity: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    public init(events: Int, hasParticles: Bool) { self = events <= 2 && !hasParticles ? .light : events <= Self.mediumLimit ? .medium : .heavy }
+    /// - Parameters:
+    ///   - hasShapes: Particles, or shapes behind the text.
+    ///   - hasManyClips: 19h: many clips that move cost more than their number says.
+    public init(events: Int, hasShapes: Bool, hasManyClips: Bool = false) {
+        self = events > Self.mediumLimit || hasManyClips ? .heavy : events <= 2 && !hasShapes ? .light : .medium
+    }
 }
 
 extension KaraokeAnimation {
@@ -61,7 +70,10 @@ extension KaraokeAnimation {
     }
 
     public func complexity(fill: KaraokeTagStyle) -> KaraokeComplexity {
-        KaraokeComplexity(events: usualEventCount(fill: fill), hasParticles: particles != nil)
+        let cutsLetters = gradient?.mode == .vertical && popOff?.granularity == .singleCharacter
+        return KaraokeComplexity(
+            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil, hasManyClips: cutsLetters || beats[.glitchSlice] != nil
+        )
     }
 }
 
@@ -69,7 +81,7 @@ extension KaraokeAnimationPreset {
     /// A preset without a fill of its own counts with a sweep.
     public var complexity: KaraokeComplexity { animation.complexity(fill: fill ?? .kf) }
 
-    /// All 36, in the order of their categories.
+    /// All of them, in the order of their categories.
     public static let curated: [KaraokeAnimationPreset] = KaraokePresetCategory.allCases.flatMap { gallery[$0] ?? [] }
 
     fileprivate static let gallery: [KaraokePresetCategory: [KaraokeAnimationPreset]] = {
@@ -77,10 +89,12 @@ extension KaraokeAnimationPreset {
         func amount(_ intensity: Double = 1, speed: Double = 1) -> Amount { Amount(intensity: intensity, speed: speed) }
         func preset(
             _ name: String, _ mode: KaraokeFillMode, in entrances: [KaraokeLineEffect: Amount] = [:], out exits: [KaraokeLineEffect: Amount] = [:],
-            beats: [KaraokeBeatEffect: Amount] = [:], _ particles: KaraokeParticleLayer? = nil
+            beats: [KaraokeBeatEffect: Amount] = [:], _ particles: KaraokeParticleLayer? = nil, gradient: KaraokeGradientConfig? = nil,
+            pop: PopReturnVariant? = nil, outline: GlowOutlineVariant? = nil, falls: PopOffFallConfig? = nil, behind: BehindSyllableBackdrop? = nil
         ) -> KaraokeAnimationPreset {
             KaraokeAnimationPreset(name: name, fill: mode.tag, animation: KaraokeAnimation(
-                entrances: entrances, exits: exits, beats: beats, fillEffect: mode.effect, particles: particles
+                entrances: entrances, exits: exits, beats: beats, fillEffect: mode.effect, particles: particles, gradient: gradient,
+                popReturn: pop.map { KaraokeVariant($0) }, glowOutline: outline.map { KaraokeVariant($0) }, popOff: falls, backdrop: behind
             ))
         }
         func shapes(
@@ -88,13 +102,31 @@ extension KaraokeAnimationPreset {
         ) -> KaraokeParticleLayer {
             KaraokeParticleLayer(shape: shape, path: path, density: density, scale: scale, primaryHex: primary, accentHex: accent)
         }
-        let usual = Amount()
+        func shape(
+            _ shape: KaraokeBackdropShape, _ variant: BackdropPopVariant, scale: Double = 1, opacity: Double = 0.7, speed: Double = 1, _ primary: String, _ accent: String
+        ) -> BehindSyllableBackdrop {
+            BehindSyllableBackdrop(shape: shape, variant: variant, scale: scale, opacity: opacity, speed: speed, primaryHex: primary, accentHex: accent)
+        }
+        func fall(_ structure: PopOffStructure, _ granularity: DetachGranularity, _ physics: PopOffPhysics, _ amount: Amount = Amount()) -> PopOffFallConfig {
+            PopOffFallConfig(structure: structure, granularity: granularity, physics: physics, amount: amount)
+        }
+        func colors(_ palette: KaraokeGradientPalette, _ mode: GradientMode, _ target: GradientTarget = .fill, isUltra: Bool = false) -> KaraokeGradientConfig {
+            KaraokeGradientConfig(palette, target: target, mode: mode, isUltra: isUltra)
+        }
+        let usual = Amount(), soft: [KaraokeLineEffect: Amount] = [.fade: amount(speed: 0.7)], fades: [KaraokeLineEffect: Amount] = [.fade: usual], quick: [KaraokeLineEffect: Amount] = [.fade: amount(speed: 2)]
         return [
             .cleanBroadcast: [
                 preset("Classic Smooth Sweep", .smoothSweep, in: [.fade: amount(speed: 0.8)], out: [.fade: amount(speed: 0.8)]),
                 preset("Crisp Outline Lead", .outlineLead, in: [.fade: amount(speed: 2)], out: [.fade: amount(speed: 2)]),
                 preset("Soft Broadcast Fade", .smoothSweep, in: [.fade: amount(speed: 0.6), .blur: amount(0.5)], out: [.fade: amount(speed: 0.6), .blur: amount(0.5)]),
                 preset("Dual-Tone Minimal", .instant, in: [.fade: amount(speed: 3)], out: [.fade: amount(speed: 3)]),
+                // 19h
+                preset("Center-Out Broadcast", .centerOutWipe, in: soft, out: soft),
+                preset("Sing-Along Ball", .bouncingBallGuide, in: fades, out: fades),
+                preset("Glossy Title", .glossLightSweep, in: fades, out: fades),
+                preset("Underline Guide", .smoothSweep, in: fades, out: fades, behind: shape(.underlineBar, .glowingUnderlineBar, "#5EC8FF", "#FFFFFF")),
+                preset("Dreamy Ending", .smoothSweep, in: [.blurDissolveExit: usual], out: [.blurDissolveExit: usual]),
+                preset("Stage Curtain Opening", .smoothSweep, in: [.curtainSplitCenter: usual], out: [.curtainSplitCenter: usual]),
             ],
             .magicalGirl: [
                 preset("Starlight Trail", .smoothSweep, in: [.fade: usual], out: [.fade: usual], beats: [.glow: amount(0.5), .flash: amount(0.6)],
@@ -107,6 +139,16 @@ extension KaraokeAnimationPreset {
                        shapes(.sparkle, .sineRibbon, 1, scale: 0.8, "#FFF4C2", "#FFB3E6")),
                 preset("Crystal Halo", .dualLayerGlow, in: [.fade: usual, .blur: usual], out: [.fade: usual, .blur: amount(0.5)], beats: [:],
                        shapes(.diamond, .twinkleHalo, 0.6, scale: 0.8, "#BFEFFF", "#FFFFFF")),
+                // 19h
+                preset("Butterfly Garden", .smoothSweep, in: fades, out: fades, beats: [.breathe: amount(0.5)], shapes(.butterfly, .risingFloat, 0.5, "#B79CFF", "#FFC2EC")),
+                preset("Moonlight Wish", .smoothSweep, in: soft, out: soft, beats: [.glow: amount(0.5)], shapes(.crescentMoon, .twinkleHalo, 0.4, "#FFF1B8", "#C9D6FF")),
+                preset("Frozen Palace", .instant, in: [.fade: usual, .blur: usual], out: fades, shapes(.snowflake, .twinkleHalo, 0.5, "#DDF3FF", "#FFFFFF"),
+                       gradient: colors(.ice, .horizontalPerSyllable), pop: .popGlowHalo),
+                preset("Star Stamp", .instant, in: fades, out: fades, pop: .crispScalePop, behind: shape(.star, .solidStampPop, scale: 1.2, "#FFD75E", "#FF9CEB")),
+                preset("Twirling Star Bloom", .smoothSweep, in: fades, out: fades, behind: shape(.sparkle, .rotatingShapeBloom, scale: 1.6, opacity: 0.8, "#FFB3E6", "#FFF4C2")),
+                preset("Magic Circle", .instant, in: fades, out: fades, beats: [.flash: amount(0.6)], shapes(.sparkle, .radialBurst, 0.4, scale: 0.8, "#FFE9A8", "#FFFFFF"),
+                       behind: shape(.hollowRing, .preSyllableAnticipation, "#FF9CEB", "#9CE8FF")),
+                preset("Fairy Fireworks", .instant, in: fades, out: fades, beats: [.pop: amount(0.6)], shapes(.star, .fireworksBurst, 0.8, scale: 0.7, "#FFE27A", "#FF9CEB")),
             ],
             .shonenAction: [
                 preset("Impact Pop & Shake", .instant, in: [.scale: amount(1.5, speed: 1.5), .fade: amount(speed: 2)], out: [.fade: amount(speed: 2)],
@@ -119,6 +161,16 @@ extension KaraokeAnimationPreset {
                        beats: [.hop: usual, .elasticSquashStretch: amount(0.75)]),
                 preset("Afterimage Dash", .instant, in: [.slide: amount(1.5, speed: 1.5), .fade: amount(speed: 2)], out: [.slide: amount(1.5, speed: 1.5), .fade: amount(speed: 2)],
                        beats: [.ghostAfterimage: usual, .pop: amount(0.5)]),
+                // 19h
+                preset("Title Card Slam", .instant, in: [.zoomOutSlam: usual], out: quick, pop: .popWhiteBorderFlash),
+                preset("Speed Skew", .instant, in: [.shearSkewSlide: usual, .fade: amount(speed: 2)], out: [.shearSkewSlide: usual, .fade: amount(speed: 2)], beats: [.typeJumpHold: usual]),
+                preset("Shockwave Hit", .instant, in: quick, out: quick, pop: .crispScalePop, behind: shape(.hollowRing, .doubleRingShockwave, opacity: 0.9, "#FFD75E", "#FFFFFF")),
+                preset("Flame Aura", .smoothSweep, in: fades, out: fades, beats: [.glow: usual], behind: shape(.flameWisp, .auraFlameBackdrop, opacity: 0.6, "#FF7A2E", "#FFD75E")),
+                preset("Comic Impact", .halftonePopFill, in: [.scale: amount(1.5, speed: 1.5), .fade: amount(speed: 2)], out: quick, pop: .squashPop),
+                preset("Shattered Ice", .instant, in: quick, out: [.freezeShatter: usual], beats: [.flash: amount(0.75)]),
+                preset("Ink Slash", .instant, in: quick, out: quick, pop: .tiltPop, behind: shape(.brushstroke, .brushstrokeWipe, opacity: 0.85, "#C8102E", "#141414")),
+                preset("Comet Rush", .instant, in: [.slide: amount(1.2, speed: 1.5), .fade: amount(speed: 2)], out: quick, beats: [.motionEchoRibbon: usual],
+                       shapes(.sparkle, .cometStreak, 1, scale: 1.1, "#9CE8FF", "#FFFFFF")),
             ],
             .neonCyber: [
                 preset("Cyber Glow Sweep", .dualLayerGlow, in: [.wipe: usual], out: [.wipe: usual], beats: [.glow: amount(0.75), .flash: amount(0.6)]),
@@ -129,6 +181,18 @@ extension KaraokeAnimationPreset {
                 preset("Hologram 3D Flip", .smoothSweep, in: [.flip3D: usual, .fade: usual], out: [.flip3D: usual, .fade: usual],
                        beats: [.glow: amount(0.75), .flash: amount(0.6), .dimUnsung: amount(0.75)]),
                 preset("Synthwave Gradient", .verticalGradient, in: [.slide: amount(0.75), .fade: usual], out: [.fade: usual], beats: [.glow: amount(0.5), .flash: amount(0.4)]),
+                // 19h
+                preset("VHS Rewind", .chromaticSplitSweep, in: [.vhsTrackingWarp: usual], out: [.vhsTrackingWarp: usual]),
+                preset("Glitch Slicer", .instant, in: quick, out: quick, beats: [.glitchSlice: usual, .flash: amount(0.5, speed: 2)]),
+                preset("Neon Tube Sign", .dualBorderNeonTube, in: fades, out: fades),
+                preset("Laser Scanner", .laserScanline, in: quick, out: fades),
+                preset("Matrix Cascade", .instant, in: [.typewriterReveal: amount(speed: 2)], out: fades, beats: [.dimUnsung: amount(0.75)],
+                       shapes(.pixelSquare, .matrixRain, 0.6, scale: 0.8, "#39FF88", "#C2FFD9")),
+                preset("Strobe Drop", .instant, in: [.zoomOutSlam: amount(1.2, speed: 1.25)], out: quick, beats: [.strobeFlash: usual, .heartbeatDoublePulse: amount(0.6)]),
+                preset("Equalizer Pulse", .smoothSweep, in: fades, out: fades, behind: shape(.pixelSquare, .equalizerBars, opacity: 0.6, "#3CF2FF", "#FF4FD8")),
+                preset("Hex Grid", .instant, in: fades, out: fades, beats: [.flash: amount(0.5)], behind: shape(.hexagon, .popAndHold, scale: 0.9, opacity: 0.35, "#3CF2FF", "#8A5CFF")),
+                preset("Chromatic Echo", .chromaticSplitSweep, in: fades, out: fades, beats: [.motionEchoRibbon: amount(0.8)]),
+                preset("Split Signal", .instant, in: [.blindsVenetian: usual], out: [.blindsVenetian: usual], beats: [.verticalSplitSnap: usual]),
             ],
             .romancePetals: [
                 preset("Falling Sakura", .smoothSweep, in: [.fade: amount(speed: 0.7)], out: [.fade: amount(speed: 0.7)], beats: [.breathe: amount(0.4)],
@@ -140,6 +204,14 @@ extension KaraokeAnimationPreset {
                 preset("Warm Heartbeat", .instant, in: [.fade: usual], out: [.fade: usual], beats: [.pop: amount(0.75, speed: 1.5), .elasticSquashStretch: amount(0.4)],
                        shapes(.heart, .radialBurst, 0.25, scale: 0.8, "#FF6B81", "#FFB3C1")),
                 preset("Sunset Vertical Gradient", .verticalGradient, in: [.fade: amount(speed: 0.7), .tracking: amount(0.5)], out: [.fade: amount(speed: 0.7)]),
+                // 19h
+                preset("Rainy Window", .smoothSweep, in: [.blurDissolveExit: amount(0.75)], out: [.blurDissolveExit: amount(0.75)],
+                       shapes(.raindrop, .fallingDrift, 0.6, scale: 0.7, "#9CC8FF", "#DCEBFF")),
+                preset("Watercolor Bloom", .liquidFill, in: soft, out: soft, beats: [.inkBleedBloom: usual]),
+                preset("Calligraphy Letter", .calligraphyBrushReveal, in: soft, out: soft),
+                preset("Lakeside Mirror", .smoothSweep, in: [.mirrorReflection: usual, .fade: amount(speed: 0.7)], out: [.mirrorReflection: usual, .fade: amount(speed: 0.7)]),
+                preset("First Snow", .smoothSweep, in: soft, out: soft, shapes(.snowflake, .snowfallDrift, 0.7, "#FFFFFF", "#CFE6FF")),
+                preset("Candle Flicker", .smoothSweep, in: [.filmBurnFlicker: amount(0.8)], out: fades, shapes(.flameWisp, .risingFloat, 0.4, scale: 0.8, "#FFB45A", "#FFE9A8")),
             ],
             .retroPop: [
                 preset("Elastic Arcade Hop", .instant, in: [.scale: usual, .fade: usual], out: [.fade: usual], beats: [.elasticSquashStretch: usual, .hop: amount(0.8)]),
@@ -148,18 +220,89 @@ extension KaraokeAnimationPreset {
                 preset("Bubble Pop", .instant, in: [.scale: usual, .fade: usual], out: [.fade: usual], beats: [.pop: usual],
                        shapes(.bubble, .risingFloat, 0.6, scale: 1.1, "#9CE8FF", "#FFC2F0")),
                 preset("Rainbow Wave", .instant, in: [.splitCharStagger: usual], out: [.fade: usual], beats: [.rainbowHueCycle: usual, .hop: amount(0.6)]),
+                // 19h
+                preset("Vintage Film", .smoothSweep, in: [.filmBurnFlicker: usual], out: [.filmBurnFlicker: usual]),
+                preset("Jelly Wobble", .instant, in: [.elasticAccordion: usual], out: fades, beats: [.wobbleJello: usual]),
+                preset("Rubber Stretch", .instant, in: [.scale: usual, .fade: usual], out: fades, beats: [.rubberBandStretch: usual]),
+                preset("Swinging Sign", .instant, in: [.dropBounce: amount(0.8), .fade: usual], out: fades, beats: [.pendulumSwing: usual]),
+                preset("Pixel Arcade", .instant, in: [.typewriterReveal: amount(speed: 2)], out: quick, beats: [.typeJumpHold: usual],
+                       shapes(.pixelSquare, .radialBurst, 0.5, scale: 0.8, "#FFD23F", "#FF5E8A")),
+                preset("Letter Wave Party", .smoothSweep, in: fades, out: fades, beats: [.waveRipple: usual], gradient: colors(.rainbow, .perCharacterStep)),
+                preset("Accordion Spring", .instant, in: [.elasticAccordion: usual], out: [.elasticAccordion: usual], pop: .elasticOvershoot),
+                preset("Mosaic Tiles", .instant, in: [.mosaicTileReveal: usual], out: [.mosaicTileReveal: usual], pop: .crispScalePop),
+                preset("Double Heartbeat", .instant, in: fades, out: fades, beats: [.heartbeatDoublePulse: usual], behind: shape(.heart, .solidStampPop, opacity: 0.45, "#FF6B81", "#FFB3C1")),
             ],
             .perspective3D: [
                 preset("3D Card Flip", .instant, in: [.flip3D: usual, .fade: amount(speed: 1.5)], out: [.flip3D: usual, .fade: amount(speed: 1.5)], beats: [.flash: amount(0.5)]),
                 preset("Spinning Lyric", .instant, in: [.fade: usual], out: [.fade: usual], beats: [.spin3D: usual]),
                 preset("Perspective Curtain", .smoothSweep, in: [.flip3D: amount(speed: 0.8), .wipe: usual], out: [.fade: usual]),
                 preset("Diagonal Stage Reveal", .smoothSweep, in: [.diagonalWipe: usual], out: [.diagonalWipe: usual]),
+                // 19h
+                preset("Carousel Ride", .instant, in: [.carouselArc3D: usual], out: [.carouselArc3D: usual], beats: [.flash: amount(0.5)]),
+                preset("Tornado Twist", .instant, in: [.tornadoVortex: usual], out: [.tornadoVortex: usual], beats: [.pop: amount(0.75)]),
+                preset("Scattered Letters", .smoothSweep, in: [.scatterAssemble: usual], out: [.scatterAssemble: usual]),
+                preset("Zoom Tunnel", .instant, in: [.zoomOutSlam: usual], out: [.zoomOutSlam: usual], behind: shape(.hollowRing, .hollowExpandingRipple, opacity: 0.6, "#9CE8FF", "#FFFFFF")),
+                preset("Tilted Stage Light", .smoothSweep, in: [.flip3D: usual, .fade: usual], out: fades, behind: shape(.underlineBar, .spotlightBeam, opacity: 0.9, "#FFF1B8", "#FFFFFF")),
+                preset("Mirror Hall", .instant, in: [.mirrorReflection: usual, .flip3D: usual], out: [.mirrorReflection: usual, .fade: usual], beats: [.spin3D: amount(speed: 1.25)]),
             ],
             .minimalist: [
                 preset("Typewriter Focus", .instant, in: [.typewriterReveal: usual], out: [.fade: usual], beats: [.dimUnsung: amount(0.6)]),
                 preset("Split-Half Converge", .smoothSweep, in: [.splitHalfConverge: usual, .fade: usual], out: [.splitHalfConverge: usual, .fade: usual]),
                 preset("Tracking Breathe", .smoothSweep, in: [.tracking: usual, .fade: usual], out: [.tracking: usual, .fade: usual], beats: [.breathe: amount(0.75)]),
                 preset("Quiet Reverse Fade", .reverseFade, in: [.fade: amount(speed: 0.8)], out: [.fade: amount(speed: 0.8)]),
+                // 19h
+                preset("Spotlight Whisper", .spotlightCutout, in: soft, out: soft),
+                preset("Venetian Blinds", .smoothSweep, in: [.blindsVenetian: usual], out: [.blindsVenetian: usual]),
+                preset("Quiet Liquid", .liquidFill, in: soft, out: soft),
+                preset("Glint Accent", .instant, in: fades, out: fades, behind: shape(.lensFlare, .lensFlareGlint, opacity: 0.9, "#FFFFFF", "#BFE9FF")),
+                preset("Held Note", .smoothSweep, in: soft, out: soft, beats: [.typeJumpHold: amount(0.6)]),
+                preset("Soft Ripple", .smoothSweep, in: soft, out: soft, behind: shape(.hollowRing, .hollowExpandingRipple, scale: 0.8, opacity: 0.4, speed: 0.8, "#FFFFFF", "#C8CDD3")),
+            ],
+            // 19h
+            .popOffFall: [
+                preset("Falling Letters", .smoothSweep, in: fades, out: fades, falls: fall(.twoLayerLeaveBehind, .singleCharacter, .gravityArcDrop)),
+                preset("Letter Plunge", .smoothSweep, in: fades, out: fades, falls: fall(.twoLayerLeaveBehind, .singleCharacter, .straightPlunge)),
+                preset("Autumn Wind", .smoothSweep, in: soft, out: soft, gradient: colors(.sunset, .horizontalLine), falls: fall(.twoLayerLeaveBehind, .singleCharacter, .windScatter)),
+                preset("Shrinking Sparks", .instant, in: fades, out: fades, falls: fall(.twoLayerLeaveBehind, .multiCharacterChunk, .shrinkOutTumble)),
+                preset("Flip & Fall", .instant, in: fades, out: fades, falls: fall(.twoLayerLeaveBehind, .wholeSyllable, .flip3DFall)),
+                preset("Rising Steam", .smoothSweep, in: soft, out: soft, falls: fall(.twoLayerLeaveBehind, .singleCharacter, .floatUpEvaporate)),
+                preset("Heavy Drop", .instant, in: quick, out: quick, pop: .crispScalePop, falls: fall(.twoLayerLeaveBehind, .multiCharacterChunk, .gravityArcDrop, amount(1.25))),
+                preset("Echoing Fall", .smoothSweep, in: fades, out: fades, outline: .lingerPostSyllable, falls: fall(.twoLayerLeaveBehind, .wholeSyllable, .gravityArcDrop)),
+                preset("Petal Shed", .smoothSweep, in: soft, out: soft, shapes(.sakuraPetal, .fallingDrift, 0.3, "#FFB7D5", "#FFE3EF"),
+                       gradient: colors(.sakura, .perCharacterStep), falls: fall(.twoLayerLeaveBehind, .singleCharacter, .windScatter, amount(0.8, speed: 0.8))),
+                preset("Neon Drop", .instant, in: fades, out: fades, beats: [.glow: amount(0.75)], gradient: colors(.neonCyber, .horizontalLine),
+                       falls: fall(.twoLayerLeaveBehind, .wholeSyllable, .straightPlunge)),
+                preset("Molten Letters", .instant, in: fades, out: fades, gradient: colors(.fire, .vertical), falls: fall(.twoLayerLeaveBehind, .singleCharacter, .straightPlunge)),
+                preset("Crumbling Lyrics", .instant, in: fades, out: quick, falls: fall(.detachOnly, .singleCharacter, .gravityArcDrop)),
+                preset("Trapdoor", .instant, in: fades, out: quick, falls: fall(.detachOnly, .wholeSyllable, .straightPlunge)),
+                preset("Blown Away", .instant, in: fades, out: quick, falls: fall(.detachOnly, .multiCharacterChunk, .windScatter)),
+                preset("Vanishing Tumble", .instant, in: fades, out: quick, falls: fall(.detachOnly, .wholeSyllable, .shrinkOutTumble)),
+                preset("Domino Flip", .instant, in: fades, out: quick, falls: fall(.detachOnly, .singleCharacter, .flip3DFall)),
+                preset("Departing Souls", .instant, in: soft, out: soft, falls: fall(.detachOnly, .singleCharacter, .floatUpEvaporate, amount(speed: 0.8))),
+            ],
+            .gradientsHollow: [
+                preset("Sunset Horizon", .smoothSweep, in: fades, out: fades, gradient: colors(.sunset, .vertical)),
+                preset("Neon Line", .smoothSweep, in: fades, out: fades, beats: [.glow: amount(0.5)], gradient: colors(.neonCyber, .horizontalLine)),
+                preset("Pastel Mint Steps", .instant, in: fades, out: fades, gradient: colors(.pastelMint, .perCharacterStep), pop: .perCharacterWavePop),
+                preset("Rainbow Outline", .smoothSweep, in: fades, out: fades, gradient: colors(.rainbow, .perCharacterStep, .outline)),
+                preset("Ice Crystal", .smoothSweep, in: [.fade: usual, .blur: usual], out: fades, gradient: colors(.ice, .vertical, isUltra: true)),
+                preset("Fire Core", .instant, in: fades, out: fades, gradient: KaraokeGradientConfig(
+                    stops: KaraokeGradientPalette.fire.stops, outlineStops: ["#5A1200", "#A82A00"], target: .both, mode: .vertical
+                )),
+                preset("Sakura Syllables", .smoothSweep, in: soft, out: soft, gradient: colors(.sakura, .horizontalPerSyllable)),
+                preset("Gold Plate", .glossLightSweep, in: fades, out: fades, gradient: colors(.gold, .vertical)),
+                preset("Twilight Sky", .smoothSweep, in: soft, out: soft, gradient: KaraokeGradientConfig(
+                    stops: KaraokeGradientPalette.twilight.stops, outlineStops: ["#5A2A45", "#1B1F5A"], target: .both, mode: .horizontalLine
+                )),
+                preset("Emerald Flow", .liquidFill, in: fades, out: fades, gradient: colors(.emerald, .horizontalPerSyllable)),
+                preset("Crimson Edge", .smoothSweep, in: fades, out: fades, gradient: colors(.crimson, .vertical, .outline)),
+                preset("Hologram Shift", .chromaticSplitSweep, in: fades, out: fades, gradient: colors(.hologram, .horizontalLine)),
+                preset("Hollow Dissolve", .smoothSweep, in: fades, out: fades, outline: .softDissolveHollow),
+                preset("Flare to Outline", .instant, in: fades, out: fades, outline: .flashFlareToHollow),
+                preset("Pop to Hollow", .instant, in: fades, out: fades, outline: .popPlusHollow),
+                preset("Neon Hollow Pulse", .instant, in: fades, out: fades, gradient: colors(.neonCyber, .horizontalLine, .outline), outline: .neonPulseHollow),
+                preset("Lingering Outline", .smoothSweep, in: soft, out: soft, outline: .lingerPostSyllable),
+                preset("Rainbow Hollow", .instant, in: fades, out: fades, gradient: colors(.rainbow, .horizontalLine, .both), outline: .flashFlareToHollow),
             ],
         ]
     }()
@@ -183,13 +326,13 @@ public struct KaraokeColorPalette: Identifiable, Codable, Equatable, Hashable, S
         (self.name, sungHex, nextHex, outlineHex, particleHex, accentHex) = (name, sung, next, outline, particle, accent)
     }
 
-    /// What a line looks like now. Shapes that follow the colors of the line have those.
-    public init(name: String = "", of style: KaraokeStyle, particles: KaraokeParticleLayer?) {
-        let glow = style.hasGlow ? style.glowHex : style.primaryHex
+    /// What a line looks like now. Shapes that follow the colors of the line have those. The ones behind a syllable only count
+    /// without any around it.
+    public init(name: String = "", of style: KaraokeStyle, particles: KaraokeParticleLayer?, backdrop: BehindSyllableBackdrop? = nil) {
+        let glow = style.hasGlow ? style.glowHex : style.primaryHex, shapes = particles.map { ($0.primaryHex, $0.accentHex) } ?? backdrop.map { ($0.primaryHex, $0.accentHex) }
         self.init(
             name: name, sung: style.primaryHex, next: style.secondaryHex, outline: style.outlineHex,
-            particle: particles.flatMap { $0.primaryHex.isEmpty ? nil : $0.primaryHex } ?? style.primaryHex,
-            accent: particles.flatMap { $0.accentHex.isEmpty ? nil : $0.accentHex } ?? glow
+            particle: shapes.flatMap { $0.0.isEmpty ? nil : $0.0 } ?? style.primaryHex, accent: shapes.flatMap { $0.1.isEmpty ? nil : $0.1 } ?? glow
         )
     }
 
@@ -206,6 +349,8 @@ public struct KaraokeColorPalette: Identifiable, Codable, Equatable, Hashable, S
         var copy = animation
         copy.particles?.primaryHex = particleHex
         copy.particles?.accentHex = accentHex
+        copy.backdrop?.primaryHex = particleHex
+        copy.backdrop?.accentHex = accentHex
         return copy
     }
 

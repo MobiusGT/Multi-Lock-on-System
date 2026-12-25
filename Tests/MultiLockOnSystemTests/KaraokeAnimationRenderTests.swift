@@ -82,7 +82,9 @@ struct KaraokeAnimationRenderTests {
         guard !preset.animation.splitsSyllables else { return }
         // Shapes and the glow of a fill go on while the line stands still, so this is about its entrance and exit only.
         var line = preset.animation
-        (line.particles, line.fillEffect) = (nil, nil)
+        (line.particles, line.fillEffect, line.gradient, line.backdrop, line.popOff) = (nil, nil, nil, nil, nil)
+        // A reflection stays below the line for as long as it is there.
+        (line.entrances[.mirrorReflection], line.exits[.mirrorReflection]) = (nil, nil)
         let middle = line == preset.animation ? moving[17] : try await Self.pictures(Self.script(text, line, fill: fill), at: times)[17]
         #expect(still[17].difference(from: middle) < 0.01)
     }

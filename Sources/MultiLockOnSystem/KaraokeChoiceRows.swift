@@ -1,0 +1,187 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 19h Rows that every slot of an animation uses
+
+/// Changes a choice in steps that ⌘Z takes back one by one.
+@MainActor
+struct KaraokeChoiceSteps {
+    let choice: Binding<KaraokeAnimationChoice>
+    /// After each step, with what was there before.
+    let settle: @MainActor (KaraokeAnimationChoice) -> Void
+
+    var now: KaraokeAnimationChoice { choice.wrappedValue }
+
+    func change(_ make: (inout KaraokeAnimationChoice) -> Void) {
+        let before = now
+        var new = before
+        make(&new)
+        guard new != before else { return }
+        choice.wrappedValue = new
+        settle(before)
+    }
+
+    /// For a picker, or anything else that is one step at once.
+    func binding<Value>(_ get: @escaping (KaraokeAnimationChoice) -> Value, _ set: @escaping (inout KaraokeAnimationChoice, Value) -> Void) -> Binding<Value> {
+        Binding(get: { get(now) }, set: { value in change { set(&$0, value) } })
+    }
+}
+
+/// What an option does, below its picker.
+struct KaraokeSlotNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The strength and the speed of an effect.
+struct KaraokeAmountSliders: View {
+    /// Of the effect.
+    let title: String
+    let amount: KaraokeEffectAmount
+    var hasIntensity = true
+    let steps: KaraokeChoiceSteps
+    let set: @MainActor (WritableKeyPath<KaraokeEffectAmount, Double>, Double) -> Void
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+            if hasIntensity {
+                KaraokeSliderRow(
+                    name: "Intensity", title: title, value: amount.intensity, range: KaraokeEffectAmount.intensityRange, help: "How strong \(title) is",
+                    format: .percent, steps: steps
+                ) { set(\.intensity, $0) }
+            }
+            KaraokeSliderRow(
+                name: "Speed", title: title, value: amount.speed, range: KaraokeEffectAmount.speedRange, help: "How fast \(title) is", format: .times, steps: steps
+            ) { set(\.speed, $0) }
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+}
+
+/// One effect: a checkbox, and its sliders while it is on.
+struct KaraokeEffectRow: View {
+    let title: String
+    let help: String
+    let hasIntensity: Bool
+    @Binding var amount: KaraokeEffectAmount?
+    let steps: KaraokeChoiceSteps
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Toggle(title, isOn: Binding(get: { amount != nil }, set: { isOn in
+                let before = steps.now
+                amount = isOn ? KaraokeEffectAmount() : nil
+                steps.settle(before)
+            }))
+            .toggleStyle(.checkbox)
+            .help(help)
+            if let shown = amount {
+                KaraokeAmountSliders(title: title, amount: shown, hasIntensity: hasIntensity, steps: steps) { amount?[keyPath: $0] = $1 }
+                    .padding(.leading, Space.xl)
+            }
+        }
+    }
+}
+
+/// A slider with its name and value, for a `Grid`. All of a drag is one change.
+struct KaraokeSliderRow: View {
+    enum Format {
+        case percent, times
+
+        func text(_ value: Double) -> String {
+            switch self {
+            case .percent: value.formatted(.percent.precision(.fractionLength(0)))
+            case .times: "\(value.formatted(.number.precision(.fractionLength(0...2))))×"
+            }
+        }
+    }
+
+    let name: String
+    /// Of what the slider belongs to.
+    let title: String
+    let value: Double
+    let range: ClosedRange<Double>
+    let help: String
+    let format: Format
+    let steps: KaraokeChoiceSteps
+    let set: @MainActor (Double) -> Void
+    @State private var beforeDrag: KaraokeAnimationChoice?
+
+    var body: some View {
+        GridRow {
+            Text(name)
+                .foregroundStyle(.secondary)
+                // The same for one slider and for two, so all of them start in one line.
+                .frame(minWidth: Space.section + Space.xl, alignment: .leading)
+                .accessibilityHidden(true)
+            Slider(value: Binding(get: { value }, set: { new in
+                // Steps of 5 %, without the marks that a slider with steps has.
+                let rounded = (new * 20).rounded() / 20
+                guard rounded != value else { return }
+                let before = steps.now
+                set(rounded)
+                if beforeDrag == nil { steps.settle(before) }
+            }), in: range) { isDragging in
+                if isDragging {
+                    beforeDrag = steps.now
+                } else if let before = beforeDrag {
+                    beforeDrag = nil
+                    steps.settle(before)
+                }
+            }
+            .accessibilityLabel("\(title) \(name)")
+            .accessibilityValue(format.text(value))
+            .help(help)
+            Text(format.text(value))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: LayoutMetric.classicNumberWidth, alignment: .trailing)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// A color to mix. The video follows every shade, and all of them are one change once the color rests.
+struct KaraokeShadeWell: View {
+    let title: String
+    let help: String
+    let hex: String
+    let steps: KaraokeChoiceSteps
+    let set: @MainActor (String) -> Void
+    @State private var beforeShades: KaraokeAnimationChoice?
+
+    var body: some View {
+        ColorPicker(title, selection: Binding(get: { KaraokeThemeColors.color(hex) }, set: { color in
+            let new = CharacterDialogueStyleOverride.hexString(from: ASSColor(cgColor: color))
+            guard new.caseInsensitiveCompare(hex) != .orderedSame else { return }
+            if beforeShades == nil { beforeShades = steps.now }
+            set(new)
+        }), supportsOpacity: false)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel(title)
+        .help(help)
+        .task(id: hex) {
+            guard beforeShades != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            settle()
+        }
+        .onDisappear(perform: settle)
+    }
+
+    private func settle() {
+        guard let before = beforeShades else { return }
+        beforeShades = nil
+        steps.settle(before)
+    }
+}

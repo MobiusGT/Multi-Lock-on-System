@@ -37,8 +37,8 @@ struct KaraokeAnimationLibraryView: View {
                 scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
                     .frame(height: cardsHeight)
             case .customize:
-                // On a page that scrolls already, the slots start closed.
-                let effects = KaraokeAnimationEffects(choice: $choice, open: cardsHeight == nil ? Set(KaraokeAnimationEffects.Slot.allCases) : [], settle: settle)
+                // On a page that scrolls already, the slots start closed. In the sheet, the ones that the preset uses are open.
+                let effects = KaraokeAnimationEffects(choice: $choice, open: cardsHeight == nil ? KaraokeAnimationEffects.Slot.inUse(by: choice.animation) : [], settle: settle)
                 if cardsHeight == nil { scrolling { effects } } else { effects }
             }
         }

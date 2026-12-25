@@ -226,7 +226,7 @@ extension AppModel {
 
     /// 19g: what the lines of the page look like.
     var karaokePageColors: KaraokeColorPalette {
-        KaraokeColorPalette(of: karaokeRenderConfig.style(named: ""), particles: karaokeRenderConfig.animation.particles)
+        KaraokeColorPalette(of: karaokeRenderConfig.style(named: ""), particles: karaokeRenderConfig.animation.particles, backdrop: karaokeRenderConfig.animation.backdrop)
     }
 
     /// Makes one undo step of what changed since `before`, so a slider that was dragged is one step too.
@@ -250,81 +250,5 @@ extension AppModel {
         karaokePreviewPlayer.setLiveASSScript(
             karaokePreviewScript, slot: .primary, projectFontDirectories: karaokeVideoURL.map { [$0.deletingLastPathComponent()] } ?? []
         )
-    }
-}
-
-// MARK: - Words
-
-extension KaraokeLineEffect {
-    var title: String {
-        switch self {
-        case .fade: "Soft Fade"
-        case .blur: "Focus Pull"
-        case .tracking: "Tracking Expand"
-        case .scale: "Scale Pop"
-        case .slide: "Slide"
-        case .wipe: "Curtain Wipe"
-        case .splitCharStagger: "Letter Stagger"
-        case .flip3D: "Flip Open"
-        case .dropBounce: "Drop & Settle"
-        case .typewriterReveal: "Typewriter"
-        case .diagonalWipe: "Diagonal Wipe"
-        case .splitHalfConverge: "Meet in the Middle"
-        }
-    }
-
-    func help(isExit: Bool) -> String {
-        switch self {
-        case .fade: isExit ? "Turns transparent at the end" : "Appears out of nothing"
-        case .blur: isExit ? "Goes out of focus" : "Comes into focus"
-        case .tracking: isExit ? "The letters move apart at the end" : "The letters start close together and spread out"
-        case .scale: isExit ? "Shrinks at the end" : "Grows to its size"
-        case .slide: isExit ? "Moves out along the line" : "Moves in along the line"
-        case .wipe: isExit ? "Closes like a curtain" : "Opens like a curtain"
-        case .splitCharStagger: isExit ? "The letters leave one after the other" : "The letters rise into place one after the other"
-        case .flip3D: isExit ? "Folds away from you" : "Unfolds toward you"
-        case .dropBounce: isExit ? "Falls out of its place" : "Falls into place and gives a little"
-        case .typewriterReveal: isExit ? "Goes away letter by letter" : "Appears letter by letter"
-        case .diagonalWipe: isExit ? "Closes with a slanted edge" : "Opens with a slanted edge"
-        case .splitHalfConverge: isExit ? "Both halves move apart" : "Both halves come from the sides and meet"
-        }
-    }
-}
-
-extension KaraokeBeatEffect {
-    var title: String {
-        switch self {
-        case .pop: "Scale Pulse"
-        case .glow: "Glow Surge"
-        case .flash: "Color Flash"
-        case .breathe: "Letter Breathe"
-        case .tilt: "Gentle Tilt"
-        case .dimUnsung: "Dim Unsung"
-        case .fadeSung: "Fade Sung"
-        case .hop: "Syllable Hop"
-        case .elasticSquashStretch: "Elastic Squash"
-        case .shakeJitter: "Shake"
-        case .spin3D: "3D Spin"
-        case .ghostAfterimage: "Afterimage"
-        case .rainbowHueCycle: "Rainbow"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .pop: "Each syllable grows for a moment while it is sung"
-        case .glow: "Each syllable lights up while it is sung"
-        case .flash: "Each syllable flashes in a bright color when it starts"
-        case .breathe: "The letters of a syllable move apart and back"
-        case .tilt: "Each syllable leans to one side and back"
-        case .dimUnsung: "Syllables that come next are faint"
-        case .fadeSung: "Syllables that were sung become faint"
-        case .hop: "Each syllable jumps up and lands"
-        case .elasticSquashStretch: "Each syllable is squashed and springs back"
-        case .shakeJitter: "Each syllable trembles while it is sung"
-        case .spin3D: "Each syllable turns around once. A strong one tumbles over"
-        case .ghostAfterimage: "A blurred copy of each syllable grows and goes away"
-        case .rainbowHueCycle: "Each syllable goes once through the colors of the rainbow"
-        }
     }
 }

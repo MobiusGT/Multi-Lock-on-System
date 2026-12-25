@@ -1,0 +1,267 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - 19h Shapes behind a syllable
+
+/// Drawings for the layer below the text: all of `KaraokeParticleShape`, and some that only make sense there. Original, CC0.
+public enum KaraokeBackdropShape: String, CaseIterable, Codable, Sendable {
+    case sparkle, star, heart, sakuraPetal, bokeh, musicNote, diamond, feather, ember, lightning, bubble, confetti
+    case snowflake, raindrop, flameWisp, butterfly, crescentMoon, pixelSquare
+    case hollowRing, hexagon, underlineBar, brushstroke, lensFlare
+
+    /// The one that also flies around syllables. Nil for those that do not.
+    public var particle: KaraokeParticleShape? { KaraokeParticleShape(rawValue: rawValue) }
+
+    public var drawing: String {
+        switch self {
+        case .hollowRing: "m 0 -10 b 6 -10 10 -6 10 0 b 10 6 6 10 0 10 b -6 10 -10 6 -10 0 b -10 -6 -6 -10 0 -10"
+        case .hexagon: "m 0 -10 l 9 -5 l 9 5 l 0 10 l -9 5 l -9 -5"
+        case .underlineBar: "m -10 -1 l 10 -1 l 10 1 l -10 1"
+        case .brushstroke: "m -14 2 b -6 -4 6 -5 14 -2 b 8 4 -4 5 -14 2"
+        case .lensFlare: "m 0 -14 l 1 -1 l 14 0 l 1 1 l 0 14 l -1 1 l -14 0 l -1 -1"
+        default: particle?.drawing ?? ""
+        }
+    }
+}
+
+extension KaraokeLineAnimator {
+    /// The same drawing with its top left corner on the point 0, 0. libass and VSFilter measure a drawing from its corner to its
+    /// opposite corner and put it down from the point 0, 0, so one that is drawn around that point would stand half its size too far
+    /// up and to the left. That is a lot for a shape as large as a syllable.
+    static func fromCorner(_ drawing: String) -> String {
+        let words = drawing.split(separator: " "), numbers = words.compactMap { Int($0) }
+        guard let left = stride(from: 0, to: numbers.count, by: 2).map({ numbers[$0] }).min(), let top = stride(from: 1, to: numbers.count, by: 2).map({ numbers[$0] }).min() else { return drawing }
+        var place = 0
+        return words.map { word in
+            guard let number = Int(word) else { return String(word) }
+            defer { place += 1 }
+            return String(number - (place.isMultiple(of: 2) ? left : top))
+        }.joined(separator: " ")
+    }
+}
+
+/// What the shape does while its syllable is sung.
+public enum BackdropPopVariant: String, CaseIterable, Codable, Sendable {
+    /// Hollow shapes that spread out one after the other.
+    case hollowExpandingRipple
+    case solidStampPop
+    /// Two hollow shapes close behind each other.
+    case doubleRingShockwave
+    /// Turns while it spreads out.
+    case rotatingShapeBloom
+    /// Stays until the line ends.
+    case popAndHold
+    /// Closes in on the syllable before it is sung.
+    case preSyllableAnticipation
+    case glowingUnderlineBar
+    /// `\clip`, along the syllable.
+    case brushstrokeWipe
+    /// For a moment, at the corner of the syllable.
+    case lensFlareGlint
+    case equalizerBars
+    case spotlightBeam
+    /// Flickers for as long as the syllable is sung.
+    case auraFlameBackdrop
+
+    /// Whether it draws the shape that was chosen. The others have one of their own.
+    public var usesShape: Bool {
+        switch self {
+        case .glowingUnderlineBar, .brushstrokeWipe, .lensFlareGlint, .equalizerBars, .spotlightBeam: false
+        default: true
+        }
+    }
+
+    /// For one syllable, when the line has room for all of them.
+    var eventsEach: Int {
+        switch self {
+        case .hollowExpandingRipple, .equalizerBars: 4
+        case .doubleRingShockwave: 2
+        default: 1
+        }
+    }
+}
+
+/// The fifth slot of an animation: one shape behind each syllable, below everything else.
+public struct BehindSyllableBackdrop: Codable, Equatable, Hashable, Sendable {
+    public static let scaleRange = 0.5...2.0
+    public static let opacityRange = 0.1...1.0
+    public static let speedRange = 0.5...3.0
+
+    public var shape: KaraokeBackdropShape
+    public var variant: BackdropPopVariant
+    /// Of the usual size, which grows with the syllable.
+    public var scale: Double
+    public var opacity: Double
+    public var speed: Double
+    /// `#RRGGBB`. Empty follows the colors of the line.
+    public var primaryHex: String
+    public var accentHex: String
+
+    public init(
+        shape: KaraokeBackdropShape = .hollowRing, variant: BackdropPopVariant = .hollowExpandingRipple, scale: Double = 1, opacity: Double = 0.7, speed: Double = 1,
+        primaryHex: String = "", accentHex: String = ""
+    ) {
+        (self.shape, self.variant, self.scale, self.opacity, self.speed) = (shape, variant, scale, opacity, speed)
+        (self.primaryHex, self.accentHex) = (primaryHex, accentHex)
+    }
+
+    /// Also for values from a file that someone edited.
+    var safe: Self {
+        func clamped(_ value: Double, _ range: ClosedRange<Double>, _ usual: Double) -> Double {
+            value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : usual
+        }
+        var copy = self
+        (copy.scale, copy.opacity, copy.speed) = (clamped(scale, Self.scaleRange, 1), clamped(opacity, Self.opacityRange, 0.7), clamped(speed, Self.speedRange, 1))
+        return copy
+    }
+
+    /// A shape or variant that this version does not know is an error, and the animation then has no backdrop.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func number(_ key: CodingKeys, _ usual: Double) -> Double { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? usual }
+        func text(_ key: CodingKeys) -> String { (try? c.decodeIfPresent(String.self, forKey: key)) ?? "" }
+        self.init(
+            shape: try c.decode(KaraokeBackdropShape.self, forKey: .shape), variant: try c.decode(BackdropPopVariant.self, forKey: .variant), scale: number(.scale, 1),
+            opacity: number(.opacity, 0.7), speed: number(.speed, 1), primaryHex: text(.primaryHex), accentHex: text(.accentHex)
+        )
+        self = safe
+    }
+}
+
+// MARK: - Their events
+
+extension KaraokeLineAnimator {
+    static let backdropLayer = 0
+
+    /// Ruby is too small for shapes, so a text without room for particles has none of these either.
+    var hasBackdrop: Bool { animation.backdrop != nil && particleLimit > 0 }
+
+    /// One event of a backdrop. Times are hundredths of a second of the line.
+    private struct Shape {
+        var startCs: Int
+        var endCs: Int
+        var place: String
+        var tags: String
+        var drawing: String
+        /// As on a number pad.
+        var alignment = 5
+    }
+
+    /// The shapes behind a line, in the order of its syllables. They end with the line at the latest.
+    func backdropEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> [KaraokeAnimatedEvent] {
+        guard hasBackdrop, let backdrop = animation.backdrop?.safe, let colors = look.colors, limit > 0 else { return [] }
+        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, each = min(backdrop.variant.eventsEach, max(1, limit / max(1, sung.count)))
+        let hues = (ASSExporter.assColorCode(fromHex: backdrop.primaryHex) ?? colors.flashOutline, ASSExporter.assColorCode(fromHex: backdrop.accentHex) ?? colors.sung)
+        let events = sung.flatMap { place, piece in
+            shapes(backdrop, behind: piece, number: place, count: each, colors: hues).compactMap { shape -> KaraokeAnimatedEvent? in
+                let end = min(durationCs, shape.endCs)
+                guard shape.startCs >= 0, end - shape.startCs >= 6 else { return nil }
+                return KaraokeAnimatedEvent(
+                    startCs: shape.startCs, endCs: end, layer: Self.backdropLayer, text: "{\\an\(shape.alignment)\(shape.place)\\shad0\(shape.tags)\\p1}\(Self.fromCorner(shape.drawing)){\\p0}"
+                )
+            }
+        }
+        return Array(events.prefix(limit))
+    }
+
+    private func shapes(
+        _ backdrop: BehindSyllableBackdrop, behind piece: KaraokeLineLayout.Piece, number: Int, count: Int, colors: (primary: String, accent: String)
+    ) -> [Shape] {
+        let px = unit, center = piece.center, start = piece.startCs, length = piece.endCs - piece.startCs, sung = max(30, length)
+        // A shape is 20 pixels wide. At this size it is as high as the text, or a little wider for a long syllable.
+        let usual = 5 * min(1.5 * fontSize, max(fontSize, 0.9 * piece.length)) * backdrop.scale
+        func time(_ cs: Double) -> Int { max(6, Int((cs / backdrop.speed).rounded())) }
+        func point(_ x: Double, _ y: Double) -> String { "\(Self.pixels(x)),\(Self.pixels(y))" }
+        /// Along the direction of reading, and away from the line.
+        func beside(_ along: Double, _ away: Double) -> CGPoint { isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away) }
+        func still(_ point: CGPoint) -> String { "\\pos(\(Self.pixels(point.x)),\(Self.pixels(point.y)))" }
+        func size(_ part: Double) -> String { "\\fscx\(Self.pixels(usual * part))\\fscy\(Self.pixels(usual * part))" }
+        /// From 0, which cannot be seen, to 1.
+        func alpha(_ part: Double) -> String { String(format: "&H%02X&", Int((255 * (1 - min(1, max(0, part)))).rounded())) }
+        // What follows the singing takes longer when it is slow, but never longer than the line.
+        let sweep = min(durationCs - start, max(6, Int(Double(length) / backdrop.speed)))
+        let opaque = alpha(backdrop.opacity), blur = { (value: Double) in "\\blur\(Self.pixels(value * px))" }
+        /// Only its edges, or all of it. A ring is never full.
+        func paint(_ color: String, isHollow: Bool, width: Double = 2) -> String {
+            isHollow || backdrop.shape == .hollowRing ? "\\1a&HFF&\\3c\(color)\\3a\(opaque)\\bord\(Self.pixels(width * px))" : "\\1c\(color)\\1a\(opaque)\\bord0"
+        }
+        func gone(isHollow: Bool) -> String { isHollow || backdrop.shape == .hollowRing ? "\\3a&HFF&" : "\\1a&HFF&" }
+        let drawing = backdrop.shape.drawing
+        switch backdrop.variant {
+        case .hollowExpandingRipple:
+            let life = time(65), step = min(time(14), max(6, sung / count))
+            return (0..<count).map { ring in
+                Shape(startCs: start + ring * step, endCs: start + ring * step + life, place: still(center),
+                      tags: "\(paint(ring.isMultiple(of: 2) ? colors.primary : colors.accent, isHollow: true, width: 1.8))\(blur(0.6))\(size(0.1))\\t(\(size(2))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
+            }
+        case .doubleRingShockwave:
+            let life = time(50)
+            return (0..<count).map { ring in
+                Shape(startCs: start + 9 * ring, endCs: start + 9 * ring + life, place: still(center),
+                      tags: "\(paint(ring == 0 ? colors.primary : colors.accent, isHollow: true, width: 2.5))\(blur(1.5))\(size(0.2))\\t(0,\(life * 10),0.6,\(size(2.2))\(gone(isHollow: true)))", drawing: drawing) // grid: ok a line width in the script
+            }
+        case .solidStampPop:
+            let life = time(Double(min(90, max(45, length + 20)))), hit = life * 2
+            return [Shape(startCs: start, endCs: start + life, place: still(center),
+                          tags: "\(paint(colors.primary, isHollow: false))\(blur(0.8))\(size(0.05))\\t(0,\(hit),\(size(1.35)))\\t(\(hit),\(hit * 2),\(size(1.1)))\\t(\(life * 6),\(life * 10),\(gone(isHollow: false)))", drawing: drawing)]
+        case .rotatingShapeBloom:
+            let life = time(Double(min(110, max(50, length + 25)))), way = number.isMultiple(of: 2) ? 120 : -120
+            return [Shape(startCs: start, endCs: start + life, place: still(center),
+                          tags: "\(paint(colors.primary, isHollow: false))\(blur(1.2))\(size(0.2))\\frz0\\t(\(size(1.8))\\frz\(way)\(gone(isHollow: false)))", drawing: drawing)]
+        case .popAndHold:
+            let end = max(piece.endCs, settled.upperBound / 10), hit = 10 * time(9)
+            return [Shape(startCs: start, endCs: end, place: still(center),
+                          tags: "\(paint(colors.primary, isHollow: false))\(blur(0.8))\(size(0.05))\\fad(0,200)\\t(0,\(hit),\(size(1.3)))\\t(\(hit),\(hit * 2),\(size(1.05)))", drawing: drawing)]
+        case .preSyllableAnticipation:
+            let early = min(start, time(15)), stays = time(16)
+            return [Shape(startCs: start - early, endCs: start + stays, place: still(center),
+                          tags: "\(paint(colors.primary, isHollow: true, width: 2.2))\(blur(0.8))\(size(2.4))\\fad(\(early * 6),\(stays * 8))\\t(0,\(max(10, early * 10)),\(size(0.9)))\\t(\(max(10, early * 10)),\((early + stays) * 10),\(size(1.1)))", drawing: drawing)] // grid: ok a line width in the script
+        case .glowingUnderlineBar:
+            let wide = Self.pixels(5 * piece.length), high = Self.pixels(150 * px * backdrop.scale), turned = isVertical ? "\\frz-90" : ""
+            return [Shape(startCs: start, endCs: start + max(length, sweep) + 20, place: still(beside(0, -0.56 * fontSize)),
+                          tags: "\\1c\(colors.primary)\\1a\(opaque)\\3c\(colors.primary)\\3a\(alpha(backdrop.opacity / 2))\\bord\(Self.pixels(px))\(blur(2))\(turned)\\fscx0\\fscy\(high)\\fad(0,200)\\t(0,\(sweep * 10),\\fscx\(wide))",
+                          drawing: KaraokeBackdropShape.underlineBar.drawing)]
+        case .brushstrokeWipe:
+            let life = length + 45, half = 0.64 * piece.length + 6 * px, high = 0.7 * fontSize * backdrop.scale, drawn = min(length * 10, 10 * time(22))
+            func clip(_ part: Double) -> String {
+                let (low, end) = isVertical ? (center.y - half, center.y - half + 2 * half * part) : (center.x - half, center.x - half + 2 * half * part), side = isVertical ? center.x : center.y
+                let (a, b, c, d) = (Int(low.rounded()), Int(end.rounded()), Int((side - high).rounded()), Int((side + high).rounded()))
+                return isVertical ? "\\clip(\(c),\(a),\(d),\(b))" : "\\clip(\(a),\(c),\(b),\(d))"
+            }
+            // The drawing is 28 pixels wide and 9 high.
+            return [Shape(startCs: start, endCs: start + life, place: still(center),
+                          tags: "\\1c\(colors.primary)\\1a\(opaque)\\bord0\(blur(0.8))\(isVertical ? "\\frz-90" : "")\\fscx\(Self.pixels(100 * 2 * half / 28))\\fscy\(Self.pixels(100 * high / 9))\\fad(0,250)\(clip(0))\\t(0,\(max(60, drawn)),\(clip(1)))",
+                          drawing: KaraokeBackdropShape.brushstroke.drawing)]
+        case .lensFlareGlint:
+            let life = time(38), middle = life * 4, corner = beside(0.42 * piece.length, 0.34 * fontSize), large = 0.75
+            return [Shape(startCs: start, endCs: start + life, place: still(corner),
+                          tags: "\\1c&HFFFFFF&\\1a\(opaque)\\3c\(colors.primary)\\3a\(alpha(backdrop.opacity / 2))\\bord\(Self.pixels(1.5 * px))\(blur(3))\(size(0.1))\\frz0\\t(0,\(middle),\(size(large)))\\t(\(middle),\(life * 10),\(size(0.1)))\\t(\\frz45)",
+                          drawing: KaraokeBackdropShape.lensFlare.drawing)]
+        case .equalizerBars:
+            // They stand on the foot of the text and go up and down, each in its own way.
+            let span = max(piece.length, 0.6 * fontSize), wide = 0.6 * span / Double(count), life = length + 15
+            return (0..<count).map { bar in
+                var dice = KaraokeDice(seed: seed, syllable: number, particle: 2_000 + bar)
+                let along = span * ((Double(bar) + 0.5) / Double(count) - 0.5), foot = beside(along, -0.5 * fontSize), beats = min(6, max(2, life / time(14))), step = life * 10 / beats
+                func high(_ part: Double) -> String { "\\fscy\(Self.pixels(100 * fontSize * backdrop.scale * part / 20))" }
+                let pulses = (0..<beats).map { "\\t(\($0 * step),\(($0 + 1) * step),\(high(dice.between(0.3, 1.15))))" }.joined()
+                return Shape(startCs: start, endCs: start + life, place: still(foot),
+                             tags: "\\1c\(bar.isMultiple(of: 2) ? colors.primary : colors.accent)\\1a\(opaque)\\bord0\(blur(0.6))\(isVertical ? "\\frz-90" : "")\\fscx\(Self.pixels(100 * wide / 20))\(high(0.15))\\fad(60,150)\(pulses)",
+                             drawing: "m -10 0 l 10 0 l 10 20 l -10 20", alignment: 2)
+            }
+        case .spotlightBeam:
+            let life = max(length, sweep) + 20, reach = 0.5 * piece.length + 4 * px, from = beside(-reach, 0), to = beside(reach, 0), high = 100 * 2.6 * fontSize * backdrop.scale / 20
+            return [Shape(startCs: start, endCs: start + life, place: "\\move(\(point(from.x, from.y)),\(point(to.x, to.y)),0,\(sweep * 10))",
+                          tags: "\\1c\(colors.primary)\\1a\(alpha(0.45 * backdrop.opacity))\\bord0\(blur(4))\\fscx\(Self.pixels(100 * 0.8 * fontSize / 20))\\fscy\(Self.pixels(high))\\frz\(isVertical ? 72 : -18)\\fad(120,200)",
+                          drawing: "m -5 0 l 5 0 l 10 20 l -10 20")]
+        case .auraFlameBackdrop:
+            var dice = KaraokeDice(seed: seed, syllable: number, particle: 3_000)
+            let life = length + 25, beats = min(8, max(3, life / time(9))), step = life * 10 / beats
+            let flicker = (0..<beats).map { beat in
+                "\\t(\(beat * step),\((beat + 1) * step),\\fscx\(Self.pixels(usual * dice.between(1.1, 1.45)))\\fscy\(Self.pixels(usual * dice.between(1.25, 1.85))))"
+            }.joined()
+            return [Shape(startCs: start, endCs: start + life, place: still(center),
+                          tags: "\(paint(colors.primary, isHollow: false))\(blur(4))\(size(0.8))\\fad(100,250)\(flicker)", drawing: drawing)]
+        }
+    }
+}

@@ -26,7 +26,8 @@ struct KaraokeGalleryRenderTests {
         for preset in category.presets {
             let frames = try await KaraokePreviewThumbnailCache.rasterize(KaraokePreviewSample(preset))
             #expect(frames.count == 12 && frames.allSatisfy { $0.width == 320 && $0.height == 90 })
-            #expect(Self.ink(frames[6]) > 2_000, "\(preset.name): \(frames.map(Self.ink))")
+            // 19h: by then, some of the letters that fall away are gone.
+            #expect(Self.ink(frames[6]) > (preset.animation.popOff?.structure == .detachOnly ? 1_000 : 2_000), "\(preset.name): \(frames.map(Self.ink))")
             #expect(Set(frames.map(Self.pixels)).count >= 6, "\(preset.name) moves")
             if let folder = ProcessInfo.processInfo.environment["SHOTS"] { try Self.sheet(frames, to: "\(folder)/\(category.rawValue)-\(preset.name).png") }
         }
@@ -278,7 +279,7 @@ struct KaraokeLibraryUITests {
         let studio = try Studio(), shelf = studio.model.subReviewTools.animations, gallery = shelf.gallery
         defer { studio.close() }
         func names() -> [String] { gallery.shelves(of: shelf).flatMap(\.presets).map(\.name) }
-        #expect(names().count == 1 + 36 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
+        #expect(names().count == 1 + 129 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
         #expect(KaraokeGallery.Filter.allCases.map(\.title) == ["All"] + KaraokePresetCategory.allCases.map(\.title) + ["Custom"])
         for category in KaraokePresetCategory.allCases {
             gallery.filter = .category(category)

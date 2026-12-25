@@ -1,12 +1,52 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-// MARK: - 19g The four slots
+// MARK: - 19g The slots
 
 /// Every effect to switch on and mix, with its strength and speed: how the line comes and goes, how its syllables fill, what a sung
-/// syllable does, and the shapes around it.
+/// syllable does, the shapes around it, and (19h) the ones behind it.
 struct KaraokeAnimationEffects: View {
-    enum Slot: String, CaseIterable { case entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat", particles = "Particles" }
+    enum Slot: String, CaseIterable {
+        case entrance = "Entrance", exit = "Exit", fill = "Fill", gradient = "Gradient", beat = "Beat", popReturn = "Pop & Return", glowOutline = "Glow Outline"
+        case popOff = "Pop-Off & Fall", particles = "Particles", backdrop = "Backdrop"
+
+        var help: String {
+            switch self {
+            case .entrance: "How the line comes in"
+            case .exit: "How the line goes out"
+            case .fill: "How a syllable takes on its color"
+            case .gradient: "Two to five colors in place of one"
+            case .beat: "What each syllable does while it is sung"
+            case .popReturn: "How each sung syllable jumps up and comes back"
+            case .glowOutline: "How each sung syllable loses its inside and keeps its glowing edges"
+            case .popOff: "How the letters of each sung syllable fall away"
+            case .particles: "Small shapes around each sung syllable"
+            case .backdrop: "A shape behind each sung syllable"
+            }
+        }
+
+        /// What an animation has in this slot.
+        func used(in animation: KaraokeAnimation) -> [String] {
+            switch self {
+            case .entrance: KaraokeLineEffect.allCases.filter { animation.entrances[$0] != nil }.map(\.title)
+            case .exit: KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)
+            case .fill: animation.fillEffect.map { [KaraokeFillMode(tag: .kf, effect: $0).title] } ?? []
+            case .gradient: animation.gradient.map { ["\($0.mode.title), \($0.target.title)"] } ?? []
+            case .beat: KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)
+            case .popReturn: animation.popReturn.map { [$0.kind.title] } ?? []
+            case .glowOutline: animation.glowOutline.map { [$0.kind.title] } ?? []
+            case .popOff: animation.popOff.map { ["\($0.structure.title), \($0.physics.title)"] } ?? []
+            case .particles: animation.particles.map { ["\($0.shape.title), \($0.path.title)"] } ?? []
+            case .backdrop: animation.backdrop.map { [$0.variant.usesShape ? "\($0.shape.title), \($0.variant.title)" : $0.variant.title] } ?? []
+            }
+        }
+
+        /// The ones to open for an animation. Without any effect, the first one shows how it works.
+        static func inUse(by animation: KaraokeAnimation) -> Set<Slot> {
+            let used = allCases.filter { !$0.used(in: animation).isEmpty }
+            return used.isEmpty ? [.entrance] : Set(used)
+        }
+    }
 
     @Binding var choice: KaraokeAnimationChoice
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
@@ -19,42 +59,44 @@ struct KaraokeAnimationEffects: View {
         _open = State(initialValue: open)
     }
 
+    private var steps: KaraokeChoiceSteps { KaraokeChoiceSteps(choice: $choice, settle: settle) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            slot(.entrance, KaraokeLineEffect.allCases.filter { choice.animation.entrances[$0] != nil }.map(\.title), help: "How the line comes in") {
-                ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help(isExit: false), hasIntensity: effect.hasIntensity,
-                        amount: amount(\.entrances[effect]), begin: begin, settle: settle
-                    )
+            ForEach(Slot.allCases, id: \.self) { slot in
+                let used = slot == .fill ? [choice.fillMode.title] : slot.used(in: choice.animation)
+                FullRowDisclosure(
+                    slot.rawValue, collapsedTitle: "\(slot.rawValue) · \(used.isEmpty ? "None" : used.joined(separator: ", "))", help: slot.help,
+                    isExpanded: Binding(get: { open.contains(slot) }, set: { if $0 { open.insert(slot) } else { open.remove(slot) } })
+                ) {
+                    VStack(alignment: .leading, spacing: Space.sm) { rows(of: slot) }
                 }
             }
-            slot(.exit, KaraokeLineEffect.allCases.filter { choice.animation.exits[$0] != nil }.map(\.title), help: "How the line goes out") {
-                ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help(isExit: true), hasIntensity: effect.hasIntensity,
-                        amount: amount(\.exits[effect]), begin: begin, settle: settle
-                    )
-                }
-            }
-            slot(.fill, [choice.fillMode.title], help: "How a syllable takes on its color") { fill }
-            slot(.beat, KaraokeBeatEffect.allCases.filter { choice.animation.beats[$0] != nil }.map(\.title), help: "What each syllable does while it is sung") {
-                ForEach(KaraokeBeatEffect.allCases, id: \.self) { effect in
-                    KaraokeEffectRow(
-                        title: effect.title, help: effect.help, hasIntensity: true, amount: amount(\.beats[effect]), begin: begin, settle: settle
-                    )
-                }
-            }
-            slot(.particles, choice.animation.particles.map { [$0.shape.title] } ?? [], help: "Small shapes around each sung syllable") { particles }
         }
     }
 
-    private func slot(_ slot: Slot, _ used: [String], help: String, @ViewBuilder _ rows: () -> some View) -> some View {
-        FullRowDisclosure(
-            slot.rawValue, collapsedTitle: "\(slot.rawValue) · \(used.isEmpty ? "None" : used.joined(separator: ", "))", help: help,
-            isExpanded: Binding(get: { open.contains(slot) }, set: { if $0 { open.insert(slot) } else { open.remove(slot) } })
-        ) {
-            VStack(alignment: .leading, spacing: Space.sm, content: rows)
+    @ViewBuilder
+    private func rows(of slot: Slot) -> some View {
+        switch slot {
+        case .entrance:
+            ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
+                KaraokeEffectRow(title: effect.title, help: effect.help(isExit: false), hasIntensity: effect.hasIntensity, amount: amount(\.entrances[effect]), steps: steps)
+            }
+        case .exit:
+            ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
+                KaraokeEffectRow(title: effect.title, help: effect.help(isExit: true), hasIntensity: effect.hasIntensity, amount: amount(\.exits[effect]), steps: steps)
+            }
+        case .fill: fill
+        case .gradient: KaraokeGradientEditor(steps: steps)
+        case .beat:
+            ForEach(KaraokeBeatEffect.allCases, id: \.self) { effect in
+                KaraokeEffectRow(title: effect.title, help: effect.help, hasIntensity: true, amount: amount(\.beats[effect]), steps: steps)
+            }
+        case .popReturn: KaraokeVariantEditor(slot: slot.rawValue, help: slot.help, title: \.title, explained: \.help, path: \.popReturn, steps: steps)
+        case .glowOutline: KaraokeVariantEditor(slot: slot.rawValue, help: slot.help, title: \.title, explained: \.help, path: \.glowOutline, steps: steps)
+        case .popOff: KaraokePopOffEditor(steps: steps)
+        case .particles: particles
+        case .backdrop: KaraokeBackdropEditor(steps: steps)
         }
     }
 
@@ -62,12 +104,12 @@ struct KaraokeAnimationEffects: View {
 
     @ViewBuilder
     private var fill: some View {
-        Picker("Syllable Fill", selection: Binding(get: { choice.fillMode }, set: { set(\.fillMode, $0) })) {
+        Picker("Syllable Fill", selection: steps.binding(\.fillMode) { $0.fillMode = $1 }) {
             ForEach(KaraokeFillMode.allCases, id: \.self) { Text($0.title).help($0.help) }
         }
         .pickerStyle(.radioGroup)
         .labelsHidden()
-        note(choice.fillMode.help + ".")
+        KaraokeSlotNote(choice.fillMode.help + ".")
     }
 
     // MARK: Particles
@@ -76,169 +118,43 @@ struct KaraokeAnimationEffects: View {
     private var particles: some View {
         let layer = choice.animation.particles
         AdaptiveOptionPicker(
-            "Shape", options: [nil] + KaraokeParticleShape.allCases.map(Optional.some), selection: Binding(get: { layer?.shape }, set: setShape),
+            "Shape", options: [nil] + KaraokeParticleShape.allCases.map(Optional.some), selection: steps.binding({ $0.animation.particles?.shape }, Self.setShape),
             help: "The shape that flies around each syllable. All of them are drawn with \\p1, so the video needs no extra files"
         ) { $0?.title ?? "None" }
         .fixedSize()
         if let layer {
             AdaptiveOptionPicker(
                 "Motion", options: KaraokeParticlePath.allCases,
-                selection: Binding(get: { layer.path }, set: { path in change { $0.animation.particles?.path = path } }), help: layer.path.help
+                selection: steps.binding({ $0.animation.particles?.path ?? .syllableTrail }, { $0.animation.particles?.path = $1 }), help: layer.path.help
             ) { $0.title }
             .fixedSize()
             Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
                 KaraokeSliderRow(
                     name: "Density", title: "Particles", value: layer.density, range: KaraokeParticleLayer.densityRange,
-                    help: "How many shapes each syllable has: \(KaraokeParticleLayer.maxPerSyllable) at most", format: .percent,
-                    set: { choice.animation.particles?.density = $0 }, begin: begin, settle: settle
-                )
+                    help: "How many shapes each syllable has: \(KaraokeParticleLayer.maxPerSyllable) at most", format: .percent, steps: steps
+                ) { choice.animation.particles?.density = $0 }
                 KaraokeSliderRow(
                     name: "Size", title: "Particles", value: layer.scale, range: KaraokeParticleLayer.scaleRange, help: "How large the shapes are. They grow with the video",
-                    format: .times, set: { choice.animation.particles?.scale = $0 }, begin: begin, settle: settle
-                )
+                    format: .times, steps: steps
+                ) { choice.animation.particles?.scale = $0 }
             }
             .font(.caption)
             .controlSize(.small)
-            note("A line has at most \(KaraokeParticleLayer.maxEventsPerLine) shapes, so a long one gets fewer on each syllable.")
+            KaraokeSlotNote(
+                "A line has at most \(KaraokeParticleLayer.maxEventsPerLine) shapes and \(KaraokeAnimation.maxEventsPerLine) events in all, so a long one gets fewer on each syllable."
+            )
         }
     }
 
-    private func setShape(_ shape: KaraokeParticleShape?) {
-        change { choice in
-            guard let shape else { return choice.animation.particles = nil }
-            if choice.animation.particles == nil {
-                choice.animation.particles = KaraokeParticleLayer(shape: shape)
-                if let palette = choice.palette { choice.animation = palette.color(choice.animation) }
-            } else {
-                choice.animation.particles?.shape = shape
-            }
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    // MARK: Changes
-
-    private func begin() -> KaraokeAnimationChoice { choice }
-
-    private func set<Value>(_ part: WritableKeyPath<KaraokeAnimationChoice, Value>, _ value: Value) { change { $0[keyPath: part] = value } }
-
-    private func change(_ make: (inout KaraokeAnimationChoice) -> Void) {
-        let before = choice
-        var new = before
-        make(&new)
-        guard new != before else { return }
-        choice = new
-        settle(before)
+    private static func setShape(_ choice: inout KaraokeAnimationChoice, _ shape: KaraokeParticleShape?) {
+        guard let shape else { return choice.animation.particles = nil }
+        let isNew = choice.animation.particles == nil
+        if isNew { choice.animation.particles = KaraokeParticleLayer(shape: shape) } else { choice.animation.particles?.shape = shape }
+        if isNew, let palette = choice.palette { choice.animation = palette.color(choice.animation) }
     }
 
     private func amount(_ part: WritableKeyPath<KaraokeAnimation, KaraokeEffectAmount?>) -> Binding<KaraokeEffectAmount?> {
         Binding(get: { choice.animation[keyPath: part] }, set: { choice.animation[keyPath: part] = $0 })
-    }
-}
-
-/// One effect: a checkbox, and its sliders while it is on.
-private struct KaraokeEffectRow: View {
-    let title: String
-    let help: String
-    let hasIntensity: Bool
-    @Binding var amount: KaraokeEffectAmount?
-    /// What there is before a change.
-    let begin: @MainActor () -> KaraokeAnimationChoice
-    let settle: @MainActor (KaraokeAnimationChoice) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(title, isOn: Binding(get: { amount != nil }, set: { isOn in
-                let before = begin()
-                amount = isOn ? KaraokeEffectAmount() : nil
-                settle(before)
-            }))
-            .toggleStyle(.checkbox)
-            .help(help)
-            if let shown = amount {
-                Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
-                    if hasIntensity {
-                        KaraokeSliderRow(
-                            name: "Intensity", title: title, value: shown.intensity, range: KaraokeEffectAmount.intensityRange, help: "How strong \(title) is",
-                            format: .percent, set: { amount?.intensity = $0 }, begin: begin, settle: settle
-                        )
-                    }
-                    KaraokeSliderRow(
-                        name: "Speed", title: title, value: shown.speed, range: KaraokeEffectAmount.speedRange, help: "How fast \(title) is",
-                        format: .times, set: { amount?.speed = $0 }, begin: begin, settle: settle
-                    )
-                }
-                .font(.caption)
-                .controlSize(.small)
-                .padding(.leading, Space.xl)
-            }
-        }
-    }
-}
-
-/// A slider with its name and value, for a `Grid`. All of a drag is one change.
-private struct KaraokeSliderRow: View {
-    enum Format {
-        case percent, times
-
-        func text(_ value: Double) -> String {
-            switch self {
-            case .percent: value.formatted(.percent.precision(.fractionLength(0)))
-            case .times: "\(value.formatted(.number.precision(.fractionLength(0...2))))×"
-            }
-        }
-    }
-
-    let name: String
-    /// Of what the slider belongs to.
-    let title: String
-    let value: Double
-    let range: ClosedRange<Double>
-    let help: String
-    let format: Format
-    let set: @MainActor (Double) -> Void
-    let begin: @MainActor () -> KaraokeAnimationChoice
-    let settle: @MainActor (KaraokeAnimationChoice) -> Void
-    @State private var beforeDrag: KaraokeAnimationChoice?
-
-    var body: some View {
-        GridRow {
-            Text(name)
-                .foregroundStyle(.secondary)
-                // The same for one slider and for two, so all of them start in one line.
-                .frame(minWidth: Space.section + Space.xl, alignment: .leading)
-                .accessibilityHidden(true)
-            Slider(value: Binding(get: { value }, set: { new in
-                // Steps of 5 %, without the marks that a slider with steps has.
-                let rounded = (new * 20).rounded() / 20
-                guard rounded != value else { return }
-                let before = begin()
-                set(rounded)
-                if beforeDrag == nil { settle(before) }
-            }), in: range) { isDragging in
-                if isDragging {
-                    beforeDrag = begin()
-                } else if let before = beforeDrag {
-                    beforeDrag = nil
-                    settle(before)
-                }
-            }
-            .accessibilityLabel("\(title) \(name)")
-            .accessibilityValue(format.text(value))
-            .help(help)
-            Text(format.text(value))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.trailing)
-                .frame(minWidth: LayoutMetric.classicNumberWidth, alignment: .trailing)
-                .accessibilityHidden(true)
-        }
     }
 }
 
@@ -271,8 +187,8 @@ struct KaraokeThemeColors: View {
             case .sung: "Syllables that were sung"
             case .next: "Syllables that come next"
             case .outline: "The edge of every letter"
-            case .particle: "The particles"
-            case .accent: "Every other particle, and the glow of a style that has one"
+            case .particle: "The particles and the backdrop"
+            case .accent: "Every other shape, and the glow of a style that has one"
             }
         }
     }
@@ -295,16 +211,7 @@ struct KaraokeThemeColors: View {
         let shown = shown
         VStack(alignment: .leading, spacing: Space.sm) {
             WrappingRow(spacing: Space.xs) {
-                Button("Own Colors") { paint(nil) }
-                    .buttonStyle(.plain)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(choice.palette == nil ? Palette.accentText : .secondary)
-                    .padding(.horizontal, Space.sm)
-                    .frame(height: Space.xl)
-                    .background(choice.palette == nil ? Palette.accentSoft : Surface.card, in: Capsule())
-                    .overlay { Capsule().strokeBorder(choice.palette == nil ? Palette.accent : Surface.hairline) }
-                    .accessibilityAddTraits(choice.palette == nil ? .isSelected : [])
-                    .help("Every line keeps the colors of its Karaoke Style")
+                KaraokePill(title: "Own Colors", isOn: choice.palette == nil, help: "Every line keeps the colors of its Karaoke Style") { paint(nil) }
                 ForEach(KaraokeColorPalette.builtIn) { palette in
                     KaraokePaletteSwatch(palette: palette, isChosen: choice.palette?.looks(like: palette) == true) { paint(palette) }
                 }

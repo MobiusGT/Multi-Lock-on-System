@@ -76,9 +76,11 @@ final class KaraokeGallery {
         case .custom: [Shelf(title: "Custom", presets: shelf.saved)]
         }
         let words = search.split(whereSeparator: \.isWhitespace)
+        // 19h: with this many presets, the events are only counted for someone who may be looking for them.
+        let asksForWeight = words.contains { word in KaraokeComplexity.allCases.contains { $0.title.localizedStandardContains(word) } }
         return all.compactMap { shelf in
             let found = words.isEmpty ? shelf.presets : shelf.presets.filter { preset in
-                let text = "\(preset.name) \(shelf.title) \(preset.summary) \(complexity(of: preset).title)"
+                let text = "\(preset.name) \(shelf.title) \(preset.summary) \(asksForWeight ? complexity(of: preset).title : "")"
                 return words.allSatisfy { text.localizedStandardContains($0) }
             }
             return found.isEmpty ? nil : Shelf(title: shelf.title, presets: found)
@@ -89,102 +91,7 @@ final class KaraokeGallery {
 extension KaraokeAnimationPreset {
     /// `Entrance: Soft Fade · Beat: Glow Surge, Scale Pulse`.
     var summary: String {
-        let mode = KaraokeFillMode(tag: fill ?? .kf, effect: animation.fillEffect)
-        return [
-            ("Entrance", KaraokeLineEffect.allCases.filter { animation.entrances[$0] != nil }.map(\.title)),
-            ("Exit", KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)),
-            ("Fill", animation.fillEffect == nil ? [] : [mode.title]),
-            ("Beat", KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)),
-            ("Particles", animation.particles.map { ["\($0.shape.title), \($0.path.title)"] } ?? []),
-        ].filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1.joined(separator: ", "))" }.joined(separator: " · ")
-    }
-}
-
-// MARK: - Words
-
-extension KaraokeFillMode {
-    var title: String {
-        switch self {
-        case .instant: "Instant"
-        case .smoothSweep: "Smooth Sweep"
-        case .outlineLead: "Outline Lead"
-        case .verticalGradient: "Vertical Gradient"
-        case .dualLayerGlow: "Dual-Layer Glow"
-        case .reverseFade: "Reverse Fade"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .instant: "Each syllable changes its color at once (\\k)"
-        case .smoothSweep: "The color sweeps across each syllable (\\kf)"
-        case .outlineLead: "The outline of a syllable shows only once it is sung (\\ko)"
-        case .verticalGradient: "Sung syllables shade from the sung color to the one that comes next (stacked \\clip)"
-        case .dualLayerGlow: "A soft glow below each syllable swells while it is sung"
-        case .reverseFade: "Each syllable lights up at once and fades back"
-        }
-    }
-}
-
-extension KaraokeParticleShape {
-    var title: String {
-        switch self {
-        case .sparkle: "Sparkle"
-        case .star: "Star"
-        case .heart: "Heart"
-        case .sakuraPetal: "Sakura Petal"
-        case .bokeh: "Bokeh"
-        case .musicNote: "Music Note"
-        case .diamond: "Diamond"
-        case .feather: "Feather"
-        case .ember: "Ember"
-        case .lightning: "Lightning"
-        case .bubble: "Bubble"
-        case .confetti: "Confetti"
-        }
-    }
-}
-
-extension KaraokeParticlePath {
-    var title: String {
-        switch self {
-        case .orbitingAura: "Orbiting Aura"
-        case .risingFloat: "Rising Float"
-        case .fallingDrift: "Falling Drift"
-        case .radialBurst: "Radial Burst"
-        case .syllableTrail: "Syllable Trail"
-        case .sineRibbon: "Sine Ribbon"
-        case .twinkleHalo: "Twinkle Halo"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .orbitingAura: "The shapes circle around each syllable"
-        case .risingFloat: "The shapes float up from each syllable"
-        case .fallingDrift: "The shapes fall past each syllable and sway"
-        case .radialBurst: "The shapes burst out of the middle of each syllable"
-        case .syllableTrail: "The shapes follow the singing along each syllable"
-        case .sineRibbon: "The shapes travel along each syllable in a wave"
-        case .twinkleHalo: "The shapes stay around each syllable and twinkle"
-        }
-    }
-}
-
-extension KaraokeComplexity {
-    var tone: StatusTone {
-        switch self {
-        case .light: .ready
-        case .medium: .info
-        case .heavy: .warning
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .light: "Light: one or two events for each line. Every player draws it"
-        case .medium: "Medium: up to \(Self.mediumLimit) events for a usual line"
-        case .heavy: "Heavy FX: more than \(Self.mediumLimit) events for a usual line. Slow players and TVs can drop frames"
-        }
+        KaraokeAnimationEffects.Slot.allCases.map { ($0.rawValue, $0.used(in: animation)) }.filter { !$0.1.isEmpty }
+            .map { "\($0.0): \($0.1.joined(separator: ", "))" }.joined(separator: " · ")
     }
 }

@@ -30,7 +30,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public init(_ preset: KaraokeAnimationPreset, fill: KaraokeTagStyle = .kf, palette: KaraokeColorPalette? = nil) {
         let palette = palette ?? preset.palette
         (name, self.fill) = (preset.name, preset.fill ?? fill)
-        var colors = palette ?? KaraokeColorPalette(of: KaraokeStyle(), particles: preset.animation.particles)
+        var colors = palette ?? KaraokeColorPalette(of: KaraokeStyle(), particles: preset.animation.particles, backdrop: preset.animation.backdrop)
         colors.name = ""
         (animation, self.palette) = (palette?.color(preset.animation) ?? preset.animation, colors)
     }
@@ -44,7 +44,8 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     }
 
     public var script: String {
-        let style = palette.color(KaraokeStyle(name: "Preview", fontSize: 60, isBold: true).animated(animation))
+        // 19h: the animation has its colors already. The shapes around a syllable and behind it can have different ones.
+        let style = palette.color(KaraokeStyle(name: "Preview", fontSize: 60, isBold: true)).animated(animation)
         // The third syllable is in its middle when the picture at rest is taken.
         let karaoke = CueKaraoke(leadCs: 19, syllables: ["Ka-", "ra-", "o-", "ke"].map { .init(text: $0, durationCs: 25) }, tagStyle: fill, style: style)
         let cue = ExportableSubtitleCue(index: 1, startMs: 0, endMs: Self.durationMs, text: karaoke.text, karaoke: karaoke)

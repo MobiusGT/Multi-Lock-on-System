@@ -6,6 +6,8 @@ import Foundation
 /// Original drawings for `\p1`, CC0. Each is around the point 0, 0 in a box of 20 by 20.
 public enum KaraokeParticleShape: String, CaseIterable, Codable, Sendable {
     case sparkle, star, heart, sakuraPetal, bokeh, musicNote, diamond, feather, ember, lightning, bubble, confetti
+    // 19h
+    case snowflake, raindrop, flameWisp, butterfly, crescentMoon, pixelSquare
 
     public var drawing: String {
         switch self {
@@ -21,13 +23,19 @@ public enum KaraokeParticleShape: String, CaseIterable, Codable, Sendable {
         case .lightning: "m 2 -10 l -6 1 l 0 1 l -2 10 l 6 -1 l 0 -1"
         case .bubble: "m 0 -9 b 5 -9 9 -5 9 0 b 9 5 5 9 0 9 b -5 9 -9 5 -9 0 b -9 -5 -5 -9 0 -9"
         case .confetti: "m -6 -3 l 6 -3 l 5 3 l -5 3"
+        case .snowflake: "m 0 -10 l 1 -2 l 8 -6 l 2 0 l 8 6 l 1 2 l 0 10 l -1 2 l -8 6 l -2 0 l -8 -6 l -1 -2"
+        case .raindrop: "m 0 -10 b 3 -4 6 1 6 4 b 6 8 3 10 0 10 b -3 10 -6 8 -6 4 b -6 1 -3 -4 0 -10"
+        case .flameWisp: "m 0 -11 b 5 -5 8 1 5 7 b 3 10 -3 10 -5 7 b -8 1 -5 -5 0 -11"
+        case .butterfly: "m 0 -2 b -5 -10 -11 -6 -8 1 b -10 7 -4 10 0 4 b 4 10 10 7 8 1 b 11 -6 5 -10 0 -2"
+        case .crescentMoon: "m 2 -10 b -6 -9 -10 -2 -8 5 b -5 10 2 11 7 7 b 1 8 -3 4 -3 -1 b -3 -6 0 -9 2 -10"
+        case .pixelSquare: "m -5 -5 l 5 -5 l 5 5 l -5 5"
         }
     }
 
     /// Large, soft shapes go below the text, so it stays easy to read.
     var isBehind: Bool { self == .bokeh || self == .bubble }
     /// Thin shapes turn around as they fall.
-    var tumbles: Bool { self == .confetti || self == .sakuraPetal }
+    var tumbles: Bool { self == .confetti || self == .sakuraPetal || self == .butterfly }
 }
 
 /// How the shapes of a syllable move.
@@ -44,12 +52,23 @@ public enum KaraokeParticlePath: String, CaseIterable, Codable, Sendable {
     case sineRibbon
     /// Still, around the edge of the syllable.
     case twinkleHalo
+    // 19h
+    /// One goes up, and then the others fly out of it and fall.
+    case fireworksBurst
+    /// Slowly down and to the side.
+    case snowfallDrift
+    /// Fast across the syllable, with a long tail.
+    case cometStreak
+    /// Straight down in columns.
+    case matrixRain
 
     /// At full density, and never more than `KaraokeParticleLayer.maxPerSyllable`.
     var usualCount: Int {
         switch self {
-        case .orbitingAura, .fallingDrift: 6
-        case .risingFloat, .twinkleHalo: 8
+        case .orbitingAura, .fallingDrift, .snowfallDrift: 6
+        case .risingFloat, .twinkleHalo, .matrixRain: 8
+        case .fireworksBurst: 9
+        case .cometStreak: 3
         case .radialBurst, .syllableTrail: 12
         case .sineRibbon: 4
         }
@@ -141,9 +160,10 @@ extension KaraokeLineAnimator {
     var unit: Double { canvas.height / 720 }
 
     /// The shapes of a line, in the order of its syllables. They end with the line at the latest.
-    func particleEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look) -> [KaraokeAnimatedEvent] {
-        guard let layer = animation.particles?.safe, let colors = look.colors, particleLimit > 0 else { return [] }
-        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, count = layer.count(syllables: sung.count, limit: particleLimit)
+    /// - Parameter limit: 19h: how many events they may have.
+    func particleEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> [KaraokeAnimatedEvent] {
+        guard let layer = animation.particles?.safe, let colors = look.colors, limit > 0 else { return [] }
+        let sung = pieces.enumerated().filter { $0.element.endCs > $0.element.startCs }, count = layer.count(syllables: sung.count, limit: limit)
         let hues = (ASSExporter.assColorCode(fromHex: layer.primaryHex) ?? colors.sung, ASSExporter.assColorCode(fromHex: layer.accentHex) ?? colors.flashOutline)
         let depth = layer.shape.isBehind ? look.layer : look.layer + 2
         let events = sung.flatMap { place, piece in
@@ -160,7 +180,7 @@ extension KaraokeLineAnimator {
                 }
             }
         }
-        return Array(events.prefix(particleLimit))
+        return Array(events.prefix(limit))
     }
 
     private static func paint(_ shape: KaraokeParticleShape, _ color: String, unit: Double) -> [String] {
@@ -242,6 +262,41 @@ extension KaraokeLineAnimator {
             return [Flight(startCs: start, endCs: start + life, place: { _ in "\\pos(\(point(place.x, place.y)))" }) { size in
                 func grown(_ part: Double) -> String { "\\fscx\(Self.pixels(size * part))\\fscy\(Self.pixels(size * part))" }
                 return ["\\blur\(Self.pixels(2 * px))\\fad(80,160)\\t(0,\(middle),\(grown(1.35)))\\t(\(middle),\(life * 10),\(grown(0.6)))"]
+            }]
+        case .fireworksBurst:
+            let top = CGPoint(x: center.x, y: center.y - 30 * px), rise = 18
+            guard number > 0 else {
+                // The first one is the rocket.
+                return [Flight(startCs: piece.startCs, endCs: piece.startCs + rise, place: move(CGPoint(x: center.x, y: center.y + 4 * px), top, rise)) { size in
+                    ["\\fscx\(Self.pixels(size * 0.4))\\fscy\(Self.pixels(size * 0.9))"]
+                }]
+            }
+            // A move is straight. Turned around a point far above, it bends down like a spark.
+            let angle = 2 * .pi * Double(number) / Double(max(1, count - 1)) + dice.between(-0.25, 0.25), reach = dice.between(30, 52) * px, life = Int(dice.between(45, 70))
+            let end = CGPoint(x: top.x + cos(angle) * reach, y: top.y + sin(angle) * reach + 6 * px), bend = cos(angle) < 0 ? 5.0 : -5, start = piece.startCs + rise
+            return [Flight(startCs: start, endCs: start + life, place: { left in
+                "\(move(top, end, life)(left))\\org(\(point(top.x, top.y - 90 * px)))"
+            }) { size in
+                ["\\fad(0,\(life * 6))\\frz0\\t(\\frz\(Self.pixels(bend))\\fscx\(Self.pixels(size * 0.5))\\fscy\(Self.pixels(size * 0.5)))"]
+            }]
+        case .snowfallDrift:
+            let start = piece.startCs + Int(Double(length) * dice.between(0, 0.7)), life = Int(dice.between(120, 180)), dx = dice.between(-1, 1) * (isVertical ? across : half)
+            let from = CGPoint(x: center.x + dx, y: center.y - 30 * px + (isVertical ? dice.between(-half, half) : 0))
+            return [Flight(startCs: start, endCs: start + life, place: move(from, CGPoint(x: from.x + 12 * px, y: from.y + 48 * px), life)) { _ in
+                ["\\fad(200,400)\\frz\(Self.pixels(turn))\\t(\\frz\(Self.pixels(turn + sway / 2)))"]
+            }]
+        case .cometStreak:
+            let start = piece.startCs + Int(Double(length) * 0.6 * share), life = Int(dice.between(28, 42)), away = min(half, 80 * px) + 30 * px, high = dice.between(16, 34) * px
+            let from = CGPoint(x: center.x - away, y: center.y - high), to = CGPoint(x: center.x + away, y: center.y + high * 0.6)
+            let slope = -atan2(to.y - from.y, to.x - from.x) * 180 / .pi
+            return [Flight(startCs: start, endCs: start + life, place: move(from, to, life)) { size in
+                ["\\fscx\(Self.pixels(size * 1.8))\\fscy\(Self.pixels(size * 0.5))\\blur\(Self.pixels(2 * px))\\frz\(Self.pixels(slope))\\fad(40,\(life * 5))"]
+            }]
+        case .matrixRain:
+            let start = piece.startCs + Int(Double(length) * dice.between(0, 0.7)), life = Int(dice.between(45, 80)), wide = isVertical ? across : half
+            let x = center.x + wide * (2 * share - 1), y = center.y + (isVertical ? dice.between(-half, half) : 0)
+            return [Flight(startCs: start, endCs: start + life, place: move(CGPoint(x: x, y: y - 24 * px), CGPoint(x: x, y: y + 36 * px), life)) { size in
+                ["\\fscx\(Self.pixels(size * 0.5))\\fscy\(Self.pixels(size * 0.9))\\blur0\\fad(30,\(life * 4))"]
             }]
         }
     }

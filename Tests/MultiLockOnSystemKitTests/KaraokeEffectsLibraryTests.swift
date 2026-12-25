@@ -3,83 +3,14 @@ import Foundation
 @testable import MultiLockOnSystemKit
 import Testing
 
-/// One `Dialogue:` line of a script.
-private struct ScriptEvent: Equatable {
-    var layer: Int
-    var start: Int
-    var end: Int
-    var style: String
-    var text: String
-
-    init(_ line: Substring) {
-        let parts = line.dropFirst("Dialogue: ".count).split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false).map(String.init)
-        func cs(_ time: String) -> Int {
-            let digits = time.split(whereSeparator: { ":.".contains($0) }).compactMap { Int($0) }
-            return ((digits[0] * 60 + digits[1]) * 60 + digits[2]) * 100 + digits[3]
-        }
-        (layer, start, end, style, text) = (Int(parts[0])!, cs(parts[1]), cs(parts[2]), parts[3], parts[9])
-    }
-
-    var letters: String { text.replacing(/\{[^}]*\}/, with: "") }
-    var isShape: Bool { text.contains(#"\p1}"#) }
-
-    /// All groups of numbers of a tag such as `\clip`.
-    func numbers(_ tag: String) -> [[Double]] {
-        text.components(separatedBy: "\\\(tag)(").dropFirst().compactMap { $0.split(separator: ")").first?.split(separator: ",").compactMap { Double($0) } }
-    }
-}
-
-private enum Song {
-    static let usual = KaraokeEffectAmount()
-
-    /// `sora ni saku hana` in 3 seconds: 7 syllables.
-    static func karaoke(_ animation: KaraokeAnimation, _ fill: KaraokeTagStyle = .kf, lead: Int = 60, style: KaraokeStyle = KaraokeStyle()) -> CueKaraoke {
-        CueKaraoke(
-            leadCs: lead, syllables: ["so", "ra ", "ni ", "sa", "ku ", "ha", "na"].map { .init(text: $0, durationCs: 28) }, tagStyle: fill,
-            style: style.animated(animation)
-        )
-    }
-
-    static func script(_ karaoke: CueKaraoke, end: Int = 4_000, width: Int = 1_920, height: Int = 1_080) -> String {
-        let cue = ExportableSubtitleCue(index: 1, startMs: 1_000, endMs: end, text: karaoke.text, karaoke: karaoke)
-        return ASSExporter.render([cue], options: SubtitleExportOptions(videoWidth: width, videoHeight: height))
-    }
-
-    static func events(_ karaoke: CueKaraoke, end: Int = 4_000, width: Int = 1_920, height: Int = 1_080) -> [ScriptEvent] {
-        script(karaoke, end: end, width: width, height: height).split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
-    }
-
-    /// Everything that libass needs to read an event: whole override blocks, whole brackets, and numbers that are numbers.
-    static func problems(_ event: ScriptEvent, end: Int) -> [String] {
-        let text = event.text
-        var problems: [String] = []
-        if event.start >= event.end || event.start < 100 || event.end > end { problems.append("times") }
-        if text.count(where: { $0 == "{" }) != text.count(where: { $0 == "}" }) || text.count(where: { $0 == "(" }) != text.count(where: { $0 == ")" }) { problems.append("brackets") }
-        if text.contains("nan") || text.contains("inf") { problems.append("numbers") }
-        // An event has one place, and moves once.
-        if text.count(of: "\\pos(") + text.count(of: "\\move(") > 1 { problems.append("places") }
-        // `\t` inside of `\t` is nothing that a player reads.
-        if text.contains(#/\\t\([^()]*\\t\(/#) { problems.append("nested") }
-        for clip in event.numbers("clip") where clip.count != 4 || clip[0] > clip[2] || clip[1] > clip[3] { problems.append("clip \(clip)") }
-        for move in event.numbers("move") where move.count != 4 && move.count != 6 || move.count == 6 && (move[4] < 0 || move[5] < move[4] || move[5] > Double(event.end - event.start) * 10) {
-            problems.append("move \(move)")
-        }
-        return problems
-    }
-}
-
-private extension String {
-    func count(of part: String) -> Int { components(separatedBy: part).count - 1 }
-}
-
-// MARK: - The four slots
+// MARK: - The slots
 
 @Suite("19g Karaoke effects, slot by slot")
 struct KaraokeEffectSlotTests {
-    @Test("There are 12 entrances and exits, 6 fills, 13 beats, 12 shapes and 7 paths")
+    @Test("There are 26 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
     func counts() {
-        #expect(KaraokeLineEffect.allCases.count == 12 && KaraokeFillMode.allCases.count == 6 && KaraokeBeatEffect.allCases.count == 13)
-        #expect(KaraokeParticleShape.allCases.count == 12 && KaraokeParticlePath.allCases.count == 7)
+        #expect(KaraokeLineEffect.allCases.count == 26 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
+        #expect(KaraokeParticleShape.allCases.count == 18 && KaraokeParticlePath.allCases.count == 11)
         for mode in KaraokeFillMode.allCases { #expect(KaraokeFillMode(tag: mode.tag, effect: mode.effect) == mode) }
     }
 
@@ -330,11 +261,11 @@ struct KaraokeEffectSlotTests {
 
 @Suite("19g Karaoke gallery")
 struct KaraokeGalleryTests {
-    @Test("There are 36 presets in 8 categories, all different, with names of their own")
+    @Test("There are 129 presets in 10 categories, all different, with names of their own")
     func gallery() {
         let curated = KaraokeAnimationPreset.curated
-        #expect(curated.count == 36 && Set(curated.map(\.name)).count == 36 && Set(curated.map(\.animation)).count == 36)
-        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [4, 5, 5, 5, 5, 4, 4, 4])
+        #expect(curated.count == 129 && Set(curated.map(\.name)).count == 129 && Set(curated.map(\.animation)).count == 129)
+        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18])
         #expect(curated.allSatisfy { $0.fill != nil && !$0.animation.isEmpty && KaraokePresetCategory(of: $0.name) != nil })
         #expect(KaraokePresetCategory(of: "Classic Sweep") == nil && KaraokePresetCategory(of: "Falling Sakura") == .romancePetals)
         #expect(Set(curated.compactMap(\.animation.particles?.path)) == Set(KaraokeParticlePath.allCases))
@@ -350,9 +281,11 @@ struct KaraokeGalleryTests {
                     let karaoke = Song.karaoke(preset.animation, preset.fill ?? .kf, lead: lead, style: style), events = Song.events(karaoke, end: end, width: width, height: height)
                     for event in events { #expect(Song.problems(event, end: end / 10) == [], "\(event)") }
                     #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
-                    // The line is there from its start to its end.
+                    #expect(events.count <= KaraokeAnimation.maxEventsPerLine)
+                    // The line is there from its start to its end, unless its letters fall away.
                     let text = events.filter { !$0.isShape }
-                    #expect(text.map(\.start).min() == 100 && text.map(\.end).max() == end / 10)
+                    #expect(text.map(\.start).min() == 100)
+                    if preset.animation.popOff?.structure != .detachOnly { #expect(text.map(\.end).max() == end / 10) }
                 }
             }
         }
@@ -361,18 +294,19 @@ struct KaraokeGalleryTests {
 
     @Test("The badge says how much a player has to draw", arguments: KaraokeAnimationPreset.curated)
     func badges(_ preset: KaraokeAnimationPreset) {
-        let count = preset.animation.usualEventCount(fill: preset.fill ?? .kf)
+        let animation = preset.animation, count = animation.usualEventCount(fill: preset.fill ?? .kf), hasShapes = animation.particles != nil || animation.backdrop != nil
+        let hasManyClips = animation.beats[.glitchSlice] != nil || animation.gradient?.mode == .vertical && animation.popOff?.granularity == .singleCharacter
         switch preset.complexity {
-        case .light: #expect(count <= 2 && preset.animation.particles == nil)
-        case .medium: #expect(count <= 80 && (count > 2 || preset.animation.particles != nil))
-        case .heavy: #expect(count > 80)
+        case .light: #expect(count <= 2 && !hasShapes && !hasManyClips)
+        case .medium: #expect(count <= 80 && (count > 2 || hasShapes) && !hasManyClips)
+        case .heavy: #expect(count > 80 || hasManyClips)
         }
     }
 
     @Test("Each kind of badge is in the gallery") func allBadges() {
         let badges = Dictionary(grouping: KaraokeAnimationPreset.curated, by: \.complexity).mapValues(\.count)
         #expect(Set(badges.keys) == Set(KaraokeComplexity.allCases), "\(badges)")
-        #expect(KaraokePresetCategory.cleanBroadcast.presets.allSatisfy { $0.complexity == .light })
+        #expect(KaraokePresetCategory.cleanBroadcast.presets.prefix(4).allSatisfy { $0.complexity == .light } && KaraokePresetCategory.cleanBroadcast.presets.allSatisfy { $0.complexity != .heavy })
         #expect(KaraokeAnimation.none.complexity(fill: .kf) == .light)
     }
 

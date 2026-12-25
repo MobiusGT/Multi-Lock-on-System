@@ -17,7 +17,7 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 | Sub Review: video and live subtitle | `STTCompareGallery`, `LineSubtitles` · [App](file-maps/app.md) | `SubtitleExporter` · [Kit](file-maps/kit.md) |
 | Sub Review: timing tools and spectrogram | `SubReviewTools`, `SubReviewToolControls` · [App](file-maps/app.md) | `CueTimingTools`, `SpectrogramTiles` · [Kit](file-maps/kit.md) |
 | Karaoke: page and styles | `KaraokeView`, `KaraokeAnimations` · [App](file-maps/app.md) | `KaraokeEngine`, `KaraokeStyling` · [Kit](file-maps/kit.md) |
-| Karaoke: effects library | `KaraokeAnimationLibraryView`, `KaraokeGallery`, `KaraokeCustomizerView` · [App](file-maps/app.md) | `KaraokeCuratedPresets`, `KaraokeAnimationLibrary`, `KaraokeLineAnimator` · [Kit](file-maps/kit.md) |
+| Karaoke: effects library | `KaraokeAnimationLibraryView`, `KaraokeCustomizerView`, `KaraokeSlotEditors` · [App](file-maps/app.md) | `KaraokeCuratedPresets`, `KaraokeAnimationLibrary`, `KaraokeLineAnimator`, `KaraokeEventBudget` · [Kit](file-maps/kit.md) |
 | Karaoke: Song Blocks and templates | `KaraokeSongs`, `KaraokeSongCards` · [App](file-maps/app.md) | `ImportedKaraokeBlockEngine`, `KaraokeTemplatePreset`, `KaraokeLuaRuntime` · [Kit](file-maps/kit.md) |
 | Karaoke: syllables and the Karaoke Pipeline | `SyllableDividers`, `AppModel+SyllableTiming`, `KaraokePipeline` · [App](file-maps/app.md) | `KaraokeSyllableEditing`, `KaraokePipelineConfiguration`, `WorkerProtocol+V130` · [Kit](file-maps/kit.md) |
 | Flagged Review | `FlaggedReviewView` · [App](file-maps/app.md) | `ShowNoiseRules` · [Kit](file-maps/kit.md) |
@@ -51,7 +51,7 @@ A test is named after what it checks: `XTests.swift` or `test_x.py` for file `X`
 | Area | Files |
 | --- | --- |
 | Contracts | `AGENTS.md` (rules), `CLAUDE.md`, `README.md`, `CLA.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` |
-| Docs | `docs/FILE-MAP.md` and `docs/file-maps/`, `docs/BRIEF.md`, `docs/DESIGN.md`, `docs/GLOSSARY.md` (visible copy), `docs/STORIES.md`, `design/DESIGN-SYSTEM.md`, `design/KIT.md`, `docs/reference/` (`aegisub-waveform-and-timing.md`, `foss-mastering-and-timing.md`, `karaoke_animation_mechanics.md`, `karaoke_effects_library_reference.md`, `honorifics-lexicon.json`), `docs/security_memory_audit_master_manifest.md`, `docs/audit-archive/` |
+| Docs | `docs/FILE-MAP.md` and `docs/file-maps/`, `docs/BRIEF.md`, `docs/DESIGN.md`, `docs/GLOSSARY.md` (visible copy), `docs/STORIES.md`, `design/DESIGN-SYSTEM.md`, `design/KIT.md`, `docs/reference/` (`advanced_karaoke_effects_reference.md`, `aegisub-waveform-and-timing.md`, `foss-mastering-and-timing.md`, `karaoke_animation_mechanics.md`, `karaoke_effects_library_reference.md`, `honorifics-lexicon.json`), `docs/security_memory_audit_master_manifest.md`, `docs/audit-archive/` |
 | Build and release | `Package.swift`, `Info.plist.in` (version), `build.sh`, `tools/check-bundle.sh`, `tools/entitlements.plist`, `tools/make_dmg.sh`, `tools/dmgbuild_settings.py`, `.github/workflows/ci.yml` and `release.yml` (manual only) |
 | Checks | `tools/selftest.sh`, `tools/snap.sh`, `tools/isolated-app.zsh` (own bundle ID and home), `tools/grid-lint.sh`, `tools/check-layout.swift` |
 | Icons | `Icon/source/`, `Icon/AppIcon.icon`, `Icon/AppIconActive.icon`, `Resources/`, `tools/make_icon.sh`, `tools/icon_review.sh`, `tools/icon_sheet.swift`, `tools/prepare_icon_assets.swift` |

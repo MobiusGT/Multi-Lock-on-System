@@ -1574,6 +1574,24 @@ Acceptance:
 - [unit] `ImportedKaraokeBlockTests`: the stars of **Sparkle Trail** are 12 px or more in 720p.
 Status: done
 
+### S-124 Karaoke effects with five slots and 129 presets
+As a typesetter, I give a song gradients, glowing outlines, letters that fall off the line and shapes behind its syllables without writing a script, and no line ever gets too heavy for a player.
+Checkpoint: `19h`
+Screens: karaoke, stt-compare
+Depends: S-120, S-123
+Acceptance:
+- [unit] `KaraokeGradientTests`: two to five colors go down the letters in 8 or 12 bands, along the line, along each syllable, or from letter to letter. They color the letters, the outline or both, and 12 palettes start them.
+- [unit] `KaraokeNewLineEffectTests`, `KaraokeSungEffectTests`: 26 entrances and exits, 16 fills, 24 beats, 7 **Pop & Return** and 5 **Glow Outline** kinds write tags that a player can read, also for a line that is too short.
+- [unit] `KaraokeSungEffectTests`: **Pop-Off & Fall** takes letters, two or three letters or whole syllables off the line in six ways. With **Copy Leaves** the line stays below, and with **Letters Leave** nothing stays.
+- [unit] `KaraokeBackdropTests`: 12 kinds of backdrops in 23 shapes lie on layer 0 behind the middle of their syllable, below all text.
+- [unit] `KaraokeEffectSlotTests`: 18 own (CC0) `\p1` shapes fly on 11 paths, with the limits of `S-123`.
+- [unit] `KaraokeEventBudgetTests`: a line has at most 600 events over all slots, whatever is stacked. It goes without bands first (8 become 4), then without shapes, and its text always stays. More than 80 events are **Heavy FX**.
+- [unit] `KaraokeFiveSlotStorageTests`: animations of `19d-2` and `19g` read as before, and one without the new slots is written as before. Colors, sizes and counts out of range are put right.
+- [unit] `KaraokeGalleryTests`: 129 presets in 10 categories, all different, show every new effect and are valid `.ass` at any size. Without karaoke the `.ass` file is the same to the last byte.
+- [unit] `KaraokeGalleryRenderTests`, `KaraokeAnimationRenderTests`: libass draws every preset and every effect, and they move.
+- [unit] `KaraokeFiveSlotAppTests`: opening the page draws no picture, and the library draws only those of the cards in view. Every slot, its sliders and the gradient editor work through accessibility, each change is one `⌘Z` step, and **Apply** leaves lines with locked text alone.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1586,7 +1604,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-123` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` to `S-124` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.
