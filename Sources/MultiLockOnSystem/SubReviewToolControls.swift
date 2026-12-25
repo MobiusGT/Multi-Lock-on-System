@@ -104,17 +104,20 @@ struct LineToolItems: View {
                 .help("Give every syllable the same time")
             styleMenu
             tagMenu
+            animationMenu
             Button("Remove Karaoke Timing", systemImage: "xmark") { model.removeKaraokeTiming(from: lines, undoManager: undoManager) }
                 .disabled(cue?.karaokeRaw.isEmpty == true)
                 .help("Show the line without karaoke again. Its text stays")
         }
     }
 
+    private var animationMenu: some View { KaraokeAnimationMenu(lines: lines, cue: cue) }
+
     private var styleMenu: some View {
         let tools = model.subReviewTools, current = cue?.karaoke?.style ?? tools.style
         return Menu("Karaoke Style", systemImage: "paintpalette") {
             ForEach(tools.styles) { style in
-                Toggle(style.name, isOn: Binding(get: { style == current }, set: { _ in model.setKaraokeStyle(style, of: lines, undoManager: undoManager) }))
+                Toggle(style.name, isOn: Binding(get: { style.replacing(current) == current }, set: { _ in model.setKaraokeStyle(style, of: lines, undoManager: undoManager) }))
             }
             Divider()
             Button("Edit Style…") {
@@ -129,6 +132,36 @@ struct LineToolItems: View {
             ForEach(KaraokeTagStyle.allCases, id: \.self) { tag in
                 Toggle(tag.title, isOn: Binding(get: { tag == current }, set: { _ in model.setKaraokeTag(tag, of: lines, undoManager: undoManager) }))
             }
+        }
+    }
+}
+
+/// 19d-2: how the syllables of the lines move, in one click.
+private struct KaraokeAnimationMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let lines: Set<UUID>
+    let cue: SubtitleCue?
+
+    var body: some View {
+        let tools = model.subReviewTools, karaoke = cue?.karaoke
+        let current = KaraokeAnimationChoice(fill: karaoke?.tagStyle ?? tools.tagStyle, animation: karaoke?.animation ?? tools.style.animation)
+        Menu("Karaoke Animation", systemImage: "circle.dotted.and.circle") {
+            Toggle("None", isOn: Binding(get: { current.animation.isEmpty }, set: { _ in
+                model.setKaraokeAnimation(.none, fill: nil, of: lines, undoManager: undoManager)
+            }))
+            items(tools.animations.combinations, current)
+            Menu("Single Effects") { items(tools.animations.singles, current) }
+            Divider()
+            Button("Edit Animation…") { model.editKaraokeAnimation(of: lines) }
+        }
+    }
+
+    private func items(_ presets: [KaraokeAnimationPreset], _ current: KaraokeAnimationChoice) -> some View {
+        ForEach(presets) { preset in
+            Toggle(preset.name, isOn: Binding(get: { current.matches(preset) }, set: { _ in
+                model.setKaraokeAnimation(preset.animation, fill: preset.fill, of: lines, undoManager: undoManager)
+            }))
         }
     }
 }
@@ -161,6 +194,7 @@ struct TimingToolCommands: View {
             Button("Auto-Time Syllables") { model.autoTimeSyllables(of: model.subReviewTargets, undoManager: undoManager) }
                 .disabled(state.activity != nil)
             Button("Space Syllables Evenly") { model.spaceSyllablesEvenly(in: model.subReviewTargets, undoManager: undoManager) }
+            Button("Karaoke Animation…") { model.editKaraokeAnimation(of: model.subReviewTargets) }
             Button("Remove Karaoke Timing") { model.removeKaraokeTiming(from: model.subReviewTargets, undoManager: undoManager) }
         }
         .disabled(!isEnabled)
@@ -386,7 +420,11 @@ struct KaraokeStyleSheet: View {
         }
         .padding(Space.xl)
         .frame(width: LayoutMetric.sheetRegular)
-        .onAppear { style = request.lines.lazy.compactMap { model.fetchCue(uid: $0)?.karaoke?.style }.first ?? model.subReviewTools.style }
+        .onAppear {
+            let shown = request.lines.lazy.compactMap { model.fetchCue(uid: $0)?.karaoke?.style }.first ?? model.subReviewTools.style
+            // 19d-2: this is only about the look. How each line moves stays as it is.
+            style = shown.animated(.none)
+        }
     }
 
     private var footer: some View {

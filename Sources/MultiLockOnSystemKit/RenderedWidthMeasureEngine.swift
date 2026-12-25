@@ -155,6 +155,19 @@ public struct RenderedCueWidthReport: Equatable, Sendable {
     }
 }
 
+/// 19d-2: the widths of a syllable, and how far its font reaches above and below the baseline, in script pixels.
+public struct RenderedSyllableMeasurement: Equatable, Sendable {
+    /// Without the spaces around it. Empty for a syllable that is only space.
+    public var text: String
+    public var prespaceWidth: Double
+    public var glyphWidth: Double
+    public var postspaceWidth: Double
+    public var ascent: Double
+    public var descent: Double
+
+    public var advance: Double { prespaceWidth + glyphWidth + postspaceWidth }
+}
+
 /// Pure-Swift CoreText (`CTLineGetTypographicBounds`) pixel-width measurer for subtitle lines.
 /// Safe to call from any isolation domain (off `@MainActor`, headless tests, or SwiftUI inspectors).
 public enum RenderedWidthMeasureEngine: Sendable {
@@ -222,17 +235,67 @@ public enum RenderedWidthMeasureEngine: Sendable {
         return measureCue(rawText, config: config)
     }
 
+    // MARK: 19d-2 Syllables
+
+    /// Where the letters of every syllable go when the parts of a line are drawn one by one. Nothing is trimmed before it is
+    /// measured, so the spaces before and after a syllable keep their widths.
+    ///
+    /// `config.fontSize` is the size of an `.ass` style here. libass scales a font until its ascent and descent fill that size, also
+    /// each font that stands in for a missing letter, so the widths and heights follow the same rule.
+    public static func measureSyllables(_ syllables: [String], config: RenderedWidthMeasureConfig) -> [RenderedSyllableMeasurement] {
+        var fonts = LibassFontMatcher(fontName: config.fontName, bold: config.bold, italic: config.italic)
+        return syllables.map { syllable in
+            let start = syllable.prefix { $0.isWhitespace }, rest = syllable.dropFirst(start.count)
+            let end = rest.reversed().prefix { $0.isWhitespace }.count, glyphs = String(rest.dropLast(end))
+            let line = libassExtent(syllable, fonts: &fonts, config: config)
+            return RenderedSyllableMeasurement(
+                text: glyphs, prespaceWidth: libassExtent(String(start), fonts: &fonts, config: config).width,
+                glyphWidth: libassExtent(glyphs, fonts: &fonts, config: config).width,
+                postspaceWidth: libassExtent(String(rest.suffix(end)), fonts: &fonts, config: config).width, ascent: line.ascent, descent: line.descent
+            )
+        }
+    }
+
+    private static func libassExtent(_ text: String, fonts: inout LibassFontMatcher, config: RenderedWidthMeasureConfig) -> (width: Double, ascent: Double, descent: Double) {
+        func part(_ font: CTFont) -> (em: Double, ascent: Double, descent: Double) {
+            guard let cell = KaraokeEngine.libassCell(font), cell.ascent + cell.descent > 0 else { return (config.fontSize, config.fontSize, 0) }
+            let em = config.fontSize / (cell.ascent + cell.descent)
+            return (em, em * cell.ascent, em * cell.descent)
+        }
+        var runs: [(font: CTFont, text: String)] = []
+        for letter in text {
+            let font = fonts.font(for: letter)
+            if let last = runs.last, CFEqual(last.font, font) { runs[runs.count - 1].text.append(letter) } else { runs.append((font, String(letter))) }
+        }
+        guard !runs.isEmpty else {
+            let base = part(fonts.font())
+            return (0, base.ascent, base.descent)
+        }
+        var extent = (width: 0.0, ascent: 0.0, descent: 0.0)
+        for run in runs {
+            // libass has no kerning unless a script asks for it.
+            let attributes = [kCTFontAttributeName: run.font, kCTKernAttributeName: NSNumber(value: 0)] as CFDictionary
+            guard let string = CFAttributedStringCreate(kCFAllocatorDefault, run.text as CFString, attributes) else { continue }
+            let line = CTLineCreateWithAttributedString(string), metrics = part(run.font), width = CTLineGetTypographicBounds(line, nil, nil, nil)
+            guard width.isFinite else { continue }
+            extent.width += width / Double(CTFontGetSize(run.font)) * metrics.em + config.spacing * Double(CTLineGetGlyphCount(line))
+            (extent.ascent, extent.descent) = (max(extent.ascent, metrics.ascent), max(extent.descent, metrics.descent))
+        }
+        return (extent.width * config.scaleX / 100, extent.ascent, extent.descent)
+    }
+
     private static func makeCTFont(for config: RenderedWidthMeasureConfig) -> CTFont {
         let cleanFamily = String(config.fontName.drop(while: { $0 == "@" }))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let family = cleanFamily.isEmpty ? ASSStyleDefinition.fallbackFontName : cleanFamily
         let size = CGFloat(config.fontSize)
-
-        let base = CTFontCreateWithName(family as CFString, size, nil)
-        var traits: CTFontSymbolicTraits = []
-        if config.bold { traits.insert(.traitBold) }
-        if config.italic { traits.insert(.traitItalic) }
-        guard !traits.isEmpty else { return base }
-        return CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) ?? base
+        return SystemFonts.ask {
+            let base = CTFontCreateWithName(family as CFString, size, nil)
+            var traits: CTFontSymbolicTraits = []
+            if config.bold { traits.insert(.traitBold) }
+            if config.italic { traits.insert(.traitItalic) }
+            guard !traits.isEmpty else { return base }
+            return CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) ?? base
+        }
     }
 }

@@ -602,7 +602,7 @@ public enum ASSExporter: Sendable {
             playResY: playResY
         )
         let taggedStyles = (valid.contains(where: \.isSign) ? [signStyleName] : []) + songStyleNames(in: valid.filter { $0.shownKaraoke == nil })
-        let karaokeStyles = CueKaraokeStyles(valid, playResY: playResY, marginLR: marginLR, marginV: marginV)
+        let karaokeStyles = CueKaraokeStyles(valid, playResX: playResX, playResY: playResY, marginLR: marginLR, marginV: marginV)
 
         // `LayoutResX/Y` always mirror `PlayResX/Y` so libass 0.17+ scales the master and every merged
         // `assStyleMerge` / `extraASSBundles` package (which leave `[Script Info]` untouched) identically.
@@ -751,8 +751,11 @@ public enum ASSExporter: Sendable {
             if let karaoke {
                 // The event may start a moment before the line, on its first frame. The syllables stay where they are.
                 let lead = max(0, karaoke.leadCs + (SubtitleTime.clamp(cue.startMs) - SubtitleTime.clamp(startMs) + 5) / 10)
-                lines += karaokeStyles.events(
+                lines += karaoke.animation.isEmpty ? karaokeStyles.events(
                     karaoke, start: start, end: end, actor: actorName, tags: tags, leadCs: lead, playResY: playResY, escape: escapeASSSyllable
+                ) : karaokeStyles.animatedEvents(
+                    karaoke, startCs: KaraokeEngine.centiseconds(shiftedStart), endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName,
+                    isTop: cue.zone == .top, isItalic: cue.isItalic, leadCs: lead, escape: escapeASSSyllable
                 )
                 continue
             }

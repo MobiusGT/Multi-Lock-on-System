@@ -34,6 +34,12 @@ extension AppModel {
         galleryVideo?.state == .opened && galleryPlayer.isFileLoaded && !galleryPlayer.isLoadingMedia
     }
 
+    /// 19d-2: whether another view has the player at the moment, as a sheet over the page.
+    func isGalleryVideoAway(from owner: UUID?) -> Bool {
+        guard let owner, let video = galleryVideo else { return false }
+        return video.owner != owner
+    }
+
     /// The shape of the open video.
     var galleryAspectRatio: Double? {
         guard isGalleryVideoReady, let size = galleryPlayer.probeResult?.displaySize, size.height > 0 else { return nil }

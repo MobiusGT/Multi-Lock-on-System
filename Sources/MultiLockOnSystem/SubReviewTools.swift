@@ -71,10 +71,13 @@ final class SubReviewTools {
 
     var styles: [KaraokeStyle] { KaraokeStyle.choices(saved: savedStyles) }
 
+    /// 19d-2: how karaoke moves.
+    let animations: KaraokeAnimationShelf
+
     /// Keeps a style under its name. One with the same name goes.
     func save(_ style: KaraokeStyle) {
         savedStyles = savedStyles.filter { $0.name != style.name } + [style]
-        self.style = style
+        self.style = style.replacing(self.style)
     }
 
     /// The styles of the app stay.
@@ -100,6 +103,7 @@ final class SubReviewTools {
     init(defaults: UserDefaults? = nil) {
         func style(_ key: String) -> KaraokeStyle? { defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(KaraokeStyle.self, from: $0) } }
         self.defaults = defaults
+        animations = KaraokeAnimationShelf(defaults: defaults)
         showsSpectrogram = defaults?.bool(forKey: Self.spectrogramKey) ?? false
         savedStyles = defaults?.data(forKey: Self.stylesKey).flatMap { try? JSONDecoder().decode([KaraokeStyle].self, from: $0) } ?? []
         self.style = style(Self.styleKey) ?? KaraokeStyle()

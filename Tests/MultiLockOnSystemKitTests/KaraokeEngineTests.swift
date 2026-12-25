@@ -66,7 +66,7 @@ struct KaraokeEngineTests {
     }
 
     private static func tags(_ text: String) -> [(tag: String, cs: Int)] {
-        text.matches(of: #/\{\\(kf?)(\d+)\}/#).map { (String($0.output.1), Int($0.output.2) ?? -1) }
+        text.matches(of: #/\{\\(k[fo]?)(\d+)\}/#).map { (String($0.output.1), Int($0.output.2) ?? -1) }
     }
 
     private static func positions(_ text: String) -> [(x: Int, y: Int)] {

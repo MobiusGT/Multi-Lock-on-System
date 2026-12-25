@@ -32,7 +32,7 @@ extension AppModel {
     func lineSubtitleCue(of cue: SubtitleCue) -> ExportableSubtitleCue {
         let times = lineSubtitleTimes(of: cue), start = episodeFrames(of: cue.jobUID).timeline.playerMs(forMs: cue.startMs)
         var line = ExportableSubtitleCue(record: cue)
-        (line.startMs, line.endMs, line.frameTiming) = (times.lowerBound, times.upperBound, nil)
+        (line.startMs, line.endMs, line.frameTiming, line.karaoke) = (times.lowerBound, times.upperBound, nil, shownKaraoke(of: cue))
         line.karaoke = line.karaoke?.moved(startByMs: times.lowerBound - start)
         return line
     }
@@ -61,10 +61,12 @@ extension AppModel {
 /// Keeps the line in view on its video while someone types, tags or moves it. The engine draws it in a layer on the picture, with
 /// the same zoom and place. This is a view of its own, because it follows every key press and the video does not have to.
 struct LineSubtitles: View {
-    /// On until someone turns it off in **Display**, for a video that has the subtitles in its picture already.
+    /// On until someone turns it off in **Display**, for a video that has the subtitles in its picture already. 19d-2: the Karaoke
+    /// page follows it too.
     static let storageKey = "sttCompare.showsSubtitleOnVideo"
 
     @Environment(AppModel.self) private var model
+    @Environment(\.lineVideoOwner) private var owner
     @AppStorage(Self.storageKey) private var isOn = true
     let cue: SubtitleCue
     @State private var look = Look()
@@ -77,12 +79,15 @@ struct LineSubtitles: View {
         var options: SubtitleExportOptions?
         var karaoke: KaraokeMergeSnapshot?
         var package: ASSMergeInput?
+        /// Of the animation that is tried out.
+        var plays = 0
     }
 
     private struct Shown: Equatable {
         let line: UUID
         let jobUID: UUID
         let cue: ExportableSubtitleCue
+        let plays: Int
     }
 
     var body: some View {
@@ -91,20 +96,26 @@ struct LineSubtitles: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .task(id: shown) { await draw(shown) }
-            .onDisappear { model.galleryPlayer.clearLiveASSScript() }
+            .onDisappear { if ownsVideo { model.galleryPlayer.clearLiveASSScript() } }
     }
+
+    /// 19d-2: a sheet and the page below it share one player. The one that gave it away must not wipe what the other one draws.
+    private var ownsVideo: Bool { !model.isGalleryVideoAway(from: owner) }
 
     /// Nil while there is no video to draw on.
     private var shown: Shown? {
-        guard isOn, model.isGalleryVideoReady else { return nil }
-        return Shown(line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue))
+        guard isOn, ownsVideo, model.isGalleryVideoReady else { return nil }
+        return Shown(
+            line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue), plays: model.subReviewTools.animations.draft?.plays ?? 0
+        )
     }
 
     private func draw(_ shown: Shown?) async {
         let player = model.galleryPlayer
         guard let shown else {
             look.line = nil
-            return player.clearLiveASSScript()
+            if ownsVideo { player.clearLiveASSScript() }
+            return
         }
         let isNew = look.line != shown.line, font = shown.cue.karaoke?.style.fontName
         // While someone types, the picture follows a moment later, in a frame of its own.
@@ -113,7 +124,10 @@ struct LineSubtitles: View {
         let script = await LineSubtitle(cue: shown.cue, options: options).script()
         guard !Task.isCancelled else { return }
         if let script { player.setLiveASSScript(script, findsFonts: isNew || look.font != font) } else { player.clearLiveASSScript() }
-        (look.line, look.font) = (shown.line, font)
+        // 19d-2: the line plays only once its new animation is on the picture.
+        let plays = !isNew && look.plays != shown.plays
+        (look.line, look.font, look.plays) = (shown.line, font, shown.plays)
+        if plays { model.replayGalleryLine(cue) }
     }
 
     private func readLook(of shown: Shown) async {

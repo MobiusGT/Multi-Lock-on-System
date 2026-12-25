@@ -1508,6 +1508,21 @@ Acceptance:
 - [unit] `SubReviewToolsTests`: **Auto-Time Syllables** adds the tags of every open line in one `⌘Z` step in Sub Review and on the Karaoke page (with a stand-in for the worker, its real models come with `19a-2`). A line that was edited meanwhile stays as it is, and **Stop** changes nothing.
 Status: done
 
+### S-120 Karaoke animation library
+As a typesetter, I pick or mix how lines and syllables of a song move, see it on the video as the export will show it, and keep my own combinations.
+Checkpoint: `19d-2`
+Screens: stt-compare, karaoke
+Depends: S-057, S-119
+Acceptance:
+- [unit] `KaraokeAnimationTests`: effects of the whole line fit into one event with the usual `\k`, `\kf` or `\ko`. A beat gives each syllable `\an5` events before, while and after it is sung. They meet at whole hundredths of a second without a gap or an overlap, and the syllable that is sung is one layer higher.
+- [unit] `KaraokeAnimationTests`: spaces around a syllable keep their widths, the curtain leaves room for outline, glow, scale and movement, and one event never moves twice. No `\p` and no Lua.
+- [unit] `KaraokeAnimationTests`: karaoke from before decodes without an animation, and a line without one is stored and exported to the same byte. Lines, checkpoints, archives and `.zgmfx` bundles keep it, and effects that a version does not know are left out.
+- [unit] `KaraokeAnimationRenderTests`: in the pictures of libass, syllables that are drawn alone are where the whole line has them, also in Japanese and bold. Every effect shows, no frame between two events is empty, and an open curtain cuts nothing off.
+- [unit] `KaraokeAnimationAppTests`: a preset, a menu item and **Apply** are one `⌘Z` step each, and so is the whole drag of a slider on the Karaoke page. Lines with locked text stay. Saved combinations are there after a restart.
+- [unit] `KaraokeAnimationAppTests`: the sheet tries effects on the live video in Classic, Gallery and **Frame & Subtitle**, plays the line after each change, fits the smallest window and changes no line before **Apply**. The page gets its video and line back.
+- [unit] `KaraokeAnimationAppTests`: the Karaoke page shows its script on the video as the export has it, follows every change, and hides it while **Subtitle on Video** is off.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1520,7 +1535,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Heavy Aegisub-native vector drawing (`\p` shapes), complex `\clip`/`\move` frame-by-frame animation, and Lua Automation scripting — out of scope (export `.ass` into Aegisub when needed).
+- Heavy Aegisub-native vector drawing (`\p` shapes), `\clip`/`\move` outside of Karaoke (`S-120` uses them for its lines only) and frame-by-frame animation, and Lua Automation scripting — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

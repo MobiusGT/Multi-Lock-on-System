@@ -396,6 +396,7 @@ private struct STTCompareWorkspace: View {
         }
         .onChange(of: model.lineSelection) { list.tagNote = nil }
         .modifier(SubReviewToolSheets(jobUID: rewrapJobUID) { list.tagNote = $0 })
+        .modifier(KaraokeAnimationSheetHost(isActive: !list.showsFrame))
         .onChange(of: chip) { refresh() }
         .onChange(of: mode) {
             list.focusedCueUID = nil

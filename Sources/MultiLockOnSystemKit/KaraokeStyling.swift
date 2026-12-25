@@ -21,18 +21,37 @@ public struct KaraokeStyle: Identifiable, Codable, Equatable, Hashable, Sendable
     public var shadowDepth: Double
     /// How far the glow reaches.
     public var glowSize: Double
+    /// 19d-2: nil for a style that does not move, so such a style is stored as it always was.
+    private var animationStack: KaraokeAnimation?
 
     public var id: String { name }
     public var hasGlow: Bool { !glowHex.isEmpty && glowSize > 0 }
 
+    /// 19d-2: how the line and its syllables move.
+    public var animation: KaraokeAnimation {
+        get { animationStack ?? .none }
+        set { animationStack = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// The same look with another animation.
+    public func animated(_ animation: KaraokeAnimation) -> Self {
+        var copy = self
+        copy.animation = animation
+        return copy
+    }
+
+    /// This style for a line that had another one. A style without an animation is only a look, so the line goes on moving as before.
+    public func replacing(_ old: KaraokeStyle) -> Self { animation.isEmpty ? animated(old.animation) : self }
+
     public init(
         name: String = "Classic Fansub", fontName: String = "Arial", fontSize: Double = 52, isBold: Bool = false, isItalic: Bool = false,
         primaryHex: String = "#5EC8FF", secondaryHex: String = "#FFFFFF", outlineHex: String = "#141414", glowHex: String = "",
-        outlineWidth: Double = 2.5, shadowDepth: Double = 1, glowSize: Double = 0
+        outlineWidth: Double = 2.5, shadowDepth: Double = 1, glowSize: Double = 0, animation: KaraokeAnimation = .none
     ) {
         (self.name, self.fontName, self.fontSize, self.isBold, self.isItalic) = (name, fontName, fontSize, isBold, isItalic)
         (self.primaryHex, self.secondaryHex, self.outlineHex, self.glowHex) = (primaryHex, secondaryHex, outlineHex, glowHex)
         (self.outlineWidth, self.shadowDepth, self.glowSize) = (outlineWidth, shadowDepth, glowSize)
+        self.animation = animation
     }
 
     /// A field that an older or newer version does not know keeps its usual value.
@@ -47,7 +66,8 @@ public struct KaraokeStyle: Identifiable, Codable, Equatable, Hashable, Sendable
             isBold: flag(.isBold), isItalic: flag(.isItalic), primaryHex: text(.primaryHex, usual.primaryHex),
             secondaryHex: text(.secondaryHex, usual.secondaryHex), outlineHex: text(.outlineHex, usual.outlineHex),
             glowHex: text(.glowHex, ""), outlineWidth: number(.outlineWidth, usual.outlineWidth),
-            shadowDepth: number(.shadowDepth, usual.shadowDepth), glowSize: number(.glowSize, 0)
+            shadowDepth: number(.shadowDepth, usual.shadowDepth), glowSize: number(.glowSize, 0),
+            animation: (try? c.decodeIfPresent(KaraokeAnimation.self, forKey: .animationStack)) ?? .none
         )
     }
 
@@ -82,12 +102,14 @@ public struct KaraokeStyle: Identifiable, Codable, Equatable, Hashable, Sendable
 extension KaraokeRenderConfig {
     var hasGlow: Bool { !glowColorHex.isEmpty && glowSize > 0 }
 
-    /// Takes over a style. Its font is for Romaji and the translation, because Japanese needs one of its own.
+    /// Takes over a style. Its font is for Romaji and the translation, because Japanese needs one of its own. A style without an
+    /// animation leaves the one of the page as it is.
     public mutating func apply(_ style: KaraokeStyle) {
         (highlightColorHex, baseColorHex, outlineColorHex) = (style.primaryHex, style.secondaryHex, style.outlineHex)
         (glowColorHex, glowSize) = (style.glowHex, style.glowSize)
         (outlineWidth, shadowDepth, isBold, isItalic) = (style.outlineWidth, style.shadowDepth, style.isBold, style.isItalic)
         (romajiFontName, romajiFontSize) = (style.fontName, style.fontSize)
+        if !style.animation.isEmpty { animation = style.animation }
     }
 
     /// Whether the page looks exactly like a style.
@@ -102,7 +124,7 @@ extension KaraokeRenderConfig {
         KaraokeStyle(
             name: name, fontName: romajiFontName, fontSize: romajiFontSize, isBold: isBold, isItalic: isItalic, primaryHex: highlightColorHex,
             secondaryHex: baseColorHex, outlineHex: outlineColorHex, glowHex: glowColorHex, outlineWidth: outlineWidth,
-            shadowDepth: shadowDepth, glowSize: glowSize
+            shadowDepth: shadowDepth, glowSize: glowSize, animation: animation
         )
     }
 }
@@ -138,6 +160,12 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
         self.init(syllables: parts.indices.map {
             Syllable(text: parts[$0], durationCs: ($0 + 1) * total / parts.count - $0 * total / parts.count)
         }, tagStyle: tagStyle, style: style)
+    }
+
+    /// 19d-2: how the line and its syllables move.
+    public var animation: KaraokeAnimation {
+        get { style.animation }
+        set { style.animation = newValue }
     }
 
     public var text: String { syllables.map(\.text).joined() }
@@ -217,10 +245,15 @@ struct CueKaraokeStyles {
 
     private(set) var lines: [String] = []
     private var names: [KaraokeStyle: String] = [:]
+    private let canvas: CGSize
+    private let marginLR: Int
+    private let marginV: Int
 
-    init(_ cues: [ExportableSubtitleCue], playResY: Int, marginLR: Int, marginV: Int) {
+    init(_ cues: [ExportableSubtitleCue], playResX: Int, playResY: Int, marginLR: Int, marginV: Int) {
+        (canvas, self.marginLR, self.marginV) = (CGSize(width: playResX, height: playResY), marginLR, marginV)
         var taken: Set<String> = []
-        for style in cues.compactMap({ $0.shownKaraoke?.style }) where names[style] == nil {
+        // How a line moves is written into its events, so it needs no style of its own.
+        for style in cues.compactMap({ $0.shownKaraoke?.style.animated(.none) }) where names[style] == nil {
             let base = Self.prefix + (KaraokeEngine.fontField(style.name).isEmpty ? "Style" : KaraokeEngine.fontField(style.name))
             var name = base, number = 2
             while !taken.insert(name.lowercased()).inserted {
@@ -232,13 +265,18 @@ struct CueKaraokeStyles {
         }
     }
 
-    func name(of style: KaraokeStyle) -> String { names[style] ?? "Default" }
+    func name(of style: KaraokeStyle) -> String { names[style.animated(.none)] ?? "Default" }
+
+    private static func pixels(_ value: Double, _ scale: Double) -> Double { max(0, value.isFinite ? min(value, 24) : 0) * scale }
+    private static func font(_ style: KaraokeStyle, _ scale: Double) -> (name: String, size: Int) {
+        let name = KaraokeEngine.fontField(style.fontName)
+        return (name.isEmpty ? "Arial" : name, max(8, Int(((style.fontSize.isFinite && style.fontSize > 0 ? min(style.fontSize, 400) : 52) * scale).rounded())))
+    }
 
     private static func styleLines(_ style: KaraokeStyle, name: String, scale: Double, margins: String) -> [String] {
         func color(_ hex: String, _ fallback: String) -> String { KaraokeEngine.styleColor(hex, fallback: fallback) }
-        func pixels(_ value: Double) -> String { String(format: "%.1f", max(0, value.isFinite ? min(value, 24) : 0) * scale) }
-        let font = KaraokeEngine.fontField(style.fontName).isEmpty ? "Arial" : KaraokeEngine.fontField(style.fontName)
-        let size = max(8, Int(((style.fontSize.isFinite && style.fontSize > 0 ? min(style.fontSize, 400) : 52) * scale).rounded()))
+        func pixels(_ value: Double) -> String { String(format: "%.1f", Self.pixels(value, scale)) }
+        let (font, size) = font(style, scale)
         let face = "\(style.isBold ? -1 : 0),\(style.isItalic ? -1 : 0),0,0,100,100,0,0,1"
         // PrimaryColour fills what was sung; SecondaryColour shows it before that.
         var lines = [
@@ -253,7 +291,8 @@ struct CueKaraokeStyles {
         return lines
     }
 
-    /// The line, with its glow in a layer below it. No drawing, clip or movement, so every player shows it.
+    /// The line, with its glow in a layer below it. Without an animation there is no drawing, clip or movement, so every player
+    /// shows it.
     func events(
         _ karaoke: CueKaraoke, start: String, end: String, actor: String, tags: [String], leadCs: Int, playResY: Int, escape: (String) -> String
     ) -> [String] {
@@ -263,6 +302,43 @@ struct CueKaraokeStyles {
         guard karaoke.style.hasGlow else { return ["Dialogue: 0,\(line)"] }
         let blur = String(format: "\\blur%.1f", min(karaoke.style.glowSize, 24) * Double(playResY) / 1080)
         return ["Dialogue: 0,\(start),\(end),\(name)\(Self.glowSuffix),\(actor),0,0,0,,\(block(tags + [blur]))\(text)", "Dialogue: 1,\(line)"]
+    }
+    /// 19d-2: the same line with its effects, for the times that the event has in the file.
+    func animatedEvents(
+        _ karaoke: CueKaraoke, startCs: Int, endCs: Int, actor: String, isTop: Bool, isItalic: Bool, leadCs: Int, escape: (String) -> String
+    ) -> [String] {
+        let style = karaoke.style, scale = canvas.height / 1080, name = name(of: style), font = Self.font(style, scale), total = max(1, endCs - startCs)
+        let syllables = KaraokeTimedText.timeline(karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: leadCs, totalCs: total)
+        let config = RenderedWidthMeasureConfig(
+            fontName: font.name, fontSize: Double(font.size), bold: style.isBold, italic: style.isItalic || isItalic, playResX: Int(canvas.width),
+            playResY: Int(canvas.height), marginL: marginLR, marginR: marginLR
+        )
+        let y = isTop ? Double(marginV) : canvas.height - Double(marginV)
+        let layout = KaraokeLineLayout.horizontal(
+            syllables, config: config, alignment: isTop ? 8 : 2, span: Double(marginLR)...max(Double(marginLR) + 1, canvas.width - Double(marginLR)), y: y
+        )
+        let outline = Self.pixels(style.outlineWidth, scale), hasGlow = style.hasGlow
+        var looks = [KaraokeLineAnimator.Look(
+            colors: KaraokeLineAnimator.colors(sung: style.primaryHex, next: style.secondaryHex, outline: style.outlineHex, glow: hasGlow ? style.glowHex : ""),
+            outline: outline, shadow: Self.pixels(style.shadowDepth, scale), blur: 0, layer: hasGlow ? 1 : 0
+        )]
+        if hasGlow {
+            looks.insert(.init(outline: outline + Self.pixels(style.glowSize, scale) / 2, shadow: 0, blur: Self.pixels(style.glowSize, scale), layer: 0), at: 0)
+        }
+        let splits = karaoke.animation.splitsSyllables
+        let animator = KaraokeLineAnimator(
+            animation: karaoke.animation, fill: karaoke.tagStyle, durationCs: total, box: layout.box, canvas: canvas, fontSize: Double(font.size),
+            tags: (isTop && !splits ? ["\\an8"] : []) + (isItalic ? ["\\i1"] : [])
+        )
+        let events = animator.events(
+            syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: false), looks: looks, escape: escape
+        )
+        return zip(events, hasGlow ? [name + Self.glowSuffix, name] : [name]).flatMap { events, style in
+            events.map { event in
+                let start = ASSExporter.formatTimestamp((startCs + event.startCs) * 10), end = ASSExporter.formatTimestamp((startCs + event.endCs) * 10)
+                return "Dialogue: \(event.layer),\(start),\(end),\(style),\(actor),0,0,0,,\(event.text)"
+            }
+        }
     }
 }
 

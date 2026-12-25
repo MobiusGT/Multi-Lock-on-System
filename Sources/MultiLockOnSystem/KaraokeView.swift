@@ -23,6 +23,9 @@ struct KaraokePage: View {
     @State private var showRenderSettings = false
     @State private var showExcludedLines = false
     @State private var showThemeSignatures = false
+    @State private var showAnimations = false
+    @State private var animationName = ""
+    @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
 
     private var selectedLine: KaraokeLine? {
         model.karaokeLine(withIndex: model.karaokeSelectedLineIndex)
@@ -224,6 +227,13 @@ struct KaraokePage: View {
                     isExpanded: $showRenderSettings
                 ) {
                     renderSettings
+                }
+
+                FullRowDisclosure(
+                    "Animations", collapsedTitle: "Animations · \(animationTitle)",
+                    help: "Choose how the lines come in and go out, and what each syllable does while it is sung", isExpanded: $showAnimations
+                ) {
+                    animations
                 }
 
                 FullRowDisclosure(
@@ -433,6 +443,25 @@ struct KaraokePage: View {
         }
     }
 
+    // MARK: - 19d-2 Animations
+
+    private var animationTitle: String {
+        let choice = model.karaokeAnimationChoice
+        return choice.animation.isEmpty ? "None" : model.subReviewTools.animations.preset(for: choice, named: animationName)?.name ?? "Custom"
+    }
+
+    /// The video below shows every change at once. A click or a drag of a slider is one undo step.
+    private var animations: some View {
+        @Bindable var model = model
+        let keep: @MainActor (KaraokeAnimationChoice) -> Void = { model.keepKaraokeAnimation(from: $0, undoManager: undoManager) }
+        return VStack(alignment: .leading, spacing: Space.md) {
+            KaraokeAnimationPresets(choice: $model.karaokeAnimationChoice, name: $animationName, settle: keep)
+            KaraokeAnimationNameRow(choice: model.karaokeAnimationChoice, name: $animationName)
+            KaraokeAnimationEffects(choice: $model.karaokeAnimationChoice, showsFill: false, settle: keep)
+        }
+        .gridProbe("karaoke-animations", area: "", edge: "=karaoke-animations")
+    }
+
     // MARK: - Live PsychoFrame Preview
 
     private var previewCard: some View {
@@ -467,6 +496,13 @@ struct KaraokePage: View {
                             .controlSize(.small)
                             .help("Show or hide the Magnetic Timeline lane for the song span")
                         }
+                        Toggle(isOn: $showsSubtitleOnVideo) {
+                            Label("Subtitle on Video", systemImage: "captions.bubble")
+                                .font(.caption.weight(.medium))
+                        }
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                        .help("Show the karaoke on the video as its export looks, here and in Sub Review")
                         if let line = selectedLine {
                             Button {
                                 model.previewKaraokeLine(line.index)
@@ -503,6 +539,7 @@ struct KaraokePage: View {
         }
         .gridProbe("karaoke-preview", area: "page")
         .task(id: model.karaokeVideoURL) { await model.refreshKaraokeSceneCuts() }
+        .onChange(of: showsSubtitleOnVideo) { model.drawKaraokeScript() }
     }
 
     /// 12-13 compact, cancellable **Detect Shot Cuts** so lyric blocks snap to video cuts without

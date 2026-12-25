@@ -70,6 +70,7 @@ struct CueFrameSheet: View {
         .noInitialFocus()
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: handle) }
         .modifier(LineVideoOwner(cue: cue))
+        .modifier(KaraokeAnimationSheetHost())
         .onChange(of: undoManager.map(ObjectIdentifier.init), initial: true) { if let undoManager { keepHistory(undoManager) } }
         .onChange(of: focus) { if focus == nil { model.flushPendingCueEdits() } }
     }

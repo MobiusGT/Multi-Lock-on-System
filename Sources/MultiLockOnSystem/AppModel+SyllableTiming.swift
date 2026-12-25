@@ -224,9 +224,10 @@ extension AppModel {
     }
 
     /// Changes how the karaoke of the lines looks. The next timed lines look the same. Lines with locked text keep their look.
+    /// 19d-2: how a line moves stays, unless the style brings an animation of its own.
     func setKaraokeStyle(_ style: KaraokeStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
-        subReviewTools.style = style
-        restyle(lines, name: "Karaoke Style", undoManager) { $0.style = style }
+        subReviewTools.style = style.replacing(subReviewTools.style)
+        restyle(lines, name: "Karaoke Style", undoManager) { $0.style = style.replacing($0.style) }
     }
 
     func setKaraokeTag(_ tag: KaraokeTagStyle, of lines: Set<UUID>, undoManager: UndoManager? = nil) {
@@ -234,7 +235,7 @@ extension AppModel {
         restyle(lines, name: "Karaoke Tag", undoManager) { $0.tagStyle = tag }
     }
 
-    private func restyle(_ lines: Set<UUID>, name: String, _ undoManager: UndoManager?, _ change: (inout CueKaraoke) -> Void) {
+    func restyle(_ lines: Set<UUID>, name: String, _ undoManager: UndoManager?, _ change: (inout CueKaraoke) -> Void) {
         let timed = lines.filter { fetchCue(uid: $0)?.karaokeRaw.isEmpty == false }
         guard !timed.isEmpty else { return reportTool("Used for the next timed line", on: lines) }
         let result = changeCues(timed, name: name, undoManager: undoManager) { cue in

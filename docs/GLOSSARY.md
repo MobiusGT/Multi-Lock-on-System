@@ -53,7 +53,11 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Template, Theme |
-| Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review. Turn it off for a source with burned-in text | Overlay, Caption Preview |
+| Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |
+| Entrance, Exit, Beat | The three parts of a Karaoke Animation: the start of the line, its end, and each syllable. Every effect has a checkbox and sliders for **Intensity** and **Speed** | Intro, Outro, Highlight |
+| Combination | Several effects under one name, such as **Pop & Hop**. **Save** keeps your own for every episode, and **Duplicate** and **Delete** manage them | Preset, Template |
+| Syllable Fill | How a syllable takes its color: at once (`\k`), as a sweep (`\kf`) or with its outline (`\ko`). **Tag Style** on the Karaoke page | Karaoke Mode |
+| Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review, and the song over the one of the Karaoke page. Turn it off for a source with burned-in text | Overlay, Caption Preview |
 | Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |
 | Compact | The Sub Review view with every cue as a table row of two lines | Compact Split Table, split view, List |

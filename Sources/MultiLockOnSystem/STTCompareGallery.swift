@@ -68,11 +68,18 @@ struct STTCompareGallery: View {
 
 // MARK: - The video of a line
 
-/// Opens the video of the line in view, follows it to other lines, and closes the video when the view goes away. The gallery and
-/// the frame sheet take turns with one player.
+extension EnvironmentValues {
+    /// 19d-2: the view that a video of a line belongs to, as `GalleryVideo` knows it.
+    @Entry var lineVideoOwner: UUID?
+}
+
+/// Opens the video of the line in view, follows it to other lines, and closes the video when the view goes away. The gallery, the
+/// frame sheet and 19d-2 the sheet of the karaoke animations take turns with one player.
 struct LineVideoOwner: ViewModifier {
     @Environment(AppModel.self) private var model
     let cue: SubtitleCue?
+    /// The sheet that opens over all the others.
+    var isAnimationSheet = false
     /// Tells this view's video from the one of a view that is about to go away.
     @State private var owner = UUID()
 
@@ -83,7 +90,9 @@ struct LineVideoOwner: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let isAway = !isAnimationSheet && model.subReviewTools.animations.editing != nil, cue = isAway ? nil : cue
         content
+            .environment(\.lineVideoOwner, owner)
             .onChange(of: cue.map { Shown(line: $0.uid, source: model.theaterQCMediaSource(for: .job($0.jobUID))) }, initial: true) {
                 if let cue { model.showGalleryVideo(for: cue, owner: owner) }
             }
@@ -101,6 +110,7 @@ struct LineVideoOwner: ViewModifier {
 struct LineVideoView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.lineVideoOwner) private var owner
     let cue: SubtitleCue
     /// The size of the picture. Without one, it takes all the room above the controls.
     var size: CGSize?
@@ -111,14 +121,16 @@ struct LineVideoView: View {
     @State private var width: CGFloat = 0
 
     var body: some View {
-        let player = model.galleryPlayer, isReady = model.isGalleryVideoReady, problem = problem
+        // 19d-2: a player has one picture. While a sheet shows it, the page below stays dark, or both would take it from each other.
+        let isAway = model.isGalleryVideoAway(from: owner)
+        let player = model.galleryPlayer, isReady = model.isGalleryVideoReady && !isAway, problem = problem
         let canHide = player.isPlaying && !voiceOverEnabled && (!GridProbes.enabled || TheaterQCControls.hidesInSnapshots)
         VStack(spacing: Space.sm) {
             ZStack {
                 Surface.videoCanvas
                 if problem != nil {
                     MissingLineVideo(cue: cue)
-                } else if model.galleryVideo?.state == .opened {
+                } else if model.galleryVideo?.state == .opened, !isAway {
                     PsychoFrameViewport(controller: player.engine)
                         .accessibilityElement()
                         .accessibilityLabel("Video at line \(cue.index)")
@@ -131,7 +143,7 @@ struct LineVideoView: View {
                         .opacity(isReady && model.galleryVideo?.isAtLine == true ? 0 : 1)
                         .allowsHitTesting(false)
                 }
-                if problem == nil {
+                if problem == nil, !isAway {
                     if isReady {
                         VideoZoomSurface(zoom: zoom)
                     } else {

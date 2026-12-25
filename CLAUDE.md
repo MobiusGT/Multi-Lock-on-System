@@ -16,7 +16,7 @@ Read [docs/FILE-MAP.md](docs/FILE-MAP.md) first to find a file or symbol, and up
 - `Tests/MultiLockOnSystemKitTests/` — Swift Testing unit tests.
 - `worker/` — `uv`-managed Python worker (`multi_lock_on_system_worker`) bundled into `Resources/worker/` by `build.sh`.
 - `Icon/` — Source artwork (`Icon/source/`), standby Liquid Glass bundle (`Icon/AppIcon.icon`), and active lock-on Liquid Glass bundle (`Icon/AppIconActive.icon`).
-- `docs/` — `BRIEF.md`, `DESIGN.md`, `FILE-MAP.md`, `GLOSSARY.md`, `STORIES.md`.
+- `docs/` — `BRIEF.md`, `DESIGN.md`, `FILE-MAP.md` (index of `file-maps/`), `GLOSSARY.md`, `STORIES.md`.
 - `design/` — `DESIGN-SYSTEM.md` and `KIT.md`.
 
 ## Commands

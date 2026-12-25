@@ -306,10 +306,8 @@ extension AppModel {
         guard let url = karaokeVideoURL, FileManager.default.fileExists(atPath: url.path) else { return }
         let player = karaokePreviewPlayer
         guard player.loadedVideoURL != url || (!player.isFileLoaded && !player.isLoadingMedia) else { return }
-        if !karaokePreviewScript.isEmpty {
-            // Pending scripts are applied once the media opens.
-            player.setLiveASSScript(karaokePreviewScript, slot: .primary, projectFontDirectories: [url.deletingLastPathComponent()])
-        }
+        // Pending scripts are applied once the media opens.
+        if !karaokePreviewScript.isEmpty { drawKaraokeScript() }
         player.openVideo(
             url: url,
             initialSeekMs: karaokeSongStartMs,
@@ -501,7 +499,6 @@ extension AppModel {
         }
         let config = karaokeRenderInputConfig()
         let generation = karaokeRenderGeneration
-        let fontDirectories = karaokeVideoURL.map { [$0.deletingLastPathComponent()] } ?? []
         karaokeRenderTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             let output = await KaraokeRenderJob.render(document, config: config)
@@ -509,9 +506,7 @@ extension AppModel {
             self.karaokeRenderTask = nil
             self.karaokeResolvedConfig = output.config
             self.karaokePreviewScript = output.script
-            self.karaokePreviewPlayer.setLiveASSScript(
-                output.script, slot: .primary, activate: true, projectFontDirectories: fontDirectories
-            )
+            self.drawKaraokeScript()
         }
     }
 
