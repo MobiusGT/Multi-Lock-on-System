@@ -12,8 +12,18 @@ let package = Package(
         .package(url: "https://github.com/MobiusGT/Psycho-Frame.git", from: "0.4.2"),
     ],
     targets: [
+        // Lua 5.1.5 without files, processes and debug access, for karaoke templates. See Sources/CLua51/README.md.
+        .target(
+            name: "CLua51",
+            exclude: ["COPYRIGHT", "README.md"],
+            cSettings: [
+                .define("LUA_USE_ULONGJMP"),
+                // `sprintf` of the original code, each into a buffer that is large enough.
+                .disableWarning("deprecated-declarations"),
+            ]
+        ),
         // Pure Swift logic with no SwiftUI so unit tests run fast without the app bundle.
-        .target(name: "MultiLockOnSystemKit"),
+        .target(name: "MultiLockOnSystemKit", dependencies: ["CLua51"]),
         .executableTarget(
             name: "MLSCLI",
             dependencies: ["MultiLockOnSystemKit"]

@@ -259,6 +259,8 @@ public struct EpisodeCheckpoint: Codable, Equatable, Identifiable, Sendable {
     public var cues: [CheckpointCueSnapshot]
     /// `ShowPreset.assStyleProfile` when the checkpoint was saved; nil means the built-in styles.
     public var assStyleProfile: ShowPresetASSStyleProfile?
+    /// 19d-3a: the songs with an effect of their own. Nil without any, and in checkpoints from before.
+    public var karaokeBlocks: [ImportedKaraokeBlock]?
 
     public init(
         id: UUID = UUID(),
@@ -268,7 +270,8 @@ public struct EpisodeCheckpoint: Codable, Equatable, Identifiable, Sendable {
         sourceKind: CheckpointSourceKind,
         episodeTitle: String,
         cues: [CheckpointCueSnapshot],
-        assStyleProfile: ShowPresetASSStyleProfile? = nil
+        assStyleProfile: ShowPresetASSStyleProfile? = nil,
+        karaokeBlocks: [ImportedKaraokeBlock]? = nil
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.id = id
@@ -279,10 +282,11 @@ public struct EpisodeCheckpoint: Codable, Equatable, Identifiable, Sendable {
         self.episodeTitle = episodeTitle
         self.cues = cues
         self.assStyleProfile = assStyleProfile
+        self.karaokeBlocks = karaokeBlocks
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, name, note, createdAtMs, sourceKind, episodeTitle, cues, assStyleProfile
+        case schemaVersion, id, name, note, createdAtMs, sourceKind, episodeTitle, cues, assStyleProfile, karaokeBlocks
     }
 
     public init(from decoder: any Decoder) throws {
@@ -297,6 +301,7 @@ public struct EpisodeCheckpoint: Codable, Equatable, Identifiable, Sendable {
         episodeTitle = try c.decodeIfPresent(String.self, forKey: .episodeTitle) ?? ""
         cues = try c.decodeIfPresent([CheckpointCueSnapshot].self, forKey: .cues) ?? []
         assStyleProfile = try c.decodeIfPresent(ShowPresetASSStyleProfile.self, forKey: .assStyleProfile)
+        karaokeBlocks = try? c.decodeIfPresent([ImportedKaraokeBlock].self, forKey: .karaokeBlocks)
     }
 
     public var createdAt: Date { Date(timeIntervalSince1970: Double(createdAtMs) / 1_000) }

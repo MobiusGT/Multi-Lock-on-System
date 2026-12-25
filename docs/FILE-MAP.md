@@ -4,7 +4,7 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 
 | Map | What is in it |
 | --- | --- |
-| [Kit](file-maps/kit.md) | `Sources/MultiLockOnSystemKit/`: engines, exporters, solvers and formats in pure Swift, and their tests |
+| [Kit](file-maps/kit.md) | `Sources/MultiLockOnSystemKit/`: engines, exporters, solvers and formats in pure Swift, and their tests. `Sources/CLua51/`: Lua for karaoke templates |
 | [App](file-maps/app.md) | `Sources/MultiLockOnSystem/`: pages, sheets, `AppModel`, design tokens and DesignKit, and their tests |
 | [Worker](file-maps/worker.md) | `worker/src/multi_lock_on_system_worker/`: the Python commands, and their tests |
 
@@ -17,6 +17,7 @@ Read this first to find an area, open its map, then look symbols up with `swift-
 | Sub Review: video and live subtitle | `STTCompareGallery`, `LineSubtitles` · [App](file-maps/app.md) | `SubtitleExporter` · [Kit](file-maps/kit.md) |
 | Sub Review: timing tools and spectrogram | `SubReviewTools`, `SubReviewToolControls` · [App](file-maps/app.md) | `CueTimingTools`, `SpectrogramTiles` · [Kit](file-maps/kit.md) |
 | Karaoke: page, styles and animations | `KaraokeView`, `KaraokeAnimations`, `KaraokeAnimationLibraryView` · [App](file-maps/app.md) | `KaraokeEngine`, `KaraokeAnimationLibrary`, `KaraokeLineAnimator` · [Kit](file-maps/kit.md) |
+| Karaoke: imported songs and templates | No page yet | `ImportedKaraokeBlockEngine`, `KaraokeTemplatePreset`, `KaraokeLuaRuntime` · [Kit](file-maps/kit.md) |
 | Flagged Review | `FlaggedReviewView` · [App](file-maps/app.md) | `ShowNoiseRules` · [Kit](file-maps/kit.md) |
 | Sub Compare | `SubCompareView`, `AppModel+SubCompare` · [App](file-maps/app.md) | `SubCompareEngine` · [Kit](file-maps/kit.md) |
 | Timing Fixer | `TimingFixerView` · [App](file-maps/app.md) | `SubtitleTimingAuditEngine` · [Kit](file-maps/kit.md) |

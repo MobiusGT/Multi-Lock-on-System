@@ -9,6 +9,47 @@ enum SystemFonts {
     static func ask<Answer>(_ question: () -> sending Answer) -> sending Answer { turn.withLock { _ in question() } }
 }
 
+/// 19d-3a: a font file that belongs to a video or a project, such as an attachment of an `.mkv`. It need not be installed.
+public struct SubtitleFontFile: Hashable, Sendable {
+    public static let extensions: Set<String> = ["ttf", "otf", "ttc", "otc"]
+    static let sizeLimit = 128 * 1024 * 1024
+
+    public var name: String
+    public var data: Data
+
+    public init(name: String, data: Data) { (self.name, self.data) = (name, data) }
+
+    public init(contentsOf url: URL) throws { self.init(name: url.lastPathComponent, data: try SafeFiles.read(url, limit: Self.sizeLimit)) }
+
+    /// The font files of a folder, for example of one that attachments were saved to.
+    public static func files(in folder: URL) throws -> [Self] {
+        try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { extensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { try Self(contentsOf: $0) }
+    }
+}
+
+/// 19d-3a: the fonts of some files, open for as long as this value lives. Core Text reads them from memory, and the process as a
+/// whole never learns their names, so two scripts with different fonts of the same name don't get in each other's way.
+struct AttachedFonts {
+    static var none: Self { Self([]) }
+
+    fileprivate let fonts: [CTFont]
+
+    init(_ files: [SubtitleFontFile]) {
+        guard !files.isEmpty else {
+            fonts = []
+            return
+        }
+        fonts = SystemFonts.ask {
+            files.flatMap { file in
+                (CTFontManagerCreateFontDescriptorsFromData(file.data as CFData) as? [CTFontDescriptor] ?? []).map { CTFontCreateWithFontDescriptor($0, 100, nil) }
+            }
+        }
+    }
+}
+
 /// 19d-2: finds the font that libass draws a letter with, which is not always the one that Core Text has for the same name.
 ///
 /// libass knows a font by the names that its file has for Windows, then takes the closest weight. macOS has no font of the name
@@ -31,11 +72,31 @@ struct LibassFontMatcher {
     private let named: CTFont?
     private var others: [Character: CTFont] = [:]
 
-    init(fontName: String, bold: Bool, italic: Bool) {
+    /// The name without the `@` of a vertical font.
+    var fontName: String { face.name }
+
+    /// 19d-3a: libass asks the attached fonts first, and the installed ones only when no attached font goes by the name.
+    init(fontName: String, bold: Bool, italic: Bool, attached: AttachedFonts = .none) {
         let name = fontName.drop { $0 == "@" }.trimmingCharacters(in: .whitespaces)
         let face = Face(name: name.isEmpty ? ASSStyleDefinition.fallbackFontName : name, weight: bold ? 700 : 400, isItalic: italic, isStandIn: false)
         self.face = face
-        named = SystemFonts.ask { Self.font(face) }
+        named = Self.pick(attached.fonts, for: face) ?? SystemFonts.ask { Self.font(face) }
+    }
+
+    /// 19d-3a: whether no font goes by the name, so the text is drawn with another one.
+    var isMissing: Bool {
+        guard named == nil else { return false }
+        let name = face.name
+        // "Hiragino Sans" is there, although libass finds its fonts only through Core Text.
+        return SystemFonts.ask {
+            ![kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute, kCTFontNameAttribute].contains { attribute in
+                Self.fonts(name, attribute).contains { font in
+                    [CTFontCopyFamilyName(font), CTFontCopyDisplayName(font), CTFontCopyPostScriptName(font)].contains {
+                        ($0 as String).caseInsensitiveCompare(name) == .orderedSame
+                    }
+                }
+            }
+        }
     }
 
     /// The font of a letter. Its size has no meaning.
@@ -67,7 +128,10 @@ struct LibassFontMatcher {
 
     private static func find(_ face: Face) -> CTFont? {
         guard !face.isStandIn else { return closest(fonts(face.name, kCTFontFamilyNameAttribute), to: face) }
-        let fonts = [kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute, kCTFontNameAttribute].flatMap { fonts(face.name, $0) }
+        return pick([kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute, kCTFontNameAttribute].flatMap { fonts(face.name, $0) }, for: face)
+    }
+
+    private static func pick(_ fonts: [CTFont], for face: Face) -> CTFont? {
         // The full name of one font wins over a family, but not when it is the name of that family too.
         let family = fonts.filter { $0.goesBy(family: face.name) }
         return fonts.first { $0.goesBy(full: face.name) && !$0.goesBy(family: face.name) } ?? closest(family, to: face)

@@ -1,0 +1,313 @@
+import Foundation
+
+public enum ImportedKaraokeError: Error, Equatable, LocalizedError, Sendable {
+    case noTemplates, noLines, noEffect([String])
+
+    public var errorDescription: String? {
+        switch self {
+        case .noTemplates: "This song has no karaoke template, so its effect can't be made again."
+        case .noLines: "This song has no lyric lines that a karaoke template could be applied to."
+        case .noEffect(let notes): (["The karaoke template made no lines, so the song keeps the ones it has."] + notes).joined(separator: " ")
+        }
+    }
+}
+
+// MARK: - 19d-3a Karaoke of imported scripts
+
+/// Takes the karaoke of an `.ass` script apart into songs whose lyrics can be edited, makes their effects again, and puts them back.
+public enum ImportedKaraokeBlockEngine {
+    public struct Collapsed: Equatable, Sendable {
+        /// In the order of the video.
+        public var blocks: [ImportedKaraokeBlock]
+        /// The script without the lines of the blocks, for the usual import.
+        public var remainder: String
+    }
+
+    // MARK: Import
+
+    /// A pause that is longer than this is between two songs.
+    private static let songGapMs = 30_000
+
+    public static func collapse(_ ass: String) -> Collapsed {
+        let script = KaraokeScript(ass)
+        var templates: [Int] = [], sources: [Int] = [], effects: [Int] = [], plain: [Int] = [], events: [Int: KaraokeScriptEvent] = [:]
+        for (place, line) in script.lines.enumerated() {
+            guard case .event(let event, _) = line else { continue }
+            events[place] = event
+            if event.isTemplate {
+                templates.append(place)
+            } else if event.isKaraokeSource {
+                sources.append(place)
+            } else if event.isGenerated {
+                effects.append(place)
+            } else if !event.isComment, event.effect.isEmpty {
+                plain.append(place)
+            }
+        }
+        // Aegisub also applies a template to lines that it was never applied to before.
+        let templated = Set(templates.compactMap { events[$0] }.filter { !$0.isCodeOnce && !$0.isForAllStyles }.map(\.style))
+        let hasTemplatesForAll = templates.contains { events[$0]?.isForAllStyles == true && events[$0]?.isCodeOnce == false }
+        for place in plain {
+            guard let event = events[place] else { continue }
+            if templated.contains(event.style) || (hasTemplatesForAll && event.text.contains("\\k")) { sources.append(place) }
+        }
+        sources.sort()
+        guard !(sources.isEmpty && effects.isEmpty) else { return Collapsed(blocks: [], remainder: ass) }
+
+        var songs = songs(sources + effects, events)
+        songs.sort { ($0.span.lowerBound, $0.name) < ($1.span.lowerBound, $1.name) }
+        // A template goes to the songs that have its style, else to the song with that name, else to all of them.
+        var used = Set<Int>(), shared: [Int] = []
+        for place in templates {
+            guard let template = events[place] else { continue }
+            guard !template.isCodeOnce, !template.isForAllStyles else {
+                shared.append(place)
+                continue
+            }
+            let key = KaraokeSongKey(style: template.style)
+            var owners = songs.indices.filter { songs[$0].styles.contains(template.style) }
+            if owners.isEmpty { owners = songs.indices.filter { key == nil || songs[$0].key == key } }
+            for owner in owners { songs[owner].templates.append(place) }
+            if !owners.isEmpty { used.insert(place) }
+        }
+        // What is for the whole script goes to every song that can use it.
+        let isEffect = Set(effects)
+        for owner in songs.indices where !songs[owner].templates.isEmpty || !songs[owner].places.allSatisfy(isEffect.contains) {
+            songs[owner].templates = (songs[owner].templates + shared).sorted()
+            used.formUnion(shared)
+        }
+
+        let styles = script.styles.map(\.line)
+        var names: [String: Int] = [:]
+        let blocks = songs.map { song in
+            let count = names[song.name, default: 0] + 1
+            names[song.name] = count
+            return ImportedKaraokeBlock(
+                name: count == 1 ? song.name : "\(song.name) (\(count))", section: song.key?.section ?? .none, scriptInfo: script.info, styles: styles,
+                templates: song.templates.compactMap { events[$0] },
+                lines: song.places.filter { !isEffect.contains($0) }.compactMap { events[$0] }.map { ImportedKaraokeLine(event: $0) },
+                effects: song.places.filter(isEffect.contains).compactMap { events[$0] }
+            )
+        }
+        used.formUnion(sources)
+        used.formUnion(effects)
+        let rest = script.lines.enumerated().compactMap { place, line -> Substring? in
+            guard !used.contains(place) else { return nil }
+            switch line {
+            case .event(_, let raw), .other(let raw): return raw
+            }
+        }
+        return Collapsed(blocks: blocks, remainder: rest.joined(separator: "\n"))
+    }
+
+    private struct Song {
+        var key: KaraokeSongKey?
+        var name = ""
+        var places: [Int] = []
+        var templates: [Int] = []
+        var styles: Set<String> = []
+        var span = 0...0
+    }
+
+    /// Lines belong together when their styles name the same song, or when they are close to each other.
+    private static func songs(_ places: [Int], _ events: [Int: KaraokeScriptEvent]) -> [Song] {
+        var named: [KaraokeSongKey: [Int]] = [:], other: [(place: Int, event: KaraokeScriptEvent)] = [], keys: [String: KaraokeSongKey?] = [:]
+        for place in places {
+            guard let event = events[place] else { continue }
+            let key = keys[event.style] ?? KaraokeSongKey(style: event.style)
+            keys[event.style] = .some(key)
+            if let key { named[key, default: []].append(place) } else { other.append((place, event)) }
+        }
+        func song(_ places: [Int], key: KaraokeSongKey?) -> Song {
+            let own = places.sorted().compactMap { place in events[place].map { (place, $0) } }
+            let start = own.map(\.1.startMs).min() ?? 0
+            var song = Song(key: key, places: own.map(\.0), span: start...max(start, own.map(\.1.endMs).max() ?? 0))
+            song.styles = Set(own.map(\.1.style))
+            return song
+        }
+        var songs = named.map { song($1, key: $0) }
+        // The rest, divided at the long pauses
+        var clusters: [(places: [Int], span: ClosedRange<Int>)] = []
+        for (place, event) in other.sorted(by: { ($0.event.startMs, $0.place) < ($1.event.startMs, $1.place) }) {
+            let end = max(event.startMs, event.endMs)
+            if let last = clusters.last, event.startMs - last.span.upperBound <= songGapMs {
+                clusters[clusters.count - 1].places.append(place)
+                clusters[clusters.count - 1].span = last.span.lowerBound...max(last.span.upperBound, end)
+            } else {
+                clusters.append(([place], event.startMs...end))
+            }
+        }
+        for cluster in clusters {
+            // Such as a "Kanji" style next to "OP Romaji"
+            let overlaps = songs.indices.map { index in
+                (index, min(songs[index].span.upperBound, cluster.span.upperBound) - max(songs[index].span.lowerBound, cluster.span.lowerBound))
+            }
+            if let (index, time) = overlaps.max(by: { $0.1 < $1.1 }), time > 0, time * 2 >= cluster.span.count - 1 {
+                songs[index] = song(songs[index].places + cluster.places, key: songs[index].key)
+            } else {
+                songs.append(song(cluster.places, key: nil))
+            }
+        }
+        for index in songs.indices { songs[index].name = songs[index].key?.name ?? "Song" }
+        return songs
+    }
+
+    // MARK: Apply
+
+    public struct Reapplied: Equatable, Sendable {
+        public var block: ImportedKaraokeBlock
+        /// Fonts of the effect that neither the attached files nor this Mac have. Letters are drawn with another font, so their places
+        /// are not exact.
+        public var missingFonts: [String]
+        /// What the template said.
+        public var notes: [String]
+    }
+
+    /// Makes the effect of a song again from its lyrics. The old rows of this song go, and nothing else changes.
+    /// - Parameter fonts: The attachments of the video or the font files of the project.
+    public static func reapply(
+        _ block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = [], video: KaraokeVideoShape = .init(), limits: KaraokeLuaLimits = .song
+    ) async throws -> Reapplied {
+        guard !block.templates.isEmpty else { throw ImportedKaraokeError.noTemplates }
+        guard !block.lines.isEmpty else { throw ImportedKaraokeError.noLines }
+        var block = block
+        // As Aegisub does: the source stays in the script as a comment.
+        for index in block.lines.indices where !block.lines[index].event.isKaraokeSource {
+            block.lines[index].event.isComment = true
+            block.lines[index].event.effect = "karaoke"
+        }
+        let output = try await KaraokeLuaRuntime.apply(
+            .init(info: block.scriptInfo, styles: block.styles, templates: block.templates, lines: block.lines.map(\.event), video: video), fonts: fonts,
+            limits: limits
+        )
+        guard !output.rows.isEmpty else { throw ImportedKaraokeError.noEffect(output.notes) }
+        block.effects = output.rows
+        block.styles = block.styles + furiganaStyles(for: output.rows, in: block.styles)
+        block.needsReapply = false
+        return Reapplied(block: block, missingFonts: output.missingFonts, notes: output.notes)
+    }
+
+    /// The styles that karaskel derives, if rows use them and the script doesn't have them.
+    private static func furiganaStyles(for rows: [KaraokeScriptEvent], in lines: [String]) -> [String] {
+        let styles = lines.compactMap { KaraokeScriptStyle(line: $0) }, known = Set(styles.map(\.name)), used = Set(rows.map(\.style))
+        return styles.map(\.furigana).filter { used.contains($0.name) && !known.contains($0.name) }.map(\.line)
+    }
+
+    /// Fonts that the song asks for and that are not there, to warn before the effect is made.
+    public static func missingFonts(of block: ImportedKaraokeBlock, fonts: [SubtitleFontFile] = []) -> [String] {
+        KaraokeFontCheck(attached: AttachedFonts(fonts), styles: block.styles).missingFonts(in: block.lines.map(\.event) + block.templates + block.effects)
+    }
+
+    // MARK: Script
+
+    /// The song as a script of its own, for a preview or for Aegisub.
+    public static func script(of block: ImportedKaraokeBlock, isMutedHidden: Bool = true) -> String {
+        let resolution = block.resolution
+        var info = block.scriptInfo
+        for (key, value) in [("ScriptType", "v4.00+"), ("PlayResX", "\(resolution.playRes.x)"), ("PlayResY", "\(resolution.playRes.y)")]
+        where !info.contains(where: { $0.lowercased().hasPrefix(key.lowercased() + ":") }) { info.append("\(key): \(value)") }
+        let events = block.templates + block.lines.map(\.event) + (isMutedHidden ? block.shownEffects : block.effects)
+        return (["[Script Info]"] + info + ["", "[V4+ Styles]", ASSExporter.styleFormatLine] + block.styles
+            + ["", "[Events]", ASSExporter.eventFormatLine] + events.map(\.line)).joined(separator: "\n") + "\n"
+    }
+}
+
+/// Looks up the fonts of styles and `\fn` tags.
+struct KaraokeFontCheck {
+    private var measurer: ScriptTextMeasurer
+    private let styles: [String: ScriptTextMeasurer.Style]
+
+    init(attached: AttachedFonts, styles: [String]) {
+        measurer = ScriptTextMeasurer(attached: attached, playRes: (0, 0), layoutRes: (0, 0))
+        self.styles = Dictionary(styles.compactMap { KaraokeScriptStyle(line: $0) }.map { ($0.name, $0.text) }) { first, _ in first }
+    }
+
+    func missingFonts(in events: [KaraokeScriptEvent]) -> [String] {
+        var measurer = measurer, names: Set<String> = []
+        for style in Set(events.filter { !$0.isCodeOnce }.map(\.style)) { if let text = styles[style] { measurer.noteFont(of: text) } }
+        for event in events where event.text.contains("\\fn") {
+            // An expression of a template can make the name, so only a plain one counts.
+            for match in event.text.matches(of: /\\fn([^\\}!$]+)(?=[\\}])/) { names.insert(match.output.1.trimmingCharacters(in: .whitespaces)) }
+        }
+        for name in names where !name.isEmpty && name != "0" { measurer.noteFont(of: .init(fontName: name, fontSize: 100)) }
+        return measurer.missingFonts.sorted()
+    }
+}
+
+// MARK: - Export
+
+/// The songs of an export: their styles, templates, lyrics and rows, for a script that has other lines too.
+struct ImportedKaraokeExport {
+    private(set) var styles: [String] = []
+    private var events: [(event: KaraokeScriptEvent, style: String)] = []
+
+    /// - Parameter lines: What the script has already. A style of another look with the same name gets a new one.
+    init(_ blocks: [ImportedKaraokeBlock], after lines: [String]) {
+        var known = Dictionary(lines.compactMap { KaraokeScriptStyle(line: $0) }.map { ($0.name, $0.line) }) { first, _ in first }
+        var written: Set<KaraokeScriptEvent> = []
+        for block in blocks {
+            let rows = block.templates + block.lines.map(\.event) + block.shownEffects
+            var used = Set(rows.map(\.style))
+            for row in rows where row.text.contains("\\r") {
+                for match in row.text.matches(of: /\\r([^\\}!$]+)(?=[\\}])/) { used.insert(String(match.output.1)) }
+            }
+            var names: [String: String] = [:]
+            for style in block.styles.compactMap({ KaraokeScriptStyle(line: $0) }) where used.contains(style.name) && names[style.name] == nil {
+                // Furigana finds its style by the name of the other one.
+                let isFurigana = style.name.hasSuffix(KaraokeScriptStyle.furiganaSuffix)
+                let base = isFurigana ? String(style.name.dropLast(KaraokeScriptStyle.furiganaSuffix.count)) : style.name
+                var copy = style, number = 2
+                if isFurigana, let renamed = names[base], renamed != base { copy.name = renamed + KaraokeScriptStyle.furiganaSuffix }
+                while let other = known[copy.name], other != copy.line {
+                    copy.name = "\(base) \(number)" + (isFurigana ? KaraokeScriptStyle.furiganaSuffix : "")
+                    number += 1
+                }
+                names[style.name] = copy.name
+                if known.updateValue(copy.line, forKey: copy.name) == nil { styles.append(copy.line) }
+            }
+            var own: Set<KaraokeScriptEvent> = []
+            let changed = names.filter { $0.key != $0.value }.sorted { $0.key < $1.key }
+            for row in rows {
+                var row = row
+                for (old, new) in changed where row.text.contains(old) {
+                    for end in ["\\", "}"] { row.text = row.text.replacingOccurrences(of: "\\r\(old)\(end)", with: "\\r\(new)\(end)") }
+                    if row.isTemplate { row.text = row.text.replacingOccurrences(of: "\"\(old)\"", with: "\"\(new)\"") }
+                }
+                // Code for the whole script is in each of its songs.
+                let style = names[row.style] ?? row.style
+                if row.isTemplate {
+                    var line = row
+                    line.style = style
+                    guard !written.contains(line) else { continue }
+                    own.insert(line)
+                }
+                events.append((row, style))
+            }
+            written.formUnion(own)
+        }
+    }
+
+    func eventLines(offsetMs: Int) -> [String] { events.map { $0.event.line(offsetMs: $0.event.isTemplate ? 0 : offsetMs, style: $0.style) } }
+
+    /// The lines of an export that no song shows already.
+    static func uncovered(_ cues: [ExportableSubtitleCue], by blocks: [ImportedKaraokeBlock]) -> [ExportableSubtitleCue] {
+        func key(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        var shown: [String: [ClosedRange<Int>]] = [:]
+        for block in blocks where !block.shownEffects.isEmpty {
+            for line in block.lines { shown[key(line.text), default: []].append(line.startMs...max(line.startMs, line.endMs)) }
+        }
+        return cues.filter { cue in
+            guard let times = shown[key(cue.text)] else { return true }
+            // A frame, because a line of the app can be on frames and one of a script in hundredths of a second
+            return !times.contains { abs($0.lowerBound - cue.startMs) <= 42 && abs($0.upperBound - cue.endMs) <= 42 }
+        }
+    }
+}
+
+extension ImportedKaraokeBlockEngine {
+    /// Songs that are drawn for another size than the first one. A script has only one size, so these would be at wrong places.
+    public static func otherSizes(_ blocks: [ImportedKaraokeBlock]) -> [ImportedKaraokeBlock] {
+        guard let first = blocks.first else { return [] }
+        return blocks.filter { $0.resolution != first.resolution }
+    }
+}

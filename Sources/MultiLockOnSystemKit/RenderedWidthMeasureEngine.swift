@@ -19,6 +19,9 @@ public struct RenderedWidthMeasureConfig: Equatable, Hashable, Sendable {
     public var scaleX: Double
     /// ASS `Spacing` extra tracking in script pixels (`0` = default).
     public var spacing: Double
+    /// 19d-3a: `LayoutResX` and `LayoutResY`, or the size of the video for a script without them. 0 is the same shape as `PlayRes`.
+    public var layoutResX: Int
+    public var layoutResY: Int
 
     public init(
         fontName: String,
@@ -30,7 +33,9 @@ public struct RenderedWidthMeasureConfig: Equatable, Hashable, Sendable {
         marginL: Int = 64,
         marginR: Int = 64,
         scaleX: Double = 100.0,
-        spacing: Double = 0.0
+        spacing: Double = 0.0,
+        layoutResX: Int = 0,
+        layoutResY: Int = 0
     ) {
         self.fontName = fontName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ASSStyleDefinition.fallbackFontName
@@ -44,6 +49,8 @@ public struct RenderedWidthMeasureConfig: Equatable, Hashable, Sendable {
         self.marginR = max(0, marginR)
         self.scaleX = (scaleX.isFinite && scaleX > 1.0) ? scaleX : 100.0
         self.spacing = spacing.isFinite ? spacing : 0.0
+        self.layoutResX = max(0, layoutResX)
+        self.layoutResY = max(0, layoutResY)
     }
 
     public init(
@@ -83,6 +90,15 @@ public struct RenderedWidthMeasureConfig: Equatable, Hashable, Sendable {
             scaleX: scaleX,
             spacing: spacing
         )
+    }
+
+    /// 19d-3a: libass keeps letters in their shape on the layout, so in a script of another shape they are this much wider in its
+    /// pixels. A 4:3 script over a 16:9 video has narrower letters: 0.75.
+    public var layoutStretch: Double { Self.layoutStretch(playRes: (playResX, playResY), layoutRes: (layoutResX, layoutResY)) }
+
+    static func layoutStretch(playRes: (x: Int, y: Int), layoutRes: (x: Int, y: Int)) -> Double {
+        guard playRes.x > 0, playRes.y > 0, layoutRes.x > 0, layoutRes.y > 0 else { return 1 }
+        return Double(playRes.x) * Double(layoutRes.y) / (Double(playRes.y) * Double(layoutRes.x))
     }
 
     /// Safe horizontal text box width in script pixels (`PlayResX - MarginL - MarginR`).
@@ -194,7 +210,7 @@ public enum RenderedWidthMeasureEngine: Sendable {
         var leading: CGFloat = 0
         let rawWidth = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
         guard rawWidth.isFinite, rawWidth > 0 else { return 0.0 }
-        return rawWidth * (config.scaleX / 100.0)
+        return rawWidth * (config.scaleX / 100.0) * config.layoutStretch
     }
 
     /// Strips ASS override blocks via `ASSTextLexer`, splits on `\N` / `\n` / newlines, and measures
@@ -256,7 +272,7 @@ public enum RenderedWidthMeasureEngine: Sendable {
         }
     }
 
-    private static func libassExtent(_ text: String, fonts: inout LibassFontMatcher, config: RenderedWidthMeasureConfig) -> (width: Double, ascent: Double, descent: Double) {
+    fileprivate static func libassExtent(_ text: String, fonts: inout LibassFontMatcher, config: RenderedWidthMeasureConfig) -> (width: Double, ascent: Double, descent: Double) {
         func part(_ font: CTFont) -> (em: Double, ascent: Double, descent: Double) {
             guard let cell = KaraokeEngine.libassCell(font), cell.ascent + cell.descent > 0 else { return (config.fontSize, config.fontSize, 0) }
             let em = config.fontSize / (cell.ascent + cell.descent)
@@ -281,7 +297,7 @@ public enum RenderedWidthMeasureEngine: Sendable {
             extent.width += width / Double(CTFontGetSize(run.font)) * metrics.em + config.spacing * Double(CTLineGetGlyphCount(line))
             (extent.ascent, extent.descent) = (max(extent.ascent, metrics.ascent), max(extent.descent, metrics.descent))
         }
-        return (extent.width * config.scaleX / 100, extent.ascent, extent.descent)
+        return (extent.width * config.scaleX / 100 * config.layoutStretch, extent.ascent, extent.descent)
     }
 
     private static func makeCTFont(for config: RenderedWidthMeasureConfig) -> CTFont {
@@ -297,5 +313,83 @@ public enum RenderedWidthMeasureEngine: Sendable {
             guard !traits.isEmpty else { return base }
             return CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) ?? base
         }
+    }
+}
+
+// MARK: - 19d-3a Text of a script
+
+/// Measures text like `aegisub.text_extents`, as libass will draw it. A template asks for the same few texts again and again, so
+/// each answer is kept. Use one value per script and thread.
+struct ScriptTextMeasurer {
+    /// What an `.ass` style says about its letters.
+    struct Style: Hashable {
+        var fontName: String
+        /// Of the script, and not of 1080p.
+        var fontSize: Double
+        var bold = false
+        var italic = false
+        var scaleX: Double = 100
+        var scaleY: Double = 100
+        var spacing: Double = 0
+    }
+
+    struct Extents: Equatable {
+        var width: Double
+        var height: Double
+        var descent: Double
+    }
+
+    private struct Face: Hashable {
+        var name: String
+        var bold: Bool
+        var italic: Bool
+    }
+
+    private struct Question: Hashable {
+        var style: Style
+        var text: String
+    }
+
+    private let attached: AttachedFonts
+    private let playRes: (x: Int, y: Int)
+    private let layoutRes: (x: Int, y: Int)
+    private var matchers: [Face: LibassFontMatcher] = [:]
+    private var answers: [Question: Extents] = [:]
+    /// Fonts that text was measured with although nothing goes by their names.
+    private(set) var missingFonts: Set<String> = []
+
+    init(attached: AttachedFonts, playRes: (x: Int, y: Int), layoutRes: (x: Int, y: Int)) { (self.attached, self.playRes, self.layoutRes) = (attached, playRes, layoutRes) }
+
+    mutating func extents(of text: String, style: Style) -> Extents {
+        let question = Question(style: style, text: text)
+        if let answer = answers[question] { return answer }
+        let face = Face(name: style.fontName, bold: style.bold, italic: style.italic)
+        var fonts = matcher(face)
+        // The size of a style can be anything, also smaller than a config takes. Everything grows with it.
+        let size = 100.0, scale = max(0, style.fontSize) / size
+        let config = RenderedWidthMeasureConfig(
+            fontName: style.fontName, fontSize: size, bold: style.bold, italic: style.italic, playResX: playRes.x, playResY: playRes.y, scaleX: 100,
+            spacing: scale > 0 ? style.spacing / scale : 0
+        )
+        let extent = RenderedWidthMeasureEngine.libassExtent(text, fonts: &fonts, config: config)
+        matchers[face] = fonts
+        let stretch = RenderedWidthMeasureConfig.layoutStretch(playRes: playRes, layoutRes: layoutRes)
+        let answer = Extents(
+            width: extent.width * scale * style.scaleX / 100 * stretch, height: max(0, style.fontSize) * style.scaleY / 100,
+            descent: extent.descent * scale * style.scaleY / 100
+        )
+        answers[question] = answer
+        return answer
+    }
+
+    /// Looks a font up without measuring anything.
+    mutating func noteFont(of style: Style) { _ = matcher(Face(name: style.fontName, bold: style.bold, italic: style.italic)) }
+
+    private mutating func matcher(_ face: Face) -> LibassFontMatcher {
+        if let known = matchers[face] { return known }
+        let new = LibassFontMatcher(fontName: face.name, bold: face.bold, italic: face.italic, attached: attached)
+        if new.isMissing { missingFonts.insert(new.fontName) }
+        matchers[face] = new
+        return new
     }
 }

@@ -1523,6 +1523,23 @@ Acceptance:
 - [unit] `KaraokeAnimationAppTests`: the Karaoke page shows its script on the video as the export has it, follows every change, and hides it while **Subtitle on Video** is off.
 Status: done
 
+### S-121 Imported karaoke, sandboxed templates and `\p` effects
+As a typesetter, I correct the lyrics of a song that came with Aegisub templates, get its effects again without Aegisub, and give new songs sparkles, petals and stars.
+Checkpoint: `19d-3a`
+Screens: none (engines only, the Karaoke page gets them with `19d-3b`)
+Depends: S-057, S-119, S-120
+Acceptance:
+- [unit] `CLua51SandboxTests`: files, processes, debug access, loaders and bytecode don't exist. Endless loops end at the time limit, also behind `pcall`, in the handler of an `xpcall`, in coroutines and in C. Memory, steps and lines have limits, a cancelled task stops its template, and every run starts from nothing.
+- [unit] `KaraokeTemplaterTests`: `code` and `template` lines of Aegisub with `once`, `line`, `pre-line`, `syl`, `char`, `furi`, `all`, `noblank`, `notext`, `fx`, `fxgroup`, `loop`, `maxloop` and `retime`, `$` variables and `!expressions!` work as in the scripts of Aegisub. A mistake names its template.
+- [unit] `KaraokeTextExtentsTests`: attached fonts are used without being installed. `LayoutRes`, `ScaleX`, `ScaleY`, `Spacing` and `Bold` count, and fonts that are missing are listed.
+- [unit] `KaraokeSourceLineTests`: empty syllables before and after the words, `\k`, `\kf`, `\ko`, other tags and furigana with `|` come back to the same byte. New words keep the length of the line and the times of the words that stay.
+- [unit] `ImportedKaraokeCollapseTests`, `ImportedKaraokeReapplyTests`: a script turns into one block for each song, with its lyric lines to edit and every template and `fx` line as it came. Re-Apply replaces the `fx` lines of its block only, and unchanged lyrics give the same rows.
+- [unit] `BakedKaraokeTests`: a song with `fx` lines only can be shifted, its layers muted or deleted, and its lyrics read back as timed lines on request.
+- [unit] `ImportedKaraokeColorTests`: the colors of the templates are listed and replaced without changing anything else in them.
+- [unit] `KaraokeTemplatePresetTests`: **Sparkle Trail**, **Hearts and Petals**, **Starburst Pop** and **Character Spin-In** work on new karaoke lines in two colors of choice.
+- [unit] `ImportedKaraokeExportTests`: songs go after the dialogue, and no lyric is there twice. Archives, `.zgmfx` bundles and checkpoints keep the blocks, and older ones still open. Without a block the `.ass` file is the same to the last byte.
+Status: done
+
 ---
 
 ## Seed Data
@@ -1535,7 +1552,7 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
-- Heavy Aegisub-native vector drawing (`\p` shapes), `\clip`/`\move` outside of Karaoke (`S-120` uses them for its lines only) and frame-by-frame animation, and Lua Automation scripting — out of scope (export `.ass` into Aegisub when needed).
+- Vector drawing (`\p`), `\clip`, `\move` and Lua outside of Karaoke (`S-120` and `S-121` use them for songs only), frame-by-frame animation, and Aegisub Automation macros — out of scope (export `.ass` into Aegisub when needed).
 - Video re-encoding or burning hardsubs into media — non-destructive `.mkv` muxing of subtitles, fonts, and hybrid spoiler-free chapters (`mkvmerge` / `ffmpeg -c copy`) is supported (`S-042`, `S-056`), while video re-encoding remains out of scope.
 - Two-audio-file cross-release sync (Blu-ray ↔ WebDL batch sync — use Sushi.GS) and Finder "Open With" associations — excluded (Smart Drag-and-Drop onto the app icon/window is supported via `S-052`).
 - App Sandbox entitlements — explicitly disabled so `ffmpeg`, `ffprobe`, `mkvmerge`, `uv`, and the Python worker spawn cleanly.

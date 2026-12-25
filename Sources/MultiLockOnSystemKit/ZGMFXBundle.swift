@@ -286,6 +286,8 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
     /// Layout, `\k`/`\kf` tag style, fonts and colors.
     public var renderConfig: KaraokeRenderConfig
     public var document: KaraokeDocument?
+    /// 19d-3a: songs of imported scripts and songs with an effect of the app. Nil without any, so older projects stay as they were.
+    public var importedBlocks: [ImportedKaraokeBlock]?
 
     public init(
         rawLyrics: String,
@@ -294,7 +296,8 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
         songStartMs: Int,
         songEndMs: Int,
         renderConfig: KaraokeRenderConfig = KaraokeRenderConfig(),
-        document: KaraokeDocument? = nil
+        document: KaraokeDocument? = nil,
+        importedBlocks: [ImportedKaraokeBlock]? = nil
     ) {
         self.rawLyrics = rawLyrics
         self.rawTranslation = rawTranslation
@@ -303,6 +306,7 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
         self.songEndMs = songEndMs
         self.renderConfig = renderConfig
         self.document = document
+        self.importedBlocks = importedBlocks
     }
 }
 

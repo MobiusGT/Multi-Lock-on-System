@@ -139,8 +139,29 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
         public var text: String
         /// Hundredths of a second, as `.ass` counts them.
         public var durationCs: Int
+        /// 19d-3a: nil for the tag of the line. An imported line can mix them.
+        public var tagStyle: KaraokeTagStyle?
+        /// 19d-3a: what a template draws above the syllable, with the `!` or `<` of karaskel before it. Nil without any.
+        public var furigana: String?
+        /// 19d-3a: true for a syllable that is sung on the letters of the one before it, `#` in a script. Its text is empty.
+        public var joinsLast: Bool?
+        /// 19d-3a: other tags and notes between the letters. Nil without any.
+        public var overrides: [Override]?
 
-        public init(text: String, durationCs: Int) { (self.text, self.durationCs) = (text, max(0, durationCs)) }
+        /// The inside of a `{…}`, and the number of letters before it.
+        public struct Override: Codable, Equatable, Hashable, Sendable {
+            public var offset: Int
+            public var tags: String
+
+            public init(offset: Int, tags: String) { (self.offset, self.tags) = (offset, tags) }
+        }
+
+        public init(
+            text: String, durationCs: Int, tagStyle: KaraokeTagStyle? = nil, furigana: String? = nil, joinsLast: Bool = false, overrides: [Override] = []
+        ) {
+            (self.text, self.durationCs, self.tagStyle, self.furigana) = (text, max(0, durationCs), tagStyle, furigana)
+            (self.joinsLast, self.overrides) = (joinsLast ? true : nil, overrides.isEmpty ? nil : overrides)
+        }
     }
 
     /// From the start of the line until the first syllable.
@@ -148,6 +169,8 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
     public var syllables: [Syllable]
     public var tagStyle: KaraokeTagStyle
     public var style: KaraokeStyle
+    /// 19d-3a: the tags of an imported line before its first syllable. Nil without any.
+    public var leadTags: String?
 
     public init(leadCs: Int = 0, syllables: [Syllable], tagStyle: KaraokeTagStyle = .kf, style: KaraokeStyle = KaraokeStyle()) {
         (self.leadCs, self.syllables, self.tagStyle, self.style) = (max(0, leadCs), syllables, tagStyle, style)
@@ -219,10 +242,15 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
         first.syllables = Array(syllables[..<count])
         first.syllables[count - 1].durationCs -= min(first.syllables[count - 1].durationCs, max(0, time - cut))
         second.syllables = Array(syllables[count...])
-        // The line break or space at the cut belongs to neither half.
-        while first.syllables[count - 1].text.last?.isWhitespace == true { first.syllables[count - 1].text.removeLast() }
-        second.syllables[0].text = String(second.syllables[0].text.drop(while: \.isWhitespace))
-        guard !first.syllables[count - 1].text.isEmpty, !second.syllables[0].text.isEmpty else { return nil }
+        // The line break or space at the cut belongs to neither half. An imported line can have syllables without text.
+        while let last = first.syllables.lastIndex(where: { !$0.text.isEmpty }), first.syllables[last].text.last?.isWhitespace == true {
+            first.syllables[last].text.removeLast()
+        }
+        while let next = second.syllables.firstIndex(where: { !$0.text.isEmpty }), second.syllables[next].text.first?.isWhitespace == true {
+            second.syllables[next].text.removeFirst()
+        }
+        guard !first.text.isEmpty, !second.text.isEmpty else { return nil }
+        second.leadTags = nil
         second.leadCs = 0
         return (first, second.moved(startByMs: (cut - time) * 10))
     }
@@ -231,7 +259,7 @@ public struct CueKaraoke: Codable, Equatable, Hashable, Sendable {
 
     /// `{\k12}{\kf20}ko{\kf31}no `: the text of the event. `\k`, `\kf` and `\ko` all count from the start of the line.
     func assText(leadCs lead: Int, escape: (String) -> String) -> String {
-        (lead > 0 ? "{\\k\(lead)}" : "") + syllables.map { "{\(tagStyle.tag)\($0.durationCs)}\(escape($0.text))" }.joined()
+        (lead > 0 ? "{\\k\(lead)}" : "") + syllables.map { "{\(($0.tagStyle ?? tagStyle).tag)\($0.durationCs)}\(escape($0.text))" }.joined()
     }
 }
 

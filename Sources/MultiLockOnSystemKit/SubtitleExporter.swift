@@ -174,6 +174,9 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     /// 12-21c-2 optional cue-attached Translator Notes. Empty or containing no `.assTopStyle` notes emits
     /// zero extra styles or dialogue lines in `ASSExporter.render` so golden `.ass` fixtures stay byte-identical.
     public var translatorNotes: [TranslatorNoteRecord] = []
+    /// 19d-3a songs with an effect of their own. `ASSExporter.render` writes them after the dialogue, in place of the lines that they
+    /// show, and the script takes over their size. Empty adds nothing, so golden `.ass` fixtures stay byte-identical.
+    public var importedKaraoke: [ImportedKaraokeBlock] = []
 
     public init(
         exportSRT: Bool = true,
@@ -568,13 +571,27 @@ public enum ASSExporter: Sendable {
         return "&H\(bb)\(gg)\(rr)&"
     }
 
+    /// The size of the script and the margins of its lines.
+    static func frame(_ options: SubtitleExportOptions) -> (playResX: Int, playResY: Int, layoutResX: Int, layoutResY: Int, marginLR: Int, marginV: Int) {
+        let width = max(320, options.videoWidth), height = max(240, options.videoHeight)
+        var frame = (playResX: width, playResY: height, layoutResX: width, layoutResY: height, marginLR: 0, marginV: 0)
+        if let song = options.importedKaraoke.first?.resolution {
+            (frame.playResX, frame.playResY) = song.playRes
+            // Without a size for its layout, the song was made for the shape of the video.
+            (frame.layoutResX, frame.layoutResY) = song.layoutRes.x > 0 ? song.layoutRes : song.playRes.x * height == song.playRes.y * width ? song.playRes : (width, height)
+        }
+        let scale = Double(frame.playResY) / 1080
+        frame.marginLR = max(16, Int((64.0 * scale).rounded()))
+        frame.marginV = max(0, Int((Double(options.assStyle.assMarginV) * scale).rounded()))
+        return frame
+    }
+
     public static func render(
         _ cues: [ExportableSubtitleCue],
         options: SubtitleExportOptions = SubtitleExportOptions(),
         speakerStyleOverrides: [String: CharacterDialogueStyleOverride]? = nil
     ) -> String {
-        let playResX = max(320, options.videoWidth)
-        let playResY = max(240, options.videoHeight)
+        let (playResX, playResY, layoutResX, layoutResY, marginLR, marginV) = frame(options)
         let scale = Double(playResY) / 1080.0
         let styleCfg = options.assStyle
         let safeFontName = sanitizeHeaderField(styleCfg.assFontName).replacingOccurrences(of: ",", with: " ")
@@ -584,12 +601,11 @@ public enum ASSExporter: Sendable {
         let typesetFontSize = max(13, Int((Double(styleCfg.assFontSize) * 0.86 * scale).rounded()))
         let outline = String(format: "%.1f", max(0.0, styleCfg.assOutlineWidth * scale))
         let shadow = String(format: "%.1f", max(0.0, styleCfg.assShadowDepth * scale))
-        let marginLR = max(16, Int((64.0 * scale).rounded()))
-        let marginV = max(0, Int((Double(styleCfg.assMarginV) * scale).rounded()))
         let secondaryMarginV = max(marginV + defaultFontSize + 10, Int((Double(styleCfg.assMarginV + styleCfg.assFontSize + 16) * scale).rounded()))
 
         let safeTitle = sanitizeHeaderField(options.title.isEmpty ? "Untitled" : options.title)
-        let valid = filterAndSort(cues)
+        let songs = options.importedKaraoke
+        let valid = filterAndSort(songs.isEmpty ? cues : ImportedKaraokeExport.uncovered(cues, by: songs))
 
         // 12-20b-1 Speaker-Aware Subtitle Styling:
         // Resolve extra `[V4+ Styles]` lines ONLY for characters with a non-empty override who actually
@@ -624,8 +640,8 @@ public enum ASSExporter: Sendable {
             "YCbCr Matrix: TV.709",
             "PlayResX: \(playResX)",
             "PlayResY: \(playResY)",
-            "LayoutResX: \(playResX)",
-            "LayoutResY: \(playResY)",
+            "LayoutResX: \(layoutResX)",
+            "LayoutResY: \(layoutResY)",
             "",
             "[V4+ Styles]",
             styleFormatLine,
@@ -662,6 +678,8 @@ public enum ASSExporter: Sendable {
                 )
             )
         }
+        let songLines = songs.isEmpty ? nil : ImportedKaraokeExport(songs, after: lines)
+        lines += songLines?.styles ?? []
         lines += ["", "[Events]", eventFormatLine]
         // A profile's default `\blur` leads each generated override block, so explicit cue tags still win.
         func blurTags(_ role: ASSStyleRole) -> [String] {
@@ -784,6 +802,8 @@ public enum ASSExporter: Sendable {
                 blurTag: profile?.blurTag(for: .top, playResY: playResY)
             )
         }
+
+        lines += songLines?.eventLines(offsetMs: SubtitleTime.clamp(timingOffset)) ?? []
 
         var rendered = lines.joined(separator: "\n") + "\n"
         if let mergeInput = options.assStyleMerge, !mergeInput.package.isEmpty {
