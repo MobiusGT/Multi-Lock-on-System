@@ -842,7 +842,7 @@ public enum ASSExporter: Sendable {
             if let karaoke {
                 // The event may start a moment before the line, on its first frame. The syllables stay where they are.
                 let lead = max(0, karaoke.leadCs + (SubtitleTime.clamp(cue.startMs) - SubtitleTime.clamp(startMs) + 5) / 10), first = lines.count
-                defer { if karaoke.animation.scene != nil { staged.formUnion(first..<lines.count) } }
+                defer { if karaoke.animation.staged != nil { staged.formUnion(first..<lines.count) } }
                 lines += karaoke.animation.isEmpty ? karaokeStyles.events(
                     karaoke, start: start, end: end, actor: actorName, tags: tags, leadCs: lead, playResY: playResY, escape: escapeASSSyllable
                 ) : karaokeStyles.animatedEvents(
@@ -886,7 +886,7 @@ public enum ASSExporter: Sendable {
         }
 
         // 20e: no text of the script is behind a scene, such as the translation of a sung line or a sign.
-        if valid.contains(where: { $0.shownKaraoke?.animation.scene != nil }) || songs.contains(where: \.hasScene) {
+        if valid.contains(where: { $0.shownKaraoke?.animation.staged != nil }) || songs.contains(where: \.hasScene) {
             for number in firstEvent..<lines.count where !staged.contains(number) && lines[number].hasPrefix("Dialogue: ") {
                 let rest = lines[number].dropFirst("Dialogue: ".count), layer = rest.prefix { $0 != "," }
                 if let layer = Int(layer) { lines[number] = "Dialogue: \(layer + 1)" + rest.drop { $0 != "," } }

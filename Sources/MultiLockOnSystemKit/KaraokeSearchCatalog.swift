@@ -64,7 +64,7 @@ extension KaraokePresetCategory {
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
         case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks, .stylizedGuides: .action
-        case .lineScenes: .music
+        case .lineScenes, .sungEffectsPack: .music
         }
     }
 
@@ -111,6 +111,7 @@ extension KaraokePresetCategory {
         case .guideTrails: "bounce guide trail track path wake ribbon"
         case .guidePacks: "bounce guide pack icon warriors mecha magical yokai gothic school summer sports travel"
         case .stylizedGuides: "bounce guide stylized icon music tabletop food treats aquatic wildlife blades masks keepsakes gadgets magic cards vehicles oddities"
+        case .sungEffectsPack: "sung syllable effect battle mecha magical comedy horror old Japan stage"
         }
     }
 }
@@ -127,6 +128,7 @@ public enum KaraokeSearchCatalog {
         case transition(KaraokeWholeLineTransition), handoff(KaraokeLineHandoffMode)
         case beam(KaraokeBeamPalette), emitter(KaraokeBeamEmitter)
         case movement(KaraokeGuideMovement), scene(KaraokeLineSceneKind)
+        case sung(KaraokeSungFXKind)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -156,6 +158,7 @@ public enum KaraokeSearchCatalog {
             if motion.flutterDrop != nil { tags.append("Butterfly Flutter-Drop") }
         }
         if let scene = animation.scene { tags += ["Line Scene", scene.kind.title] + scene.kind.tags }
+        for fx in animation.sungFX { tags += [fx.kind.title, fx.kind.family.title, fx.kind.searchTheme.rawValue, fx.kind.searchGroup, fx.kind.tags] }
         if let line = animation.lineTransition {
             for cut in [line.entryTransition, line.exitTransition].compactMap({ $0 }) {
                 tags += [cut.title, cut.searchTheme.rawValue]
@@ -302,6 +305,9 @@ public enum KaraokeSearchCatalog {
         }
         for scene in KaraokeLineSceneKind.allCases {
             add(.scene(scene), "scene." + scene.rawValue, scene.title, "Line Scene", scene.searchTheme, ["scene", "background", "stage", scene.family.title, scene.help] + scene.tags)
+        }
+        for kind in KaraokeSungFXKind.allCases {
+            add(.sung(kind), "sung." + kind.rawValue, kind.title, kind.searchGroup, kind.searchTheme, ["Sung FX", "Sung Syllable FX", kind.family.title, kind.help, kind.tags])
         }
         return items
     }()

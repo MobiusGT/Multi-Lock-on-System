@@ -1,0 +1,239 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 20j Sung effects
+
+/// The way to all sung effects at once, and those that are on. It stores no UI state in `Models.swift`.
+struct KaraokeSungFXBar: View {
+    static let help = "Effects for each sung syllable or the whole line, from battles and robots to comedy and shrine gates"
+
+    let steps: KaraokeChoiceSteps
+    @State private var isBrowsing = false
+
+    var body: some View {
+        let chosen = steps.now.animation.sungFX.map(\.kind)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.xs) {
+                Button("Browse Sung FX…", systemImage: "magnifyingglass") { isBrowsing = true }
+                    .help("Search and filter all \(KaraokeSungFXKind.allCases.count) sung effects")
+                    .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
+                        KaraokeSungFXChooser(chosen: Set(steps.now.animation.sungFX.map(\.kind)), toggle: toggle, clear: clear)
+                    }
+                if !chosen.isEmpty {
+                    Button("Clear All", systemImage: "xmark.circle", action: clear)
+                        .help("Turn all sung effects off (undo with ⌘Z)")
+                }
+                InfoPopoverButton(
+                    title: "Sung Effects",
+                    message: "Most of them play around each syllable while it is sung, with at most 12 shapes for a syllable. The ones marked Whole Line are drawn once behind all texts of a line, together with its Line Scene, and pass over to the next line. A line that has too many events loses shapes first and never a letter."
+                )
+            }
+            if !chosen.isEmpty { KaraokeSlotNote(chosen.map(\.title).joined(separator: ", ")) }
+        }
+        .controlSize(.small)
+    }
+
+    /// On or off, in one `⌘Z` step.
+    func toggle(_ kind: KaraokeSungFXKind) {
+        steps.change { $0.animation[sung: kind] = $0.animation[sung: kind] == nil ? KaraokeSungFX(kind) : nil }
+    }
+
+    func clear() { steps.change { $0.animation.clearSungFX() } }
+}
+
+/// All sung effects in their seven groups, with a search. It stays open, because a line can have several of them.
+struct KaraokeSungFXChooser: View {
+    enum GenreFilter: Hashable, Identifiable {
+        case all
+        case genre(KaraokeSungFXKind.Family)
+
+        static let allCases: [GenreFilter] = [.all] + KaraokeSungFXKind.Family.allCases.map(Self.genre)
+
+        var id: String { title }
+        var title: String {
+            switch self {
+            case .all: "All Genres"
+            case .genre(let family): family.title
+            }
+        }
+
+        var families: [KaraokeSungFXKind.Family] {
+            switch self {
+            case .all: KaraokeSungFXKind.Family.allCases
+            case .genre(let family): [family]
+            }
+        }
+    }
+
+    static let entries: [KaraokeSearchEntry<KaraokeSungFXKind>] = KaraokeSearchCatalog.effects.compactMap { item in
+        guard case .sung(let kind) = item.value else { return nil }
+        return KaraokeSearchEntry(
+            id: item.id, title: item.title, subtitle: kind.family.title, groupTitle: item.groupTitle, themeBucket: item.themeBucket, keywords: item.keywords, value: kind
+        )
+    }
+
+    static let searchIndex = KaraokeSearchIndex(entries)
+
+    /// What the popover shows. A search looks through all genres.
+    static func filtered(query: String, genre: GenreFilter) -> [KaraokeSungFXKind] {
+        KaraokeSearchEngine.tokens(query).isEmpty ? genre.families.flatMap(\.kinds) : KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+    }
+
+    let chosen: Set<KaraokeSungFXKind>
+    let toggle: (KaraokeSungFXKind) -> Void
+    let clear: () -> Void
+    @State private var genre: GenreFilter = .all
+    @State private var search = ""
+
+    var body: some View {
+        let isSearching = !KaraokeSearchEngine.tokens(search).isEmpty
+        let matches = isSearching ? Self.filtered(query: search, genre: genre) : nil
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Genre", options: GenreFilter.allCases, selection: $genre, help: "Filter sung effects by genre") { $0.title }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(isSearching)
+                KaraokeSearchBar(title: "Search Sung FX", text: $search, count: matches?.count)
+            }
+            .padding(.horizontal, Space.lg)
+            .padding(.top, Space.md)
+            if !chosen.isEmpty {
+                HStack(spacing: Space.sm) {
+                    Text(chosen.count == 1 ? "1 effect is on" : "\(chosen.count) effects are on")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: Space.sm)
+                    Button("Clear All", systemImage: "xmark.circle", action: clear)
+                        .controlSize(.small)
+                        .help("Turn all sung effects off (undo with ⌘Z)")
+                }
+                .padding(.horizontal, Space.lg)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.md) {
+                    if let matches {
+                        if matches.isEmpty { Label("No matching sung effects", systemImage: "magnifyingglass").foregroundStyle(.secondary) }
+                        rows(matches, showsGenre: true)
+                    } else {
+                        ForEach(genre.families, id: \.self) { family in
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text(family.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                rows(family.kinds, showsGenre: false)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, Space.lg)
+                .padding(.bottom, Space.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: LayoutMetric.karaokeCardsHeight)
+        }
+        .frame(width: LayoutMetric.sheetCompact)
+    }
+
+    private func rows(_ kinds: [KaraokeSungFXKind], showsGenre: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) { ForEach(kinds, id: \.self) { row($0, showsGenre: showsGenre) } }
+    }
+
+    private func row(_ kind: KaraokeSungFXKind, showsGenre: Bool) -> some View {
+        let isChosen = chosen.contains(kind), notes = (showsGenre ? [kind.family.title] : []) + (kind.isLineWide ? ["Whole Line"] : [])
+        return Button { toggle(kind) } label: {
+            HStack(alignment: .top, spacing: Space.sm) {
+                Image(systemName: isChosen ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(isChosen ? Palette.accent : .secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Space.xs) {
+                        Text(kind.title)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if !notes.isEmpty {
+                            Text(notes.joined(separator: " · "))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(kind.help)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(isChosen ? Surface.card : Color.clear, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(kind.title)
+        .accessibilityValue(notes.joined(separator: ", "))
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .help(kind.help)
+    }
+}
+
+/// One sung effect with its settings. Each change is one `⌘Z` step, and so is a drag of a slider.
+struct KaraokeSungFXRow: View {
+    let kind: KaraokeSungFXKind
+    let steps: KaraokeChoiceSteps
+
+    var isOn: Binding<Bool> { steps.binding({ $0.animation[sung: kind] != nil }, { $0.animation[sung: kind] = $1 ? KaraokeSungFX(kind) : nil }) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Toggle(kind.title, isOn: isOn)
+                .toggleStyle(.checkbox)
+                .help(kind.help)
+            if let effect = steps.now.animation[sung: kind] {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    KaraokeSlotNote(kind.help + "." + (kind.isLineWide ? " It is drawn once, behind all texts of the line." : ""))
+                    Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                        KaraokeSliderRow(
+                            name: "Intensity", title: kind.title, value: effect.intensity, range: KaraokeSungFX.intensityRange,
+                            help: kind.isLineWide ? "How strong the colors of \(kind.title) are" : "How large the shapes of \(kind.title) are", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[sung: kind]?.intensity = $0 }
+                        KaraokeSliderRow(
+                            name: "Density", title: kind.title, value: effect.density, range: KaraokeSungFX.densityRange,
+                            help: "How many shapes \(kind.title) has. A line without room for all of them has fewer", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[sung: kind]?.density = $0 }
+                    }
+                    .font(.caption)
+                    WrappingRow(spacing: Space.sm) {
+                        color("Primary", effect.primaryHex.isEmpty ? kind.defaultHexes.primary : effect.primaryHex) { steps.choice.wrappedValue.animation[sung: kind]?.primaryHex = $0 }
+                        color("Accent", effect.accentHex.isEmpty ? kind.defaultHexes.accent : effect.accentHex) { steps.choice.wrappedValue.animation[sung: kind]?.accentHex = $0 }
+                        if !effect.primaryHex.isEmpty || !effect.accentHex.isEmpty {
+                            Button("Usual Colors", systemImage: "arrow.counterclockwise") {
+                                steps.change { choice in
+                                    choice.animation[sung: kind]?.primaryHex = ""
+                                    choice.animation[sung: kind]?.accentHex = ""
+                                }
+                            }
+                            .help("Restore the default colors of \(kind.title) (undo with ⌘Z)")
+                        }
+                    }
+                    .font(.caption)
+                }
+                .controlSize(.small)
+                .padding(.leading, Space.xl)
+            }
+        }
+    }
+
+    private func color(_ label: String, _ hex: String, set: @escaping @MainActor (String) -> Void) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            KaraokeShadeWell(title: "\(kind.title) \(label)", help: "\(label) color for \(kind.title)", hex: hex, steps: steps, set: set)
+        }
+    }
+}

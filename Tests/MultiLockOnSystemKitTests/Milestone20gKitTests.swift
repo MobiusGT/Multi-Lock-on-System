@@ -184,12 +184,12 @@ struct Milestone20gKitTests {
 
     @Test("16 curated Guide Trails showcase presets append last (511 total), cover all 7 new categories, pass PlayerRules & .gatx")
     func curatedShowcasePresets() throws {
-        #expect(KaraokePresetCategory.allCases[46] == .guideTrails && KaraokePresetCategory.allCases.count == 49)
-        #expect(KaraokePreviewSample.version == 16)
-        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 539)
+        #expect(KaraokePresetCategory.allCases[46] == .guideTrails && KaraokePresetCategory.allCases.count == 50)
+        #expect(KaraokePreviewSample.version == 17)
+        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 559)
         #expect(Array(KaraokeAnimationPreset.curated[495..<511]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
-        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 539)
+        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 559)
 
         // All 7 new trail categories are represented across the 16 showcases.
         let coveredCategories = Set(Self.showcases.compactMap { $0.animation.guideMotion?.trackKind.category })

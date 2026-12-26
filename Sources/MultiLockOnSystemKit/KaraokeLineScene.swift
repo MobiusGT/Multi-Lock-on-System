@@ -86,7 +86,10 @@ struct KaraokeScenePlan: Equatable, Hashable, Sendable {
         var sungMs: Range<Int>
         /// With what a choreography adds to that.
         var shownMs: Range<Int>
-        var scene: KaraokeLineScene?
+        var staged: KaraokeStagedScene?
+
+        init(sungMs: Range<Int>, shownMs: Range<Int>, staged: KaraokeStagedScene?) { (self.sungMs, self.shownMs, self.staged) = (sungMs, shownMs, staged) }
+        init(sungMs: Range<Int>, shownMs: Range<Int>, scene: KaraokeLineScene?) { self.init(sungMs: sungMs, shownMs: shownMs, staged: KaraokeStagedScene(scene: scene)) }
     }
 
     static let alone = Self()
@@ -100,9 +103,9 @@ struct KaraokeScenePlan: Equatable, Hashable, Sendable {
     static func plans(_ spans: [Span]) -> [Self] {
         var plans = spans.map { _ in Self.alone }, last: Int?
         for place in spans.indices.sorted(by: { (spans[$0].shownMs.lowerBound, $0) < (spans[$1].shownMs.lowerBound, $1) }) {
-            guard let scene = spans[place].scene?.safe else { continue }
+            guard let scene = spans[place].staged else { continue }
             let own = spans[place].shownMs
-            if let last, let other = spans[last].scene?.safe, spans[last].shownMs.upperBound >= own.lowerBound {
+            if let last, let other = spans[last].staged, spans[last].shownMs.upperBound >= own.lowerBound {
                 let end = spans[last].shownMs.upperBound, shared = end - own.lowerBound
                 if own.upperBound <= end || isPaired(spans[last], spans[place]) {
                     plans[place].isDrawn = false

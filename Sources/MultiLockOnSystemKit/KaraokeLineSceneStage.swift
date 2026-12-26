@@ -28,23 +28,50 @@ struct KaraokeSceneStage {
     let durationMs: Int
     let beats: [Beat]
     let turn: KaraokeQuarterTurn?
-    let scene: KaraokeLineScene
+    let staged: KaraokeStagedScene
     var plan = KaraokeScenePlan.alone
-    /// Every line of a song has the same stars and houses, so its scene stays where it is from line to line.
-    let engine: KaraokeEffectVariationEngine
+    /// Whose shapes are drawn now.
+    private(set) var part: Part
+
+    /// 20j: the scene or one of the line-wide effects.
+    struct Part {
+        var key: String
+        var intensity: Double
+        var density: Double
+        var drawsForeground = false
+        /// Every line of a song has the same stars and houses, so its scene stays where it is from line to line.
+        var engine: KaraokeEffectVariationEngine
+
+        init(_ scene: KaraokeLineScene) {
+            (key, intensity, density, drawsForeground) = (scene.kind.rawValue, scene.intensity, scene.density, scene.drawsForeground)
+            engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("scene.\(key)"), userSeed: 0)
+        }
+
+        init(_ effect: KaraokeSungFX) {
+            (key, intensity, density) = (effect.kind.rawValue, effect.intensity, effect.density)
+            engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("sung.\(key)"), userSeed: 0)
+        }
+    }
+
+    /// The same stage for one of its effects.
+    func with(_ effect: KaraokeSungFX) -> Self {
+        var copy = self
+        copy.part = Part(effect)
+        return copy
+    }
 
     /// - Parameters:
     ///   - pieces: The syllables of the sung text, with all of its columns.
     ///   - texts: The boxes of all texts of the line.
     init(
-        _ scene: KaraokeLineScene, pieces: [KaraokeLineLayout.Piece], box: CGRect, texts: [CGRect], canvas: CGSize, fontSize: Double, durationMs: Int, isVertical: Bool, plan: KaraokeScenePlan = .alone
+        _ staged: KaraokeStagedScene, pieces: [KaraokeLineLayout.Piece], box: CGRect, texts: [CGRect], canvas: CGSize, fontSize: Double, durationMs: Int, isVertical: Bool, plan: KaraokeScenePlan = .alone
     ) {
         let turn = isVertical ? KaraokeQuarterTurn(middle: CGPoint(x: box.midX, y: box.midY)) : nil, screen = CGRect(origin: .zero, size: canvas)
-        (self.scene, self.turn, self.durationMs, self.plan) = (scene.safe, turn, durationMs, plan)
+        (self.staged, self.turn, self.durationMs, self.plan) = (staged, turn, durationMs, plan)
+        part = staged.scene.map(Part.init) ?? Part(staged.effects[0])
         (self.screen, line) = (turn?.line(screen) ?? screen, turn?.line(box) ?? box)
         self.texts = texts.filter { !$0.isNull }.map { turn?.line($0) ?? $0 }
         (unit, size) = (canvas.height / 720, max(canvas.height / 1_440, fontSize / 40))
-        engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("scene.\(scene.kind.rawValue)"), userSeed: 0)
         let sung = pieces.filter { $0.endCs > $0.startCs }, lengths = sung.map { ($0.endCs - $0.startCs) * 10 }.sorted()
         let usual = lengths.isEmpty ? 0 : lengths[lengths.count / 2]
         beats = sung.enumerated().map { number, piece in
@@ -54,6 +81,13 @@ struct KaraokeSceneStage {
                 share: sung.count > 1 ? Double(number) / Double(sung.count - 1) : 1
             )
         }
+    }
+
+    init(
+        _ scene: KaraokeLineScene, pieces: [KaraokeLineLayout.Piece], box: CGRect, texts: [CGRect], canvas: CGSize, fontSize: Double, durationMs: Int, isVertical: Bool, plan: KaraokeScenePlan = .alone
+    ) {
+        guard let staged = KaraokeStagedScene(scene: scene) else { preconditionFailure("A scene is always something to draw.") }
+        self.init(staged, pieces: pieces, box: box, texts: texts, canvas: canvas, fontSize: fontSize, durationMs: durationMs, isVertical: isVertical, plan: plan)
     }
 
     enum Side { case low, middle, high }
@@ -70,7 +104,7 @@ struct KaraokeSceneStage {
     var ceiling: Double { side == .high ? min(screen.minY, line.minY) : line.minY - (side == .low ? 96 : 46) * size }
 
     func number(_ key: String, _ one: Int, _ other: Int = 0, _ range: ClosedRange<Double>) -> Double {
-        engine.sample(key: "\(scene.kind.rawValue).\(key)", syllable: one, particle: other, low: range.lowerBound, high: range.upperBound)
+        part.engine.sample(key: "\(part.key).\(key)", syllable: one, particle: other, low: range.lowerBound, high: range.upperBound)
     }
 
     /// Scenes with a highlight take the held syllables, or else the longest one.
@@ -130,6 +164,8 @@ struct KaraokeScenePass {
         /// 0 for what makes the scene, 1 and 2 for what makes it finer.
         var layer: Int
         var isAccent: Bool
+        /// How strong the colors of its scene or effect are.
+        var gain = 1.0
 
         /// The same shape with less time: it is where it would be then.
         func trimmed(to range: Range<Int>) -> Self? {
@@ -159,14 +195,20 @@ struct KaraokeScenePass {
         }
     }
 
-    let stage: KaraokeSceneStage
+    private(set) var stage: KaraokeSceneStage
     let detail: Detail
     private(set) var shapes: [Shape] = []
 
     init(_ stage: KaraokeSceneStage, detail: Detail) { (self.stage, self.detail) = (stage, detail) }
 
+    /// 20j: what is drawn from here on belongs to one of the line-wide effects.
+    mutating func begin(_ effect: KaraokeSungFX) -> KaraokeSceneStage {
+        stage = stage.with(effect)
+        return stage
+    }
+
     /// How many props of a kind there are.
-    func count(_ usual: Int, atLeast least: Int = 1) -> Int { max(least, Int((Double(usual) * stage.scene.density * detail.actors).rounded())) }
+    func count(_ usual: Int, atLeast least: Int = 1) -> Int { max(least, Int((Double(usual) * stage.part.density * detail.actors).rounded())) }
 
     /// The syllables that something happens on. Of too many, some that follow each other are one.
     func beats(atMost most: Int = 40) -> [KaraokeSceneStage.Beat] {
@@ -190,11 +232,11 @@ struct KaraokeScenePass {
         _ art: KaraokeSceneArt, _ hex: String, _ start: CGPoint, _ size: CGSize? = nil, during time: Range<Int>? = nil, to end: CGPoint? = nil, opacity: Double = 1, blur: Double = 0,
         angle: Double = 0, keys: [Key] = [], fade: (in: Int, out: Int)? = nil, anchor: Int = 5, layer: Int = 0, isAccent: Bool = false
     ) {
-        guard layer < detail.layers, !isAccent || stage.scene.drawsForeground else { return }
+        guard layer < detail.layers, !isAccent || stage.part.drawsForeground else { return }
         let size = size ?? CGSize(width: art.width, height: art.height)
         let whole = Shape(
             art: art, hex: hex, time: time ?? 0..<stage.durationMs, start: start, end: end ?? start, size: size, opacity: opacity, blur: blur, angle: angle, keys: keys, fade: fade,
-            anchor: anchor, layer: layer, isAccent: isAccent
+            anchor: anchor, layer: layer, isAccent: isAccent, gain: stage.part.intensity
         )
         guard size.width > 0, size.height > 0, let shape = whole.trimmed(to: 0..<stage.durationMs) else { return }
         if isAccent, stage.texts.contains(where: { $0.insetBy(dx: -14 * stage.size, dy: -14 * stage.size).intersects(shape.reach) }) { return }
@@ -276,7 +318,7 @@ struct KaraokeScenePass {
         let length = (last - first) * 10, turn = stage.turn, quarter = turn == nil ? 0.0 : -90
         func point(_ p: CGPoint) -> String { KaraokeShapePass.point(turn?.column(p) ?? p) }
         func alpha(_ opacity: Double) -> String {
-            let value = Int((255 * (1 - min(1, max(0, opacity * stage.scene.intensity)))).rounded()), digits = String(value, radix: 16, uppercase: true)
+            let value = Int((255 * (1 - min(1, max(0, opacity * shape.gain)))).rounded()), digits = String(value, radix: 16, uppercase: true)
             return "\\1a&H\(digits.count < 2 ? "0" : "")\(digits)&"
         }
         func color(_ hex: String) -> String { "\\1c\(ASSExporter.assColorCode(fromHex: hex) ?? "&HFFFFFF&")" }
@@ -307,7 +349,8 @@ extension KaraokeSceneStage {
         guard plan.isDrawn, limit > 0, durationMs >= 100, !line.isNull else { return ([], []) }
         for detail in KaraokeScenePass.Detail.ladder {
             var pass = KaraokeScenePass(self, detail: detail)
-            scene.kind.draw(self, &pass)
+            if let scene = staged.scene { scene.kind.draw(self, &pass) }
+            for effect in staged.effects { effect.kind.drawStage(pass.begin(effect), effect.inks, &pass) }
             let placed = pass.placed()
             guard placed.count <= limit else { continue }
             return (placed.filter { !$0.isAccent }.compactMap { pass.event($0, top: top) }, placed.filter(\.isAccent).compactMap { pass.event($0, top: top) })
@@ -324,10 +367,10 @@ extension KaraokeLineAnimator {
 
     /// The scene of a line that is one text.
     func sceneEvents(_ layout: KaraokeLineLayout, above layer: Int, beside events: Int) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
-        guard drawsScene, isSung, let scene = animation.scene?.safe, !layout.pieces.isEmpty else { return ([], []) }
+        guard drawsScene, isSung, let staged = animation.staged, !layout.pieces.isEmpty else { return ([], []) }
         let stage = KaraokeSceneStage(
-            scene, pieces: layout.pieces, box: frameBox, texts: [frameBox], canvas: canvas, fontSize: fontSize, durationMs: durationMs, isVertical: isVertical, plan: place.scene
+            staged, pieces: layout.pieces, box: frameBox, texts: [frameBox], canvas: canvas, fontSize: fontSize, durationMs: durationMs, isVertical: isVertical, plan: place.scene
         )
-        return stage.events(limit: KaraokeEventBudget.sceneRoom(scene, beside: events, limit: eventLimit), top: layer + 3)
+        return stage.events(limit: KaraokeEventBudget.sceneRoom(staged, beside: events, limit: eventLimit), top: layer + 3)
     }
 }

@@ -56,7 +56,7 @@ extension KaraokeLineAnimator {
         if isMoving(slats, in: shot.window) { needs(5) }
         for veil in shot.veils where veil.bands > 1 { needs(veil.bands) }
         let shift = bandShift(0, of: cell)
-        if isMoving(shift.slide, in: shot.window) { needs(3) }
+        if isMoving(shift.slide, in: shot.window) { needs(cell.flatMap { cutTrack(0, of: $0) } == nil ? 3 : 2) }
         if isMoving(shift.hop, in: shot.window) { needs(isMoving(shift.slide, in: shot.window) ? 6 : 2) }
         if let strips = shot.stroke.strips { needs(strips) }
         // 19n: what a letter with a gradient of its own along it is cut into turns with it no better.
@@ -122,6 +122,8 @@ extension KaraokeLineAnimator {
             let offset = [14.0, -9, 6][third] * unit
             slide = track(.vhsTrackingWarp, 420, rest: 0, from: { offset * $0 }, to: { -offset * $0 })
         }
+        // 20j: a cut has the syllable for itself.
+        if let cell, let cut = cutTrack(share, of: cell) { return (slide.map { $0.merged(with: cut, +) } ?? cut, hop) }
         guard let cell, let amount = (animation.beats[.glitchSlice] ?? animation.beats[.verticalSplitSnap])?.safe else { return (slide, hop) }
         // Both snap at the same time. A sweep must not be cut, so there it only works on a syllable that stands still.
         let syllable = (cell.piece.startCs * 10)..<(cell.piece.endCs * 10), holds = min(120, max(60, Int(80 / amount.speed / 10) * 10))

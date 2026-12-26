@@ -32,7 +32,7 @@ struct KaraokeCueStaging {
             song.choreography != nil || song.hasVocalists && song.cast?.profiles.contains { $0.style.animation.choreography?.paired != nil } == true
         }
         // 20e: a line with a scene has to know of the lines beside it too.
-        let isStaged = !blocks.isEmpty || sung.contains { $0?.animation.choreography != nil }, hasScenes = sung.contains { $0?.animation.scene != nil }
+        let isStaged = !blocks.isEmpty || sung.contains { $0?.animation.choreography != nil }, hasScenes = sung.contains { $0?.animation.staged != nil }
         guard isStaged || hasScenes else { return nil }
         // 19n: two texts that are sung together have styles of their own, and each hands over to the next one of its style.
         let tracks = Dictionary(uniqueKeysWithValues: Set(sung.compactMap { $0?.style.name }).sorted().enumerated().map { ($0.element, $0.offset) })
@@ -49,7 +49,7 @@ struct KaraokeCueStaging {
         if hasScenes {
             let plans = KaraokeScenePlan.plans(all.indices.map { line in
                 let sungMs = spans[line].startMs..<spans[line].endMs, leads: (inMs: Int, outMs: Int) = sung[line]?.animation.choreography?.leads(at: places[line], startMs: sungMs.lowerBound) ?? (0, 0)
-                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, scene: sung[line]?.animation.scene)
+                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, staged: sung[line]?.animation.staged)
             })
             for line in all.indices { places[line].scene = plans[line] }
         }

@@ -368,10 +368,10 @@ public enum KaraokeEngine: Sendable {
         let japanesePlaces = places({ !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }, text: { sharesLetters ? document.lines[$0].japanese : "" })
 
         // 20e: every line has the same scene, so it goes from one line to the next where they share the screen.
-        let scenes: [KaraokeScenePlan] = config.animation.scene == nil ? [] : KaraokeScenePlan.plans(document.lines.enumerated().map { number, line in
+        let scenes: [KaraokeScenePlan] = config.animation.staged == nil ? [] : KaraokeScenePlan.plans(document.lines.enumerated().map { number, line in
             let sung = centiseconds(line.startMs) * 10..<max(centiseconds(line.startMs), centiseconds(eventEnd(line))) * 10
             let leads: (inMs: Int, outMs: Int) = choreography?.leads(at: (drawsJapanese ? japanesePlaces : romajiPlaces)[number], startMs: sung.lowerBound, usesLanes: hasLanes) ?? (0, 0)
-            return .init(sungMs: sung, shownMs: sung.lowerBound - leads.inMs..<sung.upperBound + leads.outMs, scene: config.animation.scene)
+            return .init(sungMs: sung, shownMs: sung.lowerBound - leads.inMs..<sung.upperBound + leads.outMs, staged: config.animation.staged)
         })
 
         var events: [(order: Int, event: ASSNonDialogueEvent)] = []
@@ -983,14 +983,14 @@ extension KaraokeEngine {
     private static func onStage(
         _ events: [[(style: String, event: KaraokeAnimatedEvent)]], _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics m: Metrics
     ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
-        guard let scene = config.animation.scene?.safe, let style = [japaneseStyle, romajiStyle].first(where: { style in parts.contains { $0.part.style == style } }),
+        guard let staged = config.animation.staged, let style = [japaneseStyle, romajiStyle].first(where: { style in parts.contains { $0.part.style == style } }),
               let first = parts.firstIndex(where: { $0.part.style == style }) else { return events }
         let laid = parts.map { layout($0.part, totalCs: totalCs, margins: $0.margins, config: config, metrics: m) }, main = parts.indices.filter { parts[$0].part.style == style }, part = parts[first].part
         let stage = KaraokeSceneStage(
-            scene, pieces: main.flatMap { laid[$0].layout.pieces }, box: main.reduce(.null) { $0.union(laid[$1].layout.box) }, texts: laid.map(\.layout.box), canvas: CGSize(width: m.width, height: m.height),
+            staged, pieces: main.flatMap { laid[$0].layout.pieces }, box: main.reduce(.null) { $0.union(laid[$1].layout.box) }, texts: laid.map(\.layout.box), canvas: CGSize(width: m.width, height: m.height),
             fontSize: Double(part.size), durationMs: (totalCs + part.leads.inCs + part.leads.outCs) * 10, isVertical: laid[first].isVertical, plan: part.linePlace.scene
         )
-        let room = KaraokeEventBudget.sceneRoom(scene, beside: events.reduce(0) { $0 + $1.count }), drawn = stage.events(limit: room, top: (parts.map(\.part.layer).max() ?? 0) + 4)
+        let room = KaraokeEventBudget.sceneRoom(staged, beside: events.reduce(0) { $0 + $1.count }), drawn = stage.events(limit: room, top: (parts.map(\.part.layer).max() ?? 0) + 4)
         var events = events
         events[first] = drawn.below.map { (style, $0) } + events[first] + drawn.above.map { (style, $0) }
         return events
@@ -1075,7 +1075,7 @@ extension KaraokeEngine {
         // 19n: ruby goes around the middle of its letters.
         animator.wholeBox = part.curtain?.offsetBy(dx: 0, dy: -lane)
         animator.sound = part.sound?.from(-part.leads.inCs * 10)
-        (animator.drawsScene, animator.isOnStage) = (false, config.animation.scene != nil)
+        (animator.drawsScene, animator.isOnStage) = (false, config.animation.staged != nil)
         let events = animator.events(
             part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: laid.point, isFixed: laid.isFixed), looks: looks
         )

@@ -298,6 +298,7 @@ public enum KaraokeGATXCodec {
             copy.guideMotion = guide
         }
         copy.scene = copy.scene?.safe
+        copy.sungFX = copy.sungFX.map(\.safe)
         if !copy.foodAnimalFX.isEmpty {
             copy.foodAnimalFX = copy.foodAnimalFX.map { fx in
                 KaraokeFoodAnimalFX(fx.kind, intensity: fx.intensity, density: fx.density, primaryHex: color(fx.primaryHex), accentHex: color(fx.accentHex))

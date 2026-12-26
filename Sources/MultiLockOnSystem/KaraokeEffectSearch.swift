@@ -157,6 +157,7 @@ extension KaraokeEffectBrowser {
         case .track, .impact: (role, part, group) = (.tracks, .fill, .fill(.guides))
         case .handoff: (role, part, group) = (.transition, .transition, nil)
         case .scene: (role, part, group) = (.particles, .scene, nil)
+        case .sung(let kind): (role, part, group) = (kind.isLineWide ? .particles : .sung, .sung, .sung(kind.family))
         case .transition, .beam, .emitter:
             (role, part, group, hasExit) = (.transition, .transition, nil, true)
             if case .transition(let cut) = item.value { keywords += [cut.help(isExit: false), cut.help(isExit: true)] }
@@ -189,6 +190,8 @@ extension KaraokeAnimationChoice {
         case .thematic(let kind):
             if animation[thematic: kind] == nil { animation[thematic: kind] = .init(kind) }
         case .scene(let kind): animation.setScene(kind)
+        case .sung(let kind):
+            if animation[sung: kind] == nil { animation[sung: kind] = .init(kind) }
         case .movement(let movement):
             selectFill(.bouncingBallGuide)
             animation.setGuide(\.movement, movement)

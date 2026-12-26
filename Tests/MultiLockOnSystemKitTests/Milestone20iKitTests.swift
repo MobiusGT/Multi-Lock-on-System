@@ -154,17 +154,17 @@ struct Milestone20iKitTests {
         }
     }
 
-    // MARK: 4. 16 Curated Stylized Guides Presets (539 Total)
+    // MARK: 4. 16 Curated Stylized Guides Presets (539 in All)
 
-    @Test("16 curated Stylized Guides presets append last (539 total), span all 8 Batch 2 domains, stay < 1,500 events, pass PlayerRules & .gatx")
+    @Test("16 curated Stylized Guides presets follow the first 523, span all 8 Batch 2 domains, stay < 1,500 events, pass PlayerRules & .gatx")
     func sixteenCuratedStylizedGuidePresets() throws {
-        #expect(KaraokePresetCategory.allCases.count == 49 && KaraokePresetCategory.allCases.last == .stylizedGuides)
+        #expect(KaraokePresetCategory.allCases.count == 50 && KaraokePresetCategory.allCases[48] == .stylizedGuides)
         #expect(KaraokePresetCategory.stylizedGuides.title == "Stylized Guides")
-        #expect(KaraokePreviewSample.version == 16)
-        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 539)
-        #expect(Array(KaraokeAnimationPreset.curated.suffix(16)) == Self.showcases)
+        #expect(KaraokePreviewSample.version == 17)
+        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 559)
+        #expect(Array(KaraokeAnimationPreset.curated[523..<539]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
-        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 539)
+        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 559)
 
         // All 8 Batch 2 domains represented with 2 showcase presets each.
         let domainSets: [(String, Set<String>)] = [
@@ -202,7 +202,7 @@ struct Milestone20iKitTests {
     @Test("20c fuzzy search and g91–g186 + shorthand aliases locate all 96 guides and 16 presets without OwnedWords leakage")
     func searchAndAliases() {
         #expect(KaraokeSearchCatalog.icons.count == 332)
-        #expect(KaraokeSearchCatalog.presets.count == 539)
+        #expect(KaraokeSearchCatalog.presets.count == 559)
 
         let iconIndex = KaraokeSearchIndex(KaraokeSearchCatalog.icons)
         let presetIndex = KaraokeSearchIndex(KaraokeSearchCatalog.presets)

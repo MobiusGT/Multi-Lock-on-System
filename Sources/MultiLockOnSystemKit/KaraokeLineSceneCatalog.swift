@@ -146,7 +146,7 @@ extension KaraokeSceneArt {
         return Self(path: path.joined(separator: " "))
     }
 
-    private static func path(_ points: [(Double, Double)]) -> String {
+    static func path(_ points: [(Double, Double)]) -> String {
         let all = points.map { "\(Int($0.0.rounded())) \(Int($0.1.rounded()))" }
         return "m \(all[0]) l \(all.dropFirst().joined(separator: " "))"
     }
@@ -230,7 +230,7 @@ extension KaraokeSceneArt {
 
 // MARK: - Helpers
 
-private extension KaraokeSceneStage {
+extension KaraokeSceneStage {
     typealias Key = KaraokeScenePass.Key
     /// Width and height.
     func box(_ width: Double, _ height: Double) -> CGSize { CGSize(width: width, height: height) }

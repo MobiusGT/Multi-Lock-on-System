@@ -76,11 +76,13 @@ extension KaraokeLineAnimator {
         // 19i: a line without them writes what it always did.
         if animation.choreography != nil || (Array(animation.entrances.keys) + Array(animation.exits.keys)).contains(where: \.isPassage) { animator.takeWays() }
         // 19n: what the line does on each syllable, and which one comes when.
-        if !animation.signatures.isEmpty { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
+        // 20j: a syllable that leans away from the one beside it has to know when that is.
+        if !animation.signatures.isEmpty || animation.sungFX.contains(where: \.kind.movesText) { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
         if animator.usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
         // The shapes behind the syllables have the lowest layer for themselves.
         // 20e: and so does a scene, also for the texts that it is not drawn with.
-        if hasBackdrop || isOnStage ?? (animation.scene != nil) { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
+        // 20j: and so do the sung effects, whose shapes may be as large as the syllables beside them.
+        if hasBackdrop || hasSungShapes || (isOnStage ?? (animation.staged != nil)) { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
         var events: [[KaraokeAnimatedEvent]] = []
         for detail in Detail.ladder {
             animator.detail = detail
@@ -123,7 +125,7 @@ extension KaraokeLineAnimator {
         left = max(0, left - ghosts.below.count - ghosts.above.count)
         var waiting = [
             animation.signatures.contains(where: \.kind.hasShapes), !animation.foodAnimalFX.isEmpty, !animation.thematicFX.isEmpty, landsWithShapes,
-            hasBackdrop, animation.particles != nil,
+            hasBackdrop, animation.particles != nil, !animation.syllableSungFX.isEmpty,
         ].count(where: \.self)
         /// What the next kind of shapes may have. When there is not enough for all of them, each gets the same, and what it leaves goes to the others.
         func share(of isUsed: Bool) -> Int {
@@ -137,12 +139,15 @@ extension KaraokeLineAnimator {
         left -= themed.below.count + themed.above.count
         let thematic = thematicFXEvents(pieces, rows: layout.rows, look: looks[place], limit: share(of: !animation.thematicFX.isEmpty))
         left -= thematic.below.count + thematic.above.count
+        // 20j
+        let sung = sungFXEvents(pieces, look: looks[place], limit: share(of: !animation.syllableSungFX.isEmpty))
+        left -= sung.below.count + sung.above.count
         // 19r: what the guide sets off as it lands.
         let struck = landingEvents(pieces, look: looks[place], limit: share(of: landsWithShapes))
         left -= struck.below.count + struck.above.count
         let behind = backdropEvents(pieces, look: looks[place], limit: share(of: hasBackdrop))
         left -= behind.count
-        events[place] = behind + frame.below + drawn.below + themed.below + thematic.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + thematic.above + frame.above
+        events[place] = behind + frame.below + drawn.below + themed.below + thematic.below + sung.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + thematic.above + sung.above + frame.above
             + particleEvents(pieces, look: looks[place], limit: share(of: animation.particles != nil))
         return events
     }

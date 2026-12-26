@@ -156,13 +156,13 @@ extension ImportedKaraokeBlockEngine {
             return choreography?.leads(at: place, startMs: start, usesLanes: !isInLane) ?? (0, 0)
         }
         // 20e: the scenes of vocalists, and the lines that are on screen with one.
-        let isOnStage = staged.contains { !$0.isElsewhere && $0.sung?.scene != nil }
+        let isOnStage = staged.contains { !$0.isElsewhere && $0.sung?.staged != nil }
         if isOnStage {
             let plans = KaraokeScenePlan.plans(staged.indices.map { index in
                 var place = places[index]
                 if staged[index].lane.group >= 0 { (place.gapBeforeMs, place.gapAfterMs) = laneGaps(index) }
                 let sungMs = spans[index].startMs..<spans[index].endMs, leads: (inMs: Int, outMs: Int) = staged[index].sung == nil ? (0, 0) : leadTimes(index, at: place)
-                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, scene: staged[index].isElsewhere ? nil : staged[index].sung?.scene)
+                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, staged: staged[index].isElsewhere ? nil : staged[index].sung?.staged)
             })
             for index in staged.indices { places[index].scene = plans[index] }
         }
@@ -172,7 +172,7 @@ extension ImportedKaraokeBlockEngine {
             let own = staged[index], event = own.line.event, startCs = spans[index].startMs / 10, endCs = max(startCs + 1, spans[index].endMs / 10)
             func row(_ from: Int, _ to: Int, _ layer: Int, _ text: String) -> KaraokeScriptEvent {
                 KaraokeScriptEvent(
-                    layer: event.layer + layer + (isOnStage && staged[index].sung?.scene == nil ? 1 : 0), startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
+                    layer: event.layer + layer + (isOnStage && staged[index].sung?.staged == nil ? 1 : 0), startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
                     effect: "fx", text: text
                 )
             }

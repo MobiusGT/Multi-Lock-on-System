@@ -121,6 +121,10 @@ struct KaraokeAnimationEffects: View {
         case .particles: particles
         case .backdrop: backdrop
         case .scene: KaraokeLineSceneRow(steps: steps)
+        // 20j
+        case .sung:
+            KaraokeSungFXBar(steps: steps)
+            groups(browser.groups(of: part), of: part)
         }
     }
 
@@ -192,6 +196,9 @@ struct KaraokeAnimationEffects: View {
         // 19x
         case .thematic(let category):
             ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeThematicFXRow(kind: $0, steps: steps) }
+        // 20j
+        case .sung(let family):
+            ForEach(family.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeSungFXRow(kind: $0, steps: steps) }
         }
     }
 

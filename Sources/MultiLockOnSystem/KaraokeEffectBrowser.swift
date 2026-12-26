@@ -14,6 +14,8 @@ extension KaraokeAnimationEffects {
         case signature = "Signature FX", foodAnimal = "Food & Animal FX", transition = "Transitions", paired = "Paired Tracks", thematic = "Themed Pack FX"
         // 20e: one for the whole line, behind all of its texts.
         case scene = "Line Scene"
+        // 20j
+        case sung = "Sung FX"
 
         var help: String {
             switch self {
@@ -34,6 +36,7 @@ extension KaraokeAnimationEffects {
             case .transition: KaraokeTransitionEditor.help
             case .paired: KaraokePairedTrackEditor.help
             case .scene: KaraokeLineSceneRow.help
+            case .sung: KaraokeSungFXBar.help
             }
         }
 
@@ -69,6 +72,7 @@ extension KaraokeAnimationEffects {
             case .paired:
                 animation.pairedTrackFX.map { paired in (paired.opposingColorInversion ? ["Swapped Colors"] : []) + (paired.counterPanDeltaPx > 0 ? ["Counter-Pan"] : []) } ?? []
             case .scene: animation.scene.map { [$0.kind.title] } ?? []
+            case .sung: animation.sungFX.map(\.kind.title)
             }
         }
 
@@ -89,7 +93,7 @@ final class KaraokeEffectBrowser {
     /// The five slots, with both ends of the first one, and the whole line before them. 19n: signature effects are between them.
     enum Part: String, CaseIterable {
         case choreography = "Whole Line", transition = "Line Entry, Exit & Handoff", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat"
-        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", scene = "Line Scene", paired = "Paired Track Counter-FX", thematic = "Themed Pack FX"
+        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", scene = "Line Scene", paired = "Paired Track Counter-FX", thematic = "Themed Pack FX", sung = "Sung Effects"
 
         /// The ones that this part shows together.
         var slots: [KaraokeAnimationEffects.Slot] {
@@ -107,6 +111,7 @@ final class KaraokeEffectBrowser {
             case .particles: [.particles]
             case .backdrop: [.backdrop]
             case .scene: [.scene]
+            case .sung: [.sung]
             }
         }
 
@@ -124,6 +129,7 @@ final class KaraokeEffectBrowser {
             case .beat: KaraokeBeatCategory.allCases.map(Group.beat)
             case .particles: KaraokeParticleShapeCategory.allCases.map(Group.shape) + KaraokeParticlePathCategory.allCases.map(Group.path)
             case .backdrop: KaraokeBackdropCategory.allCases.map(Group.backdrop)
+            case .sung: KaraokeSungFXKind.Family.allCases.map(Group.sung)
             }
         }
 
@@ -140,6 +146,7 @@ final class KaraokeEffectBrowser {
         case signature(KaraokeSignatureCategory)
         case foodAnimal(KaraokeFoodAnimalFXCategory)
         case thematic(KaraokeThematicFXCategory)
+        case sung(KaraokeSungFXKind.Family)
 
         var title: String {
             switch self {
@@ -152,6 +159,7 @@ final class KaraokeEffectBrowser {
             case .signature(let category): category.title
             case .foodAnimal(let category): category.title
             case .thematic(let category): category.title
+            case .sung(let family): family.title
             }
         }
 
@@ -172,6 +180,7 @@ final class KaraokeEffectBrowser {
             case .signature(let category): category.kinds.map(\.searchOption)
             case .foodAnimal(let category): category.kinds.map { Option($0.title, $0.help) }
             case .thematic(let category): category.kinds.map { Option($0.title, $0.help) }
+            case .sung(let family): family.kinds.map { Option($0.title, $0.help) }
             }
         }
 
@@ -197,6 +206,7 @@ final class KaraokeEffectBrowser {
             case .signature(let category): return animation.signatures.filter { $0.kind.category == category }.map(\.kind.title)
             case .foodAnimal(let category): return animation.foodAnimalFX.filter { $0.kind.category == category }.map(\.kind.title)
             case .thematic(let category): return animation.thematicFX.filter { $0.kind.category == category }.map(\.kind.title)
+            case .sung(let family): return animation.sungFX.filter { $0.kind.family == family }.map(\.kind.title)
             }
         }
     }

@@ -1921,6 +1921,19 @@ Deterministic sample data in `SeedData.swift` (loaded when `APP_SEED=1` with `AP
 - 6 `ExtractionJob` records: `Episode_01_1080p_HEVC.mkv` (`.completed` with 3 probed audio tracks, 8 `SubtitleCue` records covering `Verified`, `OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Typeset`, `Unknown Term`, `STT Meaning Divergence`, `Translation QA` + aligned `STTSegment` tracks and per-stage cache telemetry), `Episode_02_1080p_HEVC.mkv` (`.queued`), `Movie_BD_Remux_1080p.mkv` (`.completed` Blu-ray MKV-embedded PGS with 3 subtitle tracks and 2 PGS cues), `OVA_Special_01_VobSub.idx` (`.queued` VobSub pair with companion `.mkv`), and the `11C-2b` S-055b Season Consistency episodes `Episode_03_1080p_HEVC.mkv` (`.completed`, 8 cues on `Sample Anime — JPN`) and `Episode_04_1080p_HEVC.mkv` (`.completed`, 3 cues on `Fansub B`) with deterministic glossary, honorifics, QC and font drift.
 - Seeded local model/worker cache state (`kotoba-whisper` + `audio`/`romanize` worker extras) and a 3-track `Sub Compare` session (`Blu-ray`, `Fansub A`, `Streaming`) with embedded JP CC reference layers, scene cuts, `LinePolishSuggestion` previews, `PsychoFramePlayerController` preview state, and a `Karaoke` `⌘9` session with original Full-size lyrics and a 4-line TV cut on `Episode_01`'s OP span (`Timing Fixer` `⌘7` and `AI Drafts` `⌘8` load from jobs or dropped files on demand).
 
+### S-152: 60 sung effects batch 1 (`20j`)
+As a karaoke typesetter, I want 60 effects that react to each sung syllable or run along the whole line (`E1`–`E60`) in seven genres, from **Fist Barrage** and **Radar Sweep** to **Googly Eyes**, **Endless Gates** and **Snow Globe**, so that a song can have the mood of its show without a script of my own.
+Checkpoint: `20j`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-124, S-126, S-129, S-133, S-144, S-145, S-147, S-149, S-151
+Acceptance:
+- [unit] `Milestone20jKitTests`: `KaraokeSungFXKind` has 60 effects in seven `Family` groups (`11 + 10 + 9 + 10 + 7 + 5 + 8`), 44 around a syllable and 16 for the whole line; `KaraokeAnimation.sungFX` stays out of files when it is empty, leaves out effects that this version does not know, puts values into range, and goes through `.gatx` without a change; every effect keeps `PlayerRules` at 720p, 1080p and 2160p in rows and columns, runs clockwise, starts at `0 0` without `\an5`, takes at most 12 shapes for a syllable (`KaraokeParticleLayer.maxPerSyllable`), and survives syllables of 10 ms and ones that start after their line ends.
+- [unit] The 16 line-wide effects share the stage and the 300 events of a Line Scene (`KaraokeStagedScene`): drawn once for Romaji, Japanese, ruby, a translation, two vocalists and paired texts, handed over at one moment or with one crossfade, with fewer props first and fewer layers next, and never fewer letters.
+- [unit] `.sungEffectsPack` (**Sung FX Pack**) goes last (50 categories, 559 curated presets, 20 showcases from all seven genres, none that follows the sound, `KaraokePreviewSample.version == 17`), and the 539 presets before it are byte for byte those of `579bd57`. `e1`–`e60`, titles and everyday words find each effect without a name of others in what is shown.
+- [unit] `Milestone20jRenderTests`: all 60 effects and all 20 presets draw in libass with Arial as the only font (`allowSystemFontFallback: false`), move, and stay below 1,500 events for a line. Numbers, codes, runes, sounds and calls are `\p1` drawings.
+- [UI] `Milestone20jAppTests`: **Sung Effects** in **Customize** has **Browse Sung FX…** with a genre menu and a search, a disclosure for each genre, and **Intensity**, **Density** and two colors for each effect. The popover, the checkbox and **Search Effects** each take one `⌘Z` step and leave lines with locked text alone.
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
