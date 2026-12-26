@@ -15,6 +15,9 @@ extension KaraokeWholeLineTransition {
         switch self {
         case .cardFlip, .cycloneFunnel: .perSyllable
         case .balloonFloatPop, .splitFlapBoard, .shatterReassembly: .perCharacter
+        case .bladeRain, .craneClaw: .perWord
+        case .floorUppercut, .lightByLight, .marchingBandSplit, .slotReels: .perSyllable
+        case .hingeUnfold, .crowBurst, .threadDescent, .pipePop: .perCharacter
         default: nil
         }
     }

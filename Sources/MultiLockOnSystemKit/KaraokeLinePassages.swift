@@ -145,7 +145,7 @@ extension KaraokeLineAnimator {
                 var spec = stage.spec
                 let parts = units(spec, pieces, rows: rows)
                 // 19u: a long line does not take longer than a short one, so its letters are all there before it is sung.
-                if case .transition(let kind) = stage.kind, kind.isPaced {
+                if case .transition(let kind) = stage.kind, kind.pacedUnit != nil {
                     let room = min(durationCs / 2 * 10, max(100, spare(pieces, isArrival: stage.isArrival)))
                     spec.staggerMs = min(spec.staggerMs, 6 * room / 10 / max(1, parts.units.count - 1))
                 } else if case .handoff(let handoff) = stage.kind, stage.isArrival, handoff.config.handoffMode.ownUnit != nil {
@@ -234,6 +234,10 @@ extension KaraokeLineAnimator {
         enum Kind: Equatable {
             /// A straight edge. The text is there on this side of it first, or last.
             case edge(LineDirection)
+            /// Across a row or column, starting at its baseline.
+            case fromBaseline
+            /// Three separate cropped views, or stacked ink, shadow and fill.
+            case preview, cels
             /// From the middle to both sides, along the direction of reading or across it.
             case split(isAcross: Bool)
             /// From both ends to the middle, with `\iclip`.
@@ -266,7 +270,7 @@ extension KaraokeLineAnimator {
         /// Whether the text is not where the line says.
         var movesText: Bool {
             switch kind {
-            case .tear, .drift, .ghosts, .slices: true
+            case .tear, .drift, .ghosts, .slices, .cels: true
             default: false
             }
         }

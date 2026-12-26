@@ -158,13 +158,13 @@ struct Milestone20iKitTests {
 
     @Test("16 curated Stylized Guides presets follow the first 523, span all 8 Batch 2 domains, stay < 1,500 events, pass PlayerRules & .gatx")
     func sixteenCuratedStylizedGuidePresets() throws {
-        #expect(KaraokePresetCategory.allCases.count == 51 && KaraokePresetCategory.allCases[48] == .stylizedGuides)
+        #expect(KaraokePresetCategory.allCases.count == 52 && KaraokePresetCategory.allCases[48] == .stylizedGuides)
         #expect(KaraokePresetCategory.stylizedGuides.title == "Stylized Guides")
-        #expect(KaraokePreviewSample.version == 18)
-        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 579)
+        #expect(KaraokePreviewSample.version == 19)
+        #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 599)
         #expect(Array(KaraokeAnimationPreset.curated[523..<539]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
-        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 579)
+        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 599)
 
         // All 8 Batch 2 domains represented with 2 showcase presets each.
         let domainSets: [(String, Set<String>)] = [
@@ -202,7 +202,7 @@ struct Milestone20iKitTests {
     @Test("20c fuzzy search and g91–g186 + shorthand aliases locate all 96 guides and 16 presets without OwnedWords leakage")
     func searchAndAliases() {
         #expect(KaraokeSearchCatalog.icons.count == 332)
-        #expect(KaraokeSearchCatalog.presets.count == 579)
+        #expect(KaraokeSearchCatalog.presets.count == 599)
 
         let iconIndex = KaraokeSearchIndex(KaraokeSearchCatalog.icons)
         let presetIndex = KaraokeSearchIndex(KaraokeSearchCatalog.presets)

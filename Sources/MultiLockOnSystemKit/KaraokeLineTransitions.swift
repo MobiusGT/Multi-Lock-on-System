@@ -33,6 +33,71 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
     case cardFlip
     /// A curtain or two spotlights, with confetti for the encore.
     case velvetCurtain
+
+    // T1–T6 TV & Film
+    case eyecatchPlate, previewCuts, celStack, filmLeader, storyboardToFinal, crtPowerOff
+    // T7–T13 Battle
+    case bladeRain, floorUppercut, flashStepApproach, chainHaul, decoySwap, wallBreak, cutInStrip
+    // T14–T20 Mecha
+    case catapultLaunch, dockingLatch, hangarLift, dropPods, selfDestruct, printHead, hingeUnfold
+    // T21–T26 Magic
+    case drawnHeartOrStar, grimoire, bloomingBud, keyholeOfLight, midnightStrike, teleportPad
+    // T27–T32 Supernatural
+    case swallowedByShadow, endlessSlidingDoors, candleOut, crowBurst, threadDescent, burningPaper
+    // T33–T42 Romance & Everyday Life
+    case loveLetter, passingTrain, umbrellaReveal, classroomCurtain, scatteredPhotos, calendarTear, chalkEraser, wakingEyes, windshieldWiper, shoreline
+    // T43–T46 Stage
+    case stageLift, lightByLight, mirrorBall, marchingBandSplit
+    // T47–T52 Games
+    case encounterSpiral, fallingBlocks, slotReels, craneClaw, bootLogo, pipePop
+    // T53–T60 Comedy & Sport
+    case twinkleInTheSky, cartoonDash, giantMallet, bananaSlip, fishingHook, driftPark, checkeredFlag, finishTape
+
+    public enum Group: String, CaseIterable, Sendable {
+        case classic = "Classic", epic = "Epic", creative = "Stagecraft"
+        case tvFilm = "TV & Film"
+        case battle = "Battle"
+        case mecha = "Mecha"
+        case magic = "Magic"
+        case supernatural = "Supernatural"
+        case romance = "Romance & Everyday Life"
+        case stage = "Stage"
+        case games = "Games"
+        case comedySport = "Comedy & Sport"
+
+        public var kinds: [KaraokeWholeLineTransition] { KaraokeWholeLineTransition.allCases.filter { $0.group == self } }
+    }
+
+    public var group: Group {
+        switch self {
+        case .conveyorRibbon, .gravitySlamBounce, .shatterReassembly, .cinematicLetterbox, .magneticVacuum, .pageFlipRevolving, .crossWipeCurtain: .classic
+        case .hyperBeamSweep, .angelicWings, .saberCrossCut, .cycloneFunnel, .cascadeCurtain, .mirrorShatter, .lockOnHUD,
+             .starfieldJump, .mangaPanel, .vhsTracking, .dimensionalPortal, .sumiBrush, .scrollUnroll, .battleShutter: .epic
+        case .balloonFloatPop, .splitFlapBoard, .paperPlaneFold, .cardFlip, .velvetCurtain: .creative
+        case .eyecatchPlate, .previewCuts, .celStack, .filmLeader, .storyboardToFinal, .crtPowerOff: .tvFilm
+        case .bladeRain, .floorUppercut, .flashStepApproach, .chainHaul, .decoySwap, .wallBreak, .cutInStrip: .battle
+        case .catapultLaunch, .dockingLatch, .hangarLift, .dropPods, .selfDestruct, .printHead, .hingeUnfold: .mecha
+        case .drawnHeartOrStar, .grimoire, .bloomingBud, .keyholeOfLight, .midnightStrike, .teleportPad: .magic
+        case .swallowedByShadow, .endlessSlidingDoors, .candleOut, .crowBurst, .threadDescent, .burningPaper: .supernatural
+        case .loveLetter, .passingTrain, .umbrellaReveal, .classroomCurtain, .scatteredPhotos, .calendarTear, .chalkEraser, .wakingEyes, .windshieldWiper, .shoreline: .romance
+        case .stageLift, .lightByLight, .mirrorBall, .marchingBandSplit: .stage
+        case .encounterSpiral, .fallingBlocks, .slotReels, .craneClaw, .bootLogo, .pipePop: .games
+        case .twinkleInTheSky, .cartoonDash, .giantMallet, .bananaSlip, .fishingHook, .driftPark, .checkeredFlag, .finishTape: .comedySport
+        }
+    }
+
+    var isPack: Bool {
+        switch group {
+        case .classic, .epic, .creative: false
+        default: true
+        }
+    }
+
+    /// Unit transitions which stagger in reading order and share the available lead.
+    var pacedUnit: CascadeUnit? { isPack || isPaced ? ownUnit : nil }
+
+    /// Stable T numbers follow the original 26 unnumbered transitions.
+    public var number: Int? { isPack ? Self.allCases.firstIndex(of: self).map { $0 - 25 } : nil }
 }
 
 public enum KaraokeBeamPalette: String, CaseIterable, Codable, Sendable {

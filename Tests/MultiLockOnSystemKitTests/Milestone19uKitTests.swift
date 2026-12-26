@@ -6,7 +6,7 @@ import Testing
 @Suite("19u Elements, balloons, creative effects and stagecraft")
 struct Milestone19uKitTests {
     private static let kinds = Array(KaraokeSignatureFXKind.allCases[36...])
-    private static let cuts = Array(KaraokeWholeLineTransition.allCases[21...])
+    private static let cuts = Array(KaraokeWholeLineTransition.allCases[21..<26])
 
     private static func shapes(_ animation: KaraokeAnimation, _ fill: KaraokeTagStyle = .kf) -> [ScriptEvent] { Song.events(Song.karaoke(animation, fill)).filter(\.isShape) }
 
@@ -26,7 +26,7 @@ struct Milestone19uKitTests {
     @Test("Everything new comes after everything old, and the shelves show all of it")
     func catalog() {
         let presets = KaraokePresetCategory.elementsAndStage.flatMap(\.presets), signatures = presets.flatMap(\.animation.signatures), stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 37 && KaraokeAnimationPreset.curated[390..<427] == presets[...] && KaraokePreviewSample.version == 18)
+        #expect(presets.count == 37 && KaraokeAnimationPreset.curated[390..<427] == presets[...] && KaraokePreviewSample.version == 19)
         #expect(KaraokeSignatureFXKind.allCases[35] == .mangaImpact && Self.kinds.count == 9 && Self.kinds.allSatisfy { $0.category == .creative })
         #expect(KaraokeWholeLineTransition.allCases[20] == .battleShutter && Self.cuts == [.balloonFloatPop, .splitFlapBoard, .paperPlaneFold, .cardFlip, .velvetCurtain])
         #expect(KaraokeSignatureOption.allCases.suffix(2) == [.popAndVanish, .colorReveal] && KaraokePresetCategory.allCases[36..<39] == KaraokePresetCategory.elementsAndStage[...])

@@ -64,7 +64,7 @@ extension KaraokePresetCategory {
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
         case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks, .stylizedGuides: .action
-        case .lineScenes, .sungEffectsPack, .stylizedSungFX: .music
+        case .lineScenes, .sungEffectsPack, .stylizedSungFX, .transitionPack: .music
         }
     }
 
@@ -112,6 +112,7 @@ extension KaraokePresetCategory {
         case .guidePacks: "bounce guide pack icon warriors mecha magical yokai gothic school summer sports travel"
         case .stylizedGuides: "bounce guide stylized icon music tabletop food treats aquatic wildlife blades masks keepsakes gadgets magic cards vehicles oddities"
         case .sungEffectsPack: "sung syllable effect battle mecha magical comedy horror old Japan stage"
+        case .transitionPack: "entry exit transitions handoffs"
         case .stylizedSungFX: "sung syllable effect shonen action mecha sci fi magic fantasy mood drama comedy"
         }
     }
@@ -162,7 +163,7 @@ public enum KaraokeSearchCatalog {
         for fx in animation.sungFX { tags += [fx.kind.title, fx.kind.family.title, fx.kind.searchTheme.rawValue, fx.kind.searchGroup, fx.kind.tags] }
         if let line = animation.lineTransition {
             for cut in [line.entryTransition, line.exitTransition].compactMap({ $0 }) {
-                tags += [cut.title, cut.searchTheme.rawValue]
+                tags += [cut.title, cut.searchTheme.rawValue, cut.group.rawValue]
             }
             if line.handoffMode != .none { tags.append(line.handoffMode.title) }
             if let beam = line.beamPalette { tags.append(beam.title) }
@@ -288,7 +289,7 @@ public enum KaraokeSearchCatalog {
         }
         for transition in KaraokeWholeLineTransition.allCases {
             let theme = transition.searchTheme
-            add(.transition(transition), "transition." + transition.rawValue, transition.title, "Line Transition", theme, ["entry", "exit", "sweep"])
+            add(.transition(transition), "transition." + transition.rawValue, transition.title, "Transitions & Handoffs", theme, ["entry", "exit", "sweep", transition.group.rawValue])
         }
         for mode in KaraokeLineHandoffMode.allCases where mode != .none {
             add(.handoff(mode), "handoff." + mode.rawValue, mode.title, "Handoff", mode.searchTheme,
@@ -337,7 +338,16 @@ private extension KaraokeWholeLineTransition {
         case .velvetCurtain, .cascadeCurtain, .crossWipeCurtain: .music
         case .cardFlip, .battleShutter, .vhsTracking: .gaming
         case .dimensionalPortal, .angelicWings: .magic
-        default: .iconic
+        default:
+            switch group {
+            case .battle, .comedySport: .action
+            case .mecha: .mecha
+            case .magic, .supernatural: .magic
+            case .romance: .nature
+            case .stage: .music
+            case .games: .gaming
+            default: .iconic
+            }
         }
     }
 }
@@ -491,6 +501,66 @@ public extension KaraokeWholeLineTransition {
         case .paperPlaneFold: "Origami Fold & Paper Plane"
         case .cardFlip: "Tarot & Playing-Card Flip"
         case .velvetCurtain: "Velvet Curtain & Spotlights"
+        case .eyecatchPlate: "Eyecatch Plate"
+        case .previewCuts: "Preview Cuts"
+        case .celStack: "Cel Stack"
+        case .filmLeader: "Film Leader"
+        case .storyboardToFinal: "Storyboard to Final"
+        case .crtPowerOff: "CRT Power-Off"
+        case .bladeRain: "Blade Rain"
+        case .floorUppercut: "Floor Uppercut"
+        case .flashStepApproach: "Flash-Step Approach"
+        case .chainHaul: "Chain Haul"
+        case .decoySwap: "Decoy Swap"
+        case .wallBreak: "Wall Break"
+        case .cutInStrip: "Cut-In Strip"
+        case .catapultLaunch: "Catapult Launch"
+        case .dockingLatch: "Docking Latch"
+        case .hangarLift: "Hangar Lift"
+        case .dropPods: "Drop Pods"
+        case .selfDestruct: "Self-Destruct"
+        case .printHead: "Print Head"
+        case .hingeUnfold: "Hinge Unfold"
+        case .drawnHeartOrStar: "Drawn Heart or Star"
+        case .grimoire: "Grimoire"
+        case .bloomingBud: "Blooming Bud"
+        case .keyholeOfLight: "Keyhole of Light"
+        case .midnightStrike: "Midnight Strike"
+        case .teleportPad: "Teleport Pad"
+        case .swallowedByShadow: "Swallowed by Shadow"
+        case .endlessSlidingDoors: "Endless Sliding Doors"
+        case .candleOut: "Candle Out"
+        case .crowBurst: "Crow Burst"
+        case .threadDescent: "Thread Descent"
+        case .burningPaper: "Burning Paper"
+        case .loveLetter: "Love Letter"
+        case .passingTrain: "Passing Train"
+        case .umbrellaReveal: "Umbrella Reveal"
+        case .classroomCurtain: "Classroom Curtain"
+        case .scatteredPhotos: "Scattered Photos"
+        case .calendarTear: "Calendar Tear"
+        case .chalkEraser: "Chalk Eraser"
+        case .wakingEyes: "Waking Eyes"
+        case .windshieldWiper: "Windshield Wiper"
+        case .shoreline: "Shoreline"
+        case .stageLift: "Stage Lift"
+        case .lightByLight: "Light by Light"
+        case .mirrorBall: "Mirror Ball"
+        case .marchingBandSplit: "Marching Band Split"
+        case .encounterSpiral: "Encounter Spiral"
+        case .fallingBlocks: "Falling Blocks"
+        case .slotReels: "Slot Reels"
+        case .craneClaw: "Crane Claw"
+        case .bootLogo: "Boot Logo"
+        case .pipePop: "Pipe Pop"
+        case .twinkleInTheSky: "Twinkle in the Sky"
+        case .cartoonDash: "Cartoon Dash"
+        case .giantMallet: "Giant Mallet"
+        case .bananaSlip: "Banana Slip"
+        case .fishingHook: "Fishing Hook"
+        case .driftPark: "Drift Park"
+        case .checkeredFlag: "Checkered Flag"
+        case .finishTape: "Finish Tape"
         }
     }
 }

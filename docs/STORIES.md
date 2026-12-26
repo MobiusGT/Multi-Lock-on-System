@@ -1945,6 +1945,17 @@ As a karaoke typesetter, I want to find a sung effect by name, number or familia
 
 Status: done
 
+### S-154: 60 line transitions in nine genres (`20l`)
+
+As a karaoke typesetter, I want to find a transition by name, genre or number and choose how a line enters and leaves independently.
+
+- **Line Entry, Exit & Handoff** groups the original 26 transitions with **TV & Film**, **Battle**, **Mecha**, **Magic**, **Supernatural**, **Romance & Everyday Life**, **Stage**, **Games** and **Comedy & Sport**. **Browse Transitions…** and **Transitions & Handoffs** find `T1`–`T60` and shorthand. Each selection takes one undo step and leaves text locks intact.
+- **Rendering** uses whole centiseconds, rectangular wipes, vector digits and ticks, a blur limit of 10 and the existing line budget. Drawings turn with the column and stay above a Line Scene.
+- **Transitions Pack** adds 20 presets with Follow the Sound off, for 599 presets in 52 categories. Card previews use version 19.
+- **Verification** covers entry and exit in libass, short lines, single-font inspection, preset sharing, search, undo and byte parity for the 579 earlier presets of `41c892f`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

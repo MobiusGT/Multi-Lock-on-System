@@ -33,7 +33,7 @@ extension KaraokeLineAnimator {
             if kind == .cycloneFunnel { spec.unit = .perSyllable }
             if kind == .shatterReassembly { (spec.unit, spec.order) = (.perCharacter, .seededRandom) }
             // 19u: one after the other from the start of the line, or all balloons at once.
-            if kind.isPaced, let own = kind.ownUnit {
+            if let own = kind.pacedUnit {
                 (spec.unit, spec.staggerMs) = (own, own == .perSyllable ? 45 : 24)
                 if kind == .balloonFloatPop, transition.balloonsPopTogether == true { spec.staggerMs = 0 }
             }
@@ -149,6 +149,8 @@ extension KaraokeLineAnimator {
         case .transition(.crossWipeCurtain):
             // The seam goes the same way both times, so the next line opens where this one closes.
             veil(.edge(isArrival ? .left : .right), isArrival ? [(0, 0), (1, 1)] : [(0, 1), (1, 0)])
+        case .transition(let kind) where kind.isPack:
+            addPackMotion(kind, passage, place, at: time, isClear: isClear, center: center, to: &motion)
         case .transition(let kind):
             let config = animation.lineTransition ?? .init()
             let opening: Path = [(0, 0), (1, 1)]
@@ -398,6 +400,11 @@ extension KaraokeLineAnimator {
                 for event in handoffShapes(handoff, passage: passage, isArrival: isArrival, window: window, frame: frame, layout: layout, look: look, limit: room) {
                     if event.layer <= look.layer { below.append(event) } else { above.append(event) }
                 }
+            case .transition(let kind) where kind.isPack:
+                let room = min(limit, particleLimit) / max(1, passages.count)
+                let art = packShapes(kind, passage, layer: look.layer, limit: room)
+                below += art.below
+                above += art.above
             case .transition(let kind):
                 let room = min(limit, particleLimit) / max(1, passages.count)
                 guard room > 0 else { continue }

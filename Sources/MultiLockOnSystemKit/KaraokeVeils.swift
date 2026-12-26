@@ -6,6 +6,11 @@ import Foundation
 extension KaraokeLineAnimator {
     /// The copies of a text while it comes in or goes out, from the lowest up. One, for most ways.
     func copies(_ veils: [Veil], look: Look) -> [Stroke] {
+        if look.colors != nil, let cel = veils.first(where: { $0.kind == .cels }) {
+            let ink = Stroke(paint: .solid("&H342222&"), tags: "\\shad0\\1a&HFF&", slide: cel.open.map { fontSize * 0.45 * ($0 - 1) })
+            let shade = Stroke(paint: .solid("&H814338&"), tags: "\\shad0", slide: cel.open.map { fontSize * min(0.55, 1 - $0) })
+            return [shade, ink, .usual]
+        }
         guard look.colors != nil, let veil = veils.first(where: { $0.kind == .light || $0.isGhost }) else {
             // The glow of a line that is mostly dark would give it away.
             return veils.contains { $0.kind == .light } ? [Stroke(clip: { _ in Stroke.Clip(along: veils.first { $0.kind == .light }.map(light)) })] : [.usual]
@@ -88,6 +93,12 @@ extension KaraokeLineAnimator {
         }
         let own = (along: along(veil.frame), across: across(veil.frame))
         switch veil.kind {
+        case .preview:
+            let left = own.along.lowerBound, width = own.along.upperBound - left
+            let from = veil.open.map { left + width * [0, 0.54, 0.27, 0][Int($0)] }
+            let to = veil.open.map { left + width * [0.46, 1, 0.73, 1][Int($0)] }
+            return ((from, to), nil)
+        case .fromBaseline: return (nil, edge(own.across, isFromStart: isVertical))
         case .edge(let direction):
             let isStart = direction == .left || direction == .up, isUsual = direction == .left || direction == .right
             // A side that nobody chose is the one of reading. A column also goes down then.

@@ -15,6 +15,7 @@ struct KaraokeTransitionEditor: View {
         + KaraokeLineHandoffMode.allCases.filter { $0 != .none }.map { .init($0.title, $0.help) } + KaraokeKnockOffPhysics.allCases.map { .init($0.title, $0.help) }
 
     @State private var showsDetails = true
+    @State private var isBrowsing = false
     let steps: KaraokeChoiceSteps
     /// A song keeps its choreography when it has no transitions.
     var isInSong = false
@@ -22,8 +23,16 @@ struct KaraokeTransitionEditor: View {
     var body: some View {
         let shown = config
         WrappingRow(spacing: Space.md) {
-            picker("Enters With", [nil] + KaraokeWholeLineTransition.allCases.map(Optional.some), \.entryTransition, help: "How the whole line enters the picture") { $0?.title ?? "None" }
-            picker("Leaves With", [nil] + KaraokeWholeLineTransition.allCases.map(Optional.some), \.exitTransition, help: "How the whole line leaves the picture") { $0?.title ?? "None" }
+            transitionMenu("Enters With", exit: false)
+            transitionMenu("Leaves With", exit: true)
+            Button("Browse Transitions…", systemImage: "magnifyingglass") { isBrowsing = true }
+                .help("Find a transition by name, genre or number for either end of the line")
+                .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
+                    KaraokeTransitionChooser(config: config) { kind, exit in
+                        select(kind, exit: exit)
+                        isBrowsing = false
+                    }
+                }
         }
         let active = [shown.entryTransition, shown.exitTransition].compactMap { $0 }
         if !Set(active).isDisjoint(with: [.hyperBeamSweep, .saberCrossCut, .mirrorShatter, .lockOnHUD, .balloonFloatPop, .cardFlip, .velvetCurtain]) {
@@ -128,6 +137,28 @@ struct KaraokeTransitionEditor: View {
 
     private var config: KaraokeLineTransitionConfig { steps.now.animation.lineTransition ?? KaraokeLineTransitionConfig() }
 
+    func select(_ kind: KaraokeWholeLineTransition?, exit: Bool) {
+        steps.change { choice in
+            Self.change(&choice, isInSong) {
+                if exit { $0.exitTransition = kind } else { $0.entryTransition = kind }
+            }
+        }
+    }
+
+    private func transitionMenu(_ title: String, exit: Bool) -> some View {
+        let selected = Binding(get: { exit ? config.exitTransition : config.entryTransition }, set: { select($0, exit: exit) })
+        return Picker(title, selection: selected) {
+            Text("None").tag(KaraokeWholeLineTransition?.none)
+            ForEach(KaraokeWholeLineTransition.Group.allCases, id: \.self) { group in
+                Section(group.rawValue) {
+                    ForEach(group.kinds, id: \.self) { kind in Text(kind.title).tag(Optional.some(kind)) }
+                }
+            }
+        }
+        .fixedSize()
+        .help(exit ? "How the whole line leaves the picture" : "How the whole line enters the picture")
+    }
+
     private static func change(_ choice: inout KaraokeAnimationChoice, _ isInSong: Bool, _ make: (inout KaraokeLineTransitionConfig) -> Void) {
         var config = choice.animation.lineTransition ?? KaraokeLineTransitionConfig()
         make(&config)
@@ -195,5 +226,115 @@ struct KaraokePairedTrackEditor: View {
         make(&config)
         choice.animation.pairedTrackFX = config
         if isInSong, choice.animation.choreography == nil { choice.animation.choreography = KaraokeLineChoreography(entrance: nil) }
+    }
+}
+
+/// The menu and the browser share a single choice step. Filtering never edits the line.
+struct KaraokeTransitionChooser: View {
+    typealias Kind = KaraokeWholeLineTransition
+
+    enum GenreFilter: Hashable, Identifiable {
+        case all, genre(Kind.Group)
+        static let allCases = [.all] + Kind.Group.allCases.map(Self.genre)
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .all: "All Genres"
+            case .genre(let group): group.rawValue
+            }
+        }
+        var groups: [Kind.Group] {
+            switch self {
+            case .all: Kind.Group.allCases
+            case .genre(let group): [group]
+            }
+        }
+    }
+
+    static let entries: [KaraokeSearchEntry<Kind>] = KaraokeSearchCatalog.effects.compactMap { item in
+        guard case .transition(let kind) = item.value else { return nil }
+        return .init(id: item.id, title: item.title, subtitle: kind.group.rawValue, groupTitle: item.groupTitle,
+                     themeBucket: item.themeBucket, keywords: item.keywords + [kind.help(isExit: false), kind.help(isExit: true)], value: kind)
+    }
+    static let searchIndex = KaraokeSearchIndex(entries)
+
+    static func filtered(query: String, genre: GenreFilter) -> [Kind] {
+        guard !KaraokeSearchEngine.tokens(query).isEmpty else { return genre.groups.flatMap(\.kinds) }
+        return KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+    }
+
+    let config: KaraokeLineTransitionConfig
+    let choose: (Kind, Bool) -> Void
+    @State private var search = ""
+    @State private var genre: GenreFilter = .all
+    @State private var exit = false
+
+    var body: some View {
+        let searching = !KaraokeSearchEngine.tokens(search).isEmpty
+        let matches = searching ? Self.filtered(query: search, genre: genre) : nil
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Picker("Apply to", selection: $exit) {
+                Text("Enters With").tag(false)
+                Text("Leaves With").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .help("Choose which end of the line to change")
+            .padding(.horizontal, Space.lg)
+            .padding(.top, Space.md)
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Genre", options: GenreFilter.allCases, selection: $genre, help: "Filter transitions by genre") { $0.title }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .disabled(searching)
+                KaraokeSearchBar(title: "Search Transitions", text: $search, count: matches?.count)
+            }
+            .padding(.horizontal, Space.lg)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.xs) {
+                    if let matches {
+                        if matches.isEmpty { Label("No matching transitions", systemImage: "magnifyingglass").foregroundStyle(.secondary) }
+                        ForEach(matches, id: \.self) { row($0, showsGenre: true) }
+                    } else {
+                        ForEach(genre.groups, id: \.self) { group in
+                            Text(group.rawValue)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                                .padding(.top, Space.sm)
+                            ForEach(group.kinds, id: \.self) { row($0, showsGenre: false) }
+                        }
+                    }
+                }
+                .padding(.horizontal, Space.lg)
+                .padding(.bottom, Space.lg)
+            }
+            .frame(height: LayoutMetric.karaokeCardsHeight)
+        }
+        .frame(width: LayoutMetric.sheetCompact)
+    }
+
+    private func row(_ kind: Kind, showsGenre: Bool) -> some View {
+        let selected = kind == (exit ? config.exitTransition : config.entryTransition)
+        return Button { choose(kind, exit) } label: {
+            HStack(alignment: .top, spacing: Space.sm) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? Palette.accent : .secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(kind.title).font(.callout)
+                    if showsGenre { Text(kind.group.rawValue).font(.caption2).foregroundStyle(.secondary) }
+                    Text(kind.help(isExit: exit)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(selected ? Surface.card : Color.clear, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(kind.help(isExit: exit))
     }
 }
