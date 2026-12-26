@@ -32,7 +32,7 @@ public enum KaraokeGATXCodec {
     public static let format = "mls-gatx"
     public static let schemaVersion = 1
     public static let maxBytes = 5 * 1_048_576
-    public static let maxPresets = 500
+    public static let maxPresets = 1_000
     /// The file of all saved presets can hold many packs.
     static let maxStoreBytes = 64 * 1_048_576
     static let maxTemplateRows = 400

@@ -43,8 +43,8 @@ extension KaraokeLineAnimator {
     func signatureShapes(
         _ pieces: [KaraokeLineLayout.Piece], rows: [CGRect], look: Look, limit: Int
     ) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
-        let effects = animation.signatures.filter { $0.kind.hasShapes && $0.kind.category != .iconic }
-        let iconic = animation.signatures.filter { $0.kind.category == .iconic }
+        let effects = animation.signatures.filter { $0.kind.hasShapes && !$0.kind.hasIconicArt }
+        let iconic = animation.signatures.filter(\.kind.hasIconicArt)
         let limit = min(limit, particleLimit)
         guard !effects.isEmpty || !iconic.isEmpty, let colors = look.colors, limit > 0 else { return ([], []) }
         // The frame is for all of the line, so it comes first.
@@ -194,7 +194,7 @@ extension KaraokeLineAnimator {
 
 extension KaraokeSignatureFXKind {
     /// Whether it draws shapes with `\p1`.
-    public var hasShapes: Bool { category == .iconic || self == .windSweptStardust || self == .syllableToMist || self == .driveParticleSurge || self == .dropInCollisionExplode || self == .emblemBannerFrame }
+    public var hasShapes: Bool { hasIconicArt || self == .windSweptStardust || self == .syllableToMist || self == .driveParticleSurge || self == .dropInCollisionExplode || self == .emblemBannerFrame }
 }
 
 extension CompositeVectorIcon {

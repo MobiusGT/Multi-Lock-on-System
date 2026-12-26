@@ -108,6 +108,39 @@ struct KaraokeSignatureAppTests {
         #expect(model.karaokeRenderConfig.animation.lineTransition == .init(entry: .hyperBeamSweep, exit: .mirrorShatter))
     }
 
+    @Test("19u An element has styles, details open and close, and balloons, cards and shows undo in one step", .timeLimit(.minutes(1)))
+    func creativeControls() async throws {
+        let page = try await openPage(), model = page.model
+        defer { page.close() }
+        try await page.press("Signature Kinetics · None") { !page.buttons("Elements, Balloons & Creative").isEmpty }
+        try await page.press("Elements, Balloons & Creative") { !page.buttons("Elemental Force", role: .checkBox).isEmpty }
+        try check(page, "Elemental Force")
+        try await page.wait("Element controls") { page.describes("Element") && page.describes("Style") && page.describes("Elemental Force Size") && page.describes("Flames lick up behind each syllable.") }
+        #expect(model.karaokeRenderConfig.animation[signature: .elementalForce]?.element == .flameTongues)
+        try await page.press("Elemental Force Details") { !page.describes("Elemental Force Size") }
+        try await page.press("Elemental Force Details") { page.describes("Elemental Force Size") }
+        model.karaokeAnimationChoice.animation[signature: .elementalForce]?.setElement(.eclipseCorona)
+        try await page.wait("Another style") { page.describes("A black sun with a crown of light, and a diamond at its edge.") }
+        try check(page, "Balloon Inflate & Pop")
+        try await page.wait("Balloon controls") { page.describes("Balloon Inflate & Pop Size") || page.describes("Mode") }
+        try await closeStep(page)
+        try check(page, "Neon Tube Buzz & Ignite")
+        try await page.wait("Neon") { model.karaokeRenderConfig.animation[signature: .neonTubeIgnite] != nil }
+        try await undo(page)
+        #expect(model.karaokeRenderConfig.animation[signature: .neonTubeIgnite] == nil && model.karaokeRenderConfig.animation[signature: .balloonInflatePop] != nil)
+
+        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Enters With") }
+        model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .velvetCurtain, exit: .balloonFloatPop)
+        try await page.wait("Show and balloons") { page.describes("Show") && !page.buttons("Encore Confetti", role: .checkBox).isEmpty && !page.buttons("Pop Together", role: .checkBox).isEmpty && !page.describes("Cards") }
+        try await closeStep(page)
+        try check(page, "Pop Together")
+        try await page.wait("Together") { model.karaokeRenderConfig.animation.lineTransition?.balloonsPopTogether == true }
+        try await undo(page)
+        #expect(model.karaokeRenderConfig.animation.lineTransition == .init(entry: .velvetCurtain, exit: .balloonFloatPop))
+        model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .cardFlip)
+        try await page.wait("Cards") { page.describes("Cards") && !page.describes("Show") && page.buttons("Pop Together", role: .checkBox).isEmpty }
+    }
+
     @Test("Transitions, handoffs and pairs have rows of their own, and the choreography comes and goes with them", .timeLimit(.minutes(1))) func transitions() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }

@@ -11,6 +11,7 @@ extension KaraokeSignatureCategory {
         case .impacts: "Outline & Impact"
         case .particles: "Particles & Emblems"
         case .iconic: "Mecha, Cyber & Anime"
+        case .creative: "Elements, Balloons & Creative"
         }
     }
 
@@ -56,6 +57,15 @@ extension KaraokeSignatureFXKind {
         case .spiritChain: "Spirit Chain Lock & Shatter"
         case .cathedralMosaic: "Cathedral Stained-Glass Mosaic"
         case .mangaImpact: "Manga Impact Frame & Speedlines"
+        case .elementalForce: "Elemental Force"
+        case .balloonInflatePop: "Balloon Inflate & Pop"
+        case .neonTubeIgnite: "Neon Tube Buzz & Ignite"
+        case .kintsugiCrackGlow: "Kintsugi Gold Crack Glow"
+        case .constellationMap: "Constellation Connect-the-Dots"
+        case .spectrumBars: "EQ Spectrum Bars"
+        case .terminalCursor: "Retro Terminal Cursor"
+        case .mercuryDrip: "Liquid Mercury Drip"
+        case .rubberHoseMarch: "Rubber-Hose March"
         }
     }
 
@@ -97,6 +107,15 @@ extension KaraokeSignatureFXKind {
         case .spiritChain: "Metal links rattle on each beat and fly apart at the end"
         case .cathedralMosaic: "Colored glass assembles into a rose window"
         case .mangaImpact: "Radial strokes frame each beat at the edges of the picture"
+        case .elementalForce: "Fire, water, lightning, wind, ice, earth, blossom or light around each syllable, in four styles each"
+        case .balloonInflatePop: "Each syllable swells into a shiny balloon and pops as it ends"
+        case .neonTubeIgnite: "Dark glass tubes flicker twice and light up as they are sung"
+        case .kintsugiCrackGlow: "Letters turn to dark ceramic, and seams of gold run across them"
+        case .constellationMap: "A star lights up for each syllable, and threads of light join them into a map"
+        case .spectrumBars: "Bars dance behind each syllable. They follow the voice with Follow the Sound"
+        case .terminalCursor: "A block cursor stamps each syllable in glowing phosphor and blinks behind it"
+        case .mercuryDrip: "The letters turn to liquid silver, sag and drip"
+        case .rubberHoseMarch: "Every syllable hops and squashes in time, like an old cartoon"
         }
     }
 
@@ -113,7 +132,8 @@ extension KaraokeSignatureFXKind {
         case .hollowOutlineFill: "After It Is Sung"
         case .syllableToMist: "Mist"
         case .driveParticleSurge, .plasmaWings, .powerAura: "Colors"
-        case .octagonalBarrier, .prismaticWing: "Mode"
+        case .octagonalBarrier, .prismaticWing, .balloonInflatePop: "Mode"
+        case .elementalForce, .neonTubeIgnite, .kintsugiCrackGlow, .constellationMap, .spectrumBars, .terminalCursor, .mercuryDrip, .rubberHoseMarch: ""
         case .orbitalPyramidShield, .cyberJack, .seraphPlume, .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: ""
         case .cameraBeatPulse, .carouselOrbit3D, .growingGlowWake, .spiralVortexPeel, .mirrorFloorReflection, .echoStrobeTrail, .verticalRubberStretch, .slingshotDipBurst,
              .windSweptStardust, .microJitterPop: ""
@@ -133,12 +153,17 @@ extension KaraokeSignatureFXKind {
         case .verticalRubberStretch: ("Keep the Volume", "A syllable gets narrower while it is tall")
         case .syllableToMist: ("Sweep Back", "The mist blows back over the syllables that were sung. Off, it rises")
         case .emblemBannerFrame: ("Beaded Rail", "A row of beads fills below the line while it is sung")
+        case .neonTubeIgnite: ("Buzz While Lit", "The light trembles until the syllable is over")
+        case .constellationMap: ("Keep the Map", "Stars and threads stay until the line is gone. Off, they fade one by one")
+        case .spectrumBars: ("Floor Reflection", "The bars have a reflection below them. Off, a mark shows the highest level")
+        case .terminalCursor: ("Type It In", "Nobody sees a syllable before the cursor gets there")
+        case .rubberHoseMarch: ("March Along", "The syllables next to the sung one keep time with small steps")
         default: nil
         }
     }
 
     /// The names of its colors.
-    func colorTitle(_ place: Int) -> String { usualColors.count == 1 ? "Color" : ["First Copy", "Second Copy", "Third Copy"][min(place, 2)] }
+    func colorTitle(_ place: Int) -> String { usualColors.count == 1 ? "Color" : category == .creative ? ["Main Color", "Accent"][min(place, 1)] : ["First Copy", "Second Copy", "Third Copy"][min(place, 2)] }
 }
 
 extension KaraokeSignatureOption {
@@ -188,6 +213,8 @@ extension KaraokeSignatureOption {
         case .azureGod: "Azure God"
         case .rose: "Rose"
         case .silverInstinct: "Silver Instinct"
+        case .popAndVanish: "Pop & Vanish"
+        case .colorReveal: "Inflate, Pop & Color Reveal"
         }
     }
 }
@@ -278,6 +305,11 @@ extension KaraokeWholeLineTransition {
         case .sumiBrush: "Sumi-e Calligraphy Brush Wipe"
         case .scrollUnroll: "Ink-Wash Scroll Unroll"
         case .battleShutter: "Retro RPG Battle-Shutter Wipe"
+        case .balloonFloatPop: "Balloon Float & Pop"
+        case .splitFlapBoard: "Split-Flap Departure Board"
+        case .paperPlaneFold: "Origami Fold & Paper Plane"
+        case .cardFlip: "Tarot & Playing-Card Flip"
+        case .velvetCurtain: "Velvet Curtain & Spotlights"
         }
     }
 
@@ -304,6 +336,11 @@ extension KaraokeWholeLineTransition {
         case .sumiBrush: "A broad ink brush sweeps across the words"
         case .scrollUnroll: "A painted scroll rolls along the row"
         case .battleShutter: "Two rows of shutters meet along the middle"
+        case .balloonFloatPop: isExit ? "Each letter floats up in a balloon, and they pop from left to right" : "Each letter floats in from below in a balloon that pops at its place"
+        case .splitFlapBoard: isExit ? "Flaps fall three times over each letter, until the board is empty" : "Flaps fall three times until each letter is there"
+        case .paperPlaneFold: isExit ? "Is folded flat and flies out of the picture as a paper plane" : "A paper plane lands and unfolds into the line"
+        case .cardFlip: isExit ? "Each syllable is on a card that turns its back to you" : "A card for each syllable turns over and shows it"
+        case .velvetCurtain: isExit ? "A curtain closes over it, or two spotlights leave it" : "A curtain parts, or two spotlights cross and find it"
         }
     }
 }

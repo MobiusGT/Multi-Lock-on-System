@@ -157,7 +157,7 @@ final class KaraokeEffectBrowser {
             case .shape(let category): category.shapes.map { Option($0.title) }
             case .path(let category): category.paths.map { Option($0.title, $0.help) }
             case .backdrop(let category): category.variants.map { Option($0.title, $0.help) }
-            case .signature(let category): category.kinds.map { Option($0.title, $0.help) }
+            case .signature(let category): category.kinds.map(\.searchOption)
             case .foodAnimal(let category): category.kinds.map { Option($0.title, $0.help) }
             }
         }

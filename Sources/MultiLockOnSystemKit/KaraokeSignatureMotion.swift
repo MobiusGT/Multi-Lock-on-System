@@ -144,6 +144,9 @@ extension KaraokeLineAnimator {
                  .windSweptStardust, .emblemBannerFrame: break
             case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
              .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: break
+            // 19u
+            case .balloonInflatePop, .neonTubeIgnite, .kintsugiCrackGlow, .terminalCursor, .mercuryDrip, .rubberHoseMarch: addCreative(effect, piece, start: start, end: end, &motion)
+            case .elementalForce, .constellationMap, .spectrumBars: break
             }
         }
     }

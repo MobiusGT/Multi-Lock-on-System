@@ -440,13 +440,13 @@ extension KaraokeLineChoreography {
     /// Whether a side needs events for single words, syllables or letters.
     var splitsLine: Bool {
         [entrance, shownExit].contains { $0.map { $0.shownUnit != .wholeLine || $0.effect == .splitHalfConverge } ?? false }
-            || hasLetterTransition || transition?.entryTransition == .cycloneFunnel || transition?.exitTransition == .cycloneFunnel
+            || hasOwnUnits { _ in true }
     }
     /// Whether the places of single letters count.
-    var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasLetterTransition }
+    var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasOwnUnits { $0 == .perCharacter } }
     /// 19n: whether it has something to do with a line that is close.
     var handsOver: Bool { transition.map { $0.handoffMode != .none } == true }
-    private var hasLetterTransition: Bool { transition?.entryTransition == .shatterReassembly || transition?.exitTransition == .shatterReassembly }
+    private func hasOwnUnits(_ fits: (CascadeUnit) -> Bool) -> Bool { [transition?.entryTransition, transition?.exitTransition].contains { $0?.ownUnit.map(fits) == true } }
 }
 
 extension KaraokeAnimation {

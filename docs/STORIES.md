@@ -1744,6 +1744,21 @@ Screens include Karaoke, Sub Review (**Karaoke Animation**) and Song Blocks.
 
 Status: done
 
+### S-137 Eight elements in 32 styles, balloons, creative effects and stage transitions (`19u`)
+As a karaoke typesetter, I want to choose an element and one of its styles, let words swell and pop like balloons, and bring lines on like a stage show, so songs look different from each other without a shape that repeats twice in a row.
+
+Checkpoint `19u`
+Screens include Karaoke, Sub Review (**Karaoke Animation**) and Song Blocks.
+
+- [unit] `Milestone19uKitTests` covers `KaraokeElementFamily` and `KaraokeElementStyle` (8 × 4), each with a deck of three or more drawings, the same script every time and no drawing twice in a row. An unknown or missing element reads as `.none` and draws nothing. Presets, effects and transitions of before have no new keys in a file.
+- [unit] `Milestone19uKitTests` covers **Balloon Inflate & Pop** (**Pop & Vanish**, **Inflate, Pop & Color Reveal**, three bursts that take turns), **Balloon Float & Pop** (one after the other or together, with strings or without), seven creative effects, and the split-flap, paper plane, card and curtain transitions with both cards, both shows and confetti. **EQ Spectrum Bars** follow the voice only with **Follow the Sound**.
+- [unit] `Milestone19uKitTests` checks all 37 presets (427 in 39 categories) with `PlayerRules` at three sizes, as `.gatx` files, and as long bilingual lines with at most 400 shapes and 600 events. None of them listens to the sound.
+- [unit] `Milestone19uRenderTests` draws every preset and all 32 styles with `rasterizeASSBitmaps` and `inspectASS`. Card pictures stay lazy at version 9.
+- [unit] `Milestone19uAppTests` and `KaraokeSignatureAppTests` check the search by element, style, card and show, **Element** and **Style**, the details that fold, one `⌘Z` step for each change, and locked text.
+- [unit] `KaraokeGATXCodecTests` packs every preset of the app with two of one's own. A `.gatx` file can have 1,000 presets.
+
+Status: done
+
 ### S-138: 3-Layer Skippable & Replayable Onboarding (`19v`)
 As a new or returning user, I want an optional first-launch Welcome Sheet with the offline CC0 *Rooftop Signal* sample episode (bilingual MOSS `[S01]`/`[S02]` cues, Character Sheet profiles, flagged QC lines, and a timed Romaji + Japanese Karaoke Song Block), a searchable 6-chapter **MLS Field Guide** with quick-jump buttons and live keyboard shortcuts synced from `KeyboardShortcutsCatalog`, and concise dismissible contextual `TipKit` hints at key discovery points — all 100% skippable, replayable from **Help** and the **Command Palette**, and resettable at any time without blocking existing users or automated tests.
 Checkpoint: `19v`

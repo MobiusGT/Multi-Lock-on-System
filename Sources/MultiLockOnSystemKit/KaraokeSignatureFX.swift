@@ -54,10 +54,16 @@ public enum KaraokeSignatureFXKind: String, CaseIterable, Codable, Sendable {
     case rotateDown360
     case octagonalBarrier, prismaticWing, plasmaWings, orbitalPyramidShield, cyberJack, powerAura, seraphPlume
     case missileSwarm, timeStopGears, domainHorizon, spiritChain, cathedralMosaic, mangaImpact
+    // 19u
+    /// One of 32 styles of `KaraokeElementStyle`.
+    case elementalForce
+    /// Two breaths into a balloon, and a pop.
+    case balloonInflatePop
+    case neonTubeIgnite, kintsugiCrackGlow, constellationMap, spectrumBars, terminalCursor, mercuryDrip, rubberHoseMarch
 }
 
 /// The groups of the gallery.
-public enum KaraokeSignatureCategory: String, CaseIterable, Sendable { case depth, ghosts, impacts, particles, iconic }
+public enum KaraokeSignatureCategory: String, CaseIterable, Sendable { case depth, ghosts, impacts, particles, iconic, creative }
 
 /// One of several ways to do an effect. Which ones an effect has is in `KaraokeSignatureFXKind.options`.
 public enum KaraokeSignatureOption: String, CaseIterable, Codable, Sendable {
@@ -72,6 +78,8 @@ public enum KaraokeSignatureOption: String, CaseIterable, Codable, Sendable {
     case cartwheel, somersault, spiralDrift, afterLine
     case ripplePulse, barrierWall, neutralizeShatter, twinRibbons, asymmetricSurge, blazingPink, azureCyan
     case goldClassic, crimsonFury, azureGod, rose, silverInstinct
+    // 19u
+    case popAndVanish, colorReveal
 }
 
 /// A number of an effect, with its range.
@@ -107,6 +115,7 @@ extension KaraokeSignatureFXKind {
         case .windSweptStardust, .syllableToMist, .driveParticleSurge, .emblemBannerFrame, .microJitterPop: .particles
         case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
              .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: .iconic
+        case .elementalForce, .balloonInflatePop, .neonTubeIgnite, .kintsugiCrackGlow, .constellationMap, .spectrumBars, .terminalCursor, .mercuryDrip, .rubberHoseMarch: .creative
         }
     }
 
@@ -131,6 +140,8 @@ extension KaraokeSignatureFXKind {
         case .plasmaWings: [.blazingPink, .azureCyan]
         case .powerAura: [.goldClassic, .crimsonFury, .azureGod, .rose, .silverInstinct]
         case .orbitalPyramidShield, .cyberJack, .seraphPlume, .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: []
+        case .balloonInflatePop: [.popAndVanish, .colorReveal]
+        case .elementalForce, .neonTubeIgnite, .kintsugiCrackGlow, .constellationMap, .spectrumBars, .terminalCursor, .mercuryDrip, .rubberHoseMarch: []
         }
     }
 
@@ -163,6 +174,14 @@ extension KaraokeSignatureFXKind {
              .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact:
             [.init(.size, 50...160, 100, step: 5, .percent)]
         case .microJitterPop: [.init(.size, 120...200, 160, step: 5, .percent, rest: 100), .init(.jitter, 0.5...4, 1.5, step: 0.5, .pixels)]
+        // How far something goes comes first, because that is what follows the sound.
+        case .elementalForce: [.init(.size, 50...160, 100, step: 5, .percent), .init(.density, 30...100, 100, step: 5, .percent)]
+        case .balloonInflatePop: [.init(.stretch, 120...180, 155, step: 5, .percent, rest: 100), .init(.size, 50...160, 100, step: 5, .percent)]
+        case .neonTubeIgnite: [.init(.blur, 2...10, 7, step: 0.5, .pixels), .init(.size, 50...160, 100, step: 5, .percent)]
+        case .kintsugiCrackGlow: [.init(.size, 50...160, 100, step: 5, .percent), .init(.width, 50...200, 100, step: 10, .percent)]
+        case .spectrumBars: [.init(.size, 50...160, 100, step: 5, .percent), .init(.count, 3...6, 5, .count)]
+        case .rubberHoseMarch: [.init(.height, 4...24, 13, .pixels), .init(.size, 50...160, 100, step: 5, .percent)]
+        case .constellationMap, .terminalCursor, .mercuryDrip: [.init(.size, 50...160, 100, step: 5, .percent)]
         }
     }
 
@@ -171,6 +190,9 @@ extension KaraokeSignatureFXKind {
         switch self {
         case .chromaticFanSplit: ["#FF8C8C", "#9CFF9C", "#8CBAFF"]
         case .growingGlowWake, .ghostLaunchDirectional, .dropInCollisionExplode, .windSweptStardust, .driveParticleSurge, .emblemBannerFrame, .microJitterPop: [""]
+        // An empty one is the usual one of the effect or its element, which `KaraokeSignatureFX.inks` knows.
+        case .elementalForce, .kintsugiCrackGlow, .constellationMap, .spectrumBars, .mercuryDrip: ["", ""]
+        case .balloonInflatePop, .neonTubeIgnite, .terminalCursor, .rubberHoseMarch: [""]
         default: []
         }
     }
@@ -192,6 +214,10 @@ extension KaraokeSignatureFXKind {
         case .syllableToMist: false
         // Whether there are beads below the line.
         case .emblemBannerFrame: true
+        // Whether a tube goes on flickering, stars stay for all of the line, and the other syllables march along.
+        case .neonTubeIgnite, .constellationMap, .rubberHoseMarch: true
+        // Whether there is a reflection below the bars, and whether nobody sees a syllable before the cursor was there.
+        case .spectrumBars, .terminalCursor: false
         default: nil
         }
     }
@@ -205,12 +231,14 @@ extension KaraokeSignatureFXKind {
              .echoStrobeTrail, .windSweptStardust, .emblemBannerFrame: false
         case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
              .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: false
+        case .balloonInflatePop, .neonTubeIgnite, .kintsugiCrackGlow, .terminalCursor, .mercuryDrip, .rubberHoseMarch: true
+        case .elementalForce, .constellationMap, .spectrumBars: false
         }
     }
 
     var needsLetters: Bool { self == .detachingLetterAuras || self == .spiralVortexPeel }
     /// Whether a syllable looks different before it is sung.
-    var changesNextText: Bool { self == .hollowOutlineFill || self == .dropInCollisionExplode }
+    var changesNextText: Bool { self == .hollowOutlineFill || self == .dropInCollisionExplode || self == .neonTubeIgnite || self == .terminalCursor }
 
     /// What of it can follow the sound.
     var reactiveTarget: KaraokeAudioReactiveConfig.Target? {
@@ -222,6 +250,10 @@ extension KaraokeSignatureFXKind {
              .dropInCollisionExplode, .emblemBannerFrame: nil
         case .octagonalBarrier, .prismaticWing, .plasmaWings, .orbitalPyramidShield, .cyberJack, .powerAura, .seraphPlume,
              .missileSwarm, .timeStopGears, .domainHorizon, .spiritChain, .cathedralMosaic, .mangaImpact: nil
+        case .balloonInflatePop, .rubberHoseMarch: .pop
+        case .neonTubeIgnite: .glow
+        case .elementalForce, .spectrumBars: .particles
+        case .kintsugiCrackGlow, .constellationMap, .terminalCursor, .mercuryDrip: nil
         }
     }
 }
@@ -239,12 +271,15 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
     public private(set) var colors: [String]
     /// The crest of `emblemBannerFrame`. Nil for the usual one.
     public var icon: CompositeVectorIcon?
+    /// 19u: the style of `elementalForce`. Nothing for every other effect.
+    public private(set) var element: KaraokeElementStyle
 
     public var id: String { kind.rawValue }
 
     /// - Parameter values: The first ones may be enough. The others are the usual ones.
     public init(
-        _ kind: KaraokeSignatureFXKind, _ values: [Double] = [], option: KaraokeSignatureOption? = nil, isOn: Bool? = nil, colors: [String] = [], icon: CompositeVectorIcon? = nil
+        _ kind: KaraokeSignatureFXKind, _ values: [Double] = [], option: KaraokeSignatureOption? = nil, isOn: Bool? = nil, colors: [String] = [], icon: CompositeVectorIcon? = nil,
+        element: KaraokeElementStyle = .flameTongues
     ) {
         self.kind = kind
         self.values = kind.dials.enumerated().map { place, dial in values.indices.contains(place) ? dial.clamped(values[place]) : dial.usual }
@@ -252,6 +287,7 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
         self.isOn = isOn ?? kind.usualToggle ?? false
         self.colors = kind.usualColors.enumerated().map { place, usual in colors.indices.contains(place) ? Self.color(colors[place], usual) : usual }
         self.icon = kind == .emblemBannerFrame ? icon : nil
+        self.element = kind == .elementalForce ? element : KaraokeElementStyle.none
     }
 
     /// Only a color or nothing, because it is written into tags.
@@ -262,6 +298,8 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
     public mutating func setValue(_ value: Double, at place: Int) { if values.indices.contains(place) { values[place] = kind.dials[place].clamped(value) } }
     public mutating func setOption(_ option: KaraokeSignatureOption) { if kind.options.contains(option) { self.option = option } }
     public mutating func setColor(_ hex: String, at place: Int) { if colors.indices.contains(place) { colors[place] = Self.color(hex, colors[place]) } }
+    /// 19u: the colors of the last style stay only if someone chose them.
+    public mutating func setElement(_ element: KaraokeElementStyle) { if kind == .elementalForce { self.element = element } }
 
     /// The value of a dial, or 0 when the effect has none like it.
     func value(_ role: KaraokeSignatureDial.Role) -> Double { zip(kind.dials, values).first { $0.0.role == role }?.1 ?? 0 }
@@ -273,6 +311,8 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
         switch kind {
         case .doubleFlipVanish720, .rotateDown360, .slingshotDipBurst, .syllableToMist, .driveParticleSurge: true
         case .hollowOutlineFill: option == .hollowAgain
+        case .balloonInflatePop: option == .popAndVanish
+        case .kintsugiCrackGlow, .terminalCursor: true
         default: false
         }
     }
@@ -287,7 +327,7 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
 
     // MARK: Storage
 
-    private enum CodingKeys: String, CodingKey { case kind, values, option, isOn, colors, icon }
+    private enum CodingKeys: String, CodingKey { case kind, values, option, isOn, colors, icon, element }
 
     /// A kind that this version does not know is an error, and the animation then goes without. Everything else has a usual value.
     public init(from decoder: Decoder) throws {
@@ -295,7 +335,9 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
         self.init(
             try c.decode(KaraokeSignatureFXKind.self, forKey: .kind), (try? c.decodeIfPresent([Double].self, forKey: .values)) ?? [],
             option: (try? c.decodeIfPresent(String.self, forKey: .option)).flatMap(KaraokeSignatureOption.init), isOn: try? c.decodeIfPresent(Bool.self, forKey: .isOn),
-            colors: (try? c.decodeIfPresent([String].self, forKey: .colors)) ?? [], icon: try? c.decodeIfPresent(CompositeVectorIcon.self, forKey: .icon)
+            colors: (try? c.decodeIfPresent([String].self, forKey: .colors)) ?? [], icon: try? c.decodeIfPresent(CompositeVectorIcon.self, forKey: .icon),
+            // A file without a style, or with one that this version does not know, draws none.
+            element: (try? c.decodeIfPresent(KaraokeElementStyle.self, forKey: .element)) ?? KaraokeElementStyle.none
         )
     }
 
@@ -307,6 +349,7 @@ public struct KaraokeSignatureFX: Codable, Equatable, Hashable, Identifiable, Se
         if kind.usualToggle != nil { try c.encode(isOn, forKey: .isOn) }
         if !colors.isEmpty { try c.encode(colors, forKey: .colors) }
         try c.encodeIfPresent(icon, forKey: .icon)
+        if kind == .elementalForce { try c.encode(element, forKey: .element) }
     }
 }
 

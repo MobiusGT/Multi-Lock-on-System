@@ -22,6 +22,17 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
     case crossWipeCurtain
     case hyperBeamSweep, angelicWings, saberCrossCut, cycloneFunnel, cascadeCurtain, mirrorShatter, lockOnHUD
     case starfieldJump, mangaPanel, vhsTracking, dimensionalPortal, sumiBrush, scrollUnroll, battleShutter
+    // 19u
+    /// Letters float away in balloons that pop one after the other, or come in with them.
+    case balloonFloatPop
+    /// Flaps fall over each letter, like the sign in a station.
+    case splitFlapBoard
+    /// The line is folded and flies off as a paper plane.
+    case paperPlaneFold
+    /// Each syllable is on a card that turns over.
+    case cardFlip
+    /// A curtain or two spotlights, with confetti for the encore.
+    case velvetCurtain
 }
 
 public enum KaraokeBeamPalette: String, CaseIterable, Codable, Sendable {
@@ -103,13 +114,22 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
     public var saberColor: KaraokeSaberColor?
     public var mirrorSeamFlip: Bool?
     public var cockpitHorizon: Bool?
+    /// 19u: whether all balloons pop at once, and whether they have strings.
+    public var balloonsPopTogether: Bool?
+    public var balloonStrings: Bool?
+    public var cardFace: KaraokeCardFace?
+    public var stageShow: KaraokeStageShow?
+    public var encoreConfetti: Bool?
 
     public init(
         entry: KaraokeWholeLineTransition? = nil, exit: KaraokeWholeLineTransition? = nil, handoff: KaraokeLineHandoffMode = .none, direction: KaraokeKnockOffDirection = .left,
         physics: KaraokeKnockOffPhysics = .billiardBump, bands: Int = 3, windowMs: Int = usualWindowMs, durationMs: Int = usualDurationMs,
         beamPalette: KaraokeBeamPalette? = nil, emitter: KaraokeBeamEmitter? = nil, sweep: KaraokeBeamSweep? = nil,
-        saberColor: KaraokeSaberColor? = nil, mirrorSeamFlip: Bool? = nil, cockpitHorizon: Bool? = nil
+        saberColor: KaraokeSaberColor? = nil, mirrorSeamFlip: Bool? = nil, cockpitHorizon: Bool? = nil,
+        balloonsPopTogether: Bool? = nil, balloonStrings: Bool? = nil, cardFace: KaraokeCardFace? = nil, stageShow: KaraokeStageShow? = nil, encoreConfetti: Bool? = nil
     ) {
+        (self.balloonsPopTogether, self.balloonStrings, self.cardFace) = (balloonsPopTogether, balloonStrings, cardFace)
+        (self.stageShow, self.encoreConfetti) = (stageShow, encoreConfetti)
         (self.beamPalette, self.emitter, self.sweep) = (beamPalette, emitter, sweep)
         (self.saberColor, self.mirrorSeamFlip, self.cockpitHorizon) = (saberColor, mirrorSeamFlip, cockpitHorizon)
         func clamped(_ value: Int, _ range: ClosedRange<Int>) -> Int { min(max(value, range.lowerBound), range.upperBound) }
@@ -128,7 +148,9 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
             handoff: read(.handoffMode, .none), direction: read(.knockOffDirection, usual.knockOffDirection), physics: read(.knockOffPhysics, usual.knockOffPhysics),
             bands: read(.slashBandCount, usual.slashBandCount), windowMs: read(.handoffWindowMs, usual.handoffWindowMs), durationMs: read(.durationMs, usual.durationMs),
             beamPalette: read(.beamPalette, nil), emitter: read(.emitter, nil), sweep: read(.sweep, nil),
-            saberColor: read(.saberColor, nil), mirrorSeamFlip: read(.mirrorSeamFlip, nil), cockpitHorizon: read(.cockpitHorizon, nil)
+            saberColor: read(.saberColor, nil), mirrorSeamFlip: read(.mirrorSeamFlip, nil), cockpitHorizon: read(.cockpitHorizon, nil),
+            balloonsPopTogether: read(.balloonsPopTogether, nil), balloonStrings: read(.balloonStrings, nil), cardFace: read(.cardFace, nil),
+            stageShow: read(.stageShow, nil), encoreConfetti: read(.encoreConfetti, nil)
         )
     }
 }

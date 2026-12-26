@@ -46,7 +46,7 @@ struct Milestone19tAppTests {
             #expect(!fx.help.isEmpty && (fx.options.isEmpty || !fx.optionTitle.isEmpty))
             #expect((fx.usualToggle != nil) == (fx.toggle != nil))
         }
-        for cut in KaraokeWholeLineTransition.allCases.suffix(14) {
+        for cut in KaraokeWholeLineTransition.allCases[7..<21] {
             browser.search = cut.title
             #expect(browser.parts.contains(.transition))
         }

@@ -140,7 +140,14 @@ extension KaraokeLineAnimator {
         return ways.entrances.compactMap { passage($0, isArrival: true, units($0, pieces, rows: rows), pieces) }
             + ways.exits.compactMap { passage($0, isArrival: false, units($0, pieces, rows: rows), pieces) }
             + ways.stages.compactMap { stage in
-                var passage = passage(stage.spec, isArrival: stage.isArrival, units(stage.spec, pieces, rows: rows), pieces, isPatient: stage.isHandoff)
+                var spec = stage.spec
+                let parts = units(spec, pieces, rows: rows)
+                // 19u: a long line does not take longer than a short one, so its letters are all there before it is sung.
+                if case .transition(let kind) = stage.kind, kind.isPaced {
+                    let room = min(durationCs / 2 * 10, max(100, spare(pieces, isArrival: stage.isArrival)))
+                    spec.staggerMs = min(spec.staggerMs, 6 * room / 10 / max(1, parts.units.count - 1))
+                }
+                var passage = passage(spec, isArrival: stage.isArrival, parts, pieces, isPatient: stage.isHandoff)
                 passage?.stage = stage
                 return passage
             }

@@ -55,7 +55,7 @@ struct KaraokeBrowserTests {
         #expect(Set(titles(.beat)).isSuperset(of: PopReturnVariant.allCases.map(\.title) + GlowOutlineVariant.allCases.map(\.title) + PopOffStructure.allCases.map(\.title)))
         #expect(titles(.particles).count == KaraokeParticleShape.allCases.count + KaraokeParticlePath.allCases.count)
         // 19n
-        #expect(titles(.signature).count == 36 && Set(titles(.signature)) == Set(KaraokeSignatureFXKind.allCases.map(\.title)))
+        #expect(titles(.signature).count == 45 && Set(titles(.signature)) == Set(KaraokeSignatureFXKind.allCases.map(\.title)))
         for part in KaraokeEffectBrowser.Part.allCases { #expect(Set(part.groups.map(\.title)).count == part.groups.count) }
 
         // Closed at first. A part opens with what is used in it.

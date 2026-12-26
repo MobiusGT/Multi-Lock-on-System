@@ -136,8 +136,8 @@ private func json(_ change: (inout [String: Any]) -> Void) throws -> Data {
         let one = try JSONSerialization.jsonObject(with: JSONEncoder().encode(KaraokeAnimationPreset.curated[0]))
         let some = try KaraokeGATXCodec.decode(json { $0["presets"] = [one, ["fill": "kf"], one] })
         #expect(some.presets.map(\.name) == [KaraokeAnimationPreset.curated[0].name, KaraokeAnimationPreset.curated[0].name + " Copy"] && some.changes == ["1 preset could not be read."] && some.isPack)
-        let many = try KaraokeGATXCodec.decode(json { $0["presets"] = Array(repeating: one, count: 510) })
-        #expect(many.presets.count == 500 && many.changes.first?.contains("10") == true)
+        let many = try KaraokeGATXCodec.decode(json { $0["presets"] = Array(repeating: one, count: KaraokeGATXCodec.maxPresets + 10) })
+        #expect(many.presets.count == KaraokeGATXCodec.maxPresets && many.changes.first?.contains("10") == true)
     }
 
     // MARK: Taking in

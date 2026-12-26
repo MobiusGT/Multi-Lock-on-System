@@ -11,6 +11,7 @@ struct KaraokeTransitionEditor: View {
     /// For the search of the **Customize** page.
     static let options: [KaraokeEffectBrowser.Option] = [.init("Enters With", help), .init("Leaves With"), .init("Handoff"), .init("Longest Gap")]
         + KaraokeWholeLineTransition.allCases.map { .init($0.title, $0.help(isExit: false) + " " + $0.help(isExit: true)) }
+        + KaraokeCardFace.allCases.map { .init($0.title) } + KaraokeStageShow.allCases.map { .init($0.title) }
         + KaraokeLineHandoffMode.allCases.filter { $0 != .none }.map { .init($0.title, $0.help) } + KaraokeKnockOffPhysics.allCases.map { .init($0.title, $0.help) }
 
     @State private var showsDetails = true
@@ -25,7 +26,7 @@ struct KaraokeTransitionEditor: View {
             picker("Leaves With", [nil] + KaraokeWholeLineTransition.allCases.map(Optional.some), \.exitTransition, help: "How the whole line leaves the picture") { $0?.title ?? "None" }
         }
         let active = [shown.entryTransition, shown.exitTransition].compactMap { $0 }
-        if !Set(active).isDisjoint(with: [.hyperBeamSweep, .saberCrossCut, .mirrorShatter, .lockOnHUD]) {
+        if !Set(active).isDisjoint(with: [.hyperBeamSweep, .saberCrossCut, .mirrorShatter, .lockOnHUD, .balloonFloatPop, .cardFlip, .velvetCurtain]) {
             FullRowDisclosure("Transition Details", help: "Settings shared by the entry and exit", isExpanded: $showsDetails) {
                 WrappingRow(spacing: Space.md) { details(active) }
             }
@@ -99,6 +100,18 @@ struct KaraokeTransitionEditor: View {
         }
         if active.contains(.lockOnHUD) {
             Toggle("Cockpit Horizon", isOn: setting(\.cockpitHorizon, false)).help("Draw a horizon behind the line")
+        }
+        // 19u
+        if active.contains(.balloonFloatPop) {
+            Toggle("Pop Together", isOn: setting(\.balloonsPopTogether, false)).help("All balloons pop at once, not one after the other")
+            Toggle("Balloon Strings", isOn: setting(\.balloonStrings, true)).help("Give each balloon a curly string")
+        }
+        if active.contains(.cardFlip) {
+            AdaptiveOptionPicker("Cards", options: KaraokeCardFace.allCases, selection: setting(\.cardFace, .tarot), help: "What is on the cards") { $0.title }
+        }
+        if active.contains(.velvetCurtain) {
+            AdaptiveOptionPicker("Show", options: KaraokeStageShow.allCases, selection: setting(\.stageShow, .velvetCurtain), help: "What opens the stage for the line") { $0.title }
+            Toggle("Encore Confetti", isOn: setting(\.encoreConfetti, false)).help("Drop metallic confetti over the line")
         }
     }
 

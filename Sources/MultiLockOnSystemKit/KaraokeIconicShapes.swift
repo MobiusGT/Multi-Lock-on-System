@@ -62,12 +62,14 @@ struct KaraokeShapePass {
     mutating func draw(
         _ path: String, _ hex: String, _ time: Range<Int>, _ point: CGPoint, _ width: Double, _ height: Double,
         to end: CGPoint? = nil, above: Bool = false, alpha: String = "00", blur: Double = 0,
-        tags: String = "", change: String = "", zoom: Double? = nil, fade: Int = 70
+        tags: String = "", change: String = "", zoom: Double? = nil, fade: Int = 70, anchor: Int = 5, within: Range<Int>? = nil
     ) {
         let first = max(0, time.lowerBound / 10), last = min(durationMs, time.upperBound) / 10
         guard last > first, width > 0, height > 0 else { return }
         let length = (last - first) * 10
-        let pos = end.map { "\\move(\(Self.point(point)),\(Self.point($0)))" } ?? "\\pos(\(Self.point(point)))"
+        // 19u: a way that takes only a part of the time. It never ends after its event.
+        let times = within.map { ",\(min($0.lowerBound, length)),\(min($0.upperBound, length))" } ?? ""
+        let pos = end.map { "\\move(\(Self.point(point)),\(Self.point($0))\(times))" } ?? "\\pos(\(Self.point(point)))"
         func size(_ factor: Double) -> String {
             "\\fscx\(KaraokeLineAnimator.pixels(width * factor))\\fscy\(KaraokeLineAnimator.pixels(height * factor))"
         }
@@ -79,6 +81,6 @@ struct KaraokeShapePass {
         let fades = edge > 0 ? "\\fad(\(min(30, edge)),\(edge))" : ""
         let style = "\\bord0\\shad0\\1c\(color)\\1a&H\(alpha)&\(soft)\(size(1))"
         events.append(.init(startCs: first, endCs: last, layer: above ? top : 0,
-                            text: "{\\an5\(pos)\(style)\(fades)\(tags)\(motion)\\p1}\(path){\\p0}"))
+                            text: "{\\an\(anchor)\(pos)\(style)\(fades)\(tags)\(motion)\\p1}\(path){\\p0}"))
     }
 }

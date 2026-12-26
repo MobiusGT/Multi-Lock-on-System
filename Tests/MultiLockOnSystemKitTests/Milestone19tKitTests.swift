@@ -9,16 +9,16 @@ struct Milestone19tKitTests {
         let presets = KaraokePresetCategory.iconic.flatMap(\.presets)
         let signatures = presets.flatMap(\.animation.signatures)
         let stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 41 && KaraokePreviewSample.version == 8)
+        #expect(presets.count == 41 && KaraokePreviewSample.version == 9)
         #expect(KaraokeSignatureFXKind.allCases[22] == .rotateDown360 && KaraokeWholeLineTransition.allCases[6] == .crossWipeCurtain)
-        #expect(Set(signatures.map(\.kind)) == Set(KaraokeSignatureFXKind.allCases.dropFirst(23)))
-        #expect(Set(stages.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases.dropFirst(7)))
-        #expect(Set(stages.compactMap(\.exitTransition)) == Set(KaraokeWholeLineTransition.allCases.dropFirst(7)))
+        #expect(Set(signatures.map(\.kind)) == Set(KaraokeSignatureFXKind.allCases[23..<36]))
+        #expect(Set(stages.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases[7..<21]))
+        #expect(Set(stages.compactMap(\.exitTransition)) == Set(KaraokeWholeLineTransition.allCases[7..<21]))
         #expect(Set(stages.compactMap(\.beamPalette)) == Set(KaraokeBeamPalette.allCases))
         #expect(Set(stages.compactMap(\.emitter)) == Set(KaraokeBeamEmitter.allCases))
         #expect(Set(stages.compactMap(\.sweep)) == Set(KaraokeBeamSweep.allCases))
         #expect(Set(stages.compactMap(\.saberColor)) == Set(KaraokeSaberColor.allCases))
-        for kind in KaraokeSignatureFXKind.allCases.suffix(13) {
+        for kind in KaraokeSignatureFXKind.allCases[23..<36] {
             #expect(Set(signatures.filter { $0.kind == kind }.compactMap(\.option)) == Set(kind.options))
         }
     }

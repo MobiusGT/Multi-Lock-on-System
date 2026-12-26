@@ -350,7 +350,7 @@ struct KaraokeRotateDownTests {
     @Test("The effect of a syllable has four ways, and falls as if it had weight") func options() {
         #expect(KaraokeSignatureFXKind.rotateDown360.options == [.cartwheel, .somersault, .spiralDrift, .afterLine] && KaraokeRotateDown.gravity == 1.8 && EasingCurve.gravity.accel == 1.8)
         // The shapes of the other effects are dealt by their places, so new ones go last.
-        #expect(KaraokeSignatureFXKind.allCases.last == .rotateDown360)
+        #expect(KaraokeSignatureFXKind.allCases.firstIndex(of: .rotateDown360) == 22)
     }
 
     @Test("A syllable turns once around while it falls, after it was sung", arguments: [KaraokeSignatureOption.cartwheel, .spiralDrift, .afterLine, .somersault]) func syllable(_ option: KaraokeSignatureOption) throws {
@@ -432,7 +432,7 @@ struct KaraokeImpactPresetTests {
         #expect(Set(presets.compactMap { $0.animation[signature: .rotateDown360]?.option }) == Set(KaraokeSignatureFXKind.rotateDown360.options))
         for name in names + Self.categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The pictures of before are not the ones of these effects.
-        #expect(KaraokePreviewSample.version == 8)
+        #expect(KaraokePreviewSample.version == 9)
         // The card of each one shows its impact, also when it waits for held syllables or for the beat.
         for preset in presets {
             var quiet = preset

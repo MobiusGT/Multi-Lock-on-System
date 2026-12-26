@@ -108,7 +108,7 @@ struct KaraokeLineTransitionTests {
 
     // MARK: Whole lines
 
-    @Test("Each of the 21 transitions brings a line in and takes it out", arguments: KaraokeWholeLineTransition.allCases, [KaraokeTagStyle.k, .kf, .ko])
+    @Test("Each of the 26 transitions brings a line in and takes it out", arguments: KaraokeWholeLineTransition.allCases, [KaraokeTagStyle.k, .kf, .ko])
     func whole(_ kind: KaraokeWholeLineTransition, _ fill: KaraokeTagStyle) {
         for animation in [KaraokeAnimation(), KaraokeAnimation(beats: [.pop: .init()]), KaraokeAnimation(gradient: .init(.sunset, isMotionSynced: true))] {
             var animation = animation

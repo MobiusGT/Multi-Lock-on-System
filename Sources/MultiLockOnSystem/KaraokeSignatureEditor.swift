@@ -7,6 +7,8 @@ import SwiftUI
 struct KaraokeSignatureRow: View {
     let kind: KaraokeSignatureFXKind
     let steps: KaraokeChoiceSteps
+    /// 19u: whether the sliders and colors of a creative effect are open. It is not a part of the line.
+    @State private var showsDetails = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -23,6 +25,7 @@ struct KaraokeSignatureRow: View {
     @ViewBuilder
     private func controls(_ effect: KaraokeSignatureFX) -> some View {
         KaraokeSlotNote(kind.help + ".")
+        if kind == .elementalForce { element(effect) }
         if !kind.options.isEmpty || kind.toggle != nil {
             WrappingRow(spacing: Space.md) {
                 if let option = effect.option {
@@ -39,12 +42,47 @@ struct KaraokeSignatureRow: View {
                 }
             }
         }
+        if kind.category == .creative {
+            FullRowDisclosure("\(kind.title) Details", help: "Sizes and colors of \(kind.title)", isExpanded: $showsDetails) {
+                VStack(alignment: .leading, spacing: Space.xs) { details(effect) }
+            }
+        } else {
+            details(effect)
+        }
+    }
+
+    /// 19u: the element, and one of its four styles. Another element starts with its first one.
+    @ViewBuilder
+    private func element(_ effect: KaraokeSignatureFX) -> some View {
+        let family = effect.element.family
+        WrappingRow(spacing: Space.md) {
+            AdaptiveOptionPicker(
+                "Element", options: KaraokeElementFamily.all,
+                selection: steps.binding({ $0.animation[signature: .elementalForce]?.element.family ?? .fire }, { choice, family in
+                    guard choice.animation[signature: .elementalForce]?.element.family != family, let style = family.styles.first else { return }
+                    choice.animation[signature: .elementalForce]?.setElement(style)
+                }), help: "What is around each syllable"
+            ) { $0.title }
+            .fixedSize()
+            if family != KaraokeElementFamily.none {
+                AdaptiveOptionPicker(
+                    "Style", options: family.styles,
+                    selection: steps.binding({ $0.animation[signature: .elementalForce]?.element ?? effect.element }, { $0.animation[signature: .elementalForce]?.setElement($1) }), help: "How \(family.title) looks"
+                ) { $0.title }
+                .fixedSize()
+            }
+        }
+        KaraokeSlotNote(effect.element.help + ".")
+    }
+
+    @ViewBuilder
+    private func details(_ effect: KaraokeSignatureFX) -> some View {
         Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
             ForEach(kind.dials.enumerated().map { Dial(id: $0.offset, dial: $0.element) }) { row in
                 if effect.values.indices.contains(row.id) {
                     KaraokeSliderRow(
-                        name: kind == .powerAura && row.dial.role == .width ? "Spread" : row.dial.role.title, title: kind.title, value: effect.values[row.id], range: row.dial.range,
-                        help: kind == .powerAura && row.dial.role == .width ? "From the active syllable to the full line" : row.dial.role.help,
+                        name: kind.dialTitle(row.dial.role), title: kind.title, value: effect.values[row.id], range: row.dial.range,
+                        help: kind.dialHelp(row.dial.role),
                         format: .amount(row.dial.unit, step: row.dial.step), steps: steps
                     ) { steps.choice.wrappedValue.animation[signature: kind]?.setValue($0, at: row.id) }
                 }
@@ -82,17 +120,21 @@ struct KaraokeSignatureRow: View {
                     Text(name)
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
+                    // 19u: an element or a creative effect has colors of its own in place of those of the line.
+                    let usual = effect.inks.indices.contains(shade.id) ? effect.inks[shade.id] : steps.now.palette?.particleHex ?? "#FFFFFF"
                     KaraokeShadeWell(
-                        title: "\(kind.title) \(name)", help: follows ? "It has the colors of the line. Choose one of its own" : "The color of \(kind.title)",
-                        hex: follows ? steps.now.palette?.particleHex ?? "#FFFFFF" : shade.hex, steps: steps
+                        title: "\(kind.title) \(name)",
+                        help: !follows ? "The color of \(kind.title)" : kind.category == .creative ? "It has its usual color. Choose another one" : "It has the colors of the line. Choose one of its own",
+                        hex: follows ? usual : shade.hex, steps: steps
                     ) { steps.choice.wrappedValue.animation[signature: kind]?.setColor($0, at: shade.id) }
                 }
             }
             if effect.colors != kind.usualColors {
-                Button(kind.usualColors.count == 1 ? "Colors of the Line" : "Usual Colors") {
+                let isShared = kind.usualColors.count == 1 && kind.category != .creative
+                Button(isShared ? "Colors of the Line" : "Usual Colors") {
                     steps.change { choice in for (place, hex) in kind.usualColors.enumerated() { choice.animation[signature: kind]?.setColor(hex, at: place) } }
                 }
-                .help(kind.usualColors.count == 1 ? "Let \(kind.title) follow the colors of the line again" : "Use the colors that \(kind.title) starts with")
+                .help(isShared ? "Let \(kind.title) follow the colors of the line again" : "Use the colors that \(kind.title) starts with")
             }
         }
         .font(.caption)

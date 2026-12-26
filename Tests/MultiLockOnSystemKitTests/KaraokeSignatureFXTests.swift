@@ -24,8 +24,8 @@ struct KaraokeSignatureFXTests {
 
     // MARK: The catalog
 
-    @Test("There are 36 effects in five groups, and every slider starts within its range") func catalog() {
-        #expect(KaraokeSignatureFXKind.allCases.count == 36 && KaraokeSignatureCategory.allCases.allSatisfy { group in KaraokeSignatureFXKind.allCases.contains { $0.category == group } })
+    @Test("There are 45 effects in six groups, and every slider starts within its range") func catalog() {
+        #expect(KaraokeSignatureFXKind.allCases.count == 45 && KaraokeSignatureCategory.allCases.allSatisfy { group in KaraokeSignatureFXKind.allCases.contains { $0.category == group } })
         for kind in KaraokeSignatureFXKind.allCases {
             let usual = KaraokeSignatureFX(kind)
             #expect(!kind.dials.isEmpty && usual.values == kind.dials.map(\.usual) && kind.dials.allSatisfy { $0.range.contains($0.usual) } && Set(kind.dials.map(\.role)).count == kind.dials.count, "\(kind)")
@@ -104,7 +104,7 @@ struct KaraokeSignatureFXTests {
         }
     }
 
-    @Test("All 36 at once are a line that can be drawn") func everything() {
+    @Test("All 45 at once are a line that can be drawn") func everything() {
         let animation = KaraokeAnimation(signatures: KaraokeSignatureFXKind.allCases.map { KaraokeSignatureFX($0) })
         for fill in Self.fills {
             let karaoke = Song.karaoke(animation, fill), events = Song.events(karaoke)
@@ -266,8 +266,8 @@ struct KaraokeSignatureFXTests {
 
     @Test("More than 260 presets, and every new one has a name of its own that belongs to nobody else") func names() {
         let categories = KaraokePresetCategory.signatures, presets = categories.flatMap(\.presets)
-        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 390)
-        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 390)
+        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 427)
+        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 427)
         for name in presets.map(\.name) + categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The original shelves still cover every 19n effect, transition and handoff.
         #expect(Set(presets.flatMap(\.animation.signatures).map(\.kind)) == Set(KaraokeSignatureFXKind.allCases.prefix(22)))

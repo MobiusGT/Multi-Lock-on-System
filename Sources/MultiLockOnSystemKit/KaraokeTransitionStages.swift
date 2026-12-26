@@ -33,6 +33,11 @@ extension KaraokeLineAnimator {
             var spec = LineTransitionSpec(.fade, durationMs: transition.durationMs, easing: .linear, staggerMs: LineTransitionSpec.staggerRange.lowerBound)
             if kind == .cycloneFunnel { spec.unit = .perSyllable }
             if kind == .shatterReassembly { (spec.unit, spec.order) = (.perCharacter, .seededRandom) }
+            // 19u: one after the other from the start of the line, or all balloons at once.
+            if kind.isPaced, let own = kind.ownUnit {
+                (spec.unit, spec.staggerMs) = (own, own == .perSyllable ? 45 : 24)
+                if kind == .balloonFloatPop, transition.balloonsPopTogether == true { spec.staggerMs = 0 }
+            }
             return Stage(kind: .transition(kind), isArrival: isArrival, spec: spec)
         }
         return [stage(isArrival: true), stage(isArrival: false)].compactMap(\.self)
@@ -198,6 +203,40 @@ extension KaraokeLineAnimator {
                 motion.add(\.slide, track([(0, 0), (0.2, 12 * px), (0.32, -9 * px), (0.6, 5 * px), (1, 0)]))
                 show(isArrival ? [(0, 0), (0.3, 1), (0.5, 0.45), (1, 1)] : [(0, 1), (0.6, 0.4), (0.75, 1), (1, 0)])
             case .battleShutter: veil(.split(isAcross: true), isArrival ? opening : turned(opening))
+            // 19u
+            case .balloonFloatPop:
+                let drift = balloonDrift(place, isArrival: isArrival)
+                go(isArrival ? [(0, drift.right, drift.down), (0.7, 0, 0)] : [(0, 0, 0), (0.8, drift.right, drift.down)])
+                motion.grow(track(isArrival ? [(0, 0.5), (0.2, 1.1), (0.35, 0.95), (0.66, 1), (0.72, 1.2), (1, 1)] : [(0, 1), (0.2, 1.18), (0.36, 0.98), (0.76, 1.06)]))
+                motion.add(\.angle, track(isArrival ? [(0, -5), (0.35, 7), (0.66, -5), (0.76, 0)] : [(0, 0), (0.4, 7), (0.8, -5)]))
+                show(isArrival ? [(0, 0), (0.12, 1)] : [(0, 1), (0.79, 1), (0.82, 0)])
+                if isArrival { motion.flash = motion.flash.merged(with: track([(0.68, 0), (0.72, 1), (1, 0)]), max) }
+            case .splitFlapBoard:
+                // A letter that stands on its edge cannot be seen, and that is where it changes.
+                let blink = 10.5 / Double(max(20, length)), shares = Self.flapShares
+                let flips: Path = isArrival ? [(shares[0], -90), (shares[1], 90), (shares[1] + blink, -90), (shares[2], 90), (shares[2] + blink, -90), (1, 0)]
+                    : [(0, 0), (shares[1], 90), (shares[1] + blink, -90), (shares[2], 90), (shares[2] + blink, -90), (1, 90)]
+                motion.add(\.lean, track(flips))
+                show(isArrival ? [(0, 0), (blink, 1)] : [(0, 1), (1 - blink, 1), (1, 0)])
+            case .paperPlaneFold:
+                func folded(_ points: Path) -> Path { isArrival ? turned(points) : points }
+                size(folded([(0, 1), (0.14, 1), (0.33, 0.9), (0.55, 0.12)]), folded([(0, 1), (0.14, 1), (0.33, 0.6), (0.55, 0.3)]))
+                motion.add(\.lean, track(folded([(0.14, 0), (0.33, 58), (0.55, 74)])))
+                motion.pivots.append(Pivot(window: window, point: CGPoint(x: frame.midX, y: frame.midY), isForLean: true))
+                show(folded([(0, 1), (0.4, 1), (0.52, 0), (1, 0)]))
+            case .cardFlip:
+                let blink = 10.5 / Double(max(20, length))
+                motion.add(\.spin, track(isArrival ? [(0, -180), (0.25, -180), (0.75, 0)] : [(0.25, 0), (0.75, 180)]))
+                show(isArrival ? [(0, 0), (0.5, 0), (0.5 + blink, 1)] : [(0, 1), (0.5, 1), (0.5 + blink, 0)])
+            case .velvetCurtain:
+                if config.stageShow == .dualSpotlights {
+                    let light: Path = [(0, 0), (0.3, 0.18), (0.45, 0.7), (0.6, 0.35), (0.85, 1), (1, 1)]
+                    show(isArrival ? light : turned(light))
+                    motion.flash = motion.flash.merged(with: track(isArrival ? [(0.6, 0), (0.85, 0.8), (1, 0)] : [(0, 0), (0.15, 0.8), (0.4, 0)]), max)
+                } else {
+                    let parts: Path = [(0, 0), (0.12, 0), (1, 1)]
+                    veil(.split(isAcross: false), isArrival ? parts : turned(parts))
+                }
             default: break
             }
         case .handoff(let handoff) where handoff.config.handoffMode == .slashIntoPieces:
@@ -353,7 +392,8 @@ extension KaraokeLineAnimator {
                 let room = min(limit, particleLimit) / max(1, passages.count)
                 guard room > 0 else { continue }
                 let text = syllables.map(\.text).joined().trimmingCharacters(in: .whitespaces)
-                let shapes = epicStage(kind, window: window, frame: frame, arrival: isArrival, pieces: layout.pieces,
+                // 19u: letters and syllables that go one by one have shapes of their own.
+                let shapes = kind.isCreative ? creativeStage(kind, passage, frame: frame, pieces: layout.pieces, top: top, limit: room) : epicStage(kind, window: window, frame: frame, arrival: isArrival, pieces: layout.pieces,
                                        top: top, limit: room, ghost: layout.rows.count == 1 ? escape(text) : "")
                 for event in shapes {
                     if event.layer == 0 { below.append(event) } else { above.append(event) }

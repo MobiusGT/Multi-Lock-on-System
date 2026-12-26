@@ -1,8 +1,13 @@
 import Foundation
 
+extension KaraokeSignatureFXKind {
+    /// Whether it is a scene of 19t or one of the effects of 19u, which share one allowance for their shapes.
+    var hasIconicArt: Bool { category == .iconic || category == .creative }
+}
+
 extension KaraokeAnimation {
     var usesIconicArt: Bool {
-        if signatures.contains(where: { $0.kind.category == .iconic }) { return true }
+        if signatures.contains(where: \.kind.hasIconicArt) { return true }
         guard let transition = lineTransition else { return false }
         return [transition.entryTransition, transition.exitTransition].contains { kind in
             switch kind {
@@ -25,13 +30,24 @@ extension KaraokeLineAnimator {
         }
         let fixed = Array(scene.events.prefix(limit))
         guard fixed.count < limit else { return fixed }
+        // 19u: with both kinds, each of them gets half of what a syllable may have.
+        let scenes = effects.filter { $0.kind.category == .iconic }, creative = effects.filter { $0.kind.category == .creative }
+        let share = scenes.isEmpty || creative.isEmpty ? KaraokeParticleLayer.maxPerSyllable : KaraokeParticleLayer.maxPerSyllable / 2
         let groups = sung.enumerated().map { index, piece in
             var beat = pass
-            for fx in effects {
+            for fx in scenes {
                 iconicBeat(fx, piece, index, engine, &beat)
-                if beat.events.count >= KaraokeParticleLayer.maxPerSyllable { break }
+                if beat.events.count >= share { break }
             }
-            return Array(beat.events.prefix(KaraokeParticleLayer.maxPerSyllable))
+            var events = Array(beat.events.prefix(share))
+            guard !creative.isEmpty else { return events }
+            let own = reacting(to: piece).animation
+            for (place, fx) in creative.enumerated() {
+                var beat = pass
+                creativeBeat(own[signature: fx.kind] ?? fx, sung, index, engine, &beat)
+                events += beat.events.prefix((KaraokeParticleLayer.maxPerSyllable - events.count) / (creative.count - place))
+            }
+            return events
         }
         return fixed + Self.fitting(groups, limit: limit - fixed.count)
     }
