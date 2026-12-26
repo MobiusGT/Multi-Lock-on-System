@@ -108,13 +108,13 @@ struct KaraokeIconRow: View {
 struct KaraokeGuideMotionRow: View {
     let steps: KaraokeChoiceSteps
 
-    private struct Part {
+    struct Part {
         let title: String
         let help: String
         let path: WritableKeyPath<KaraokeGuideMotion, Bool>
     }
 
-    private static let parts = [
+    static let parts = [
         Part(title: "Push Syllables Down", help: "It stands on each syllable for a moment and presses it down. The syllable springs back as it leaves", path: \.pushesDown),
         Part(title: "Squash & Stretch", help: "It gives way as it lands and gets tall as it leaves", path: \.squashes),
         Part(title: "Spin", help: "It turns once on every hop", path: \.spins),

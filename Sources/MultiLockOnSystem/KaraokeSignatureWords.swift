@@ -4,71 +4,10 @@ import SwiftUI
 // MARK: - 19n What signature effects, transitions and handoffs are called
 
 extension KaraokeSignatureCategory {
-    var title: String {
-        switch self {
-        case .depth: "3D & Camera"
-        case .ghosts: "Ghosts"
-        case .impacts: "Outline & Impact"
-        case .particles: "Particles & Emblems"
-        case .iconic: "Mecha, Cyber & Anime"
-        case .creative: "Elements, Balloons & Creative"
-        }
-    }
-
     var kinds: [KaraokeSignatureFXKind] { KaraokeSignatureFXKind.allCases.filter { $0.category == self } }
 }
 
 extension KaraokeSignatureFXKind {
-    var title: String {
-        switch self {
-        case .seesaw3D: "3D Seesaw"
-        case .doubleFlipVanish720: "Double Flip Vanish"
-        case .cameraBeatPulse: "Camera Beat"
-        case .carouselOrbit3D: "Orbit Turn"
-        case .dominoWaveFlip: "Domino Flip"
-        case .rotateDown360: "360° Rotate-Down"
-        case .growingGlowWake: "Growing Glow"
-        case .ghostLaunchDirectional: "Ghost Launch"
-        case .chromaticFanSplit: "Pastel Fan"
-        case .detachingLetterAuras: "Letter Auras"
-        case .spiralVortexPeel: "Spiral Peel"
-        case .mirrorFloorReflection: "Floor Reflection"
-        case .echoStrobeTrail: "Echo Strobe"
-        case .hollowOutlineFill: "Hollow to Filled"
-        case .verticalRubberStretch: "Tall Stretch"
-        case .slingshotDipBurst: "Slingshot"
-        case .rotatingMergeBackground: "Turning Merge"
-        case .dropInCollisionExplode: "Drop & Collide"
-        case .windSweptStardust: "Stardust Wind"
-        case .syllableToMist: "Turn to Mist"
-        case .driveParticleSurge: "Drive Surge"
-        case .emblemBannerFrame: "Banner & Crest"
-        case .microJitterPop: "Jitter Pop"
-        case .octagonalBarrier: "Octagonal Barrier Field"
-        case .prismaticWing: "Prismatic Wing Ribbon"
-        case .plasmaWings: "Twin Radiant Plume Wings"
-        case .orbitalPyramidShield: "Orbital Prism Barrier Array"
-        case .cyberJack: "Cyber-Net Jack-In & Jack-Out"
-        case .powerAura: "Power-Up Ki Aura"
-        case .seraphPlume: "Seraph Feather Plume"
-        case .missileSwarm: "Micro-Missile Swarm Trails"
-        case .timeStopGears: "Time-Stop Clockwork Gears"
-        case .domainHorizon: "Domain Horizon Grid"
-        case .spiritChain: "Spirit Chain Lock & Shatter"
-        case .cathedralMosaic: "Cathedral Stained-Glass Mosaic"
-        case .mangaImpact: "Manga Impact Frame & Speedlines"
-        case .elementalForce: "Elemental Force"
-        case .balloonInflatePop: "Balloon Inflate & Pop"
-        case .neonTubeIgnite: "Neon Tube Buzz & Ignite"
-        case .kintsugiCrackGlow: "Kintsugi Gold Crack Glow"
-        case .constellationMap: "Constellation Connect-the-Dots"
-        case .spectrumBars: "EQ Spectrum Bars"
-        case .terminalCursor: "Retro Terminal Cursor"
-        case .mercuryDrip: "Liquid Mercury Drip"
-        case .rubberHoseMarch: "Rubber-Hose March"
-        }
-    }
-
     var help: String {
         switch self {
         case .seesaw3D: "The two ends of the line come closer in turns, like a seesaw"
@@ -166,59 +105,6 @@ extension KaraokeSignatureFXKind {
     func colorTitle(_ place: Int) -> String { usualColors.count == 1 ? "Color" : category == .creative ? ["Main Color", "Accent"][min(place, 1)] : ["First Copy", "Second Copy", "Third Copy"][min(place, 2)] }
 }
 
-extension KaraokeSignatureOption {
-    var title: String {
-        switch self {
-        case .perSyllable: "Each Syllable"
-        case .steadyBeat: "Steady Beat"
-        case .aroundX: "Head over Heels"
-        case .aroundY: "Like a Door"
-        case .aroundZ: "Like a Wheel"
-        case .northEast: "Up Right"
-        case .northWest: "Up Left"
-        case .southEast: "Down Right"
-        case .southWest: "Down Left"
-        case .upAndDown: "Up and Down"
-        case .fourWays: "Four Corners"
-        case .eightWays: "Starburst"
-        case .left: "Left"
-        case .right: "Right"
-        case .top: "Top"
-        case .bottom: "Bottom"
-        case .staysFilled: "Stays Filled"
-        case .hollowAgain: "Hollow Again"
-        case .vapor: "Smoke"
-        case .sakura: "Petals"
-        case .frost: "Snowflakes"
-        case .ember: "Embers"
-        case .starlight: "Stardust"
-        case .water: "Water Drops"
-        case .solarDrive: "Emerald Light"
-        case .crimsonDrive: "Crimson Light"
-        case .transAura: "Golden Aura"
-        case .ownColor: "Own Color"
-        case .cartwheel: "Cartwheel"
-        case .somersault: "Somersault"
-        case .spiralDrift: "Spiral Drift"
-        case .afterLine: "After the Line"
-        case .ripplePulse: "Ripple Pulse"
-        case .barrierWall: "Barrier Wall"
-        case .neutralizeShatter: "Neutralize & Shatter Exit"
-        case .twinRibbons: "Twin Prismatic Ribbons"
-        case .asymmetricSurge: "Asymmetric Nanomachine Surge"
-        case .blazingPink: "Blazing Pink"
-        case .azureCyan: "Azure Cyan"
-        case .goldClassic: "Gold Classic"
-        case .crimsonFury: "Crimson Fury"
-        case .azureGod: "Azure God"
-        case .rose: "Rose"
-        case .silverInstinct: "Silver Surge"
-        case .popAndVanish: "Pop & Vanish"
-        case .colorReveal: "Inflate, Pop & Color Reveal"
-        }
-    }
-}
-
 extension KaraokeSignatureDial.Role {
     var title: String {
         switch self {
@@ -282,37 +168,6 @@ extension KaraokeSignatureDial.Role {
 // MARK: Whole lines
 
 extension KaraokeWholeLineTransition {
-    var title: String {
-        switch self {
-        case .conveyorRibbon: "Conveyor"
-        case .gravitySlamBounce: "Gravity Slam"
-        case .shatterReassembly: "Shatter & Rebuild"
-        case .cinematicLetterbox: "Letterbox"
-        case .magneticVacuum: "Magnet"
-        case .pageFlipRevolving: "Revolving Page"
-        case .crossWipeCurtain: "Light Wipe"
-        case .hyperBeamSweep: "Hyper Energy Beam Sweep"
-        case .angelicWings: "Angelic Wings Sweep"
-        case .saberCrossCut: "Plasma Saber Cross-Cut"
-        case .cycloneFunnel: "Cyclone Funnel Sweep"
-        case .cascadeCurtain: "Cascade Curtain Wipe"
-        case .mirrorShatter: "Mirror-World Glass Shatter"
-        case .lockOnHUD: "Multi-Lock-On HUD Reticle Sweep"
-        case .starfieldJump: "Hyperspace Starfield Jump"
-        case .mangaPanel: "Manga Panel & Halftone Wipe"
-        case .vhsTracking: "90s OVA VHS Tracking Glitch"
-        case .dimensionalPortal: "Dimensional Portal Jump"
-        case .sumiBrush: "Sumi-e Calligraphy Brush Wipe"
-        case .scrollUnroll: "Ink-Wash Scroll Unroll"
-        case .battleShutter: "Retro RPG Battle-Shutter Wipe"
-        case .balloonFloatPop: "Balloon Float & Pop"
-        case .splitFlapBoard: "Split-Flap Departure Board"
-        case .paperPlaneFold: "Origami Fold & Paper Plane"
-        case .cardFlip: "Tarot & Playing-Card Flip"
-        case .velvetCurtain: "Velvet Curtain & Spotlights"
-        }
-    }
-
     func help(isExit: Bool) -> String {
         switch self {
         case .conveyorRibbon: isExit ? "Rolls on and out of the picture" : "Rolls in from the edge of the picture"
@@ -346,14 +201,6 @@ extension KaraokeWholeLineTransition {
 }
 
 extension KaraokeLineHandoffMode {
-    var title: String {
-        switch self {
-        case .none: "None"
-        case .knockOff: "Knock Off"
-        case .slashIntoPieces: "Slash into Pieces"
-        }
-    }
-
     var help: String {
         switch self {
         case .none: "Every line comes and goes on its own"

@@ -1833,6 +1833,17 @@ Acceptance:
 - [unit] `Milestone20bEffectTests`, `Milestone20bCustomizerTests`, `KaraokeBouncingGuideTests` (`B-34`): six titles are new and every raw value is as before. A star or a recent use of a renamed preset stays.
 Status: done
 
+### S-145: Fuzzy and semantic karaoke search (`20c`)
+As a karaoke typesetter, I want to find a look by its name, mood or motion even when I misspell it, then apply it without losing other settings.
+Checkpoint: `20c`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-129, S-133, S-137, S-144
+Acceptance:
+- [unit] `Milestone20cKitTests` verifies the shared index, bounded spelling corrections, multi-word ranking, alias isolation, display names and the combined digest of 459 scripts from `493ae4d`.
+- [unit] `Milestone20cAppTests` covers themes and moods across 43 categories, persisted favorites and recents, seven effect roles, one-step undo and locked text.
+- [UI] ⌘F focuses the active search. The chooser searches all 146 built-in icons and imported icons in its 320-point grid. Clearing search restores the selected category. The Customizer keeps its playback warning and all slot disclosures.
+Status: done
+
 ---
 
 ## Seed Data

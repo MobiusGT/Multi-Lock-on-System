@@ -30,12 +30,7 @@ struct KaraokeAnimationLibraryView: View {
                 .labelsHidden()
                 .fixedSize()
                 .help("Library has the presets. Customize has every effect on its own")
-                switch gallery.page {
-                case .library: KaraokeSearchField(title: "Search Presets", prompt: "Search presets", help: "Search names, categories and effects", text: $gallery.search)
-                case .customize:
-                    @Bindable var effects = gallery.effects
-                    KaraokeSearchField(title: "Search Effects", prompt: "Search effects", help: "Search the effects of every slot and their categories", text: $effects.search)
-                }
+                KaraokeLibrarySearch(gallery: gallery)
                 Spacer(minLength: 0)
                 KaraokePresetMenu(shelf: shelf, make: startNew)
             }
@@ -47,12 +42,23 @@ struct KaraokeAnimationLibraryView: View {
             }
             switch gallery.page {
             case .library:
-                KaraokeFilterPills(filter: $gallery.filter)
+                KaraokeGalleryFilters(gallery: gallery)
+                    .task(id: shelf.saved) { await gallery.prepare(shelf) }
                 scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
                     .frame(height: cardsHeight)
             case .customize:
                 let effects = KaraokeAnimationEffects(choice: $choice, browser: gallery.effects, settle: settle)
-                if cardsHeight == nil { scrolling { effects } } else { effects }
+                ScrollViewReader { proxy in
+                    Group {
+                        if cardsHeight == nil { scrolling { effects } } else { effects }
+                    }
+                    .onChange(of: gallery.effects.jump) { _, row in
+                        if let row {
+                            proxy.scrollTo(row, anchor: .top)
+                            gallery.effects.jump = nil
+                        }
+                    }
+                }
             }
         }
         .onChange(of: gallery.page, initial: true) { _, page in
@@ -102,76 +108,34 @@ struct KaraokeAnimationLibraryView: View {
     }
 }
 
-private struct KaraokeSearchField: View {
-    let title: String
-    let prompt: String
-    let help: String
-    @Binding var text: String
-
-    var body: some View {
-        HStack(spacing: Space.xs) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField(title, text: $text, prompt: Text(prompt))
-                .textFieldStyle(.plain)
-                .help(help)
-            if !text.isEmpty {
-                Button("Clear Search", systemImage: "xmark.circle.fill") { text = "" }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Clear the search")
-            }
-        }
-        .padding(.horizontal, Space.sm)
-        .padding(.vertical, Space.xs)
-        .background(Surface.control, in: Capsule())
-        .overlay { Capsule().strokeBorder(Surface.hairline) }
-        .frame(maxWidth: LayoutMetric.inspectorMin)
-    }
-}
-
+/// Compact shortcuts beside the full theme hierarchy.
 struct KaraokeFilterPills: View {
     @Binding var filter: KaraokeGallery.Filter
 
     static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
-    /// 19n
-    static let signatures = KaraokePresetCategory.signatures.map(KaraokeGallery.Filter.category)
-    /// 19w
     static let foodAndAnimals = KaraokePresetCategory.foodAndAnimals.map(KaraokeGallery.Filter.category)
-    /// 19r
-    static let impactsAndDrops = KaraokePresetCategory.impactsAndDrops.map(KaraokeGallery.Filter.category)
-    /// 19t
     static let iconic = KaraokePresetCategory.iconic.map(KaraokeGallery.Filter.category)
-    /// 19u
-    static let elementsAndStage = KaraokePresetCategory.elementsAndStage.map(KaraokeGallery.Filter.category)
-    /// 19x
     static let themedPacks = KaraokePresetCategory.themedPacks.map(KaraokeGallery.Filter.category)
-    /// Grouped categories stay in compact dropdown menus so the gallery cards keep their room.
-    private static let grouped = Set(genres + signatures + foodAndAnimals + impactsAndDrops + iconic + elementsAndStage + themedPacks)
-    static let pills = KaraokeGallery.Filter.allCases.filter { !grouped.contains($0) }
+    static let pills: [KaraokeGallery.Filter] = [.category(.magicalGirl)]
 
     var body: some View {
         WrappingRow(spacing: Space.xs) {
-            ForEach(Self.pills, id: \.self) { pill in
-                if pill == .custom {
-                    menu("Themed Packs", Self.themedPacks, help: "Show the presets with music, festival, space, weather or gaming guides and FX")
-                    menu("Elements & Stage", Self.elementsAndStage, help: "Show the presets with elements, balloons, creative effects or stage transitions")
-                    menu("Iconic VFX", Self.iconic, help: "Show the presets with mecha fields, power auras, energy sweeps or cinematic cuts")
-                    menu("Impacts & Drops", Self.impactsAndDrops, help: "Show the presets with bounce impacts, butterflies or full turns that fall")
-                    menu("Food & Animals", Self.foodAndAnimals, help: "Show the presets with food & animal bounce guides, line tracks and impact FX")
-                    menu("Signature FX", Self.signatures, help: "Show the presets with ghosts, mist, emblems, handoffs or flowing colors")
-                    menu("Anime Genres", Self.genres, help: "Show the presets of one genre, from Mecha & Sci-Fi to Retro OVA & City Pop")
+            menu("Anime Genres", Self.genres, help: "Choose an anime genre")
+            menu("Food & Animals", Self.foodAndAnimals, help: "Choose food or animal effects")
+            menu("Iconic VFX", Self.iconic, help: "Choose a cinematic effect")
+            menu("Themed Packs", Self.themedPacks, help: "Choose a music, festival, weather or gaming pack")
+            ForEach(shortcuts, id: \.self) { pill in
+                KaraokePill(title: pill.title, isOn: filter == pill, help: pill.help) {
+                    filter = filter == pill ? .all : pill
                 }
-                let isOn = pill == filter
-                Button { filter = pill } label: { label(pill.title, isOn: isOn) }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                    .help(pill.help)
-                    .kitMotion(.snappy, value: isOn)
             }
         }
+    }
+
+    private var shortcuts: [KaraokeGallery.Filter] {
+        guard case .category = filter, !(Self.genres + Self.foodAndAnimals + Self.iconic + Self.themedPacks + Self.pills).contains(filter)
+        else { return Self.pills }
+        return Self.pills + [filter]
     }
 
     /// Several filters below one title.
@@ -243,13 +207,14 @@ private struct KaraokePresetCards: View {
                 }
             }
             if shelves.isEmpty { empty(gallery) }
-            if let template, gallery.filter == .all, gallery.search.isEmpty {
+            if let template, !gallery.isFiltering {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     title("Templates")
                     KaraokeTemplatePresets(preset: template)
                 }
             }
         }
+        .onChange(of: shelves.reduce(0) { $0 + $1.presets.count }, initial: true) { _, count in gallery.resultCount = count }
         .onChange(of: gallery.filter, initial: true) { shelf.pins.list() }
         .onAppear { if name.isEmpty, let current, !choice.animation.isEmpty { name = current } }
     }
@@ -263,7 +228,7 @@ private struct KaraokePresetCards: View {
 
     @ViewBuilder
     private func empty(_ gallery: KaraokeGallery) -> some View {
-        if gallery.search.isEmpty {
+        if gallery.search.isEmpty, gallery.theme == nil, gallery.vibe == .all {
             let (text, symbol) = switch gallery.filter {
             case .favorites: ("No favorites yet. Point at a preset and click its star.", "star")
             case .recent: ("Nothing used yet. A preset comes here when lines or a song get it.", "clock")
@@ -273,12 +238,15 @@ private struct KaraokePresetCards: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            Label("No preset matches “\(gallery.search)”.", systemImage: "magnifyingglass")
+            Label("No matching presets", systemImage: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            if gallery.filter != .all {
-                Button("Search All Presets") { gallery.filter = .all }
-                    .controlSize(.small)
-                    .help("Look in every category")
+        }
+        WrappingRow(spacing: Space.sm) {
+            Button("Clear Search") { gallery.reset() }
+                .controlSize(.small)
+                .help("Show all presets and remove filters")
+            ForEach([KaraokeGallery.Vibe.mecha, .celebrate, .nature], id: \.self) { vibe in
+                KaraokePill(title: vibe.rawValue, isOn: false, help: "Try \(vibe.rawValue) instead") { gallery.reset(to: vibe) }
             }
         }
     }

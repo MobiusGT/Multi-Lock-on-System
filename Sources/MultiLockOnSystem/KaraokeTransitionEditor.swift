@@ -73,15 +73,10 @@ struct KaraokeTransitionEditor: View {
     private func details(_ active: [KaraokeWholeLineTransition]) -> some View {
         if active.contains(.hyperBeamSweep) {
             AdaptiveOptionPicker("Beam", options: KaraokeBeamPalette.allCases, selection: setting(\.beamPalette, .positronCannon), help: "Colors of the beam and muzzle rings") {
-                switch $0 {
-                case .positronCannon: "Emerald Charge Cannon"
-                case .azureWave: "Azure Wave"
-                case .crimsonGold: "Crimson-Gold"
-                case .magentaParticle: "Magenta Hyper-Beam"
-                }
+                $0.title
             }
             AdaptiveOptionPicker("Emitter", options: KaraokeBeamEmitter.allCases, selection: setting(\.emitter, .chargeOrb), help: "What fires the beam") {
-                $0 == .cannon ? "Cannon / Tactical Pulse Emitter" : "Energy Charge Orb"
+                $0 == .cannon ? "Cannon / " + $0.title : $0.title
             }
             AdaptiveOptionPicker("Sweep", options: KaraokeBeamSweep.allCases, selection: setting(\.sweep, .leftToRight), help: "Where the beam travels") {
                 switch $0 {

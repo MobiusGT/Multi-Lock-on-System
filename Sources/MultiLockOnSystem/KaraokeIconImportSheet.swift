@@ -215,6 +215,12 @@ struct KaraokeIconChooser: View {
     let undoManager: UndoManager?
     let choose: (CompositeVectorIcon) -> Void
     @State private var selectedGroup: Group
+    @State private var search = ""
+    @State private var index: KaraokeSearchIndex<KaraokeSearchCatalog.Icon>?
+
+    @concurrent nonisolated static func makeIndex(saved: [CompositeVectorIcon]) async -> KaraokeSearchIndex<KaraokeSearchCatalog.Icon> {
+        KaraokeSearchIndex(saved.map { KaraokeSearchCatalog.icon($0) } + KaraokeSearchCatalog.icons)
+    }
 
     init(
         shelf: KaraokeIconShelf, current: CompositeVectorIcon?, undoManager: UndoManager?,
@@ -228,28 +234,36 @@ struct KaraokeIconChooser: View {
     }
 
     var body: some View {
+        let filtering = !KaraokeSearchEngine.tokens(search).isEmpty
+        let matches = filtering ? index.map { KaraokeSearchEngine.search(query: search, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
-            AdaptiveOptionPicker("Category", options: Group.allCases, selection: $selectedGroup, help: "Filter bounce guides and icons by category") { $0.rawValue }
-                .controlSize(.small)
-                .padding(.horizontal, Space.lg)
-                .padding(.top, Space.md)
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Category", options: Group.allCases, selection: $selectedGroup, help: "Filter bounce guides and icons by category") { $0.rawValue }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .disabled(filtering)
+                KaraokeSearchBar(title: "Search All Icons", text: $search, count: matches?.count)
+                    .layoutPriority(1)
+            }
+            .padding(.horizontal, Space.lg)
+            .padding(.top, Space.md)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
-                    if selectedGroup == .all || selectedGroup == .mine { section("My Icons", shelf.saved, isMine: true) }
-                    if selectedGroup == .all || selectedGroup == .icons { section("Icons", CompositeVectorIcon.builtIn) }
-                    // 19q
-                    if selectedGroup == .all || selectedGroup == .anime {
-                        ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
+                    if let matches {
+                        if matches.isEmpty {
+                            Label("No matching icons", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+                        } else {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: Space.sm) {
+                                ForEach(matches) { hit in
+                                    tile(hit.item.value, isMine: hit.item.groupTitle == Group.mine.rawValue)
+                                }
+                            }
+                        }
+                    } else if filtering {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        sections
                     }
-                    // 19w
-                    if selectedGroup == .all || selectedGroup == .food { section(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons) }
-                    if selectedGroup == .all || selectedGroup == .animals { section(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons) }
-                    // 19x
-                    if selectedGroup == .all || selectedGroup == .music { section(KaraokeThematicGuideTheme.music.title, KaraokeThematicGuideTheme.music.icons) }
-                    if selectedGroup == .all || selectedGroup == .matsuri { section(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
-                    if selectedGroup == .all || selectedGroup == .spaceWeather { section(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
-                    if selectedGroup == .all || selectedGroup == .gaming { section(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons) }
-                    if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
                 }
                 .padding(.horizontal, Space.lg)
                 .padding(.bottom, Space.lg)
@@ -259,6 +273,31 @@ struct KaraokeIconChooser: View {
         }
         .frame(width: LayoutMetric.sheetCompact)
         .onAppear { shelf.read() }
+        .task(id: shelf.saved) {
+            let updated = await Self.makeIndex(saved: shelf.saved)
+            if !Task.isCancelled { index = updated }
+        }
+    }
+
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: Self.side, maximum: Self.side), spacing: Space.sm)] }
+
+    @ViewBuilder
+    private var sections: some View {
+        if selectedGroup == .all || selectedGroup == .mine { section("My Icons", shelf.saved, isMine: true) }
+        if selectedGroup == .all || selectedGroup == .icons { section("Icons", CompositeVectorIcon.builtIn) }
+        // 19q
+        if selectedGroup == .all || selectedGroup == .anime {
+            ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
+        }
+        // 19w
+        if selectedGroup == .all || selectedGroup == .food { section(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons) }
+        if selectedGroup == .all || selectedGroup == .animals { section(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons) }
+        // 19x
+        if selectedGroup == .all || selectedGroup == .music { section(KaraokeThematicGuideTheme.music.title, KaraokeThematicGuideTheme.music.icons) }
+        if selectedGroup == .all || selectedGroup == .matsuri { section(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
+        if selectedGroup == .all || selectedGroup == .spaceWeather { section(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
+        if selectedGroup == .all || selectedGroup == .gaming { section(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons) }
+        if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
     }
 
     @ViewBuilder
@@ -271,7 +310,7 @@ struct KaraokeIconChooser: View {
             if icons.isEmpty {
                 KaraokeSlotNote("Import a PNG, WebP, JPEG or SVG file, and it stays here.")
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: Self.side, maximum: Self.side), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: Space.sm) {
                     ForEach(icons, id: \.name) { icon in tile(icon, isMine: isMine) }
                 }
             }

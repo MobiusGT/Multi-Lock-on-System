@@ -15,7 +15,6 @@ struct KaraokeAnimationEffects: View {
     private var steps: KaraokeChoiceSteps { KaraokeChoiceSteps(choice: $choice, settle: settle) }
 
     var body: some View {
-        let parts = browser.parts
         VStack(alignment: .leading, spacing: Space.sm) {
             // 20b
             if browser.warnsAboutPlayback {
@@ -24,23 +23,78 @@ struct KaraokeAnimationEffects: View {
                     actionTitle: "Dismiss", actionHelp: "Hide this warning until the app quits"
                 ) { browser.hidesPlaybackWarning = true }
             }
-            ForEach(parts, id: \.self) { part in
-                row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
-            }
-            // 19q
-            if choice.animation.canVary { KaraokeVariationRow(steps: steps) }
-            if browser.showsSound {
-                row(
-                    .sound, title: KaraokeAudioReactiveEditor.title, used: choice.animation.audioReactive.map { [$0.driver.title] } ?? [], help: KaraokeAudioReactiveEditor.help,
-                    none: "Off"
-                ) { KaraokeAudioReactiveEditor(steps: steps) }
-            }
-            if parts.isEmpty, !browser.showsSound {
-                Label("No effect matches “\(browser.search)”.", systemImage: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+            if browser.isSearching {
+                searchResults
+            } else {
+                ForEach(browser.parts, id: \.self) { part in
+                    row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
+                }
+                // 19q
+                if choice.animation.canVary { KaraokeVariationRow(steps: steps) }
+                if browser.showsSound {
+                    row(
+                        .sound, title: KaraokeAudioReactiveEditor.title, used: choice.animation.audioReactive.map { [$0.driver.title] } ?? [], help: KaraokeAudioReactiveEditor.help,
+                        none: "Off"
+                    ) { KaraokeAudioReactiveEditor(steps: steps) }
+                }
             }
         }
+        .task { await browser.prepare() }
         .task(id: Browser.Styling(choice)) { await browser.count(Browser.Styling(choice)) }
+    }
+
+    @ViewBuilder
+    private var searchResults: some View {
+        if browser.results.isEmpty {
+            Label("No matching effects", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+            Button("Clear Search") { browser.search = "" }
+                .help("Show all slots and effects")
+        } else {
+            let sections = Dictionary(grouping: browser.results, by: { $0.item.value.role })
+            let roles = Browser.Role.allCases.sorted { (sections[$0]?.first?.score ?? 0) > (sections[$1]?.first?.score ?? 0) }
+            LazyVStack(alignment: .leading, spacing: Space.sm) {
+                ForEach(roles, id: \.self) { role in
+                    if let matches = sections[role] {
+                        title(role.rawValue)
+                        ForEach(matches) { result in
+                            resultRow(result.item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func resultRow(_ entry: Browser.Entry) -> some View {
+        let target = entry.value
+        let detail = target.role == .entry ? entry.groupTitle : entry.subtitle
+        return HStack(spacing: Space.sm) {
+            Button { browser.select(entry, steps: steps) } label: {
+                HStack(spacing: Space.sm) {
+                    Text(entry.title).multilineTextAlignment(.leading)
+                    if detail != entry.title {
+                        Text(detail).foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if target.hasExit { Text("Entry").foregroundStyle(Palette.accentText) }
+                    else { Image(systemName: target.apply == nil ? "chevron.right" : "plus.circle").foregroundStyle(.secondary) }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(entry.title)
+            .accessibilityValue(target.hasExit ? "Entry" : detail)
+            .help(target.hasExit ? "Use for line entry" : target.apply == nil ? "Open \(entry.groupTitle)" : "Apply \(entry.title) and open its controls")
+            if target.hasExit {
+                Button("Exit") { browser.select(entry, steps: steps, exit: true) }
+                    .controlSize(.small)
+                    .accessibilityLabel("Exit with \(entry.title)")
+                    .help("Use for line exit")
+            }
+        }
+        .padding(.horizontal, Space.sm)
+        .padding(.vertical, Space.xs)
+        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs))
     }
 
     /// Closed, it says what is chosen in it.
@@ -54,6 +108,7 @@ struct KaraokeAnimationEffects: View {
         ) {
             VStack(alignment: .leading, spacing: Space.sm, content: content)
         }
+        .id(row)
     }
 
     @ViewBuilder
@@ -83,9 +138,7 @@ struct KaraokeAnimationEffects: View {
         case .exit(let category): lineEffects(category, group, part, isExit: true, \.exits)
         case .fill(let category):
             pills(category.modes, in: group, of: part, title: \.title, help: \.help, chosen: choice.fillMode) { choice, mode in
-                let before = choice.animation.fillEffect
-                choice.fillMode = mode
-                choice.animation.guideChanged(from: before)
+                choice.selectFill(mode)
             }
             if choice.fillMode.category == category { KaraokeSlotNote(choice.fillMode.help + ".") }
             // 19j / 19q / 19w
@@ -206,7 +259,7 @@ struct KaraokeAnimationEffects: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private static func setShape(_ choice: inout KaraokeAnimationChoice, _ shape: KaraokeParticleShape) {
+    static func setShape(_ choice: inout KaraokeAnimationChoice, _ shape: KaraokeParticleShape) {
         choice.animation.particles?.shape = shape
         guard choice.animation.particles == nil else { return }
         choice.animation.particles = KaraokeParticleLayer(shape: shape)
@@ -229,7 +282,7 @@ struct KaraokeAnimationEffects: View {
         KaraokeBackdropEditor(steps: steps)
     }
 
-    private static func setBackdrop(_ choice: inout KaraokeAnimationChoice, _ variant: BackdropPopVariant) {
+    static func setBackdrop(_ choice: inout KaraokeAnimationChoice, _ variant: BackdropPopVariant) {
         choice.animation.backdrop?.variant = variant
         guard choice.animation.backdrop == nil else { return }
         choice.animation.backdrop = BehindSyllableBackdrop(variant: variant)

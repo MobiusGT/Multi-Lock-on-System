@@ -212,7 +212,28 @@ final class KaraokeEffectBrowser {
         case bounceImpact, flutterDrop
     }
 
-    var search = "" { didSet { if search != oldValue { folded = [] } } }
+    private(set) var results: [KaraokeSearchResult<Entry>] = []
+    @ObservationIgnored private var index: KaraokeSearchIndex<Entry>?
+
+    func prepare() async {
+        guard index == nil else { return }
+        let loaded = await Self.makeIndex(Self.entries)
+        if !Task.isCancelled { index = loaded }
+    }
+
+    @concurrent nonisolated private static func makeIndex(_ entries: [Entry]) async -> KaraokeSearchIndex<Entry> {
+        KaraokeSearchIndex(entries)
+    }
+
+    var search = "" {
+        didSet {
+            guard search != oldValue else { return }
+            folded = []
+            guard isSearching else { results = []; return }
+            if index == nil { index = KaraokeSearchIndex(Self.entries) }
+            if let index { results = KaraokeSearchEngine.search(query: search, in: index) }
+        }
+    }
     /// 20b: the events of a usual line with what is chosen, and whether someone closed the warning about them. It stays closed until the
     /// app quits.
     fileprivate(set) var events = 0
@@ -221,46 +242,32 @@ final class KaraokeEffectBrowser {
     /// Everything that a search finds is open until someone closes it.
     private var folded: Set<Row> = []
 
-    private var words: [Substring] { search.split(whereSeparator: \.isWhitespace) }
-    var isSearching: Bool { !words.isEmpty }
+    var isSearching: Bool { !KaraokeSearchEngine.tokens(search).isEmpty }
 
-    // MARK: Search
-
-    /// Whether every word is in the option or in the titles above it.
-    func finds(_ option: Option, below titles: String...) -> Bool {
-        let texts = titles + [option.title, option.help]
-        return words.allSatisfy { word in texts.contains { $0.localizedStandardContains(word) } }
+    func finds(_ option: Option, in group: Group, of part: Part) -> Bool {
+        !isSearching || results.contains { $0.item.value.group == group && $0.item.title == option.title }
     }
 
-    func finds(_ option: Option, in group: Group, of part: Part) -> Bool { finds(option, below: group.title, part.rawValue) }
-
-    /// The categories with something to show.
     func groups(of part: Part) -> [Group] {
-        isSearching ? part.groups.filter { group in group.options.contains { finds($0, in: group, of: part) } } : part.groups
+        isSearching ? part.groups.filter { group in results.contains { $0.item.value.group == group } } : part.groups
     }
 
-    /// The parts with something to show.
     var parts: [Part] {
-        guard isSearching else { return Part.allCases }
-        return Part.allCases.filter { part in
-            switch part {
-            case .choreography: finds(KaraokeChoreographyEditor.options, in: part)
-            case .transition: finds(KaraokeTransitionEditor.options, in: part)
-            case .paired: finds(KaraokePairedTrackEditor.options, in: part)
-            case .backdrop: !groups(of: part).isEmpty || findsBackdropShape
-            case .entrance, .exit, .fill, .beat, .signature, .foodAnimal, .thematic, .particles: !groups(of: part).isEmpty
-            }
-        }
+        isSearching ? Part.allCases.filter { part in results.contains { $0.item.value.row == .part(part) } } : Part.allCases
     }
 
-    /// 19k
-    var showsSound: Bool { !isSearching || KaraokeAudioReactiveEditor.options.contains { finds($0) } }
+    var showsSound: Bool { !isSearching || results.contains { $0.item.value.row == .sound } }
 
-    /// The controls of the whole line stay together, so one of them brings all of them.
-    private func finds(_ options: [Option], in part: Part) -> Bool { options.contains { finds($0, below: part.rawValue) } }
+    var jump: Row?
 
-    /// The shapes have a picker below the categories.
-    var findsBackdropShape: Bool { KaraokeBackdropShape.allCases.contains { finds(Option($0.title), below: "Backdrop Shape") } }
+    func select(_ entry: Entry, steps: KaraokeChoiceSteps, exit: Bool = false) {
+        let destination = entry.value
+        if let apply = destination.apply { steps.change { apply(&$0, exit) } }
+        search = ""
+        set(destination.row, isOpen: true, for: steps.now)
+        if let group = destination.group { set(.group(group), isOpen: true, for: steps.now) }
+        jump = destination.group.map(Row.group) ?? destination.row
+    }
 
     // MARK: Rows
 
