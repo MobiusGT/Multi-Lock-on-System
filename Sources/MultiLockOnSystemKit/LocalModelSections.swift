@@ -3,7 +3,7 @@ import Foundation
 /// What a local model is for, as Settings → Dependencies lists it.
 public enum LocalModelRole: String, CaseIterable, Identifiable, Sendable {
     case speechToText = "Speech-to-Text (STT)"
-    case karaokeAndVocalAudio = "Vocal Separation & Forced Alignment"
+    case karaokeAndVocalAudio = "Karaoke Models"
     case visionOCR = "Vision OCR"
     case textAndTranslation = "Local Text & Translation LLMs"
 

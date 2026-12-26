@@ -13,17 +13,10 @@ struct LineSoundPanels: View {
     var body: some View {
         let showsSpectrogram = model.subReviewTools.showsSpectrogram
         if showsWaveform || showsSpectrogram {
-            Group {
-                if showsWaveform {
-                    CueWaveformPanel(
-                        cue: cue, neighbors: neighbors, showsFrames: true, sceneCutMs: model.sceneCuts(of: cue.jobUID),
-                        spectrogramHeight: showsSpectrogram ? LayoutMetric.spectrogramHeight : nil
-                    )
-                } else {
-                    CueSpectrogramPanel(cue: cue, neighbors: neighbors)
-                        .gridProbe("cue-spectrogram", area: "", edge: "=cue-spectrogram")
-                }
-            }
+            CueWaveformPanel(
+                cue: cue, neighbors: neighbors, showsFrames: true, sceneCutMs: model.sceneCuts(of: cue.jobUID),
+                spectrogramHeight: showsSpectrogram ? LayoutMetric.spectrogramHeight : nil, showsWaveform: showsWaveform
+            )
             .padding(.horizontal, Space.margin)
             .padding(.vertical, Space.sm)
         }

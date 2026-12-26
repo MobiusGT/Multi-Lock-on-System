@@ -183,8 +183,16 @@ struct AppleNativeEnginesTests {
         let enrichment = Stage25RunRequest(jobUID: job, sttSegments: [segment], preset: preset, honorificsPolicy: .keep,
             engines: native, resolvedBaseURL: nil, fallbackEngine: nil, fallbackModel: nil, fallbackBaseURL: nil,
             launchConfiguration: nil, cacheRootDirectory: root, stage25Fingerprint: "native", mockBatchResponses: nil)
-        let runner = AppleFoundationModelsRunner(generator: Fixture(json: #"[{"number":1,"english":"Hana","romaji":"Hana"}]"#))
-        let output = try await runner.enrich(enrichment) { _ in }
+        let checkpoint = AppleBatchCheckpoint("native")
+        let runner = AppleFoundationModelsRunner(
+            generator: Fixture(json: #"[{"number":1,"english":"Hana","romaji":"Hana"}]"#), checkpoint: checkpoint)
+        let output = try await runner.enrich(enrichment) { update in
+            #expect(update.completion?.completed == 1 && update.completion?.seconds == 0)
+        }
+        // The only batch has already been checkpointed. A second generation would fail.
+        let resumed = AppleFoundationModelsRunner(generator: Fixture(json: "invalid"), checkpoint: checkpoint)
+        let replay = try await resumed.enrich(enrichment) { _ in }
+        #expect(replay.segments == output.segments)
         #expect(output.segments.first?.id == segment.id)
         #expect(cache.loadStage25Enrichment(jobUID: job) == output.segments)
         let qa = Stage35RunRequest(jobUID: job, cues: [.init(id: "one", index: 1, startMs: 100, endMs: 200,

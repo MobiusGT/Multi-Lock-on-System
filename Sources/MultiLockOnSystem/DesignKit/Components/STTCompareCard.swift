@@ -21,6 +21,7 @@ struct CompareLine: Equatable {
     var isTop = false
     var isDualSpeaker = false
     var isTypeset = false
+    var visionDraft = false
     var isVerified = false
     var isBookmarked = false
     var reasons: [String] = []
@@ -322,6 +323,10 @@ struct STTCompareCard: View {
             let reasons = line.shownReasons
             WrappingRow(spacing: Space.xs) {
                 KeptPart(line.isNearDuplicate ? true : nil, actions) { _, _ in NearDuplicateMark() }
+                KeptPart(line.visionDraft ? true : nil, actions) { _, _ in
+                    StatusBadge(title: "Vision Draft", symbol: "text.viewfinder", tone: .warning)
+                        .help(LineMark.visionDraft.help)
+                }
                 KeptPart(line.isVerified ? true : nil, actions) { _, _ in
                     StatusBadge(title: "Verified", symbol: "checkmark.circle.fill", tone: .ready)
                 }

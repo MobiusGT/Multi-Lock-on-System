@@ -84,6 +84,7 @@ enum Stage1BitmapRunner {
     nonisolated static func run(
         request: Stage1BitmapRunRequest,
         processBox: WorkerProcessBox,
+        checkpoint: VisionCheckpoint? = nil,
         onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
     ) async throws -> Stage1RunOutcome {
         let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
@@ -161,8 +162,8 @@ enum Stage1BitmapRunner {
             launch: request.launchConfiguration,
             processBox: processBox
         ) { event in
-            if event.kind == .progress {
-                let scaled = 0.08 + (event.fraction ?? 0.25) * 0.42
+            if event.kind == .progress, let fraction = event.fraction {
+                let scaled = 0.08 + fraction * 0.42
                 onProgress(
                     Stage1ProgressUpdate(
                         scannedFrames: 0,
@@ -187,8 +188,17 @@ enum Stage1BitmapRunner {
         var stage1Cues: [CachedStage1Cue] = []
         stage1Cues.reserveCapacity(total)
 
+        let saved = checkpoint?.state.withLock { $0.refined } ?? [:]
+        var lastCompletion: Double?
         for (offset, item) in decoded.cues.enumerated() {
+            if let cue = saved[item.index], cue.startMs == item.startMs, cue.endMs == item.endMs,
+               cue.cropFilename == item.cropFilename {
+                stage1Cues.append(cue)
+                continue
+            }
             if Task.isCancelled {
+                let rows = Dictionary(stage1Cues.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+                checkpoint?.state.withLock { $0.refined = rows }
                 return Stage1RunOutcome(cues: [], scannedFrames: offset, usedCache: false, wasCancelled: true)
             }
 
@@ -219,16 +229,18 @@ enum Stage1BitmapRunner {
                 )
             )
 
-            if offset % 6 == 0 || offset + 1 == total {
-                onProgress(
-                    Stage1ProgressUpdate(
-                        scannedFrames: offset + 1,
-                        totalFrames: max(1, total),
-                        fraction: 0.50 + 0.48 * (Double(offset + 1) / Double(max(1, total))),
-                        message: "Apple Vision OCR (Engine A) \(offset + 1) / \(total)…"
-                    )
+            let now = ProcessInfo.processInfo.systemUptime
+            let seconds = lastCompletion.map { now - $0 } ?? 0
+            lastCompletion = now
+            onProgress(
+                Stage1ProgressUpdate(
+                    scannedFrames: offset + 1,
+                    totalFrames: max(1, total),
+                    fraction: 0.50 + 0.48 * (Double(offset + 1) / Double(max(1, total))),
+                    message: "Apple Vision OCR (Engine A) \(offset + 1) / \(total)…",
+                    completion: CueCompletion(modelID: "appleVision", completed: offset + 1, total: total, seconds: seconds)
                 )
-            }
+            )
         }
 
         try cacheManager.saveStage1Cues(

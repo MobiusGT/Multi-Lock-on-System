@@ -4,7 +4,7 @@ import FoundationModels
 import MultiLockOnSystemKit
 import Observation
 
-/// Manages pluggable 5-stage engine configurations, macOS Keychain API keys,
+/// Manages pluggable 5-stage engine configurations, app-private API keys,
 /// live Gemini API model discovery, RAM-aware local offline defaults,
 /// Pipeline Presets, and non-blocking `Test Engine` diagnostics.
 @MainActor
@@ -92,7 +92,7 @@ final class EngineManager {
         if let secretStore {
             self.secretStore = secretStore
         } else {
-            self.secretStore = Store.isOverridden ? InMemorySecretStore() : MacOSKeychainStore()
+            self.secretStore = Store.isOverridden ? InMemorySecretStore() : FileSecretStore()
         }
 
         if !Store.isOverridden,
@@ -183,7 +183,7 @@ final class EngineManager {
     func readRemoteServerToken(for profile: RemoteServerProfile) -> String? {
         guard let current = remoteServer(id: profile.id), current.kind == profile.kind,
               current.normalizedBaseURL == profile.normalizedBaseURL,
-              let raw = try? secretStore.readSecret(forKey: current.keychainAccountKey) else { return nil }
+              let raw = try? secretStore.readSecret(forKey: current.secretAccountKey) else { return nil }
         let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return token.isEmpty ? nil : token
     }
@@ -205,10 +205,10 @@ final class EngineManager {
         remoteServers.append(profile)
         if profile.requiresBearerToken == true {
             do {
-                try secretStore.saveSecret(bearerToken, forKey: profile.keychainAccountKey)
+                try secretStore.saveSecret(bearerToken, forKey: profile.secretAccountKey)
                 tokenPresence[profile.id] = true
             } catch {
-                serverStatusMessages[profile.id] = "Could not update the server token in Keychain."
+                serverStatusMessages[profile.id] = "Could not update the server token locally."
             }
         }
         persistRemoteServers()
@@ -233,14 +233,14 @@ final class EngineManager {
         let changedEndpoint = previous.normalizedBaseURL != updated.normalizedBaseURL || previous.kind != updated.kind
         do {
             if !clearToken, let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-                try secretStore.saveSecret(token, forKey: updated.keychainAccountKey)
+                try secretStore.saveSecret(token, forKey: updated.secretAccountKey)
                 tokenPresence[updated.id] = true
             } else if clearToken || changedEndpoint {
-                try secretStore.deleteSecret(forKey: updated.keychainAccountKey)
+                try secretStore.deleteSecret(forKey: updated.secretAccountKey)
                 tokenPresence[updated.id] = false
             }
         } catch {
-            serverStatusMessages[updated.id] = "Could not update the server token in Keychain."
+            serverStatusMessages[updated.id] = "Could not update the server token locally."
             return
         }
         invalidateServer(updated.id)
@@ -263,7 +263,7 @@ final class EngineManager {
         guard let idx = remoteServers.firstIndex(where: { $0.id == id }) else { return }
         let savedToken = readRemoteServerToken(for: remoteServers[idx])
         let removed = remoteServers.remove(at: idx)
-        try? secretStore.deleteSecret(forKey: removed.keychainAccountKey)
+        try? secretStore.deleteSecret(forKey: removed.secretAccountKey)
         tokenPresence[id] = nil
         invalidateServer(id)
         persistRemoteServers()
@@ -280,10 +280,10 @@ final class EngineManager {
             manager.remoteServers.append(removed)
             if let savedToken, !savedToken.isEmpty {
                 do {
-                    try manager.secretStore.saveSecret(savedToken, forKey: removed.keychainAccountKey)
+                    try manager.secretStore.saveSecret(savedToken, forKey: removed.secretAccountKey)
                     manager.tokenPresence[removed.id] = true
                 } catch {
-                    manager.serverStatusMessages[removed.id] = "Could not update the server token in Keychain."
+                    manager.serverStatusMessages[removed.id] = "Could not update the server token locally."
                 }
             }
             manager.persistRemoteServers()
@@ -334,7 +334,7 @@ final class EngineManager {
                     var token: String?
                     if let profile {
                         do {
-                            token = try secretStore.readSecret(forKey: profile.keychainAccountKey)?
+                            token = try secretStore.readSecret(forKey: profile.secretAccountKey)?
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
                             if profile.requiresBearerToken == true && token?.isEmpty != false {
                                 return (endpoint, id, .authFailed)
@@ -388,7 +388,7 @@ final class EngineManager {
                     keys[account] = value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 }
                 for profile in profiles where !Task.isCancelled {
-                    let value = try? secretStore.readSecret(forKey: profile.keychainAccountKey)
+                    let value = try? secretStore.readSecret(forKey: profile.secretAccountKey)
                     tokens[profile.id] = value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 }
                 return (keys, tokens)
@@ -430,11 +430,13 @@ final class EngineManager {
         }
     }
 
-    func deleteAPIKey(for account: APIKeyAccount) {
-        do { try secretStore.delete(account: account) } catch { return }
+    @discardableResult
+    func deleteAPIKey(for account: APIKeyAccount) -> Bool {
+        do { try secretStore.delete(account: account) } catch { return false }
         keyPresence[account] = false
         if account == .gemini { cancelGeminiRefresh() }
         credentialChanged(account)
+        return true
     }
 
     private func cancelGeminiRefresh() {
@@ -549,6 +551,14 @@ final class EngineManager {
     func escalationChoices(modelCache: ModelCacheManager) -> LocalModelChoices? {
         configuration.stage2EscalationProvider == .mlxVLM
             ? modelCache.choices(for: .visionOCR, saved: configuration.stage2EscalationModel) : nil
+    }
+
+    func selectSoleLocalLLM(_ installedIDs: [String]) {
+        guard installedIDs.count == 1, let only = installedIDs.first, !only.isEmpty else { return }
+        var next = configuration
+        if next.translatorEngine == .localLLM { next.translatorModel = only }
+        if next.stage35Engine == .localLLM { next.stage35Model = only }
+        if next != configuration { configuration = next }
     }
 
     func translatorChoices(modelCache: ModelCacheManager) -> LocalModelChoices? {

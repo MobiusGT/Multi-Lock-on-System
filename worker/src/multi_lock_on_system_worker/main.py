@@ -446,6 +446,12 @@ def _handle_stage2_ocr(
     try:
         result = run_stage2_ocr(
             payload,
+            on_completion=lambda sample: emit_event(
+                request_id=request_id, command="stage2_ocr", kind="progress", stream=out_stream,
+                fraction=0.95 * sample["completed"] / max(1, sample["total"]),
+                current=sample["completed"], total=sample["total"], cue_completion=sample,
+                message=f'OCR saved {sample["completed"]} / {sample["total"]} cues',
+            ),
             on_progress=_on_progress,
             on_memory=_on_memory,
             on_rate_limited=_on_rate_limited,
@@ -518,6 +524,11 @@ def _handle_stage25_enrich(
     try:
         result = run_stage25_enrich(
             payload,
+            on_completion=lambda sample: emit_event(
+                request_id=request_id, command="stage25_enrich", kind="progress", stream=out_stream,
+                current=sample["completed"], total=sample["total"], cue_completion=sample,
+                message=f'Enrichment saved {sample["completed"]} / {sample["total"]} lines',
+            ),
             on_progress=_on_progress,
             on_memory=_on_memory,
             on_rate_limited=_on_rate_limited,
@@ -590,6 +601,11 @@ def _handle_stage35_qa(
     try:
         result = run_stage35_qa(
             payload,
+            on_completion=lambda sample: emit_event(
+                request_id=request_id, command="stage35_qa", kind="progress", stream=out_stream,
+                current=sample["completed"], total=sample["total"], cue_completion=sample,
+                message=f'QA saved {sample["completed"]} / {sample["total"]} lines',
+            ),
             on_progress=_on_progress,
             on_memory=_on_memory,
             on_rate_limited=_on_rate_limited,

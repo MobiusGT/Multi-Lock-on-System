@@ -109,7 +109,7 @@ struct RemoteServersSettingsSection: View {
                 Text("LAN / Remote Servers")
                 InfoPopoverButton(
                     title: "LAN & NAS Hosted Models",
-                    message: "Define servers once here and select them in Stage 1.5, Stage 2, Stage 2.5, or Stage 3.5.\n\nTypical LAN/NAS URLs:\n• Ollama: http://192.168.1.50:11434/v1\n• llama.cpp (llama-server): http://192.168.1.50:8080/v1\n• oMLX: http://my-mac.local:8000/v1\n• Remote Whisper (speaches / faster-whisper-server): http://192.168.1.50:8000/v1\n\nBearer tokens are optional for local LAN servers and stored only in macOS Keychain."
+                    message: "Define servers once here and select them in Stage 1.5, Stage 2, Stage 2.5, or Stage 3.5.\n\nTypical LAN/NAS URLs:\n• Ollama: http://192.168.1.50:11434/v1\n• llama.cpp (llama-server): http://192.168.1.50:8080/v1\n• oMLX: http://my-mac.local:8000/v1\n• Remote Whisper (speaches / faster-whisper-server): http://192.168.1.50:8000/v1\n\nBearer tokens are optional for local LAN servers and stored only in the app’s private file."
                 )
             }
         } footer: {
@@ -285,11 +285,11 @@ private struct RemoteServerEditorSheet: View {
                     text: $bearerToken,
                     prompt: Text("Leave blank for unauthenticated LAN servers")
                 )
-                .help("Optional API or Bearer token stored securely in macOS Keychain")
+                .help("Optional API or Bearer token stored securely in the app’s private file")
 
                 if let existing, model.engines.hasRemoteServerToken(for: existing) {
                     Toggle("Remove stored Bearer Token", isOn: $clearExistingToken)
-                        .help("Delete the saved Bearer token for this server from macOS Keychain")
+                        .help("Delete the saved Bearer token for this server from the app’s private file")
                 }
 
                 if let validationError {

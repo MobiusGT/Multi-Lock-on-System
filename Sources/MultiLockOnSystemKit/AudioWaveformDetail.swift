@@ -113,7 +113,25 @@ public struct WaveformViewport: Equatable, Hashable, Sendable {
     }
 }
 
-/// Pure zoom/pan math so the strip, tests and scroll handling share one set of rules.
+public extension AudioWaveformWindow {
+    /// Project the padded peak buffer onto the same time axis as the spectrogram.
+    func displaying(_ viewport: WaveformViewport) -> AudioWaveformWindow {
+        let count = min(640, max(1, peaks.count))
+        let step = Double(viewport.spanMs) / Double(count)
+        let rate = Double(peaks.count) / Double(max(1, durationMs))
+        let offset = Double(viewport.startMs - windowStartMs)
+        let bars = (0..<count).map { i -> Float in
+            let start = Int(floor((offset + Double(i) * step) * rate))
+            let end = Int(ceil((offset + Double(i + 1) * step) * rate))
+            guard end > 0, start < peaks.count else { return 0 }
+            return peaks[max(0, start)..<min(peaks.count, end)].max() ?? 0
+        }
+        return AudioWaveformWindow(windowStartMs: viewport.startMs, windowEndMs: viewport.endMs,
+                                   peaks: bars, bucketDurationMs: step, sourceKind: sourceKind)
+    }
+}
+
+/// Shared zoom and pan rules for the strip and spectrogram.
 public enum WaveformZoom {
     /// Precision zoom (~1.5 s visible).
     public static let minSpanMs = 1_500

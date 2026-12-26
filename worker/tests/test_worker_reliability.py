@@ -228,12 +228,10 @@ def test_stale_heartbeat_and_eta(tmp_path, monkeypatch):
                                  status="running", heartbeat_at=time.time() - 300))
     assert inspect_manifest(path)["status"] == "interrupted"
     events = dict(command="stage2_ocr", kind="progress", request_id="eta", stream=io.StringIO(), total=4)
-    from multi_lock_on_system_worker import protocol
-    from types import SimpleNamespace
-    ticks = iter([10, 13])
-    monkeypatch.setattr(protocol, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     loading = emit_event(**events, current=0, message="Loading model…")
     assert loading["phase"] == "loading" and loading["percent"] is loading["eta_seconds"] is None
     emit_event(**events, current=1, message="Transcribing…")
-    running = emit_event(**events, current=2, message="Transcribing…")
+    assert emit_event(**events, current=1, message="Retrying…")["eta_seconds"] is None
+    running = emit_event(**events, current=2, message="Transcribing…",
+                         cue_completion=dict(modelID="cloud", seconds=3, completed=2, total=4, count=1))
     assert running["percent"] == 50 and running["eta_seconds"] == 6

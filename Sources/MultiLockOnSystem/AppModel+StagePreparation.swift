@@ -59,6 +59,8 @@ extension AppModel {
         launch: @escaping @MainActor (AppModel, StagePreparation) -> Void
     ) {
         guard !isExtracting, let job = fetchJob(uid: jobUID), !job.isOfflineSample, flushPendingCueEdits() else { return }
+        engines.selectSoleLocalLLM(modelCache.choices(for: .textAndTranslation, saved: "").installedIDs)
+        if forceRerun { capturePipeline.clearPausedState(for: jobUID) }
         let needsAudio = stage == .stage15AudioSTT || stage == .stage25Enrichment || stage == .stage35TranslationQA
         let media = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         pipelineIssue = nil
@@ -78,6 +80,8 @@ extension AppModel {
         extractionJobUID = jobUID
         extractionErrorMessage = nil
         activeRunningStage = stage
+        capturePipeline.prepareProgress(stage, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         isExtracting = true
         extractionTask = Task { [weak self, stageCache] in
             await prior?.value

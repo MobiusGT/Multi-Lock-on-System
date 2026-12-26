@@ -80,7 +80,7 @@ Nine sidebar workspaces, each one keystroke away:
 | `⌘8` | **AI Drafts** | Opt-in `.ass` drafts with confidence-scored cue cards, plus **Translate CC** and **Translate Foreign Subs** for subtitle files with no video. |
 | `⌘9` | **Karaoke** | Bilingual `\k` / `\kf` OP/ED karaoke: TV-vs-Full lyric detection, ASR-anchored TV-cut extraction, Classic Fansub layout, and vertical Japanese. |
 
-Press `⌘K` for the Command Palette, `⌘/` for keyboard shortcuts, and `⌃⌘T` for Theater QC. Settings (`⌘,`) holds Dependencies, Engines, and Keychain-backed API keys.
+Press `⌘K` for the Command Palette, `⌘/` for keyboard shortcuts, and `⌃⌘T` for Theater QC. Settings (`⌘,`) holds Dependencies, Engines, and locally stored API keys.
 
 ---
 
@@ -103,7 +103,7 @@ Press `⌘K` for the Command Palette, `⌘/` for keyboard shortcuts, and `⌃⌘
 
 - **OS & Chip:** macOS 27.0 or later on **Apple Silicon (`arm64`)** only.
 - **Runtime Dependencies:** `ffmpeg`, `ffprobe`, and `uv` (detected automatically from Homebrew/`PATH` or installed via **Settings > Dependencies**; optional Python extras download on demand).
-- **Permissions:** No Screen Recording or Accessibility permissions required—files are processed locally (App Sandbox is disabled to spawn `ffmpeg`, `ffprobe`, and the local Python worker). Optional API keys are stored in the macOS Keychain.
+- **Permissions:** No Screen Recording or Accessibility permissions required—files are processed locally (App Sandbox is disabled to spawn `ffmpeg`, `ffprobe`, and the local Python worker). Optional API keys are stored in an owner-only plaintext secrets.json file in Application Support, excluded from backups. Re-enter previously saved keys and LAN tokens in Settings once. There is no automatic migration.
 - **Build Toolchain (Source Only):** Xcode 27 / Swift 6.4+ on Apple Silicon.
 
 ### Install via DMG (Recommended)
@@ -161,7 +161,7 @@ Builds from source install to `~/Applications` instead.
 
 | Component | Technology | Description |
 | :--- | :--- | :--- |
-| **Desktop App** | Swift 6.4, SwiftUI, AppKit, SwiftData | Native macOS 27 workspace with Liquid Glass UI, local job/cue persistence, menu bar progress monitoring, undoable editing, and Keychain credential storage. |
+| **Desktop App** | Swift 6.4, SwiftUI, AppKit, SwiftData | Native macOS 27 workspace with Liquid Glass UI, local job/cue persistence, menu bar progress monitoring, undoable editing, and saved credential storage. |
 | **Video & Subtitle Engine** | [`PsychoFrame v0.4.2`](https://github.com/MobiusGT/Psycho-Frame) (VideoToolbox, `AVSampleBufferDisplayLayer`, `libass`) | Native HDR/EDR playback, decrypted Blu-ray and PGS reading, rendered subtitle inspection, MKV `PixelCrop*` geometry, frame-accurate scrubbing, GPU deinterlacing, dual live `.ass` A/B slots, in-memory font loading, off-clock frame capture, and audio waveform peaks. |
 | **On-Device Apple Frameworks** | SpeechAnalyzer, Foundation Models, Translation, SoundAnalysis, Natural Language | Optional transcription, enrichment, translation, sound-event captions and season search that run on this Mac. |
 | **Native OCR, PDF & Media** | Apple Vision, CoreText, CoreGraphics, `ffmpeg`, `ffprobe` | Stage 1 cue scanning (`VNRecognizeTextRequest`), `.ass` font & glyph inspection, searchable diff PDF rendering, stream probing, and MKV remuxing. |

@@ -278,6 +278,8 @@ private struct BatchJobRowCard: View {
             .buttonStyle(.plain)
             .help("Select \(job.title) to inspect streams and configure extraction")
 
+            if job.staleStagesSummary != nil { PurgeStaleCacheButton(job: job) }
+
             // Compact inline queue controls (Retry on failure, Move Up/Down)
             HStack(spacing: Space.xs) {
                 if !job.isOfflineSample && (job.status == .failed || job.status == .pausedRateLimited) {

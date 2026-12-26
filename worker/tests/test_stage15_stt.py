@@ -201,3 +201,14 @@ def test_mlx_whisper_releases_mlx_metal_cache_on_exit(tmp_path: Path, monkeypatc
     assert res["memoryReleased"] is True
     assert cleared["called"] is True
     assert "mx.metal.clear_cache()" in memory_events
+
+
+def test_hardsub_japanese_and_romaji_are_available_before_stage2(tmp_path):
+    wav = _write_pcm_wav(tmp_path / "line.wav", duration_seconds=2)
+    result = run_stage15_stt({
+        "jobID": "hardsub", "audioWavPath": str(wav), "sourceLanguage": "jpn", "includeRomaji": True,
+        "engine": "mlxWhisper", "model": "", "outputDir": str(tmp_path / "out"),
+    }, provider_call=lambda *_: [{"start": 0.2, "end": 1.4, "text": "あおい"}])
+    segment = result["segments"][0]
+    assert segment["text"] == "あおい" and segment["romanized"].lower() == "aoi"
+    assert (segment["startMs"], segment["endMs"]) == (200, 1400)

@@ -122,7 +122,7 @@ struct ProjectArchiveExportSheetView: View {
             Label("Strictly Excluded for Privacy & Portability", systemImage: "lock.shield")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text("• macOS Keychain API keys and local server credentials")
+            Text("• app-private API keys and local server credentials")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text("• Disposable Cache/ files, packet indexes, and Pre-Flight contact sheets")

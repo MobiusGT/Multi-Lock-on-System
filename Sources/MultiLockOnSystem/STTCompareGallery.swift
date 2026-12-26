@@ -328,6 +328,7 @@ private struct FilmstripPicture: View {
     var body: some View {
         let isSelected = isActive || isPicked, isTop = cue.zoneRaw == ZoneKind.top.rawValue
         let marks = (isTop ? [LineMark.top] : []) + (cue.isTaggedSign ? [.sign(comment: cue.signComment)] : []) + cue.song.marks
+            + (cue.showsVisionDraft ? [.visionDraft] : [])
         let shape = RoundedRectangle(cornerRadius: Radius.xs, style: .continuous)
         Button(action: click) {
             VStack(spacing: Space.xs) {

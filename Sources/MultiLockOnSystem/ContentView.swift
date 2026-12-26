@@ -94,6 +94,13 @@ struct ContentView: View {
                             ToolbarSpacer(.flexible)
                             ToolbarItemGroup {
                                 Button {
+                                    openSettings()
+                                } label: {
+                                    Label("Settings", systemImage: "gearshape")
+                                }
+                                .help("Open Settings (⌘,)")
+
+                                Button {
                                     model.showInspector.toggle()
                                 } label: {
                                     Label(
@@ -102,13 +109,6 @@ struct ContentView: View {
                                     )
                                 }
                                 .help("Show or hide the inspector (Control-Command-I)")
-
-                                Button {
-                                    openSettings()
-                                } label: {
-                                    Label("Settings", systemImage: "gearshape")
-                                }
-                                .help("Open Settings (⌘,)")
                             }
                         }
                 }
@@ -356,6 +356,9 @@ struct ContentView: View {
                 "\(pending.title) → \(pending.verification.candidateURL.lastPathComponent)\n\n"
                     + pending.verification.warnings.joined(separator: "\n")
             )
+        }
+        .onChange(of: model.modelCache.choices(for: .textAndTranslation, saved: "").installedIDs, initial: true) { _, ids in
+            model.engines.selectSoleLocalLLM(ids)
         }
         .task {
             guard !model.didRunLaunchTasks else { return }

@@ -308,6 +308,18 @@ enum WaveformScrollEvent {
     case pan(points: CGFloat, width: CGFloat)
     /// Pinch or ⌘/⌥-scroll: `scale < 1` zooms in around `anchorX`.
     case zoom(scale: Double, anchorX: CGFloat, width: CGFloat)
+
+    func applying(to current: WaveformViewport, duration: Int?) -> WaveformViewport {
+        switch self {
+        case .pan(let points, let width):
+            let delta = Int((points / max(1, width) * CGFloat(current.spanMs)).rounded())
+            return WaveformZoom.pan(current, byMs: delta, mediaDurationMs: duration)
+        case .zoom(let scale, let x, let width):
+            let anchor = current.ms(forX: Double(x), width: Double(width))
+            let span = Double(current.spanMs) * min(10, max(0.1, scale))
+            return WaveformZoom.zoom(current, toSpanMs: Int(span.rounded()), anchorMs: anchor, mediaDurationMs: duration)
+        }
+    }
 }
 
 /// Observes scroll and magnify events over its own frame only. Plain vertical scrolling passes

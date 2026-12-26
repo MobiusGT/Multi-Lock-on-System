@@ -171,9 +171,9 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage2VisionOCR
-        extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 2 Vision OCR…"
         capturePipeline.beginStage(.stage2VisionOCR, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         job.status = .extracting
         job.activeStageSummary = "Running Stage 2 Vision OCR…"
         try? container.mainContext.save()
@@ -183,9 +183,11 @@ extension AppModel {
         let progressHandler: @Sendable (Stage2ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = update.fraction
+                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
                 self.extractionProgressText = update.message
-                self.capturePipeline.observeProgress(update.fraction)
+                if let rows = update.completion?.cues, !rows.isEmpty {
+                    self.applyOCRCheckpoint(rows, jobUID: jobUID)
+                }
                 // Switch Dock icon back to standby during prolonged rate-limit waits.
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
@@ -268,7 +270,6 @@ extension AppModel {
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
-        extractionProgressFraction = 0
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
@@ -325,6 +326,21 @@ extension AppModel {
         cacheRevision &+= 1
         syncMenuState()
         if !isBatchRunning, job.status == .completed { autoApplySeasonThemes(to: jobUID) }
+    }
+
+    /// Publish only the rows in this checkpoint. Coalescing, classification
+    /// and cleanup need the complete stage and must not run per crop.
+    func applyOCRCheckpoint(_ rows: [CachedStage2Cue], jobUID: UUID) {
+        for row in rows {
+            guard let uid = UUID(uuidString: row.id), let cue = fetchCue(uid: uid), cue.jobUID == jobUID else { continue }
+            let hasText = !SubtitleNoiseFilter.isNoise(row.text)
+            cue.engineBText = hasText ? row.text : ""
+            cue.stage2Confidence = row.confidence
+            cue.visionDraft = false
+            if hasText, !cue.keepsSongText, !cue.shouldSuppressLowTextConfidenceComment, cue.cueLocks.canMutateText {
+                cue.editedText = row.text
+            }
+        }
     }
 
     func syncUpdatedRecrops(_ updatedStage1: [CachedStage1Cue], for job: ExtractionJob, safeNames: Set<String>) {
@@ -414,10 +430,11 @@ extension AppModel {
                 }
             }
             let foundNoText = SubtitleNoiseFilter.isNoise(output.text)
+            cue.visionDraft = false
             cue.engineBText = foundNoText ? "" : output.text
             if cue.keepsSongText { continue }
             // A text lock keeps the reviewed line. The fresh OCR stays available as engine evidence.
-            if cue.cueLocks.canMutateText {
+            if cue.cueLocks.canMutateText, !cue.shouldSuppressLowTextConfidenceComment {
                 if !foundNoText {
                     cue.editedText = output.text
                 } else if !cue.userModifiedText {
@@ -563,7 +580,7 @@ extension AppModel {
                     nameFixes.append(NameFix(cueID: cue.uid, isSecondary: false, old: old, new: classification.cleanedText))
                 }
             }
-            if locks.canMutateText {
+            if locks.canMutateText, !cue.shouldSuppressLowTextConfidenceComment {
                 cue.editedText = classification.cleanedText
             } else if cue.editedText != classification.cleanedText {
                 blocked = true
@@ -571,6 +588,7 @@ extension AppModel {
             if blocked { skippedLocked += 1 }
             cue.flagReasonsRaw = classification.reasons.map(\.rawValue).joined(separator: "|")
             cue.isVerified = classification.isVerified
+            if !job.enableStage2VLM, !job.inputSourceKind.isBitmapSubtitle { cue.flagLowVisionConfidence() }
         }
         lastBatchSkippedLockedCount = skippedLocked
 
@@ -720,9 +738,10 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage35TranslationQA
-        extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 3.5 Translation QA…"
+        let checkpoint = capturePipeline.appleCheckpoint(.stage35TranslationQA, jobUID: jobUID, fingerprint: fingerprints.stage35)
         capturePipeline.beginStage(.stage35TranslationQA, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         job.status = .extracting
         job.activeStageSummary = "Running Stage 3.5 Translation QA…"
         try? container.mainContext.save()
@@ -732,9 +751,8 @@ extension AppModel {
         let progressHandler: @Sendable (Stage35ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = update.fraction
+                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
                 self.extractionProgressText = update.message
-                self.capturePipeline.observeProgress(update.fraction)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
             }
@@ -747,7 +765,7 @@ extension AppModel {
                 let detached = Task.detached(priority: .userInitiated) {
                     try await Stage35Runner.run(
                         request: request,
-                        processBox: processBox,
+                        processBox: processBox, checkpoint: checkpoint,
                         onProgress: progressHandler
                     )
                 }
@@ -797,7 +815,6 @@ extension AppModel {
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
-        extractionProgressFraction = 0
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1

@@ -91,6 +91,7 @@ def test_stage25_llm_batches_include_show_glossary_and_checkpoint_across_daily_q
             }
         )
 
+    samples = []
     paused = run_stage25_enrich(
         {
             "jobID": "job-s25",
@@ -104,10 +105,12 @@ def test_stage25_llm_batches_include_show_glossary_and_checkpoint_across_daily_q
             "outputDir": str(out_dir),
             "dailyQuotaAction": "pause",
         },
+        on_completion=samples.append,
         llm_call=flaky_llm,
         sleep_fn=lambda _s: None,
     )
 
+    assert [(s["count"], s["completed"], s["total"]) for s in samples] == [(2, 2, 3)]
     assert paused["pausedRateLimited"] is True
     assert paused["completedBatches"] == 1
     assert paused["totalBatches"] == 2

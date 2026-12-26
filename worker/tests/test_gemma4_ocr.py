@@ -429,3 +429,26 @@ def test_locked_mlx_vlm_version_matches_the_verified_api() -> None:
     lock = tomllib.loads((Path(__file__).parents[1] / "uv.lock").read_text(encoding="utf-8"))
     version = next(p["version"] for p in lock["package"] if p["name"] == "mlx-vlm")
     assert version.startswith("0.8."), "Recheck `temperature` and `max_soft_tokens` in mlx_vlm_session.py"
+
+
+def test_pause_mid_sheet_resumes_at_next_unfinished_crop(tmp_path, monkeypatch):
+    fake = FakeVLM(monkeypatch, "gemma4")
+    payload = _payload(tmp_path, 6, GEMMA, size=(420, 56), batchSize=4)
+    samples, fractions = [], []
+
+    def pause(sample):
+        samples.append(sample)
+        if sample["completed"] == 2:
+            raise InterruptedError("cancel after checkpoint")
+
+    with pytest.raises(InterruptedError):
+        run_stage2_ocr(payload, on_completion=pause)
+    assert len(fake.generations) == 2
+    assert samples[0]["seconds"] == 0 and samples[1]["seconds"] > 0
+    resumed = []
+    result = run_stage2_ocr(payload, on_completion=resumed.append, on_progress=lambda f, *_: fractions.append(f))
+    assert resumed[0]["completed"] == 2 and resumed[0]["seconds"] == 0
+    assert resumed[1]["seconds"] == 0  # cold model on resume
+    assert fractions == sorted(fractions)
+    assert [cue["text"] for cue in result["cues"]] == _expected_texts(6)
+    assert len(fake.generations) == 6

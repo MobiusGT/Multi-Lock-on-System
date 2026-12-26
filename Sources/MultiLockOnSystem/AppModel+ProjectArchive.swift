@@ -78,7 +78,7 @@ extension AppModel {
     // MARK: - Snapshot & Export
 
     /// Captures live SwiftData models (including unsnapshotted manual edits and `CueLockFlags`) into a `Sendable` snapshot.
-    /// Strictly excludes Keychain credentials, disposable `Cache/`, downloaded ML models, and source media files.
+    /// Strictly excludes saved credentials, disposable `Cache/`, downloaded ML models, and source media files.
     func makeProjectArchiveSnapshot(
         for job: ExtractionJob,
         includeActiveSubCompare: Bool = false

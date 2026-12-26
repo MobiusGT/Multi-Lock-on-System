@@ -86,13 +86,13 @@ struct PreM5UpgradesTests {
         #expect(!encoded.contains("lan-secret"))
     }
 
-    @Test("Keychain generic secret keys store optional LAN Bearer tokens independently from cloud API keys")
-    func remoteServerKeychainSecrets() throws {
+    @Test("Secret generic secret keys store optional LAN Bearer tokens independently from cloud API keys")
+    func remoteServerSecretSecrets() throws {
         let store = InMemorySecretStore()
         let server = RemoteServerProfile(name: "NAS", baseURL: "http://192.168.1.10:8000/v1", kind: .oMLX)
-        try store.saveSecret("nas-token-42", forKey: server.keychainAccountKey)
-        #expect(try store.readSecret(forKey: server.keychainAccountKey) == "nas-token-42")
-        try store.deleteSecret(forKey: server.keychainAccountKey)
-        #expect(try store.readSecret(forKey: server.keychainAccountKey) == nil)
+        try store.saveSecret("nas-token-42", forKey: server.secretAccountKey)
+        #expect(try store.readSecret(forKey: server.secretAccountKey) == "nas-token-42")
+        try store.deleteSecret(forKey: server.secretAccountKey)
+        #expect(try store.readSecret(forKey: server.secretAccountKey) == nil)
     }
 }

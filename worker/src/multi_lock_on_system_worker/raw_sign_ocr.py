@@ -22,6 +22,7 @@ from .gemini import canonical_model, output_options
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, is_paddleocr_vl
+from .rate_limit import execute_with_rate_limit_guard
 from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post, provider_session, safe_close
 from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
@@ -452,10 +453,9 @@ class GeminiRawSignProvider:
         )
         client = gemini_client(api_key)
         with provider_session(client, canonical_model(config.model)):
-            response = client.models.generate_content(
-                model=canonical_model(config.model),
-                contents=contents,
-                config=gen_config,
+            response = execute_with_rate_limit_guard(
+                lambda: client.models.generate_content(model=canonical_model(config.model), contents=contents, config=gen_config),
+                completed_batches=0, total_batches=1,
             )
         self.last_usage = extract_gemini_usage(response)
         text = getattr(response, "text", None)

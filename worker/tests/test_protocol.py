@@ -220,3 +220,17 @@ def test_bounded_loop_recovers_from_oversized_lines_and_surrogates() -> None:
         parse_request_line(json.dumps(dict(final, nested=["\udfff"])))
     emit_event(request_id="\ud800", command="test_engine", kind="error", message="\udc00", stream=out)
     assert json.loads(out.getvalue().encode().splitlines()[-1])["requestID"] == "unknown"
+
+
+def test_substeps_heartbeats_and_retries_preserve_stage_fraction():
+    stream = io.StringIO()
+    args = dict(request_id="qa1", command="stage2_ocr", stream=stream)
+    emit_event(**args, kind="progress", message="Saved sheet", fraction=0.68)
+    emit_event(**args, kind="progress", message="Loading", fraction=0)
+    repeat_progress("heartbeat")
+    emit_event(**args, kind="rate_limited", message="503")
+    emit_event(**args, kind="progress", message="substep", fraction=0.12)
+    emit_event(**args, kind="result")
+    emit_event(**args, kind="progress", message="restart", fraction=0)
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert [e.get("fraction") for e in events] == [0.68, 0.68, 0.68, None, 0.68, None, 0]

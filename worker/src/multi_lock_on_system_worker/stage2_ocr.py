@@ -817,6 +817,27 @@ DEFAULT_PROVIDER_REGISTRY = Stage2ProviderRegistry()
 # MARK: - Stage 2 Orchestrator
 
 
+_OCR_FIELDS = {
+    "text": "text",
+    "italic": "italic",
+    "isDualSpeaker": "is_dual_speaker",
+    "secondaryText": "secondary_text",
+    "isSourceHardsubOrNoise": "is_source_hardsub_or_noise",
+    "noiseReason": "noise_reason",
+    "isTextClipped": "is_text_clipped",
+    "isTypeset": "is_typeset",
+    "typesetCategory": "typeset_category",
+    "textColorHex": "text_color_hex",
+    "confidence": "confidence",
+}
+
+
+def _output_row(artifact, item):
+    label = item["id"]
+    return {"id": artifact.id_map[label], "sheetLabel": label,
+            **{key: item[field] for key, field in _OCR_FIELDS.items()}}
+
+
 @checkpointed("stage2_ocr")
 def run_stage2_ocr(
     payload: dict[str, Any],
@@ -824,6 +845,7 @@ def run_stage2_ocr(
     registry: Stage2ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
     crop_snapshots: dict[str, bytes] | None = None,
     provider_override: Stage2Provider | None = None,
+    on_completion: Callable[[dict[str, Any]], None] | None = None,
     fallback_provider_override: Stage2Provider | None = None,
     on_progress: Callable[[float, int, int, str], None] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
@@ -993,13 +1015,34 @@ def run_stage2_ocr(
     has_answer = False
     effective_sleep = _time.sleep if sleep_fn is None else sleep_fn
 
+    # Time successful inference only. A cold accelerator's first call includes
+    # model loading, so it advances the count without contributing a sample.
+    warm: set[tuple[str, str]] = set()
+    elapsed = 0.0
+    finished = 0
+
+    def _publish(rows, cfg, seconds):
+        nonlocal finished
+        finished += len(rows)
+        if on_completion and rows:
+            on_completion(dict(modelID=f"{cfg.engine}/{cfg.model}", completed=finished,
+                               total=len(vlm_cues), seconds=seconds, cues=rows))
+        elif on_progress and rows:
+            on_progress(0.95 * finished / max(1, len(vlm_cues)), finished, len(vlm_cues),
+                        f"OCR saved {finished} / {len(vlm_cues)} cues")
+
     def _invoke_provider(
         target_provider: Stage2Provider,
         sheet_artifact: ContactSheetArtifact,
         prompt_text: str,
         target_config: Stage2ProviderConfig,
     ) -> str:
+        nonlocal elapsed
+        started = _time.monotonic()
         raw = target_provider.transcribe_sheet(sheet_artifact, prompt_text, target_config)
+        key = (target_config.engine, target_config.model)
+        elapsed = _time.monotonic() - started if key in warm or not target_provider.uses_local_accelerator else 0.0
+        warm.add(key)
         in_tok, cached_tok, out_tok = getattr(target_provider, "last_usage", (0, 0, 0))
         usage.record_request(
             input_tokens=in_tok,
@@ -1013,7 +1056,7 @@ def run_stage2_ocr(
         for batch_idx, batch in enumerate(batches):
             if on_progress is not None:
                 on_progress(
-                    (batch_idx / max(1, total_batches)) * 0.25,
+                    0.95 * finished / max(1, len(vlm_cues)),
                     batch_idx + 1,
                     total_batches,
                     f"Building contact sheet {batch_idx + 1} / {total_batches}…",
@@ -1029,21 +1072,17 @@ def run_stage2_ocr(
 
             cached_batch = checkpoint.load_batch(batch_idx)
             if isinstance(cached_batch, list) and {row["id"] for row in cached_batch} == {cue.id for cue in batch.cues}:
+                if batch_idx not in checkpoint.completed_batch_indices():
+                    checkpoint.save_batch(batch_idx, cached_batch)
                 for entry_out in cached_batch:
                     outputs_by_id[str(entry_out["id"])] = entry_out
                 completed_batches += 1
-                if on_progress is not None:
-                    on_progress(
-                        0.25 + ((batch_idx + 1) / max(1, total_batches)) * 0.70,
-                        batch_idx + 1,
-                        total_batches,
-                        f"Reused checkpointed sheet {batch_idx + 1} / {total_batches}…",
-                    )
+                _publish(cached_batch, active_config, 0.0)
                 continue
 
             if on_progress is not None:
                 on_progress(
-                    0.25 + (batch_idx / max(1, total_batches)) * 0.70,
+                    0.95 * finished / max(1, len(vlm_cues)),
                     batch_idx + 1,
                     total_batches,
                     f"Transcribing sheet {batch_idx + 1} / {total_batches} ({active_config.engine})…",
@@ -1116,26 +1155,48 @@ def run_stage2_ocr(
                     f"{subject} failed schema validation after {target_config.max_retries + 1} attempts: {last_error}"
                 )
 
+            partial = cached_batch if isinstance(cached_batch, list) else []
+            # Only a strictly matching prefix can be reused after a mid-sheet pause.
+            if len(partial) > len(batch.cues) or any(
+                row["id"] != cue.id or artifact.id_map.get(row.get("sheetLabel")) != cue.id
+                for row, cue in zip(partial, batch.cues)
+            ):
+                partial = []
+            streamed = False
+
             def _transcribe_batch(
                 target_provider: Stage2Provider,
                 target_config: Stage2ProviderConfig,
                 target_artifact: ContactSheetArtifact,
             ) -> list[dict[str, Any]]:
                 """Sends the whole contact sheet, or one enlarged crop per call when the model needs all its pixels for one cue."""
+                nonlocal streamed
                 if not reads_one_cue_per_image(target_config.engine, target_config.model):
                     return _run_with_schema_retries(target_provider, target_config, target_artifact)
 
                 first_cue = sum(len(b.cues) for b in batches[:batch_idx]) + 1
                 rows: list[dict[str, Any]] = []
+                if target_artifact is artifact:
+                    streamed = True
+                    _publish(partial, target_config, 0.0)
                 for offset, entry in enumerate(target_artifact.entries):
+                    if target_artifact is artifact and offset < len(partial):
+                        saved = partial[offset]
+                        rows.append({"id": saved["sheetLabel"], **{field: saved[key] for key, field in _OCR_FIELDS.items()}})
+                        continue
                     if on_progress is not None:
                         on_progress(
-                            0.25 + ((batch_idx + offset / len(target_artifact.entries)) / max(1, total_batches)) * 0.70,
+                            0.95 * finished / max(1, len(vlm_cues)),
                             batch_idx + 1,
                             total_batches,
                             f"Transcribing cue {first_cue + offset} / {len(vlm_cues)} ({target_config.engine})…",
                         )
                     rows += _run_with_schema_retries(target_provider, target_config, build_single_crop(target_artifact, entry))
+                    if target_artifact is artifact:
+                        item = _output_row(artifact, rows[-1])
+                        partial.append(item)
+                        checkpoint.save_ocr_prefix(batch_idx, partial)
+                        _publish([item], target_config, elapsed)
                 return rows
 
             try:
@@ -1168,6 +1229,7 @@ def run_stage2_ocr(
                     quota_scope = "daily"
                     break
 
+            sheet_seconds = elapsed
             # Escalate low-confidence clean bitmap cues from MEDIUM -> HIGH resolution once.
             if (
                 batch_is_clean_bitmap
@@ -1218,29 +1280,13 @@ def run_stage2_ocr(
                         # Keep MEDIUM results cleanly if escalation encounters a transient failure.
                         pass
 
-            batch_outputs: list[dict[str, Any]] = []
-            for item in validated_batch:
-                label = item["id"]
-                cid = artifact.id_map[label]
-                out_row = {
-                    "id": cid,
-                    "sheetLabel": label,
-                    "text": item["text"],
-                    "italic": item["italic"],
-                    "isDualSpeaker": item["is_dual_speaker"],
-                    "secondaryText": item["secondary_text"],
-                    "isSourceHardsubOrNoise": item["is_source_hardsub_or_noise"],
-                    "noiseReason": item["noise_reason"],
-                    "isTextClipped": item["is_text_clipped"],
-                    "isTypeset": item["is_typeset"],
-                    "typesetCategory": item["typeset_category"],
-                    "textColorHex": item["text_color_hex"],
-                    "confidence": item["confidence"],
-                }
-                batch_outputs.append(out_row)
-                outputs_by_id[cid] = out_row
+            batch_outputs = [_output_row(artifact, item) for item in validated_batch]
+            for out_row in batch_outputs:
+                outputs_by_id[out_row["id"]] = out_row
 
             checkpoint.save_batch(batch_idx, batch_outputs)
+            if not streamed:
+                _publish(batch_outputs, active_config, sheet_seconds)
             completed_batches += 1
             if active_provider.uses_local_accelerator:
                 reclaim_mlx_memory()

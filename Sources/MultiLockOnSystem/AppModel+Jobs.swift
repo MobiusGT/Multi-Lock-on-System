@@ -527,6 +527,7 @@ extension AppModel {
         var resolvedEngines = engines.configuration.forEpisode(
             languageOverride: job.sttLanguageOverrideRaw, extraVocabulary: job.sttExtraVocabularyRaw
         )
+        if job.fastVision { resolvedEngines.stage1Engine = .appleVision }
         if let jobVocalMode = job.vocalIsolationModeOverride {
             resolvedEngines.stage15VocalIsolationMode = jobVocalMode
         }
@@ -597,7 +598,7 @@ extension AppModel {
         }
         if isExtracting, extractionJobUID == job.uid, let activeRunningStage { states[activeRunningStage] = .running }
         let plan = bitmapPipelinePlan(for: job)
-        if !plan.runsStage2VLM, states[.stage2VisionOCR] == .pending {
+        if !plan.runsStage2VLM, states[.stage2VisionOCR] != .running {
             states[.stage2VisionOCR] = .disabled
         }
         if !plan.runsAudioSTT, states[.stage15AudioSTT] == .pending {
@@ -625,6 +626,28 @@ extension AppModel {
         let affected = StageCacheManager.dependentStages(startingAt: startStage)
         enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(startStage, jobUID: jobUID) }
         job.markStagesStale(affected)
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+    }
+
+    func setFastVision(_ enabled: Bool, for job: ExtractionJob) {
+        guard !job.inputSourceKind.isBitmapSubtitle, !isJobBusyForCacheCleanup(job.uid) else { return }
+        job.enableStage2VLM = !enabled
+        for cue in fetchCues(for: job.uid) where cue.engineBText.isEmpty && !cue.engineAText.isEmpty {
+            cue.visionDraft = !enabled
+            if enabled { cue.flagLowVisionConfidence() }
+        }
+        job.flaggedCount = fetchCues(for: job.uid).count(where: \.isFlagged)
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+    }
+
+    func purgeStaleCache(for job: ExtractionJob) {
+        let uid = job.uid
+        guard !isJobBusyForCacheCleanup(uid) else { return }
+        capturePipeline.clearPausedState(for: uid)
+        enqueueCacheWrite { $0.clearJobCache(jobUID: uid) }
+        job.staleStages = []
         try? container.mainContext.save()
         cacheRevision &+= 1
     }

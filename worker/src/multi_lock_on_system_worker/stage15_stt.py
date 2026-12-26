@@ -2358,6 +2358,10 @@ def _run_stage15_stt(
                 tie_breaker_fn=tb_fn,
             )
 
+    if payload.get("includeRomaji") and canon_lang == "jpn":
+        from .hepburn import romanize_japanese
+        for segment in merged_segments:
+            segment["romanized"] = romanize_japanese(segment["text"])
     atomic_write_json(output_dir / "stt.json", merged_segments)
 
     result: dict[str, Any] = {

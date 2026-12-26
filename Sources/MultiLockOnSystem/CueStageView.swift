@@ -409,6 +409,7 @@ private struct CueStageBadges: View {
         }
         if cue.isTaggedSign { LineMarkPill(mark: .sign(comment: cue.signComment)) }
         if !cue.song.isEmpty { SongMarks(song: cue.song) }
+        if cue.showsVisionDraft { LineMarkPill(mark: .visionDraft) }
         if cue.isVerified { LineMarkPill(mark: .verified) }
         if cue.hasSTTMismatch {
             StatusBadge(title: CueFlagReason.sttMeaningDivergence.rawValue, symbol: CueFlagReason.sttMeaningDivergence.symbol, tone: .warning)

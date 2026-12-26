@@ -9,7 +9,7 @@ import math
 import time
 from .diagnostics import capture
 import sys
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 PROTOCOL_VERSION = 1
 
@@ -235,7 +235,35 @@ def _string_list(value: Any, *, non_empty: bool = False) -> bool:
 _latest_progress: dict[str, Any] | None = None
 
 
-_running_since = {}
+class CueBatchTimer:
+    """Record only successful inference attempts after the first local model load."""
+
+    def __init__(self, batches: list, callback: Callable[[dict[str, Any]], None] | None):
+        self.total = sum(map(len, batches))
+        self.completed = 0
+        self.callback = callback
+        self.warm: set[str] = set()
+        self.start: float | None = None
+
+    def begin_attempt(self) -> None:
+        self.start = time.monotonic()
+
+    def saved(self, count: int, engine: str, model: str) -> None:
+        key = f"{engine}/{model}"
+        seconds = 0.0
+        if self.start is not None:
+            if engine != "localLLM" or key in self.warm:
+                seconds = time.monotonic() - self.start
+            self.warm.add(key)
+        self.start = None
+        self.completed += count
+        if self.callback:
+            self.callback(dict(modelID=key, completed=self.completed, total=self.total,
+                               count=count, seconds=seconds, cues=[]))
+
+
+
+_stage_progress: dict[tuple[str, str], float] = {}
 
 
 def progress_phase(message, fraction):
@@ -277,6 +305,7 @@ def emit_event(
     test_engine_result: dict[str, Any] | None = None,
     stage15_result: dict[str, Any] | None = None,
     stage2_result: dict[str, Any] | None = None,
+    cue_completion: dict[str, Any] | None = None,
     stage25_result: dict[str, Any] | None = None,
     stage35_result: dict[str, Any] | None = None,
     dvd_inspect_result: dict[str, Any] | None = None,
@@ -300,6 +329,12 @@ def emit_event(
 ) -> dict[str, Any]:
     """Serializes and flushes one compact NDJSON WorkerEvent line to stdout (or stream)."""
     global _latest_progress
+    key = (request_id, command)
+    if kind in ("result", "error"):
+        _stage_progress.pop(key, None)
+    elif fraction is not None:
+        fraction = max(_stage_progress.get(key, 0.0), min(1.0, fraction))
+        _stage_progress[key] = fraction
     if kind == "progress" and message:
         _latest_progress = {
             "request_id": request_id, "command": command, "kind": kind, "stream": stream,
@@ -320,18 +355,22 @@ def emit_event(
     if kind == "progress":
         phase = phase or progress_phase(message, fraction)
         percent = eta = None
-        if phase == "running" and total and total > 0 and current is not None:
-            percent = min(100.0, max(0.0, 100 * current / total))
-            now = time.monotonic()
-            start, first, size = _running_since.setdefault(request_id, (now, current, total))
-            if size == total and first < current < total:
-                eta = (now - start) * (total - current) / (current - first)
-        elif phase in ("loading", "finalizing"):
-            _running_since.pop(request_id, None)
+        if phase == "running":
+            if fraction is not None:
+                percent = 100.0 * fraction
+            elif key in _stage_progress:
+                percent = 100.0 * _stage_progress[key]
+            elif total and total > 0 and current is not None:
+                percent = min(100.0, max(0.0, 100 * current / total))
+            # Token heartbeats and batch counters do not measure throughput.
+            # The app smooths multiple samples for this stage and model.
+            if cue_completion and cue_completion["seconds"] > 0:
+                count = cue_completion.get("count") or len(cue_completion["cues"])
+                remaining = cue_completion["total"] - cue_completion["completed"]
+                if count:
+                    eta = cue_completion["seconds"] / count * max(0, remaining)
         payload.update(stage=command, phase=phase, current=current, total=total,
                        percent=percent, eta_seconds=eta, message="")
-    elif kind in ("error", "result"):
-        _running_since.pop(request_id, None)
     if kind == "error":
         exc = sys.exception() or RuntimeError(message or error_code or "Worker error")
         details = capture(exc, stage=command)
@@ -341,6 +380,8 @@ def emit_event(
             message = f"HTTP {status} · {details.get('error_body') or details['root_cause']}"
             if error_code == "internal_error":
                 error_code = "provider_error"
+    if cue_completion is not None:
+        payload["cueCompletion"] = cue_completion
     if fraction is not None:
         payload["fraction"] = max(0.0, min(1.0, float(fraction)))
     if current is not None:

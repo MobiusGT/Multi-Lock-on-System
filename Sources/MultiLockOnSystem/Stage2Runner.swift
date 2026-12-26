@@ -2,21 +2,24 @@ import Foundation
 import MultiLockOnSystemKit
 
 /// Snapshot of live Stage 2 progress (including rate-limit wait countdowns) streamed from the Python worker.
-struct Stage2ProgressUpdate: Equatable, Sendable {
-    let fraction: Double
+nonisolated struct Stage2ProgressUpdate: Equatable, Sendable {
+    let fraction: Double?
+    let completion: CueCompletion?
     let message: String
     let isRateLimited: Bool
     let retryAfterSeconds: Double?
     let quotaScope: String?
 
     nonisolated init(
-        fraction: Double,
+        fraction: Double?,
         message: String,
+        completion: CueCompletion? = nil,
         isRateLimited: Bool = false,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil
     ) {
-        self.fraction = min(max(0.0, fraction), 1.0)
+        self.fraction = fraction.map { min(max(0.0, $0), 1.0) }
+        self.completion = completion
         self.message = message
         self.isRateLimited = isRateLimited
         self.retryAfterSeconds = retryAfterSeconds
@@ -392,15 +395,16 @@ enum Stage2Runner {
                 case .progress:
                     onProgress(
                         Stage2ProgressUpdate(
-                            fraction: event.fraction ?? 0,
+                            fraction: event.fraction,
                             message: event.message ?? "Running Stage 2 Vision OCR…",
+                            completion: event.cueCompletion,
                             isRateLimited: false
                         )
                     )
                 case .rateLimited:
                     onProgress(
                         Stage2ProgressUpdate(
-                            fraction: event.fraction ?? 0,
+                            fraction: event.fraction,
                             message: event.message ?? "Rate limited — waiting to resume…",
                             isRateLimited: true,
                             retryAfterSeconds: event.retryAfterSeconds,
@@ -410,7 +414,7 @@ enum Stage2Runner {
                 case .memory:
                     onProgress(
                         Stage2ProgressUpdate(
-                            fraction: 0.98,
+                            fraction: nil,
                             message: "Releasing unified memory…",
                             isRateLimited: false
                         )

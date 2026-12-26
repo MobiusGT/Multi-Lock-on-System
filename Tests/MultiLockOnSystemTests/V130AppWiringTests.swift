@@ -27,8 +27,9 @@ struct V130AppWiringTests {
         controller.beginStage(.stage1CueDetection, jobUID: jobID, now: 10.0)
         #expect(controller.formattedETA == "Estimating…")
 
-        controller.observeProgress(0.25, now: 12.0)
-        controller.observeProgress(0.50, now: 14.0)
+        controller.observeProgress(0.25)
+        #expect(controller.currentETASeconds == nil)
+        controller.observeProgress(0.50, completion: CueCompletion(modelID: "vision", completed: 2, total: 4, seconds: 2))
         let eta = try #require(controller.currentETASeconds)
         #expect(abs(eta - 4.0) < 0.5)
 

@@ -328,7 +328,7 @@ extension AppModel {
                 .map(\.uid)
         }
         guard !remaining.isEmpty else { return }
-        for uid in remaining {
+        for uid in remaining where capturePipeline.pausedDuringStage[uid] == nil {
             capturePipeline.clearPausedState(for: uid)
         }
         startBatchQueue(jobUIDs: remaining)
@@ -340,7 +340,7 @@ extension AppModel {
         guard !isBatchRunning, !isExtracting else { return }
         let queue = resumeQueueJobUIDs(startingAt: jobUID)
         guard !queue.isEmpty else { return }
-        for uid in queue {
+        for uid in queue where capturePipeline.pausedDuringStage[uid] == nil {
             capturePipeline.clearPausedState(for: uid)
         }
         startBatchQueue(jobUIDs: queue, includeCompleted: true)
@@ -610,16 +610,24 @@ extension AppModel {
         guard !Task.isCancelled else { return .cancelled }
         if !exists { return .failed("Source file not found at \(sourcePath)") }
 
-        // 1. Stage 1 (video scan or bitmap subtitle decode)
-        extractionErrorMessage = nil
-        startStage1Extraction(for: jobUID, forceRerun: false)
-        await waitForExtraction()
-        if Task.isCancelled { return .cancelled }
-        if let err = extractionErrorMessage {
-            return .failed(err)
+        let paused = capturePipeline.pausedDuringStage[jobUID]
+        func needs(_ stage: PipelineStage) -> Bool {
+            guard let paused, let start = PipelineStage.allCases.firstIndex(of: paused),
+                  let current = PipelineStage.allCases.firstIndex(of: stage) else { return true }
+            return current >= start
         }
-        if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage1CueDetection, jobUID: jobUID) {
-            return .pausedAfterStage(.stage1CueDetection)
+        // 1. Stage 1 (video scan or bitmap subtitle decode)
+        if needs(.stage1CueDetection) {
+            extractionErrorMessage = nil
+            startStage1Extraction(for: jobUID, forceRerun: false)
+            await waitForExtraction()
+            if Task.isCancelled { return .cancelled }
+            if let err = extractionErrorMessage {
+                return .failed(err)
+            }
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage1CueDetection, jobUID: jobUID) {
+                return .pausedAfterStage(.stage1CueDetection)
+            }
         }
 
         guard let jobAfterS1 = fetchJob(uid: jobUID) else {
@@ -630,7 +638,7 @@ extension AppModel {
         let shouldRunAudio = jobAfterS1.enableAudioCrossCheck
             && jobAfterS1.hasAudioMedia
             && engines.configuration.stage15Engine != .disabled
-        if shouldRunAudio {
+        if shouldRunAudio && needs(.stage15AudioSTT) {
             extractionErrorMessage = nil
             startStage15Extraction(for: jobUID, forceRerun: false)
             await waitForExtraction()
@@ -648,7 +656,7 @@ extension AppModel {
         }
 
         // 3. Stage 2 Vision OCR (optional per job; defaults ON)
-        if fetchJob(uid: jobUID)?.enableStage2VLM == true {
+        if needs(.stage2VisionOCR), fetchJob(uid: jobUID)?.enableStage2VLM == true {
             let hasStage1Cues = await BackgroundIO.run { [stageCache] in
                 stageCache.loadStage1Cues(jobUID: jobUID)?.isEmpty == false
             }
@@ -675,7 +683,7 @@ extension AppModel {
             stageCache.loadStage15STT(jobUID: jobUID)?.isEmpty == false
         }
         guard !Task.isCancelled else { return .cancelled }
-        if shouldRunAudio && hasAudioSTT && (engines.configuration.romanizerEngine != .disabled || engines.configuration.translatorEngine != .disabled) {
+        if needs(.stage25Enrichment) && shouldRunAudio && hasAudioSTT && (engines.configuration.romanizerEngine != .disabled || engines.configuration.translatorEngine != .disabled) {
             extractionErrorMessage = nil
             startStage25Extraction(for: jobUID, forceRerun: false)
             await waitForExtraction()
@@ -686,14 +694,16 @@ extension AppModel {
             if let err = extractionErrorMessage {
                 return .failed(err)
             }
-            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage35TranslationQA, jobUID: jobUID) {
-                isBatchPausedAfterCurrent = true
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage25Enrichment, jobUID: jobUID) {
+                return .pausedAfterStage(.stage25Enrichment)
             }
         }
 
         // 5. Stage 3 Deterministic Cleanup & Multi-Signal Cross-Check, then the season's opening and ending
-        runStage3Cleanup(for: jobUID)
-        autoApplySeasonThemes(to: jobUID)
+        if paused != .stage35TranslationQA {
+            runStage3Cleanup(for: jobUID)
+            autoApplySeasonThemes(to: jobUID)
+        }
 
         // 6. Optional Stage 3.5 Translation QA (only when opted in per job AND audio STT exists)
         if fetchJob(uid: jobUID)?.enableTranslationQA == true && shouldRunAudio && hasAudioSTT && engines.configuration.stage35Engine != .disabled {

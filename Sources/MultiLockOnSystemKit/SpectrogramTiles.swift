@@ -31,7 +31,7 @@ public enum SpectrogramTileGrid {
     public static func startMs(of index: Int) -> Int { index * spanMs }
 }
 
-/// A picture of the sound between two times, from 0 Hz at the bottom to 8 kHz at the top.
+/// A picture of the sound between two times, from 80 Hz at the bottom to 8 kHz at the top.
 public struct SpectrogramTimeTile: Identifiable, Sendable {
     public let index: Int
     public let startMs: Int

@@ -1,18 +1,19 @@
 """Local `mlx-lm` text generation shared by translation, QA and AI Conflict Judge.
 
-Gemma 4 and Qwen run the way their model cards recommend for accuracy: thinking on, with the card's sampling.
+Stage 2.5 requests direct structured answers. Other tasks retain their model-specific sampling.
 
 Written against the locked `mlx-lm` 0.32.x API:
 - `load()` does not know `per_layer_config`, which newer Gemma 4 conversions write in place of
   `num_global_key_value_heads` and `global_head_dim`. Without them it rejects the weights.
 - The tokenizer wrapper turns thinking on by default, but a conversion's own template may turn it off.
-  `enable_thinking` is therefore always passed.
+  Pass enable_thinking when the template accepts it.
 - Generation takes a sampler and logits processors. It has no `temperature` or `top_p` argument.
 - Penalties cover the last 20 tokens unless told otherwise, and those tokens may still belong to the prompt.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
@@ -20,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .diagnostics import log
+from .safety import scrub
 from multi_lock_on_system_worker.memory import mlx_memory_policy, prefill_options, reclaim_mlx_memory
 from multi_lock_on_system_worker.mlx_vlm_session import is_gemma4, linked_model_type, strip_reasoning
 from multi_lock_on_system_worker.protocol import repeat_progress
@@ -235,6 +238,72 @@ def is_json(answer: str) -> bool:
         return False
 
 
+_THOUGHT_BLOCK = re.compile(
+    r"<(?:thought|think)>.*?</(?:thought|think)>|<\|channel>thought.*?<channel\|>", re.I | re.S
+)
+
+
+def json_answer(raw: str) -> str:
+    """Discard closed reasoning, then scan once, respecting strings and escapes.
+    A missing closing thought tag must not consume a following complete reply.
+    """
+    text = _THOUGHT_BLOCK.sub("", raw)
+    stack = []
+    quoted = escaped = False
+    for i, char in enumerate(text):
+        if not stack:
+            if char in "{[":
+                start = i
+                stack.append(char)
+        elif quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            if stack.pop() != ("{" if char == "}" else "["):
+                stack.clear()
+            elif not stack:
+                candidate = text[start:i + 1]
+                if is_json(candidate):
+                    return candidate
+    return ""
+
+
+def _chat_prompt(tokenizer: Any, prompt: str, thinking: bool) -> str:
+    # A single user turn works with templates that prohibit a system role. Let
+    # the tokenizer own the assistant prefix and EOS ids (never use pad as EOS).
+    template = getattr(tokenizer, "apply_chat_template", None)
+    if not callable(template) or getattr(tokenizer, "chat_template", True) is None:
+        return prompt
+    messages = [{"role": "user", "content": prompt}]
+    kwargs = dict(tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
+    try:
+        parameters = inspect.signature(template).parameters
+    except (TypeError, ValueError):
+        parameters = None
+    if parameters is not None and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        kwargs = {k: v for k, v in kwargs.items() if k in parameters}
+    try:
+        return template(messages, **kwargs)
+    except TypeError as exc:
+        if "enable_thinking" not in kwargs or "enable_thinking" not in str(exc):
+            raise
+        del kwargs["enable_thinking"]
+        return template(messages, **kwargs)
+
+
+def log_invalid_answer(raw: str, cleaned: str, finish_reason: str | None) -> None:
+    log("stage25_invalid_response", raw_len=len(raw), cleaned_len=len(cleaned),
+        finish_reason=finish_reason or "empty", preview=scrub(raw)[:300])
+
+
 def generate_text(
     model: Any,
     tokenizer: Any,
@@ -245,6 +314,7 @@ def generate_text(
     max_tokens: int = LOCAL_MAX_TOKENS,
     accept: Callable[[str], bool] = is_json,
     error_cls: type[Exception] = RuntimeError,
+    direct_json: bool = False,
 ) -> str:
     """Runs one request and returns the answer without its thoughts.
 
@@ -255,35 +325,40 @@ def generate_text(
     from mlx_lm import stream_generate
     from mlx_lm.sample_utils import make_sampler
 
-    card = thinking_sampling(name)
+    card = None if direct_json else thinking_sampling(name)
     sampling = card or Sampling(temperature=float(temperature))
-    if getattr(tokenizer, "chat_template", None):
-        prompt = tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=card is not None
-        )
-    # Qwen templates open the thought in the prompt, so the reply itself holds only the closing tag.
-    opened = "<think>" if prompt.rstrip().endswith("<think>") else ""
-    if card is not None:
-        max_tokens += _thinking_tokens()
     sampler = make_sampler(temp=sampling.temperature, top_p=sampling.top_p, min_p=sampling.min_p, top_k=sampling.top_k)
-
+    budget = max_tokens + (_thinking_tokens() if card is not None else 0)
     answer, finished = "", False
-    # A sampled reply can turn out better the second time. A greedy one would only repeat itself.
-    for _ in range(2 if sampling.temperature > 0 else 1):
-        text = opened
-        processors = _logits_processors(tokenizer, sampling, opened, max_tokens) if card is not None else None
-        for step in stream_generate(
-            model, tokenizer, prompt, max_tokens=max_tokens, sampler=sampler, logits_processors=processors,
-            **prefill_options("mlx_lm"),
-        ):
-            text += step.text
-            finished = step.finish_reason == "stop"
-            if step.generation_tokens % 50 == 0:
-                repeat_progress(f"{step.generation_tokens:,} tokens written.")
-        reclaim_mlx_memory()
-        answer = _answer(text)
-        if accept(answer):
+    for attempt in range(2 if direct_json or sampling.temperature > 0 else 1):
+        reminder = ""
+        if attempt and direct_json:
+            reminder = "\nReply with JSON only. Start with { and include all requested segment IDs. No reasoning or Markdown."
+            budget += max(512, max_tokens // 2)
+        formatted = _chat_prompt(tokenizer, prompt + reminder, card is not None)
+        opened = "<think>" if formatted.rstrip().endswith("<think>") else ""
+        text, reason = opened, None
+        processors = _logits_processors(tokenizer, sampling, opened, budget) if card is not None else None
+        try:
+            for step in stream_generate(
+                model, tokenizer, formatted, max_tokens=budget, sampler=sampler, logits_processors=processors,
+                **prefill_options("mlx_lm"),
+            ):
+                text += step.text
+                reason = step.finish_reason
+                if step.generation_tokens % 50 == 0:
+                    repeat_progress(f"{step.generation_tokens:,} tokens written.")
+        finally:
+            reclaim_mlx_memory()
+        finished = reason == "stop"
+        answer = json_answer(text) if direct_json else _answer(text)
+        if (not direct_json or (answer and reason != "length")) and accept(answer):
             return answer
+        if direct_json:
+            log_invalid_answer(text, answer, reason)
+    if direct_json:
+        raise error_cls("Stage 2.5 LLM response was not valid JSON or was incomplete after two attempts. "
+                        "Try a smaller batch or another model. See worker.log for the finish reason.")
     if not finished or not answer:
         raise error_cls("The local model stopped before it finished its answer. Run this step again or choose another model.")
     return answer

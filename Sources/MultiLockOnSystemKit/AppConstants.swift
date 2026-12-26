@@ -4,7 +4,6 @@ import Foundation
 public enum AppConstants: Sendable {
     public static let displayName = "Multi Lock-on System"
     public static let bundleIdentifier = "com.mobiusgt.multi-lock-on-system"
-    public static let keychainService = "com.mobiusgt.multi-lock-on-system"
     public static let repositoryURLString = "https://github.com/MobiusGT/Multi-Lock-on-System"
     public static let repositoryURL = URL(string: repositoryURLString)!
     public static let appSupportFolderName = "Multi Lock-on System"

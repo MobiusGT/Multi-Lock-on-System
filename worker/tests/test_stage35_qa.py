@@ -88,6 +88,7 @@ def test_stage35_qa_checkpoints_batches_across_daily_quota_and_returns_advisory_
             }
         )
 
+    samples = []
     paused = run_stage35_qa(
         {
             "jobID": "job-qa",
@@ -101,10 +102,12 @@ def test_stage35_qa_checkpoints_batches_across_daily_quota_and_returns_advisory_
             "outputDir": str(out_dir),
             "dailyQuotaAction": "pause",
         },
+        on_completion=samples.append,
         llm_call=flaky_qa,
         sleep_fn=lambda _s: None,
     )
 
+    assert [(s["count"], s["completed"], s["total"]) for s in samples] == [(2, 2, 3)]
     assert paused["pausedRateLimited"] is True
     assert paused["completedBatches"] == 1
     assert paused["totalBatches"] == 2

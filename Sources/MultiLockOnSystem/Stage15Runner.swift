@@ -2,21 +2,24 @@ import Foundation
 import MultiLockOnSystemKit
 
 /// Snapshot of live Stage 1.5 progress (including audio extraction and cloud rate-limit waits).
-struct Stage15ProgressUpdate: Equatable, Sendable {
-    let fraction: Double
+nonisolated struct Stage15ProgressUpdate: Equatable, Sendable {
+    let fraction: Double?
+    let completion: CueCompletion?
     let message: String
     let isRateLimited: Bool
     let retryAfterSeconds: Double?
     let quotaScope: String?
 
     nonisolated init(
-        fraction: Double,
+        fraction: Double?,
         message: String,
+        completion: CueCompletion? = nil,
         isRateLimited: Bool = false,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil
     ) {
-        self.fraction = min(max(0.0, fraction), 1.0)
+        self.fraction = fraction.map { min(max(0.0, $0), 1.0) }
+        self.completion = completion
         self.message = message
         self.isRateLimited = isRateLimited
         self.retryAfterSeconds = retryAfterSeconds
@@ -308,7 +311,7 @@ enum Stage15Runner {
 
         let enableMossSecondPass = request.engines.stage15EnableMossSecondPass && !request.engines.usesNativeDiarization
 
-        let payload = WorkerStage15STTPayload(
+        var payload = WorkerStage15STTPayload(
             jobID: request.jobUID.uuidString,
             audioWavPath: wavPath,
             sourceLanguage: request.preset.sourceLanguage,
@@ -359,6 +362,7 @@ enum Stage15Runner {
             )
         )
 
+        payload.includeRomaji = request.engines.romanizerEngine == .deterministic
         let workerRequest = WorkerRequest.stage15STT(payload)
         var roles = Set<WorkerEndpointRole>()
         if payload.fallbackEngine != nil { roles.insert(.fallback) }
@@ -371,7 +375,7 @@ enum Stage15Runner {
         ) { event in
             switch event.kind {
             case .progress:
-                let mapped = 0.20 + (event.fraction ?? 0.0) * 0.78
+                let mapped = event.fraction.map { 0.20 + $0 * 0.78 }
                 onProgress(
                     Stage15ProgressUpdate(
                         fraction: mapped,
@@ -381,7 +385,7 @@ enum Stage15Runner {
             case .rateLimited:
                 onProgress(
                     Stage15ProgressUpdate(
-                        fraction: 0.20 + (event.fraction ?? 0.5) * 0.75,
+                        fraction: nil,
                         message: event.message ?? "Rate limited — waiting before retrying audio chunk…",
                         isRateLimited: true,
                         retryAfterSeconds: event.retryAfterSeconds,
@@ -391,7 +395,7 @@ enum Stage15Runner {
             case .memory:
                 onProgress(
                     Stage15ProgressUpdate(
-                        fraction: 0.99,
+                        fraction: nil,
                         message: event.message ?? "Releasing unified memory…"
                     )
                 )
@@ -413,6 +417,7 @@ enum Stage15Runner {
                 endMs: seg.endMs,
                 language: seg.language,
                 text: seg.text,
+                romanized: seg.romanized,
                 words: seg.words,
                 speakerLabel: seg.speakerLabel,
                 primaryDialogueText: seg.primaryDialogueText,

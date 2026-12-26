@@ -32,6 +32,12 @@ struct CaptureQueueStepperCard: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 headerRow(stepper: stepper, isRunningThisJob: isRunningThisJob)
                 stepperStrip(stepper: stepper)
+                if !job.inputSourceKind.isBitmapSubtitle && !job.isOfflineSample {
+                    FastVisionToggle(job: job)
+                }
+                if states.values.contains(.stale) || !job.staleStages.isEmpty {
+                    PurgeStaleCacheButton(job: job)
+                }
                 OnboardingInlineTipView(
                     tip: OnboardingTips.capturePipelineStepper,
                     guideChapter: .captureAndQueue
@@ -94,7 +100,7 @@ struct CaptureQueueStepperCard: View {
 
             InfoPopoverButton(
                 title: "Unified 1 → 3.5 Pipeline Stepper",
-                message: "Tracks Stage 1 (Cue Scan), Stage 1.5 (Audio STT), Stage 2 (Vision OCR), Stage 2.5 (Enrichment), Stage 3 (Cleanup), and Stage 3.5 (QA) with smoothed EWMA ETA.\n\nUse Pause After Stage to let the active stage finish and checkpoint cleanly before pausing, then click Resume to continue from the next uncached stage without repeating completed work."
+                message: "Tracks Stage 1 (Cue Scan), Stage 1.5 (Audio STT), Stage 2 (Vision OCR), Stage 2.5 (Enrichment), Stage 3 (Cleanup), and Stage 3.5 (QA) with time remaining based on completed cues.\n\nPause saves completed work and releases the worker. Use Pause After Stage to let the active stage finish and checkpoint cleanly before pausing, then click Resume to continue from the next uncached stage without repeating completed work."
             )
 
             Spacer()
@@ -161,7 +167,7 @@ struct CaptureQueueStepperCard: View {
                     .foregroundStyle(item.state == .disabled ? .secondary : .primary)
                 Spacer(minLength: 0)
             }
-            Text(item.step.shortTitle)
+            Text(item.step == .stage2 && item.state == .disabled ? "Skipped" : item.step.shortTitle)
                 .font(.caption2)
                 .foregroundStyle(item.state == .disabled ? .tertiary : .secondary)
                 .lineLimit(1)
@@ -211,6 +217,10 @@ struct CaptureQueueStepperCard: View {
         let pipeline = model.capturePipeline
         let isOfflineSample = job.isOfflineSample
         return WrappingRow(spacing: Space.sm) {
+            if isRunningThisJob {
+                Button("Pause", systemImage: "pause.fill") { model.pauseExtraction() }
+                    .help("Stop now and keep checkpointed cues for Resume")
+            }
             if model.isBatchRunning {
                 Button(
                     pipeline.pauseAfterCurrentStage ? "Pausing After Stage…" : "Pause After Stage",
@@ -232,6 +242,10 @@ struct CaptureQueueStepperCard: View {
                     tone: .info
                 )
                 .fixedSize()
+            } else if pipeline.pausedDuringStage[job.uid] != nil {
+                Button("Resume", systemImage: "play.fill") { model.resumeJobFromLastCompletedStage(for: job.uid) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isOfflineSample || model.isExtracting)
             } else if stepper.canResume {
                 Button(stepper.resumeActionTitle, systemImage: "play.circle.fill") {
                     model.resumeJobFromLastCompletedStage(for: job.uid)
@@ -293,5 +307,31 @@ struct CaptureQueueStepperCard: View {
                     .help("No stale temporary files or orphaned stage checkpoints detected under Cache/")
             }
         }
+    }
+}
+
+struct FastVisionToggle: View {
+    @Environment(AppModel.self) private var model
+    let job: ExtractionJob
+
+    var body: some View {
+        Toggle("Fast Mode (Skip Stage 2 OCR)", isOn: Binding(
+            get: { job.fastVision }, set: { model.setFastVision($0, for: job) }
+        ))
+        .toggleStyle(.checkbox)
+        .disabled(model.isJobBusyForCacheCleanup(job.uid))
+        .help("Use Apple Vision text and flag uncertain lines. Turn off to run full OCR from the saved crops.")
+    }
+}
+
+struct PurgeStaleCacheButton: View {
+    @Environment(AppModel.self) private var model
+    let job: ExtractionJob
+
+    var body: some View {
+        Button("Purge Stale Cache", systemImage: "trash") { model.purgeStaleCache(for: job) }
+            .controlSize(.small)
+            .disabled(model.isJobBusyForCacheCleanup(job.uid))
+            .help("Remove this job’s cached artifacts and checkpoints. Keep project edits and source media.")
     }
 }

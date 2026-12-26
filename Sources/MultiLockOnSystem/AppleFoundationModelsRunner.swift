@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import MultiLockOnSystemKit
+import os
 
 nonisolated protocol AppleTextGenerating: Sendable {
     func generate<Output: Generable & Sendable>(_ type: Output.Type, instructions: String, prompt: String) async throws -> Output
@@ -71,10 +72,31 @@ nonisolated struct AppleRelayTranslatedCue: Sendable {
     var divergenceExplanation: String
 }
 
+/// One paused native stage keeps only completed replies, never the model or session.
+nonisolated final class AppleBatchCheckpoint: Sendable {
+    let fingerprint: String
+    private let saved = OSAllocatedUnfairLock(initialState: [Range<Int>: (String, any Sendable)]())
+
+    init(_ fingerprint: String) { self.fingerprint = fingerprint }
+
+    func read<T: Sendable>(_ range: Range<Int>, input: String, as type: T.Type) -> T? {
+        saved.withLock {
+            guard let (original, value) = $0[range], original == input else { return nil }
+            return value as? T
+        }
+    }
+
+    func save<T: Sendable>(_ response: T, range: Range<Int>, input: String) {
+        saved.withLock { $0[range] = (input, response) }
+    }
+}
+
 nonisolated struct AppleFoundationModelsRunner: Sendable {
     private let generator: any AppleTextGenerating
-    init(generator: any AppleTextGenerating = OnDeviceGenerator()) {
+    private let checkpoint: AppleBatchCheckpoint?
+    init(generator: any AppleTextGenerating = OnDeviceGenerator(), checkpoint: AppleBatchCheckpoint? = nil) {
         self.generator = generator
+        self.checkpoint = checkpoint
     }
 
     private func ask<T: Generable & Sendable>(_ type: T.Type, task: String, input: String,
@@ -98,15 +120,29 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
 
     private func batches<T: Generable & Sendable>(_ type: T.Type, lines: [String], limit: Int = 6,
                                                    task: String, glossary: [WorkerGlossaryTerm],
+                                                   completion: (CueCompletion) -> Void = { _ in },
                                                    progress: (Double) -> Void = { _ in }) async throws -> [(Range<Int>, T)] {
+        var warm = false
         var results: [(Range<Int>, T)] = []
         var pending = Array(AppleSubtitleText.batches(lines, limit: limit).reversed())
         while let range = pending.popLast() {
             try Task.checkCancellation()
             let input = range.enumerated().map { "\($0.offset + 1). \(lines[$0.element])" }.joined(separator: "\n")
             do {
-                let response = try await ask(type, task: task, input: input, glossary: glossary)
+                let response: T
+                var seconds = 0.0
+                if let cached = checkpoint?.read(range, input: input, as: type) {
+                    response = cached
+                } else {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    response = try await ask(type, task: task, input: input, glossary: glossary)
+                    if warm { seconds = ProcessInfo.processInfo.systemUptime - start }
+                    warm = true
+                    checkpoint?.save(response, range: range, input: input)
+                }
                 results.append((range, response))
+                completion(.init(modelID: "appleFoundationModels", completed: range.upperBound,
+                                 total: lines.count, seconds: seconds, count: range.count))
                 progress(Double(range.upperBound) / Double(lines.count))
             } catch AppleTextError.context where range.count > 1 {
                 let middle = range.lowerBound + range.count / 2
@@ -119,7 +155,7 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
 
     private func translate(_ lines: [String], language: String, romanizer: RomanizerEngine, policy: String,
                            glossary: [WorkerGlossaryTerm], limit: Int = 6,
-                           progress: (Double) -> Void = { _ in }) async throws -> ([AppleTranslation], Int) {
+                           completion: (CueCompletion) -> Void = { _ in }) async throws -> ([AppleTranslation], Int) {
         let reading = romanizer == .llm ? AppleSubtitleText.hepburn : "Leave romaji empty."
         let task = """
             Translate each numbered \(language) line into English. Honorifics policy: \(policy).
@@ -127,7 +163,7 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
             \(reading)
             """
         let output = try await batches([AppleTranslation].self, lines: lines, limit: limit,
-                                       task: task, glossary: glossary, progress: progress)
+                                       task: task, glossary: glossary, completion: completion)
         var translations: [AppleTranslation] = []
         for (range, batch) in output {
             guard batch.count == range.count else { throw AppleTextError.invalidOutput }
@@ -156,7 +192,8 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
         let (output, count) = try await translate(request.sttSegments.map(\.text), language: request.preset.sourceLanguage,
             romanizer: request.engines.romanizerEngine, policy: ([request.honorificsPolicy.rawValue] + rules).joined(separator: ", "),
             glossary: glossary, limit: request.engines.stage25BatchSize) {
-                progress(.init(fraction: $0, message: "Translating on this Mac…"))
+                progress(.init(fraction: Double($0.completed) / Double($0.total),
+                               message: "Translating on this Mac…", completion: $0))
             }
         let enriched = zip(request.sttSegments, output).map { cue, result in
             CachedEnrichedSTTSegment(id: cue.id, startMs: cue.startMs, endMs: cue.endMs, language: cue.language,
@@ -198,7 +235,10 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
         let taskWithCharacters = sheetContext.map { "\(baseTask)\n\($0)" } ?? baseTask
         let output = try await batches([AppleRevision].self, lines: lines,
             task: taskWithCharacters,
-            glossary: glossary) { progress(.init(fraction: $0, message: "Checking translations on this Mac…")) }
+            glossary: glossary, completion: {
+                progress(.init(fraction: Double($0.completed) / Double($0.total),
+                               message: "Checking translations on this Mac…", completion: $0))
+            })
         var suggestions: [CachedStage35QASuggestion] = []
         for (range, batch) in output {
             var seen = Set<Int>()

@@ -176,10 +176,10 @@ public enum OnboardingFieldGuideCatalog: Sendable {
                     summary: "Pair local extraction with hosted vision, transcription, or translation models only when you choose to.",
                     bullets: [
                         "Flagship Helium tier badges highlight high-context models supporting Minimal through XHigh thinking budgets.",
-                        "API keys stay in your macOS Keychain and are scoped strictly to the stage and endpoint you select.",
+                        "API keys stay in an owner-only file excluded from backups and are scoped strictly to the stage and endpoint you select.",
                         "Try Rooftop Signal anytime to walk through review, speaker mapping, and karaoke without configuring any API key."
                     ],
-                    keywords: ["helium", "gemini", "cloud", "api", "keychain", "tier", "opt-in", "openai", "anthropic"],
+                    keywords: ["helium", "gemini", "cloud", "api", "secret", "tier", "opt-in", "openai", "anthropic"],
                     quickJumpTitle: "Try Sample Episode (Rooftop Signal)",
                     quickJumpAction: .trySampleEpisode
                 ),
@@ -192,17 +192,50 @@ public enum OnboardingFieldGuideCatalog: Sendable {
             number: 2,
             title: "Capture & Queue (1 → 3.5)",
             shortTitle: "Capture & Queue",
-            subtitle: "Monitor stages 1 through 3.5 with EWMA ETA estimates, pause cleanly between stages, and resume cached runs.",
+            subtitle: "Choose the conversion that matches your source, follow each stage and resume from saved work.",
             symbol: "film.stack",
             sections: [
+                OnboardingFieldGuideSection(
+                    id: "capture.bitmap",
+                    title: "Bitmap Conversion",
+                    summary: "Use this path for Blu-ray PGS, DVD VobSub or an embedded picture subtitle track. Keep the original timed images as your reference.",
+                    bullets: [
+                        "1. In Bitmap Subs, choose the PGS stream, .sup file or .idx/.sub pair. Check the language and forced-only filter. Attach matching video or audio for speech checks on standalone files.",
+                        "Stage 1 · Decode. The app extracts the selected stream without re-encoding video. It decodes the palettes, positions and display times, then reads each image with Apple Vision. This keeps the disc’s timing and avoids interference from moving backgrounds.",
+                        "Stage 1.5 · Audio STT. Turn on Cross-check with Audio STT and select the Japanese track. Speech timestamps link spoken lines to the images. Without matching audio, the app skips the speech stages.",
+                        "Stage 2 · OCR. Enable verification to read the images again with a local or cloud engine. It can recover italics and split speakers. The clean-bitmap shortcut can accept confident Vision readings. Check fine strokes and clipped edges against the saved images.",
+                        "Stage 2.5 · Enrichment. If enabled, add Romaji or an English reference to the transcript. Comparing these with OCR can uncover a misread name even when it looks plausible.",
+                        "Stage 3 · Cleanup. Review OCR disagreements, signs and clipped text in Flagged Review. Compare uncertain words with the disc images before approving text and timing.",
+                        "Stage 3.5 · Translation QA. With audio and QA enabled, inspect suggested revisions against the spoken line. Accept only accurate changes, then preview and export."
+                    ],
+                    keywords: ["PGS", "VobSub", "Blu-ray", "bitmap", "conversion", "DVD"],
+                    quickJumpTitle: "Open Bitmap Subs", quickJumpAction: .openWorkspace(.bitmapSubs)
+                ),
+                OnboardingFieldGuideSection(
+                    id: "capture.hardsub",
+                    title: "Hardsub Conversion",
+                    summary: "Use this path when the subtitles are burned into the video. A tight crop and the correct audio track improve every subsequent check.",
+                    bullets: [
+                        "1. Add the video in Capture & Queue. Pick the Show Preset and check several frames. Set the bottom and optional top Crop Zones around all letters and exclude fixed logos to reduce false detections.",
+                        "Stage 1 · Cue Scan. Apple Vision samples the zones, groups repeated readings and refines the first and last frames. Combining frames reduces background motion. Saved crops let you revisit the lettering. Vision Draft marks text awaiting verification.",
+                        "Fast Mode · Optional. Turn on Fast Mode before extraction to use Vision text immediately and skip Stage 2. Check low-confidence lines in Flagged Review. Turn it off and run Stage 2 later to verify the saved crops.",
+                        "Stage 1.5 · Audio STT. For Japanese dialogue, select the Japanese track and enable Cross-check with Audio STT. Overlapping cues gain the original speech and available Romaji in Sub Review. Speech also helps locate missed lines.",
+                        "Stage 2 · OCR. By default the local or cloud vision engine rereads saved crops with glossary and speech context. The draft badge clears as each result arrives. Clipped letters can trigger a wider crop for another look.",
+                        "Stage 2.5 · Enrichment. Choose a Romanizer or Translator to add readings or an English comparison. Time alignment keeps references beside the right cue so you can check names and meaning.",
+                        "Stage 3 · Cleanup. The app cleans text and flags disagreements, clipped lines and unfamiliar words. Compare both readings in Sub Review and approve text and timing separately.",
+                        "Stage 3.5 · Translation QA. Opt in to check meaning against the transcript. Review each suggestion in context, preview the finished subtitles and export to a new file."
+                    ],
+                    keywords: ["burned-in", "hardsub", "conversion", "Vision Draft", "Fast Mode", "Romaji"],
+                    quickJumpTitle: "Open Capture & Queue", quickJumpAction: .openWorkspace(.captureQueue)
+                ),
                 OnboardingFieldGuideSection(
                     id: "capture.stepper",
                     title: "Unified 1 → 3.5 Pipeline Stepper & EWMA ETA",
                     summary: "Follow Stage 1 (Cue Scan), Stage 1.5 (Audio STT), Stage 2 (Vision OCR), Stage 2.5 (Enrichment), Stage 3 (Cleanup), and Stage 3.5 (QA) on one bar.",
                     bullets: [
                         "Each stage saves SHA-256 fingerprinted artifacts under Cache/ so tweaking a later stage reuses valid earlier work.",
-                        "Smoothed EWMA ETA updates continuously while active stages process frames, audio chunks, or batches.",
-                        "Click Clean Orphans when flagged to clear stale temporary files under Cache/ without ever touching Projects/ or source media."
+                        "Time remaining uses the average time per completed cue for the current model. Loading and retry waits do not count.",
+                        "Purge Stale Cache clears this job’s disposable files. Project edits and source media stay in place."
                     ],
                     keywords: ["stepper", "ewma", "eta", "stage 1", "stage 1.5", "stage 2", "stage 2.5", "stage 3", "stage 3.5", "cache", "orphans"],
                     quickJumpTitle: "Open Capture & Queue (⌘1)",
@@ -210,8 +243,8 @@ public enum OnboardingFieldGuideCatalog: Sendable {
                 ),
                 OnboardingFieldGuideSection(
                     id: "capture.pause-resume",
-                    title: "Pause After Stage & Zero-Repeat Resume",
-                    summary: "Stop gracefully at the next stage boundary and pick up right where you left off.",
+                    title: "Pause and Resume",
+                    summary: "Click Pause to release the worker now. Resume continues from the first unfinished checkpoint.",
                     bullets: [
                         "Click Pause After Stage during an active run to finish and checkpoint the current stage before halting.",
                         "Inspect intermediate cues, adjust Zones or your Show Glossary, then click Resume to continue from the next uncached stage.",

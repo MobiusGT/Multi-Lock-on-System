@@ -61,11 +61,12 @@ struct LocalModelSectionsTests {
     @Test("Every role has its own models, and an empty role is left out")
     func roles() throws {
         let groups = sections(ramGB: 128).groups
-        #expect(groups.map(\.role) == [.speechToText, .visionOCR, .textAndTranslation])
+        #expect(groups.map(\.role) == [.speechToText, .karaokeAndVocalAudio, .visionOCR, .textAndTranslation])
         #expect(groups[0].models.allSatisfy { $0.spec.kind != .visionLLM } && groups[0].models.contains { $0.spec.kind == .speakerStitching })
-        #expect(groups[2].models.allSatisfy(\.spec.isJapaneseTranslator) && !groups[1].models.contains(where: \.spec.isJapaneseTranslator))
+        #expect(groups[1].models.allSatisfy { [.vocalSeparation, .forcedAlignment].contains($0.spec.kind) })
+        #expect(groups[3].models.allSatisfy(\.spec.isJapaneseTranslator) && !groups[2].models.contains(where: \.spec.isJapaneseTranslator))
         // The translators need more than an 8 GB Mac has.
-        #expect(sections(ramGB: 8).groups.map(\.role) == [.speechToText, .visionOCR])
+        #expect(sections(ramGB: 8).groups.map(\.role) == [.speechToText, .karaokeAndVocalAudio, .visionOCR])
     }
 
     @Test("Downloaded models are counted in their role, and the closed list says what it keeps on disk")

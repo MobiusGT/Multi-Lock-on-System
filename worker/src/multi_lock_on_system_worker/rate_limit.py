@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .diagnostics import capture
+from .diagnostics import capture, log
 from .run_manifest import active_run, digest
 
 from .safety import read_json, atomic_write_json, redact
@@ -96,6 +96,12 @@ def _retry_seconds(value: Any) -> float | None:
         return None
 
 
+def _unavailable(exc: Exception) -> bool:
+    status = (getattr(exc, "status_code", None) or getattr(exc, "code", None)
+              or getattr(getattr(exc, "response", None), "status_code", None))
+    return str(status) == "503" or bool(re.search(r"\b503\b.*\bunavailable\b", str(exc), re.I))
+
+
 def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
     """Inspects HTTP status, headers, and Google RetryInfo to distinguish short RPM/TPM vs. daily RPD exhaustion."""
     if isinstance(exc, ValueError):
@@ -124,7 +130,7 @@ def classify_rate_limit_error(exc: Exception) -> RateLimitInfo:
         or "rate limit" in lower
         or "quota exceeded" in lower
     )
-    if not is_429:
+    if not is_429 and not _unavailable(exc):
         return RateLimitInfo(is_rate_limit=False, quota_scope="per_minute", retry_after_seconds=None, detail=msg)
 
     retry_after: float | None = None
@@ -183,6 +189,7 @@ class BatchCheckpointStore:
         self.fingerprint = hashlib.sha256(fingerprint.encode()).hexdigest()
         self.total_batches = total_batches
 
+        self._partial: dict[str, Any] = {}
         self._completed: set[int] = set()
         self._digests: dict[str, str] = {}
         self.run = active_run.get()
@@ -224,6 +231,9 @@ class BatchCheckpointStore:
         if checks is not None and not isinstance(checks, dict):
             self.clear()
             return
+        partial = existing.get("partial_ocr")
+        if self.stage == "stage2_ocr" and isinstance(partial, dict) and type(partial.get("index")) is int:
+            self._partial = partial
         for index in indices:
             try:
                 checksum = digest(self.batch_path(index), self.stage_dir)
@@ -234,6 +244,7 @@ class BatchCheckpointStore:
                 self._digests[str(index)] = checksum
 
     def clear(self) -> None:
+        self._partial.clear()
         self._completed.clear()
         self._digests.clear()
         if self.batches_dir.is_dir():
@@ -253,10 +264,13 @@ class BatchCheckpointStore:
 
     def load_batch(self, batch_index: int) -> Any | None:
         p = self.batch_path(batch_index)
-        if batch_index not in self._completed or not p.is_file():
-            return None
         try:
-            data = read_json(p)
+            if batch_index in self._completed and p.is_file():
+                data = read_json(p)
+            elif self._partial.get("index") == batch_index:
+                data = self._partial.get("rows")
+            else:
+                return None
             if self.stage == "stage25_enrich":
                 if not isinstance(data, dict) or not all(
                     key and isinstance(row, dict) and all(isinstance(row.get(k), str)
@@ -308,7 +322,15 @@ class BatchCheckpointStore:
         except (OSError, ValueError):
             return None
 
+    def save_ocr_prefix(self, batch_index: int, rows: list[dict[str, Any]]) -> None:
+        # Commit the small active sheet in the manifest itself. Killing the
+        # worker can never separate its latest rows from their fingerprint.
+        self._partial = {"index": batch_index, "rows": list(rows)}
+        self.write_manifest(status="in_progress")
+
     def save_batch(self, batch_index: int, payload: Any) -> Path:
+        if self._partial.get("index") == batch_index:
+            self._partial.clear()
         p = self.batch_path(batch_index)
         atomic_write_json(p, payload)
         self._digests[str(batch_index)] = digest(p, self.stage_dir)
@@ -340,6 +362,8 @@ class BatchCheckpointStore:
             "retry_after_seconds": _retry_seconds(retry_after_seconds) or 0.0,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
+        if self._partial:
+            manifest["partial_ocr"] = self._partial
         atomic_write_json(self.manifest_path, manifest)
         if self.run:
             self.run.checkpoint(self)
@@ -372,7 +396,8 @@ def execute_with_rate_limit_guard(
             if not info.is_rate_limit:
                 raise
 
-            if info.quota_scope == "daily":
+            unavailable = _unavailable(exc)
+            if info.quota_scope == "daily" and not unavailable:
                 retry_hint = info.retry_after_seconds if info.retry_after_seconds is not None else 3600.0
                 if checkpoint is not None:
                     checkpoint.write_manifest(
@@ -398,15 +423,20 @@ def execute_with_rate_limit_guard(
                     detail=info.detail,
                 ) from exc
 
-            # Short RPM / TPM rate limit: compute wait from Retry-After header or 5->15->30->60s backoff + jitter.
-            if info.retry_after_seconds is not None:
+            # Short RPM / TPM rate limit or overloaded service: compute wait from Retry-After header or 5->15->30->60s backoff + jitter.
+            if info.retry_after_seconds is not None and not unavailable:
                 delay = max(1.0, info.retry_after_seconds)
             else:
                 base_delay = BACKOFF_SCHEDULE_SECONDS[min(attempt, len(BACKOFF_SCHEDULE_SECONDS) - 1)]
+                if unavailable:
+                    base_delay = max(2.0 * 2**attempt, info.retry_after_seconds or 0)
                 jitter = jitter_fn(base_delay) if jitter_fn is not None else random.uniform(0.0, min(2.0, base_delay * 0.2))
                 delay = base_delay + max(0.0, jitter)
 
             if attempt >= len(BACKOFF_SCHEDULE_SECONDS) or (total_waited + delay) > max_total_wait_seconds:
+                if unavailable:
+                    # Preserve the original HTTP error for the structured error card.
+                    raise
                 if checkpoint is not None:
                     checkpoint.write_manifest(
                         status="paused_rate_limited",
@@ -431,6 +461,9 @@ def execute_with_rate_limit_guard(
                     detail=f"Rate limit persisted past wait cap ({int(max_total_wait_seconds)}s): {info.detail}",
                 ) from exc
 
+            status = "Service unavailable (503)" if unavailable else "Rate limited (429)"
+            log("provider_retry", status=503 if unavailable else 429, attempt=attempt + 1,
+                delay_seconds=round(delay, 3), completed_batches=completed_batches)
             if on_rate_limited is not None:
                 on_rate_limited(
                     RateLimitEvent(
@@ -438,7 +471,7 @@ def execute_with_rate_limit_guard(
                         completed_batches=completed_batches,
                         total_batches=total_batches,
                         quota_scope="per_minute",
-                        message=f"Rate limited (429) — retrying in {int(round(delay))}s ({completed_batches}/{total_batches} batches saved)…",
+                        message=f"{status} — retrying in {int(round(delay))}s ({completed_batches}/{total_batches} batches saved)…",
                     )
                 )
 

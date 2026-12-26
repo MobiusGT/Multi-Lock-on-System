@@ -2,21 +2,24 @@ import Foundation
 import MultiLockOnSystemKit
 
 /// Snapshot of live Stage 3.5 Translation QA progress (including rate-limit waits).
-struct Stage35ProgressUpdate: Equatable, Sendable {
-    let fraction: Double
+nonisolated struct Stage35ProgressUpdate: Equatable, Sendable {
+    let fraction: Double?
+    let completion: CueCompletion?
     let message: String
     let isRateLimited: Bool
     let retryAfterSeconds: Double?
     let quotaScope: String?
 
     nonisolated init(
-        fraction: Double,
+        fraction: Double?,
         message: String,
+        completion: CueCompletion? = nil,
         isRateLimited: Bool = false,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil
     ) {
-        self.fraction = min(max(0.0, fraction), 1.0)
+        self.fraction = fraction.map { min(max(0.0, $0), 1.0) }
+        self.completion = completion
         self.message = message
         self.isRateLimited = isRateLimited
         self.retryAfterSeconds = retryAfterSeconds
@@ -114,6 +117,7 @@ enum Stage35Runner {
     nonisolated static func run(
         request: Stage35RunRequest,
         processBox: WorkerProcessBox,
+        checkpoint: AppleBatchCheckpoint? = nil,
         onProgress: @escaping @Sendable (Stage35ProgressUpdate) -> Void
     ) async throws -> Stage35RunOutcome {
         guard !request.cues.isEmpty else {
@@ -141,7 +145,7 @@ enum Stage35Runner {
         }
 
         if request.engines.stage35Engine == .appleFoundationModels {
-            return try await AppleFoundationModelsRunner().audit(request, progress: onProgress)
+            return try await AppleFoundationModelsRunner(checkpoint: checkpoint).audit(request, progress: onProgress)
         }
         guard let launch = request.launchConfiguration else { throw Stage35RunnerError.workerEnvironmentUnavailable }
 
@@ -188,14 +192,15 @@ enum Stage35Runner {
             case .progress:
                 onProgress(
                     Stage35ProgressUpdate(
-                        fraction: event.fraction ?? 0,
-                        message: event.message ?? "Auditing translations…"
+                        fraction: event.fraction,
+                        message: event.message ?? "Auditing translations…",
+                        completion: event.cueCompletion
                     )
                 )
             case .rateLimited:
                 onProgress(
                     Stage35ProgressUpdate(
-                        fraction: event.fraction ?? 0.5,
+                        fraction: nil,
                         message: event.message ?? "Rate limited — waiting before retrying Stage 3.5 QA batch…",
                         isRateLimited: true,
                         retryAfterSeconds: event.retryAfterSeconds,
@@ -203,7 +208,7 @@ enum Stage35Runner {
                     )
                 )
             case .memory:
-                onProgress(Stage35ProgressUpdate(fraction: 0.99, message: event.message ?? "Releasing unified memory…"))
+                onProgress(Stage35ProgressUpdate(fraction: nil, message: event.message ?? "Releasing unified memory…"))
             case .log, .result, .error:
                 break
             }

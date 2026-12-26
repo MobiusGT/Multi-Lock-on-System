@@ -129,19 +129,23 @@ struct InspectorPanel: View {
                 }
 
                 Section {
-                    Toggle(
-                        "Verify with Vision LLM (Stage 2)",
-                        isOn: Binding(
-                            get: { job.enableStage2VLM },
-                            set: { newValue in
-                                job.enableStage2VLM = newValue
-                                try? model.container.mainContext.save()
-                                model.cacheRevision &+= 1
-                            }
+                    if job.inputSourceKind.isBitmapSubtitle {
+                        Toggle(
+                            "Verify with Vision LLM (Stage 2)",
+                            isOn: Binding(
+                                get: { job.enableStage2VLM },
+                                set: { newValue in
+                                    job.enableStage2VLM = newValue
+                                    try? model.container.mainContext.save()
+                                    model.cacheRevision &+= 1
+                                }
+                            )
                         )
-                    )
-                    .toggleStyle(.checkbox)
-                    .help("Send Stage 1 crops / decoded DVD bitmaps to your Stage 2 Vision LLM for high-accuracy verification, italic detection, and dual-speaker splitting")
+                        .toggleStyle(.checkbox)
+                        .help("Send Stage 1 crops / decoded DVD bitmaps to your Stage 2 Vision LLM for high-accuracy verification, italic detection, and dual-speaker splitting")
+                    } else {
+                        FastVisionToggle(job: job)
+                    }
 
                     Toggle(
                         "Cross-check with Audio STT (Stage 1.5 + 2.5)",
@@ -189,6 +193,7 @@ struct InspectorPanel: View {
                 }
 
                 Section {
+                    if states.values.contains(.stale) { PurgeStaleCacheButton(job: job) }
                     ForEach(PipelineStage.allCases) { stage in
                         let state = states[stage] ?? .pending
                         let record = manifest.record(for: stage)
@@ -244,7 +249,8 @@ struct InspectorPanel: View {
                     .help("Delete raw WAV audio, stage1 PNG crops, and contact sheets for this job while preserving SwiftData cues, manifests, and exported subtitles")
 
                     Menu {
-                        ForEach(PipelineStage.allCases) { stage in
+                        if states.values.contains(.stale) { PurgeStaleCacheButton(job: job) }
+                    ForEach(PipelineStage.allCases) { stage in
                             Button("Re-run from \(shortStageTitle(stage))") {
                                 model.rerunFromStage(stage, for: job.uid)
                             }

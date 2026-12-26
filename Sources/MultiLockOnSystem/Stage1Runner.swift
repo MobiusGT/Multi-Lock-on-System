@@ -7,12 +7,27 @@ import Vision
 
 typealias CropNormRect = MultiLockOnSystemKit.NormalizedRect
 
+/// Session-local pause checkpoint. Keep only CPU values and references to
+/// crops already written to Cache. A changed fingerprint starts a new scan.
+nonisolated final class VisionCheckpoint: Sendable {
+    struct Snapshot: Sendable {
+        var clustered: [ClusteredCue] = []
+        var scanned = 0
+        var filtered = 0
+        var refined: [Int: CachedStage1Cue] = [:]
+    }
+    let fingerprint: String
+    let state = OSAllocatedUnfairLock(initialState: Snapshot())
+    init(_ fingerprint: String) { self.fingerprint = fingerprint }
+}
+
 /// Snapshot of live Stage 1 progress streamed from the background worker to the main actor.
 nonisolated struct Stage1ProgressUpdate: Equatable, Sendable {
     let scannedFrames: Int
     let totalFrames: Int
-    let fraction: Double
+    let fraction: Double?
     let message: String
+    let completion: CueCompletion?
     let watchdogEvent: Stage1Watchdog.Event
 
     nonisolated init(
@@ -20,8 +35,10 @@ nonisolated struct Stage1ProgressUpdate: Equatable, Sendable {
         totalFrames: Int,
         fraction: Double? = nil,
         message: String,
+        completion: CueCompletion? = nil,
         watchdogEvent: Stage1Watchdog.Event = .progress
     ) {
+        self.completion = completion
         self.watchdogEvent = watchdogEvent
         self.scannedFrames = scannedFrames
         self.totalFrames = totalFrames
@@ -30,7 +47,7 @@ nonisolated struct Stage1ProgressUpdate: Equatable, Sendable {
         } else if totalFrames > 0 {
             self.fraction = min(max(0.0, Double(scannedFrames) / Double(totalFrames)), 1.0)
         } else {
-            self.fraction = 0
+            self.fraction = nil
         }
         self.message = message
     }
@@ -163,12 +180,13 @@ enum Stage1Runner {
     nonisolated static func run(
         request: Stage1RunRequest,
         processBox: ActiveProcessBox,
+        checkpoint: VisionCheckpoint? = nil,
         onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
     ) async throws -> Stage1RunOutcome {
         let pulse = Stage1Pulse(onProgress)
         return try await withTaskExecutorPreference(MediaScanExecutor.shared) {
             try await Stage1Pulse.$current.withValue(pulse) {
-                try await extract(request: request, processBox: processBox, onProgress: pulse.send)
+                try await extract(request: request, processBox: processBox, checkpoint: checkpoint, onProgress: pulse.send)
             }
         }
     }
@@ -176,6 +194,7 @@ enum Stage1Runner {
     private nonisolated static func extract(
         request: Stage1RunRequest,
         processBox: ActiveProcessBox,
+        checkpoint: VisionCheckpoint? = nil,
         onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
     ) async throws -> Stage1RunOutcome {
         guard FileManager.default.isExecutableFile(atPath: request.ffmpegPath) else {
@@ -197,9 +216,10 @@ enum Stage1Runner {
         let estimatedPerZone = max(1, Int((max(0.25, request.durationSeconds) * scanFPS).rounded(.up)))
         let totalEstimatedFrames = estimatedPerZone * zones.count
 
-        var allClustered: [ClusteredCue] = []
-        var totalScanned = 0
-        var filteredNoise = 0
+        let saved = checkpoint?.state.withLock { $0 } ?? VisionCheckpoint.Snapshot()
+        var allClustered = saved.clustered
+        var totalScanned = saved.scanned
+        var filteredNoise = saved.filtered
         var useVideoToolboxForRun = true
         let isFrameDelta = request.engines.stage1Engine == .frameDelta
         let visionFailure = Stage1VisionFailure()
@@ -233,7 +253,7 @@ enum Stage1Runner {
             )
         }
 
-        for (zoneIndex, (zoneKind, zoneRect)) in zones.enumerated() {
+        for (zoneIndex, (zoneKind, zoneRect)) in zones.enumerated() where saved.clustered.isEmpty {
             if Task.isCancelled {
                 return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
             }
@@ -317,7 +337,7 @@ enum Stage1Runner {
 
         let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
         let cropsDir = cacheManager.stage1CropsDirectory(for: request.jobUID)
-        try? FileManager.default.removeItem(at: cropsDir)
+        if saved.clustered.isEmpty { try? FileManager.default.removeItem(at: cropsDir) }
         try FileManager.default.createDirectory(at: cropsDir, withIntermediateDirectories: true)
 
         let maxVideoMs = max(1, Int((max(0.1, request.durationSeconds) * 1000.0).rounded()))
@@ -331,18 +351,19 @@ enum Stage1Runner {
         // saturate Apple Silicon decode + Vision cores while keeping memory strictly bounded.
         if cueCount > 0 {
             let maxConcurrentCues = refinementWorkers(request)
-            let completedCounter = OSAllocatedUnfairLock<Int>(initialState: 0)
+            var previousCompletion: Double?
+            let pending = allClustered.indices.filter { saved.refined[$0] == nil }
             let useVT = useVideoToolboxForRun
             let clusteredSnapshot = allClustered
 
-            var indexedResults: [(Int, CachedStage1Cue)] = []
+            var indexedResults = saved.refined.map { ($0.key, $0.value) }
             indexedResults.reserveCapacity(cueCount)
 
             await withTaskGroup(of: (Int, CachedStage1Cue)?.self) { group in
                 var nextIdx = 0
-                let initialBatch = min(maxConcurrentCues, cueCount)
+                let initialBatch = min(maxConcurrentCues, pending.count)
                 for _ in 0..<initialBatch {
-                    let idx = nextIdx
+                    let idx = pending[nextIdx]
                     nextIdx += 1
                     let cue = clusteredSnapshot[idx]
                     let baseZone = (cue.zone == .top && request.preset.hasTopZone)
@@ -370,17 +391,19 @@ enum Stage1Runner {
                 while let item = await group.next() {
                     if let item {
                         indexedResults.append(item)
-                        let done = completedCounter.withLock { c -> Int in
-                            c += 1
-                            return c
-                        }
+                        let done = indexedResults.count
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let elapsed = previousCompletion.map { now - $0 } ?? 0
+                        previousCompletion = now
                         let refineFraction = 0.65 + (0.25 * (Double(done) / Double(max(1, cueCount))))
                         onProgress(
                             Stage1ProgressUpdate(
                                 scannedFrames: totalScanned,
                                 totalFrames: max(1, totalScanned),
                                 fraction: refineFraction,
-                                message: "Reading cue \(done.formatted()) / \(cueCount.formatted())…"
+                                message: "Reading cue \(done.formatted()) / \(cueCount.formatted())…",
+                                completion: CueCompletion(modelID: request.engines.stage1Engine.rawValue,
+                                                          completed: done, total: cueCount, seconds: elapsed)
                             )
                         )
                     }
@@ -388,8 +411,8 @@ enum Stage1Runner {
                         group.cancelAll()
                         break
                     }
-                    if nextIdx < cueCount {
-                        let idx = nextIdx
+                    if nextIdx < pending.count {
+                        let idx = pending[nextIdx]
                         nextIdx += 1
                         let cue = clusteredSnapshot[idx]
                         let baseZone = (cue.zone == .top && request.preset.hasTopZone)
@@ -417,6 +440,9 @@ enum Stage1Runner {
             }
 
             if Task.isCancelled {
+                let snapshot = VisionCheckpoint.Snapshot(clustered: allClustered, scanned: totalScanned, filtered: filteredNoise,
+                                                         refined: Dictionary(uniqueKeysWithValues: indexedResults))
+                checkpoint?.state.withLock { $0 = snapshot }
                 return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
             }
             try visionFailure.check()

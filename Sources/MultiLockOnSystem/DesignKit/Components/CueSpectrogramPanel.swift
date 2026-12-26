@@ -14,6 +14,7 @@ struct CueSpectrogramPanel: View {
     var height = LayoutMetric.spectrogramHeight
     /// What the waveform above it shows. Without one, the usual time around the line.
     var window: WaveformViewport? = nil
+    var navigate: ((WaveformScrollEvent) -> Void)? = nil
     /// 19d-3b: of the waveform above it. Without one, the syllables to play are here.
     var drag: SyllableDrag? = nil
     @State private var ownDrag = SyllableDrag()
@@ -59,7 +60,21 @@ struct CueSpectrogramPanel: View {
         .frame(height: height)
         .clipShape(shape)
         .overlay { shape.strokeBorder(Surface.hairline, lineWidth: 1).allowsHitTesting(false) }
-        .task(id: request) { await load(request) }
+        .task(id: TileRequest(request)) { await load(request) }
+    }
+
+    /// Move the old tiles immediately and fetch only when a tile boundary changes.
+    private struct TileRequest: Equatable {
+        let line: UUID
+        let tiles: Range<Int>
+        let revision: Int
+        let dry: Bool
+        init(_ request: Request) {
+            line = request.line
+            tiles = SpectrogramTileGrid.indices(for: request.viewport)
+            revision = request.revision
+            dry = request.isDry
+        }
     }
 
     private var viewport: WaveformViewport {
@@ -69,7 +84,7 @@ struct CueSpectrogramPanel: View {
     }
 
     private func picture(_ shown: Shown) -> some View {
-        let view = shown.viewport, timeline = model.episodeFrames(of: cue.jobUID).timeline
+        let view = viewport, timeline = model.episodeFrames(of: cue.jobUID).timeline
         // The live video of Gallery and Classic. The other views have none.
         let player = model.isGalleryVideoReady && model.galleryVideo?.jobUID == cue.jobUID ? model.galleryPlayer : nil
         let cuts = model.sceneCuts(of: cue.jobUID).filter { $0 > view.startMs && $0 < view.endMs }
@@ -86,10 +101,10 @@ struct CueSpectrogramPanel: View {
             .allowsHitTesting(false)
         }
         .overlay(alignment: .leading) { SpectrogramScale().allowsHitTesting(false) }
-        .overlay { SpectrogramPointer(viewport: view, seek: player == nil ? nil : seek) }
+        .overlay { SpectrogramPointer(viewport: view, seek: player == nil ? nil : seek, navigate: navigate) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Spectrogram")
-        .accessibilityValue("0 to 8 kilohertz, \(cuts.count) scene \(cuts.count == 1 ? "cut" : "cuts")")
+        .accessibilityValue("80 hertz to 8 kilohertz, \(cuts.count) scene \(cuts.count == 1 ? "cut" : "cuts")")
         .overlay {
             if let track = model.syllableTrack(of: cue) {
                 SyllableOverlay(
@@ -172,9 +187,9 @@ struct SpectrogramScale: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("8 kHz")
             Spacer(minLength: 0)
-            Text("4")
+            Text("3")
             Spacer(minLength: 0)
-            Text("0")
+            Text("80 Hz")
         }
         .font(.caption2.monospacedDigit())
         .foregroundStyle(KitInk.scrimText.opacity(0.8))
@@ -188,6 +203,8 @@ struct SpectrogramPointer: View {
     let viewport: WaveformViewport
     /// Nil without a video.
     let seek: (@MainActor (Int) -> Void)?
+    var navigate: ((WaveformScrollEvent) -> Void)? = nil
+    @State private var lastDrag: CGFloat = 0
     @State private var pointer: CGPoint?
 
     var body: some View {
@@ -198,7 +215,18 @@ struct SpectrogramPointer: View {
                 .onContinuousHover { phase in
                     if case .active(let point) = phase { pointer = point } else { pointer = nil }
                 }
-                .onTapGesture { seek?(ms(at: $0, in: size)) }
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let distance = value.translation.width
+                        guard lastDrag != 0 || abs(distance) >= Space.xs else { return }
+                        navigate?(.pan(points: lastDrag - distance, width: size.width))
+                        lastDrag = distance
+                    }
+                    .onEnded { value in
+                        if lastDrag == 0 { seek?(ms(at: value.location, in: size)) }
+                        lastDrag = 0
+                    }
+                )
                 .overlay(alignment: .topTrailing) {
                     if let pointer {
                         Text(verbatim: "\(ClassicTimeField.text(ms(at: pointer, in: size))) · \(frequency(at: pointer, in: size))")
@@ -220,7 +248,7 @@ struct SpectrogramPointer: View {
     }
 
     private func frequency(at point: CGPoint, in size: CGSize) -> String {
-        String(format: "%.1f kHz", 8 * min(1, max(0, 1 - point.y / max(1, size.height))))
+        String(format: "%.1f kHz", AudioSpectrogram.frequency(at: 1 - point.y / max(1, size.height)) / 1_000)
     }
 }
 

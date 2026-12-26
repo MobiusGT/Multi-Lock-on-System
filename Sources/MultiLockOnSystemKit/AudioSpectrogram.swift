@@ -50,7 +50,16 @@ public enum AudioSpectrogram {
     public static let defaultHopMs: Double = 5
     /// Vocal fundamentals through sibilants.
     public static let defaultMaxFrequencyHz: Double = 8_000
-    public static let dynamicRangeDB: Float = 80
+    public static let speechFloorHz = 80.0
+    public static let floorDB: Float = -72
+    public static let ceilingDB: Float = -5
+    public static let dynamicRangeDB = ceilingDB - floorDB
+
+    /// More vertical space for vowels and transitions, retaining the upper consonant band.
+    public static func frequency(at fraction: Double, upperHz: Double = defaultMaxFrequencyHz) -> Double {
+        let t = min(1, max(0, fraction))
+        return speechFloorHz + (upperHz - speechFloorHz) * t * (0.5 + 0.5 * t)
+    }
 
     public static func compute(
         samples: [Float],
@@ -63,7 +72,7 @@ public enum AudioSpectrogram {
         try Task.checkCancellation()
         let n = max(16, fftSize)
         let binHz = Double(max(1, sampleRate)) / Double(n)
-        let binCount = min(n / 2, Int((maxFrequencyHz / binHz).rounded(.down))) + 1
+        let binCount = min(n / 2, Int((min(defaultMaxFrequencyHz, max(0, maxFrequencyHz)) / binHz).rounded(.down))) + 1
         let hop = max(1, Int((Double(sampleRate) * hopMs / 1000).rounded()))
         let effectiveHopMs = Double(hop) * 1000 / Double(max(1, sampleRate))
         let columnCount = samples.isEmpty || sampleRate <= 0 ? 0 : (samples.count + hop - 1) / hop
@@ -106,7 +115,7 @@ public enum AudioSpectrogram {
             for bin in 0..<binCount {
                 let power = outReal[bin] * outReal[bin] + outImag[bin] * outImag[bin]
                 let db = 10 * log10(power / reference + 1e-12)
-                let normalized = min(1, max(0, (db + range) / range))
+                let normalized = Double(bin) * binHz < speechFloorHz ? 0 : min(1, max(0, (db - floorDB) / range))
                 intensities[base + bin] = UInt8((normalized * 255).rounded())
             }
         }
@@ -164,12 +173,18 @@ public enum SpectrogramImageRenderer {
         guard width > 0, height > 0, stops.count >= 2,
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let lut = lookupTable(stops: stops, boost: boost)
+        let high = Double(height - 1) * frame.binHz
+        let bins = (0..<height).map { row in
+            guard high > AudioSpectrogram.speechFloorHz else { return row }
+            let hz = AudioSpectrogram.frequency(at: Double(row) / Double(height - 1), upperHz: high)
+            return min(height - 1, Int((hz / frame.binHz).rounded()))
+        }
         var pixels = [UInt32](repeating: 0, count: width * height)
         frame.intensities.withUnsafeBufferPointer { source in
             for column in 0..<width {
                 let base = column * height
                 for bin in 0..<height {
-                    pixels[(height - 1 - bin) * width + column] = lut[Int(source[base + bin])]
+                    pixels[(height - 1 - bin) * width + column] = lut[Int(source[base + bins[bin]])]
                 }
             }
         }

@@ -93,6 +93,7 @@ final class ExtractionJob {
     var dvdSubtitleTrackLabel: String = ""
     /// Per-job Stage 2 Vision LLM verification toggle (defaults ON).
     var enableStage2VLM: Bool = true
+    var fastVision: Bool { !inputSourceKind.isBitmapSubtitle && !enableStage2VLM }
     /// Per-job Audio STT + Stage 2.5 cross-check toggle (automatically skipped for standalone VobSub with no companion media).
     var enableAudioCrossCheck: Bool = true
     /// 12-11 persistent `MediaSourceDescriptor` JSON (optional with nil default for transparent SwiftData migration).
@@ -494,6 +495,18 @@ nonisolated final class SubtitleCue {
     var isTypesetSweepProbe: Bool = false
     var typesetBoundsJSON: String = ""
     var stage2Confidence: Double = 1.0
+    var visionDraft: Bool = false
+    var showsVisionDraft: Bool {
+        visionDraft && !shouldSuppressLowTextConfidenceComment && !isVerified && engineBText.isEmpty
+    }
+
+    func flagLowVisionConfidence() {
+        let reason = "Low Vision Confidence"
+        if stage2Confidence < 0.88, !shouldSuppressLowTextConfidenceComment, !flagReasons.contains(reason) {
+            flagReasonsRaw = (flagReasons + [reason]).joined(separator: "|")
+            isVerified = false
+        }
+    }
     var hasLowTimingConfidence: Bool = false
     var timingWarningReason: String? = nil
     var userModifiedText: Bool = false

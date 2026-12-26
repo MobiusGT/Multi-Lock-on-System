@@ -1063,6 +1063,8 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         let cacheDir = try sourceModel.projectStorage.cacheDirectory(for: job.uid, create: true)
         try Data("secret-cache-blob".utf8).write(to: cacheDir.appending(path: "stage1_temp.bin"))
 
+        try FileSecretStore(directory: sourceRoot).save("private-archive-sentinel", account: .gemini)
+
         // --- Export `.stts` ---
         let archiveURL = sourceRoot.appending(path: "seed_ep01_backup.stts")
         let manifest = try await sourceModel.exportProjectArchive(for: job, to: archiveURL)
@@ -1083,7 +1085,8 @@ struct TranslatorNotesSpreadsheetAndArchiveTests {
         let zipEntries = try SafeZipArchive.read(from: archiveURL)
         for entry in zipEntries {
             #expect(!entry.path.lowercased().contains("cache/"))
-            #expect(!entry.path.lowercased().contains("keychain"))
+            #expect(!entry.path.lowercased().contains("secrets.json"))
+            #expect(entry.data.range(of: Data("private-archive-sentinel".utf8)) == nil)
             #expect(!entry.path.lowercased().contains("stage1_temp.bin"))
         }
 

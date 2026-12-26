@@ -32,19 +32,69 @@ final class CaptureQueuePipelineController {
         jobUID: UUID,
         now: Double = ProcessInfo.processInfo.systemUptime
     ) {
-        etaEstimator.resetForNewStage(initialProgress: 0, at: now)
+        prepareProgress(stage, jobUID: jobUID)
+        pausedDuringStage[jobUID] = nil
+        pausedFraction[jobUID] = nil
+        lastCompleted = 0
+        activeModel = nil
+        secondsPerCue = nil
         activeStageStartTime = now
         currentETASeconds = nil
         pausedAfterStageByJob[jobUID] = nil
         failedStageByJob[jobUID] = nil
     }
 
-    func observeProgress(
-        _ fraction: Double,
-        now: Double = ProcessInfo.processInfo.systemUptime
-    ) {
-        etaEstimator.observe(progress: fraction, at: now)
-        currentETASeconds = etaEstimator.estimatedRemainingSeconds(currentProgress: fraction)
+    func prepareProgress(_ stage: PipelineStage, jobUID: UUID) {
+        stageFraction = pausedDuringStage[jobUID] == stage ? pausedFraction[jobUID] ?? 0 : 0
+        currentETASeconds = nil
+    }
+
+    @ObservationIgnored private var appleBatches: [UUID: AppleBatchCheckpoint] = [:]
+
+    func appleCheckpoint(_ stage: PipelineStage, jobUID: UUID, fingerprint: String) -> AppleBatchCheckpoint {
+        if pausedDuringStage[jobUID] == stage, let saved = appleBatches[jobUID], saved.fingerprint == fingerprint {
+            return saved
+        }
+        let checkpoint = AppleBatchCheckpoint(fingerprint)
+        appleBatches[jobUID] = checkpoint
+        return checkpoint
+    }
+
+    private(set) var stageFraction = 0.0
+    private(set) var pausedDuringStage: [UUID: PipelineStage] = [:]
+    @ObservationIgnored var visionCheckpoints: [UUID: VisionCheckpoint] = [:]
+    private var pausedFraction: [UUID: Double] = [:]
+    @ObservationIgnored private var lastCompleted = 0
+    @ObservationIgnored private var activeModel: String?
+    @ObservationIgnored private var secondsPerCue: Double?
+
+    @discardableResult
+    func observeProgress(_ fraction: Double?, completion: CueCompletion? = nil) -> Double {
+        if let fraction, fraction.isFinite {
+            stageFraction = max(stageFraction, min(1, fraction))
+        }
+        guard let sample = completion, sample.completed > lastCompleted, sample.completed <= sample.total else {
+            return stageFraction
+        }
+        lastCompleted = sample.completed
+        if activeModel != sample.modelID {
+            secondsPerCue = nil
+            activeModel = sample.modelID
+        }
+        let count = sample.count ?? sample.cues.count
+        if sample.seconds.isFinite, sample.seconds > 0, count > 0 {
+            let latency = sample.seconds / Double(count)
+            secondsPerCue = secondsPerCue.map { $0 * 0.75 + latency * 0.25 } ?? latency
+        }
+        currentETASeconds = secondsPerCue.map { $0 * Double(sample.total - sample.completed) }
+        return stageFraction
+    }
+
+    func pause(_ stage: PipelineStage, jobUID: UUID) {
+        pausedDuringStage[jobUID] = stage
+        pausedFraction[jobUID] = stageFraction
+        currentETASeconds = nil
+        pauseAfterCurrentStage = false
     }
 
     func finishStage(
@@ -55,6 +105,7 @@ final class CaptureQueuePipelineController {
         clearPendingPause: Bool = false,
         now: Double = ProcessInfo.processInfo.systemUptime
     ) {
+        if pausedDuringStage[jobUID] == nil { appleBatches[jobUID] = nil }
         if succeeded, let start = activeStageStartTime {
             etaEstimator.observeCompletedStage(stage, durationSeconds: max(0.05, now - start))
         }
@@ -90,6 +141,10 @@ final class CaptureQueuePipelineController {
     }
 
     func clearPausedState(for jobUID: UUID) {
+        visionCheckpoints[jobUID] = nil
+        appleBatches[jobUID] = nil
+        pausedDuringStage[jobUID] = nil
+        pausedFraction[jobUID] = nil
         pausedAfterStageByJob[jobUID] = nil
         failedStageByJob[jobUID] = nil
     }

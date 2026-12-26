@@ -477,7 +477,7 @@ public enum PipelinePreset: String, CaseIterable, Identifiable, Codable, Sendabl
 }
 
 /// Complete serializable engine configuration across all 5 pipeline stages.
-/// Contains zero API keys (secrets live strictly in KeychainStore).
+/// Contains zero API keys (secrets live strictly in SecretStore).
 public struct EngineConfiguration: Equatable, Codable, Sendable {
     // Stage 1
     public var stage1Engine: Stage1Engine = .appleVision

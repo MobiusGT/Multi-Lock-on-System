@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .protocol import CueBatchTimer
 from .run_manifest import checkpointed
 from .gemini import canonical_model, output_options
 from .safety import (
@@ -207,6 +208,7 @@ def run_stage35_qa(
     payload: dict[str, Any],
     *,
     on_progress: Callable[[float, int, int, str], None] | None = None,
+    on_completion: Callable[[dict[str, Any]], None] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
     on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
     llm_call: Callable[[str, str, str, str], str] | None = None,
@@ -283,12 +285,15 @@ def run_stage35_qa(
 
     local_models: dict[str, Any] = {}
 
+    timer = CueBatchTimer(batches, on_completion)
+
     def _run_batch(
         batch: list[dict[str, Any]],
         cur_engine: str,
         cur_model: str,
         cur_base_url: str | None,
     ) -> str:
+        timer.begin_attempt()
         prompt = build_stage35_qa_prompt(
             batch,
             source_language=source_language,
@@ -368,6 +373,7 @@ def run_stage35_qa(
             if isinstance(cached, list) and all(row["cueID"] in cues_by_id for row in cached):
                 all_suggestions.extend(cached)
                 completed_count += 1
+                timer.saved(len(batch), active_engine, active_model)
                 if on_progress:
                     on_progress(
                         (idx + 1) / total_batches,
@@ -423,6 +429,7 @@ def run_stage35_qa(
 
             batch_suggestions = parse_stage35_qa_response(batch_suggestions, cues_by_id)
             checkpoint_store.save_batch(idx, batch_suggestions)
+            timer.saved(len(batch), active_engine, active_model)
             all_suggestions.extend(batch_suggestions)
             completed_count += 1
 

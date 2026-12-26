@@ -52,6 +52,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedSTT = prepared.stt {
+            attachStage15(cachedSTT, to: job, preservingEnrichment: true)
             job.speakerCentroids = prepared.speakerCentroids ?? []
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1.5 STT cache (\(cachedSTT.count) segments)"
@@ -157,9 +158,9 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage15AudioSTT
-        extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 1.5 Audio STT…"
         capturePipeline.beginStage(.stage15AudioSTT, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         job.status = .extracting
         job.activeStageSummary = "Running Stage 1.5 Audio STT…"
         try? container.mainContext.save()
@@ -170,9 +171,8 @@ extension AppModel {
         let progressHandler: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = update.fraction
+                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
                 self.extractionProgressText = update.message
-                self.capturePipeline.observeProgress(update.fraction)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
             }
@@ -237,7 +237,6 @@ extension AppModel {
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
-        extractionProgressFraction = 0
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
@@ -267,6 +266,7 @@ extension AppModel {
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage15AudioSTT)
                 job.staleStages = remainingStale
+                attachStage15(outcome.segments, to: job)
                 job.speakerCentroids = outcome.speakerCentroids
                 job.status = .completed
                 let stitchingNote = outcome.speakerStitching.map { " · \($0.summaryText)" } ?? ""
@@ -277,6 +277,21 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
         syncMenuState()
+    }
+
+    func attachStage15(_ segments: [CachedSTTSegment], to job: ExtractionJob, preservingEnrichment: Bool = false) {
+        let transcript = segments.map {
+            CachedEnrichedSTTSegment(id: $0.id, startMs: $0.startMs, endMs: $0.endMs,
+                                     language: $0.language, text: $0.text, romanized: $0.romanized ?? "")
+        }
+        for cue in fetchCues(for: job.uid) {
+            let match = STTTimestampAligner.align(cueStartMs: cue.startMs, cueEndMs: cue.endMs,
+                                                  segments: transcript, toleranceMs: 0)
+            if !preservingEnrichment || cue.sttOriginal != match.original || cue.sttRomanized.isEmpty {
+                cue.sttRomanized = match.romanized
+            }
+            cue.sttOriginal = match.original
+        }
     }
 
     // MARK: - S-021 Stage 2.5 STT Enrichment & Timestamp Alignment Lifecycle
@@ -407,9 +422,10 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage25Enrichment
-        extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 2.5 STT Enrichment…"
+        let checkpoint = capturePipeline.appleCheckpoint(.stage25Enrichment, jobUID: jobUID, fingerprint: fingerprints.stage25)
         capturePipeline.beginStage(.stage25Enrichment, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         job.status = .extracting
         job.activeStageSummary = "Running Stage 2.5 STT Enrichment…"
         try? container.mainContext.save()
@@ -419,9 +435,8 @@ extension AppModel {
         let progressHandler: @Sendable (Stage25ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = update.fraction
+                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
                 self.extractionProgressText = update.message
-                self.capturePipeline.observeProgress(update.fraction)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
                 self.isRateLimitWaiting = longWait
             }
@@ -434,7 +449,7 @@ extension AppModel {
                 let detached = Task.detached(priority: .userInitiated) {
                     try await Stage25Runner.run(
                         request: request,
-                        processBox: processBox,
+                        processBox: processBox, checkpoint: checkpoint,
                         onProgress: progressHandler
                     )
                 }
@@ -484,7 +499,6 @@ extension AppModel {
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
-        extractionProgressFraction = 0
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1

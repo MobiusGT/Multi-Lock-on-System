@@ -50,13 +50,19 @@ extension AppModel {
 
         // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg/worker unless forced.
         if let cachedCues = prepared.stage1 {
-            syncSubtitleCues(from: cachedCues, for: job)
+            // Replaying upstream caches must not destroy a partially reviewed episode.
+            if !hasCues(for: job.uid) { syncSubtitleCues(from: cachedCues, for: job) }
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1 cache (\(cachedCues.count) cues)"
             try? container.mainContext.save()
             cacheRevision &+= 1
             return
         }
+
+        let checkpoint = capturePipeline.visionCheckpoints[jobUID].flatMap {
+            $0.fingerprint == fingerprints.stage1 && capturePipeline.pausedDuringStage[jobUID] == .stage1CueDetection ? $0 : nil
+        } ?? VisionCheckpoint(fingerprints.stage1)
+        capturePipeline.visionCheckpoints[jobUID] = checkpoint
 
         // S-028: DVD VobSub / VOB+IFO / VIDEO_TS bitmap subtitle inputs bypass FFmpeg video frame
         // scanning completely — decode SPU bitmaps directly + Apple Vision Engine A.
@@ -89,9 +95,9 @@ extension AppModel {
 
             isExtracting = true
             activeRunningStage = .stage1CueDetection
-            extractionProgressFraction = 0
             extractionProgressText = "Decoding DVD bitmap subtitles…"
             capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
+            extractionProgressFraction = capturePipeline.stageFraction
             job.status = .extracting
             job.activeStageSummary = "Decoding DVD bitmaps…"
             try? container.mainContext.save()
@@ -103,9 +109,8 @@ extension AppModel {
             let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                    self.extractionProgressFraction = update.fraction
+                    self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
                     self.extractionProgressText = update.message
-                    self.capturePipeline.observeProgress(update.fraction)
                 }
             }
             extractionTask = Task { [weak self] in
@@ -115,7 +120,7 @@ extension AppModel {
                         try await Stage1BitmapRunner.run(
                             request: bitmapRequest,
                             processBox: processBox,
-                            onProgress: progressHandler
+                            checkpoint: checkpoint, onProgress: progressHandler
                         )
                     }
                     let outcome = try await withTaskCancellationHandler {
@@ -164,9 +169,9 @@ extension AppModel {
 
         isExtracting = true
         activeRunningStage = .stage1CueDetection
-        extractionProgressFraction = 0
         extractionProgressText = "Preparing Stage 1 scan…"
         capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
+        extractionProgressFraction = capturePipeline.stageFraction
         job.status = .extracting
         job.activeStageSummary = "Scanning Stage 1…"
         try? container.mainContext.save()
@@ -188,7 +193,7 @@ extension AppModel {
                     try await Stage1Runner.run(
                         request: request,
                         processBox: processBox,
-                        onProgress: progressHandler
+                        checkpoint: checkpoint, onProgress: progressHandler
                     )
                 }
                 let outcome = try await withTaskCancellationHandler {
@@ -221,9 +226,8 @@ extension AppModel {
         // The first real frame or cue shortens the startup sleep. Later progress can extend the existing timer
         // without creating a task for every frame.
         if let previous, let deadline = scanTimeout?.deadline, deadline < previous { armScanWatchdog(token: token) }
-        extractionProgressFraction = update.fraction
+        extractionProgressFraction = capturePipeline.observeProgress(update.fraction, completion: update.completion)
         extractionProgressText = update.message
-        capturePipeline.observeProgress(update.fraction)
     }
 
     func startScanWatchdog(token: UInt64, usesVision: Bool) {
@@ -257,6 +261,27 @@ extension AppModel {
         scanTimeout = nil
     }
 
+    func pauseExtraction() {
+        guard isExtracting, let uid = extractionJobUID, let stage = activeRunningStage,
+              let job = fetchJob(uid: uid) else { return }
+        capturePipeline.pause(stage, jobUID: uid)
+        if isBatchRunning {
+            batchTask?.cancel()
+            batchTask = nil
+            isBatchRunning = false
+            isBatchPausedAfterCurrent = false
+            persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "Paused during \(stage.title)")
+        }
+        // All worker completions follow an atomic checkpoint write. Invalidate
+        // callbacks before cancellation. prepareStage awaits this task on resume.
+        stopExtraction()
+        job.status = .queued
+        job.activeStageSummary = "Paused during \(stage.title)"
+        extractionErrorMessage = nil
+        try? container.mainContext.save()
+        syncMenuState()
+    }
+
     func stopExtraction() {
         cancelScanWatchdog()
         extractionRunToken &+= 1
@@ -276,7 +301,6 @@ extension AppModel {
             isExtracting = false
             activeRunningStage = nil
             extractionProgressText = ""
-            extractionProgressFraction = 0
             if let uid = stoppedJobUID, let job = fetchJob(uid: uid), job.status == .extracting {
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
@@ -300,13 +324,13 @@ extension AppModel {
         error: Error?
     ) {
         cancelScanWatchdog()
+        capturePipeline.visionCheckpoints[jobUID] = nil
         extractionRunToken &+= 1
         extractionJobUID = nil
         extractionTask = nil
         isExtracting = false
         activeRunningStage = nil
         extractionProgressText = ""
-        extractionProgressFraction = 0
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
@@ -370,6 +394,11 @@ extension AppModel {
                 clippedEdges: edges,
                 isTextClipped: item.isTextClipped
             )
+            if !job.inputSourceKind.isBitmapSubtitle {
+                cue.stage2Confidence = item.confidence
+                cue.visionDraft = job.enableStage2VLM && !item.rawText.isEmpty
+                if !job.enableStage2VLM { cue.flagLowVisionConfidence() }
+            }
             cue.isTypesetSweepProbe = item.isTypesetSweepProbe
             cue.typesetBounds = item.typesetBounds
             cue.isForced = item.isForced
@@ -380,7 +409,7 @@ extension AppModel {
         }
         job.cueCount = cached.count
         suppressShowNoise(in: job)
-        job.flaggedCount = fetchCues(for: job.uid).count { $0.isTextClipped && !$0.isNoise }
+        job.flaggedCount = fetchCues(for: job.uid).count { $0.isFlagged || ($0.isTextClipped && !$0.isNoise) }
         try? container.mainContext.save()
         syncMenuState()
     }

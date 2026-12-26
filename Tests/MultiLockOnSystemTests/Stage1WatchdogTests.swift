@@ -203,7 +203,7 @@ struct Stage1DecoderTests {
             jobUID: UUID(), videoPath: video.path, codedWidth: 640, codedHeight: 480, sampleAspectRatio: "1:1",
             frameRate: HardsubFixture.fps, durationSeconds: seconds, preset: preset, engines: engines, ffmpegPath: ffmpeg.path,
             cacheRootDirectory: root, stage1Fingerprint: "test",
-            probedChapters: skipsOpening ? [MediaChapter(id: 1, title: "Opening", startMs: 0, endMs: 600_000)] : []
+            probedChapters: skipsOpening ? [MediaChapter(id: 1, title: "Opening", startMs: 0, endMs: 90_000)] : []
         )
     }
 

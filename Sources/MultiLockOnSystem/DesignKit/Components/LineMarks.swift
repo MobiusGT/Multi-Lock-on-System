@@ -10,7 +10,7 @@ enum LineMark: Hashable {
     case sign(comment: String)
     case op, ed, karaoke
     case locked(CueLockFlags)
-    case verified
+    case verified, visionDraft
 
     /// Nil for **OP** and **ED**, which are their own two letters.
     var symbol: String? {
@@ -20,6 +20,7 @@ enum LineMark: Hashable {
         case .op, .ed: nil
         case .karaoke: "music.mic"
         case .locked(let locks): locks.isTextLocked ? locks.isTimingLocked ? "lock.fill" : "lock.doc.fill" : "lock.badge.clock.fill"
+        case .visionDraft: "text.viewfinder"
         case .verified: "checkmark.circle.fill"
         }
     }
@@ -37,6 +38,7 @@ enum LineMark: Hashable {
         case .karaoke: "Karaoke — romaji lyrics (spell-check skipped)"
         case .locked(let locks):
             locks.isTextLocked ? locks.isTimingLocked ? "Both Text & Timing Locked" : "Text Locked" : "Timing Locked"
+        case .visionDraft: "Vision Draft — Stage 1 Apple Vision text awaiting Stage 2 OCR"
         case .verified: "Verified — approved line"
         }
     }
@@ -48,7 +50,7 @@ enum LineMark: Hashable {
         case .op: .opening
         case .ed: .ending
         case .karaoke: .karaoke
-        case .locked: .warning
+        case .locked, .visionDraft: .warning
         case .verified: .ready
         }
     }
@@ -62,7 +64,7 @@ extension CompareLine {
     /// All of them, in the order of the list of **Classic**.
     var marks: [LineMark] {
         (isTop ? [.top] : []) + (isSign ? [.sign(comment: signComment)] : []) + song.marks + (locks.isEmpty ? [] : [.locked(locks)])
-            + (isVerified ? [.verified] : [])
+            + (visionDraft ? [.visionDraft] : []) + (isVerified ? [.verified] : [])
     }
 }
 

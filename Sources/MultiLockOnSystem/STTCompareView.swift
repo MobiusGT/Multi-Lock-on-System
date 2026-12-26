@@ -399,6 +399,7 @@ private struct STTCompareWorkspace: View {
         .modifier(SubReviewToolSheets(jobUID: rewrapJobUID) { list.tagNote = $0 })
         .modifier(KaraokeAnimationSheetHost(isActive: !list.showsFrame))
         .onChange(of: chip) { refresh() }
+        .onChange(of: mode, initial: true) { model.subReviewTools.activate(mode) }
         .onChange(of: mode) {
             list.focusedCueUID = nil
             // Every mode opens at the line that the one before showed. The filter, the search and the selection stay as they are.

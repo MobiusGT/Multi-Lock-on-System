@@ -519,3 +519,41 @@ def test_locked_mlx_lm_version_matches_the_verified_api() -> None:
     lock = tomllib.loads((Path(__file__).parents[1] / "uv.lock").read_text(encoding="utf-8"))
     version = next(p["version"] for p in lock["package"] if p["name"] == "mlx-lm")
     assert version.startswith("0.32."), "Recheck the sampler, the penalties and `stream_generate` in mlx_lm_session.py"
+
+
+@pytest.mark.parametrize("first", ["", "not JSON", "<thought>unfinished", "<|channel>thought\ntoo long", '{"segments": ['])
+def test_stage25_gemma_direct_json_retry(monkeypatch, tmp_path, first):
+    monkeypatch.setenv("MLS_LOG_DIR", str(tmp_path))
+    answer = json.dumps({"segments": [{"id": "s", "en": 'Clouds [clear] "soon" }'}]})
+    replies = iter([first, "<thought>hidden {}</thought><|channel>thought\nignore []<channel|>\n" + answer + "\nDone."])
+    fake = FakeLM(monkeypatch, lambda _: next(replies))
+    assert fake.run(GEMMA_4, direct_json=True, max_tokens=96) == answer
+    assert fake.thinking == [False, False]
+    assert fake.budgets[1] > fake.budgets[0]
+    assert "JSON only" in fake.prompts[-1]
+    assert session.json_answer("<thought>incomplete\n" + answer) == answer
+    assert session.json_answer('<|channel>thought\nunfinished\n[{"s":"a]b"}]') == '[{"s":"a]b"}]'
+
+
+def test_direct_json_legacy_template_and_diagnostics(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLS_LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("MLS_PRIMARY_API_KEY", "sensitive-value")
+    # Two tokens per word. The first budget (32) cuts off, the retry (544) reaches EOS.
+    fake = FakeLM(monkeypatch, lambda _: "sensitive-value " + "x " * 180)
+    tokenizer = fake.tokenizer(GEMMA_4)
+
+    def old_template(messages, *, tokenize, add_generation_prompt):
+        assert not tokenize and add_generation_prompt
+        assert [m["role"] for m in messages] == ["user"]
+        return messages[0]["content"] + "\n<assistant>\n"
+
+    tokenizer.apply_chat_template = old_template
+    with pytest.raises(Stage25ProviderError, match="not valid JSON"):
+        generate_text(object(), tokenizer, "prompt", name=GEMMA_4, temperature=0, max_tokens=32,
+                      direct_json=True, error_cls=Stage25ProviderError)
+    raw = (tmp_path / "worker.log").read_text()
+    assert "sensitive-value" not in raw
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert [r["finish_reason"] for r in rows] == ["length", "stop"]
+    assert rows[-1]["raw_len"] > 300 and rows[-1]["cleaned_len"] == 0
+    assert len(rows[-1]["preview"]) <= 300

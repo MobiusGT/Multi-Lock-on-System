@@ -248,3 +248,28 @@ def test_typeset_classification_and_color_hex_validation() -> None:
     assert info.is_rate_limit is True
     assert info.retry_after_seconds == 12.0
     assert info.quota_scope == "per_minute"
+
+
+def test_503_backoff_jitter_logged_and_excluded_from_ocr_latency(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLS_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr("multi_lock_on_system_worker.rate_limit.random.uniform", lambda lo, hi: hi)
+    good = json.dumps({"cues": [_cue_json("#001", "Clear sky.")]})
+    provider = _ScriptedRateLimitProvider([RuntimeError("503 UNAVAILABLE") for _ in range(3)] + [good])
+    payload = {
+        "jobID": "overload", "engine": "geminiAPI", "model": "gemini-helium", "batchSize": 1,
+        "outputDir": str(tmp_path / "stage2"), "checkpointFingerprint": "overload",
+        "cues": [{"id": "c", "index": 1, "startMs": 0, "endMs": 1000, "cropPath": _make_png(tmp_path / "c.png")}],
+    }
+    delays, samples, events = [], [], []
+    run_stage2_ocr(payload, provider_override=provider, sleep_fn=delays.append, on_completion=samples.append,
+                   on_rate_limited=events.append)
+    assert delays == pytest.approx([2.4, 4.8, 9.6])
+    assert len(samples) == 1 and samples[0]["seconds"] < min(delays)
+    assert all("503" in event.message for event in events)
+    logged = [json.loads(line) for line in (tmp_path / "worker.log").read_text().splitlines()]
+    assert [row["attempt"] for row in logged if row["event"] == "provider_retry"] == [1, 2, 3]
+    payload["outputDir"] = str(tmp_path / "bounded")
+    provider = _ScriptedRateLimitProvider([RuntimeError("503 UNAVAILABLE")] * 5)
+    with pytest.raises(RuntimeError, match="503"):
+        run_stage2_ocr(payload, provider_override=provider, sleep_fn=delays.append)
+    assert len(provider.call_batches) == 5

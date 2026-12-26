@@ -90,9 +90,10 @@ struct KaraokePipelineCard: View {
             "Default Effect", options: KaraokeDefaultEffect.allCases, selection: setting(\.defaultEffect, "Default Karaoke Effect"),
             help: "What lines get when they are timed for the first time. Lines that have karaoke already keep their look"
         ) { $0.title }
+        note("Forced alignment applies this style to new song lines. Choose None to style them later in Karaoke Studio.")
         switch pipeline.defaultEffect {
         case .none:
-            note("New karaoke lines only fill with color.")
+            EmptyView()
         case .animation:
             let shelf = model.subReviewTools.animations, isKnown = shelf.preset(named: pipeline.animationName) != nil
             // 19g: a list this long needs the titles of the library.

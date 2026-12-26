@@ -2,21 +2,24 @@ import Foundation
 import MultiLockOnSystemKit
 
 /// Snapshot of live Stage 2.5 progress (including rate-limit waits).
-struct Stage25ProgressUpdate: Equatable, Sendable {
-    let fraction: Double
+nonisolated struct Stage25ProgressUpdate: Equatable, Sendable {
+    let fraction: Double?
+    let completion: CueCompletion?
     let message: String
     let isRateLimited: Bool
     let retryAfterSeconds: Double?
     let quotaScope: String?
 
     nonisolated init(
-        fraction: Double,
+        fraction: Double?,
         message: String,
+        completion: CueCompletion? = nil,
         isRateLimited: Bool = false,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil
     ) {
-        self.fraction = min(max(0.0, fraction), 1.0)
+        self.fraction = fraction.map { min(max(0.0, $0), 1.0) }
+        self.completion = completion
         self.message = message
         self.isRateLimited = isRateLimited
         self.retryAfterSeconds = retryAfterSeconds
@@ -118,6 +121,7 @@ enum Stage25Runner {
     nonisolated static func run(
         request: Stage25RunRequest,
         processBox: WorkerProcessBox,
+        checkpoint: AppleBatchCheckpoint? = nil,
         onProgress: @escaping @Sendable (Stage25ProgressUpdate) -> Void
     ) async throws -> Stage25RunOutcome {
         guard !request.sttSegments.isEmpty else {
@@ -129,7 +133,7 @@ enum Stage25Runner {
         try FileManager.default.createDirectory(at: stage25Dir, withIntermediateDirectories: true)
 
         if request.engines.translatorEngine == .appleFoundationModels {
-            return try await AppleFoundationModelsRunner().enrich(request, progress: onProgress)
+            return try await AppleFoundationModelsRunner(checkpoint: checkpoint).enrich(request, progress: onProgress)
         }
         guard let launch = request.launchConfiguration else { throw Stage25RunnerError.workerEnvironmentUnavailable }
 
@@ -183,14 +187,15 @@ enum Stage25Runner {
             case .progress:
                 onProgress(
                     Stage25ProgressUpdate(
-                        fraction: event.fraction ?? 0,
-                        message: event.message ?? "Enriching STT segments…"
+                        fraction: event.fraction,
+                        message: event.message ?? "Enriching STT segments…",
+                        completion: event.cueCompletion
                     )
                 )
             case .rateLimited:
                 onProgress(
                     Stage25ProgressUpdate(
-                        fraction: event.fraction ?? 0.5,
+                        fraction: nil,
                         message: event.message ?? "Rate limited — waiting before retrying Stage 2.5 batch…",
                         isRateLimited: true,
                         retryAfterSeconds: event.retryAfterSeconds,
@@ -198,7 +203,7 @@ enum Stage25Runner {
                     )
                 )
             case .memory:
-                onProgress(Stage25ProgressUpdate(fraction: 0.99, message: event.message ?? "Releasing unified memory…"))
+                onProgress(Stage25ProgressUpdate(fraction: nil, message: event.message ?? "Releasing unified memory…"))
             case .log, .result, .error:
                 break
             }

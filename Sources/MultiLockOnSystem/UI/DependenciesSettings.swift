@@ -16,6 +16,7 @@ struct DependenciesSettings: View {
     @State private var purgeTask: Task<Void, Never>?
     @State private var cacheErrors: [String: String] = [:]
     @State private var showsOverBudgetModels = false
+    @State private var collapsedRoles: Set<LocalModelRole> = []
     static let overBudgetModelsID = "over-budget-models"
     static let sectionIDs = Set(LocalModelRole.allCases.map(\.sectionID) + [WiredLimitPanel.id])
 
@@ -23,234 +24,6 @@ struct DependenciesSettings: View {
         @Bindable var deps = model.dependencies
         @Bindable var modelCache = model.modelCache
         let worker = model.workerSync
-
-        Section {
-            HStack(spacing: Space.sm) {
-                if let label = deps.activeTaskLabel {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(label)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Stop") {
-                        deps.stopActiveCommand()
-                    }
-                    .controlSize(.small)
-                    .help("Stop the currently running tool installer or sync command")
-                } else {
-                    Text(
-                        deps.homebrewPath != nil
-                            ? "Apple Silicon Homebrew detected for automatic installs and updates."
-                            : "No Homebrew detected; tools install into Application Support."
-                    )
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Install / Update All") {
-                        deps.installOrUpdateAll()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .help("Install missing tools and update installed uv and ffmpeg binaries")
-                }
-            }
-
-            ForEach(DependencyTool.allCases) { tool in
-                DependencyToolRow(
-                    tool: tool,
-                    probe: deps.probes[tool] ?? DependencyProbeResult(tool: tool, executablePath: nil, source: .missing),
-                    errorMessage: deps.toolErrors[tool],
-                    isRunningThisTool: deps.activeTool == tool,
-                    isAnyCommandRunning: deps.isBusy,
-                    onAction: { action in deps.runAction(action, for: tool) },
-                    onLocate: { locateBinary(for: tool) },
-                    onClearOverride: deps.customPaths[tool] != nil
-                        ? { deps.setCustomPath(nil, for: tool, undoManager: undoManager) }
-                        : nil
-                )
-            }
-        } header: {
-            Text("External Tools")
-        } footer: {
-            Text("Checks /opt/homebrew/bin, ~/.local/bin, /usr/local/bin, PATH, and Application Support automatically.")
-        }
-
-        Section {
-            HStack(spacing: Space.sm) {
-                StatusBadge(
-                    title: worker.state.badgeTitle,
-                    symbol: worker.state.badgeSymbol,
-                    tone: worker.state.badgeTone
-                )
-                Text(worker.activeExtrasSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if case .syncing = worker.state {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: Space.sm) {
-                ForEach(WorkerExtra.allCases) { extra in
-                    HStack(spacing: Space.sm) {
-                        Toggle(
-                            extra.title,
-                            isOn: Binding(
-                                get: { worker.selectedExtras.contains(extra) },
-                                set: { worker.toggleExtra(extra, isEnabled: $0, undoManager: undoManager) }
-                            )
-                        )
-                        .toggleStyle(.checkbox)
-                        .disabled(deps.isBusy)
-                        .help(workerExtraHelp(extra))
-                        if extra == .mastering {
-                            Spacer(minLength: Space.xs)
-                            masteringBadge
-                        } else if extra == .mlxLM {
-                            Spacer(minLength: Space.xs)
-                            textLLMControls
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, Space.xs)
-
-            if let errorMessage = worker.errorMessage {
-                HStack(spacing: Space.xs) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(Surface.danger)
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(Surface.danger)
-                    Spacer()
-                    Button("Show Command Log") {
-                        deps.isCommandLogExpanded = true
-                    }
-                    .controlSize(.mini)
-                    .help("Expand the command log below to inspect the full output")
-                }
-            }
-
-            HStack(spacing: Space.sm) {
-                Button("Install / Update Selected Extras") {
-                    Task { await worker.installOrUpdateSelectedExtras(dependencies: deps) }
-                }
-                .controlSize(.small)
-                .disabled(deps.isBusy || deps.probes[.uv]?.isInstalled != true)
-                .help("Run uv sync with the checked Python worker extras")
-
-                Spacer()
-
-                Button("Reset Environment…", role: .destructive) {
-                    showResetWorkerConfirmation = true
-                }
-                .controlSize(.small)
-                .disabled(deps.isBusy)
-                .help("Delete the local Python virtual environment and rebuild it from scratch")
-            }
-            .confirmationDialog(
-                "Reset Python Environment?",
-                isPresented: $showResetWorkerConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Reset", role: .destructive) {
-                    Task { await worker.resetEnvironment(dependencies: deps) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This deletes the local .venv folder and rebuilds the worker environment using uv sync.")
-            }
-        } header: {
-            HStack(spacing: Space.xs) {
-                Text("Python Worker Environment")
-                InfoPopoverButton(
-                    title: "Python Worker Extras",
-                    message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper + mlx-audio): Stage 1.5 Audio Speech-to-Text on the GPU with Whisper, Anime Whisper, Qwen3-ASR and MOSS\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 local Apple Silicon Vision engines\n• mlx-lm: Stage 2.5 and Stage 3.5 Local LLM translation, polish and QA\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
-                )
-            }
-        } footer: {
-            Text("Python source updates sync automatically on launch. uv sync runs only when dependencies or selected extras change.")
-        }
-
-        Section {
-            HStack(spacing: Space.sm) {
-                Label(
-                    "\(MemoryBudgetPolicy.formatGB(modelCache.totalMemoryGB)) Unified Memory",
-                    systemImage: "memorychip"
-                )
-                .font(.callout.weight(.medium))
-                Spacer()
-                StatusBadge(
-                    title: "\(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) Budget",
-                    symbol: modelCache.isAboveSafeCap ? "exclamationmark.triangle.fill" : "checkmark.shield.fill",
-                    tone: modelCache.isAboveSafeCap ? .warning : .info
-                )
-            }
-
-            AdaptiveOptionPicker(
-                "Memory budget",
-                options: MemoryBudgetMode.allCases,
-                selection: Binding(
-                    get: { modelCache.budgetMode },
-                    set: { modelCache.setBudgetMode($0, undoManager: undoManager) }
-                ),
-                help: "Choose how much unified memory local MLX models may target (Safe Auto 75%, Experimental Mode, or a custom ceiling)"
-            ) { mode in
-                switch mode {
-                case .safeAuto:
-                    "Safe Auto (\(MemoryBudgetPolicy.formatGB(modelCache.safeBudgetGB)))"
-                case .experimental:
-                    "Experimental Mode (\(MemoryBudgetPolicy.formatGB(modelCache.experimentalBudgetGB)))"
-                case .custom:
-                    "Custom Allocation"
-                }
-            }
-
-            if modelCache.budgetMode == .custom {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    LabeledContent("Custom cap") {
-                        Text(MemoryBudgetPolicy.formatGB(modelCache.customBudgetGB))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: $modelCache.customBudgetGB,
-                        in: modelCache.customBudgetRangeGB,
-                        step: 0.5
-                    )
-                    .help("Set a custom local model RAM ceiling between 4 GB and the Experimental cap")
-                }
-            }
-
-            if modelCache.budgetMode == .experimental {
-                WiredLimitPanel()
-            } else if modelCache.isAboveSafeCap {
-                HStack(alignment: .top, spacing: Space.sm) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Surface.warning)
-                    Text("This budget is close to macOS's Metal wired memory limit and works best with other heavy apps closed.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } header: {
-            HStack(spacing: Space.xs) {
-                Text("Local Model RAM Budget")
-                InfoPopoverButton(
-                    title: "Local Model RAM Budget & Experimental Mode",
-                    message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so models that need more memory can run with other heavy apps closed. While a job runs with a model over the safe budget, Multi Lock-on System raises the GPU wired cap of macOS (iogpu.wired_limit_mb) after one administrator prompt, and sets it back when the job ends.\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
-                )
-            }
-        } footer: {
-            if let metalGB = modelCache.memorySnapshot.metalWorkingSetGB {
-                Text("Metal recommended working set: \(MemoryBudgetPolicy.formatGB(metalGB)). 100% Local Offline automatically picks the top recommended model for your budget.")
-            }
-        }
 
         Section {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -358,22 +131,270 @@ struct DependenciesSettings: View {
             }
         }
 
+        Section {
+            DisclosureGroup {
+                HStack(spacing: Space.sm) {
+                    if let label = deps.activeTaskLabel {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(label)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Stop") {
+                            deps.stopActiveCommand()
+                        }
+                        .controlSize(.small)
+                        .help("Stop the currently running tool installer or sync command")
+                    } else {
+                        Text(
+                            deps.homebrewPath != nil
+                                ? "Apple Silicon Homebrew detected for automatic installs and updates."
+                                : "No Homebrew detected; tools install into Application Support."
+                        )
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Install / Update All") {
+                            deps.installOrUpdateAll()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("Install missing tools and update installed uv and ffmpeg binaries")
+                    }
+                }
+
+                ForEach(DependencyTool.allCases) { tool in
+                    DependencyToolRow(
+                        tool: tool,
+                        probe: deps.probes[tool] ?? DependencyProbeResult(tool: tool, executablePath: nil, source: .missing),
+                        errorMessage: deps.toolErrors[tool],
+                        isRunningThisTool: deps.activeTool == tool,
+                        isAnyCommandRunning: deps.isBusy,
+                        onAction: { action in deps.runAction(action, for: tool) },
+                        onLocate: { locateBinary(for: tool) },
+                        onClearOverride: deps.customPaths[tool] != nil
+                            ? { deps.setCustomPath(nil, for: tool, undoManager: undoManager) }
+                            : nil
+                    )
+                }
+                Text("Checks /opt/homebrew/bin, ~/.local/bin, /usr/local/bin, PATH, and Application Support automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } label: {
+                Text("External Tools")
+            }
+        }
+
+        Section {
+            DisclosureGroup {
+                HStack(spacing: Space.sm) {
+                    StatusBadge(
+                        title: worker.state.badgeTitle,
+                        symbol: worker.state.badgeSymbol,
+                        tone: worker.state.badgeTone
+                    )
+                    Text(worker.activeExtrasSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if case .syncing = worker.state {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    ForEach(WorkerExtra.allCases) { extra in
+                        HStack(spacing: Space.sm) {
+                            Toggle(
+                                extra.title,
+                                isOn: Binding(
+                                    get: { worker.selectedExtras.contains(extra) },
+                                    set: { worker.toggleExtra(extra, isEnabled: $0, undoManager: undoManager) }
+                                )
+                            )
+                            .toggleStyle(.checkbox)
+                            .disabled(deps.isBusy)
+                            .help(workerExtraHelp(extra))
+                            if extra == .mastering {
+                                Spacer(minLength: Space.xs)
+                                masteringBadge
+                            } else if extra == .mlxLM {
+                                Spacer(minLength: Space.xs)
+                                textLLMControls
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, Space.xs)
+
+                if let errorMessage = worker.errorMessage {
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(Surface.danger)
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(Surface.danger)
+                        Spacer()
+                        Button("Show Command Log") {
+                            deps.isCommandLogExpanded = true
+                        }
+                        .controlSize(.mini)
+                        .help("Expand the command log below to inspect the full output")
+                    }
+                }
+
+                HStack(spacing: Space.sm) {
+                    Button("Install / Update Selected Extras") {
+                        Task { await worker.installOrUpdateSelectedExtras(dependencies: deps) }
+                    }
+                    .controlSize(.small)
+                    .disabled(deps.isBusy || deps.probes[.uv]?.isInstalled != true)
+                    .help("Run uv sync with the checked Python worker extras")
+
+                    Spacer()
+
+                    Button("Reset Environment…", role: .destructive) {
+                        showResetWorkerConfirmation = true
+                    }
+                    .controlSize(.small)
+                    .disabled(deps.isBusy)
+                    .help("Delete the local Python virtual environment and rebuild it from scratch")
+                }
+                .confirmationDialog(
+                    "Reset Python Environment?",
+                    isPresented: $showResetWorkerConfirmation,
+                    titleVisibility: .visible
+                ) {
+                    Button("Reset", role: .destructive) {
+                        Task { await worker.resetEnvironment(dependencies: deps) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This deletes the local .venv folder and rebuilds the worker environment using uv sync.")
+                }
+                Text("Python source updates sync automatically on launch. uv sync runs only when dependencies or selected extras change.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } label: {
+                HStack(spacing: Space.xs) {
+                    Text("Python Worker Environment")
+                    InfoPopoverButton(
+                        title: "Python Worker Extras",
+                        message: "Each optional extra powers specific local pipeline stages:\n\n• audio (mlx-whisper + mlx-audio): Stage 1.5 Audio Speech-to-Text on the GPU with Whisper, Anime Whisper, Qwen3-ASR and MOSS\n• audio-hf and audio-haas: Transformers and Haas transcription\n• diarization: WavLM speaker matching across chunks. Download WavLM Base Plus SV below.\n• mlx-vlm: Stage 2 local Apple Silicon Vision engines\n• mlx-lm: Stage 2.5 and Stage 3.5 Local LLM translation, polish and QA\n• paddle (RapidOCR): Stage 2 fast local OCR\n• romanize: Stage 2.5 offline Japanese, Chinese, and Korean romanization\n• mastering (FontCollector + VideoTimestamps): Export font collection, ASS hygiene checks and frame-boundary timing snap"
+                    )
+                }
+            }
+        }
+
+        Section {
+            DisclosureGroup {
+                HStack(spacing: Space.sm) {
+                    Label(
+                        "\(MemoryBudgetPolicy.formatGB(modelCache.totalMemoryGB)) Unified Memory",
+                        systemImage: "memorychip"
+                    )
+                    .font(.callout.weight(.medium))
+                    Spacer()
+                    StatusBadge(
+                        title: "\(MemoryBudgetPolicy.formatGB(modelCache.effectiveBudgetGB)) Budget",
+                        symbol: modelCache.isAboveSafeCap ? "exclamationmark.triangle.fill" : "checkmark.shield.fill",
+                        tone: modelCache.isAboveSafeCap ? .warning : .info
+                    )
+                }
+
+                AdaptiveOptionPicker(
+                    "Memory budget",
+                    options: MemoryBudgetMode.allCases,
+                    selection: Binding(
+                        get: { modelCache.budgetMode },
+                        set: { modelCache.setBudgetMode($0, undoManager: undoManager) }
+                    ),
+                    help: "Choose how much unified memory local MLX models may target (Safe Auto 75%, Experimental Mode, or a custom ceiling)"
+                ) { mode in
+                    switch mode {
+                    case .safeAuto:
+                        "Safe Auto (\(MemoryBudgetPolicy.formatGB(modelCache.safeBudgetGB)))"
+                    case .experimental:
+                        "Experimental Mode (\(MemoryBudgetPolicy.formatGB(modelCache.experimentalBudgetGB)))"
+                    case .custom:
+                        "Custom Allocation"
+                    }
+                }
+
+                if modelCache.budgetMode == .custom {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        LabeledContent("Custom cap") {
+                            Text(MemoryBudgetPolicy.formatGB(modelCache.customBudgetGB))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $modelCache.customBudgetGB,
+                            in: modelCache.customBudgetRangeGB,
+                            step: 0.5
+                        )
+                        .help("Set a custom local model RAM ceiling between 4 GB and the Experimental cap")
+                    }
+                }
+
+                if modelCache.budgetMode == .experimental {
+                    WiredLimitPanel()
+                } else if modelCache.isAboveSafeCap {
+                    HStack(alignment: .top, spacing: Space.sm) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Surface.warning)
+                        Text("This budget is close to macOS's Metal wired memory limit and works best with other heavy apps closed.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let metalGB = modelCache.memorySnapshot.metalWorkingSetGB {
+                    Text("Metal recommended working set: \(MemoryBudgetPolicy.formatGB(metalGB)). 100% Local Offline automatically picks the top recommended model for your budget.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } label: {
+                HStack(spacing: Space.xs) {
+                    Text("Local Model RAM Budget")
+                    InfoPopoverButton(
+                        title: "Local Model RAM Budget & Experimental Mode",
+                        message: "Safe Auto reserves 75% of unified memory (24 GB on a 32 GB Mac) to prevent macOS Metal memory pressure.\n\nExperimental Mode raises the ceiling to 26 GB on 32 GB Macs (40 GB on 48 GB, 54 GB on 64 GB) so models that need more memory can run with other heavy apps closed. While a job runs with a model over the safe budget, Multi Lock-on System raises the GPU wired cap of macOS (iogpu.wired_limit_mb) after one administrator prompt, and sets it back when the job ends.\n\nFor Qwen 4 35B-A3B (oQ3e), enabling SSD N-gram Offload in oMLX lets it run in ~18.1 GB RAM on 32 GB Macs."
+                    )
+                }
+            }
+        }
+
         let sections = LocalModelSections(modelCache.statuses, budgetGB: modelCache.effectiveBudgetGB)
         ForEach(sections.groups) { group in
             Section {
-                ForEach(group.models) { modelRow($0) }
-            } header: {
-                HStack {
-                    Text(group.role.rawValue)
-                    Spacer()
-                    Text("\(group.downloadedCount) of \(group.models.count) downloaded")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                DisclosureGroup(isExpanded: Binding(
+                    get: { !collapsedRoles.contains(group.role) },
+                    set: { if $0 { collapsedRoles.remove(group.role) } else { collapsedRoles.insert(group.role) } }
+                )) {
+                    ForEach(group.models) { modelRow($0) }
+                    if let footer = footer(for: group.role) {
+                        Text(footer).font(.caption).foregroundStyle(.secondary)
+                    }
+                } label: {
+                    HStack {
+                        Text(group.role.rawValue)
+                        Spacer()
+                        Text("\(group.downloadedCount) of \(group.models.count) downloaded")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .id(group.role.sectionID)
-            } footer: {
-                if let footer = footer(for: group.role) { Text(footer) }
+                .onChange(of: model.settingsScrollTarget) { _, target in
+                    if target == group.role.sectionID || group.models.contains(where: { $0.id == target }) {
+                        collapsedRoles.remove(group.role)
+                    }
+                }
             }
         }
 
@@ -406,71 +427,69 @@ struct DependenciesSettings: View {
         }
 
         Section {
-            LabeledContent("Job Cache Usage") {
-                Text(ModelCacheScanner.formatByteCount(totalCacheBytes))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .task(id: model.cacheRevision) {
-                await model.waitForCacheWrites()
-                guard !Task.isCancelled else { return }
-                let cache = model.stageCache
-                let bytes = await BackgroundIO.run { cache.totalJobsCacheSizeBytes() }
-                if !Task.isCancelled { totalCacheBytes = bytes }
-            }
-            .onDisappear {
-                purgeTask?.cancel()
-                purgeTask = nil
-                cacheTask?.cancel()
-                cacheTask = nil
-            }
-            HStack(spacing: Space.sm) {
-                Button("Purge Heavy Cache (Keep Final Subtitles)") {
-                    guard purgeTask == nil else { return }
-                    let cache = model.stageCache
-                    purgeTask = Task { [model] in
-                        try? await model.packetIndexCache?.clearAll()
-                        _ = await BackgroundIO.run { cache.purgeAllHeavyCaches() }
-                        model.cacheRevision &+= 1
-                        if !Task.isCancelled { purgeTask = nil }
-                    }
+            DisclosureGroup {
+                LabeledContent("Job Cache Usage") {
+                    Text(ModelCacheScanner.formatByteCount(totalCacheBytes))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
-                .disabled(totalCacheBytes == 0 || purgeTask != nil)
-                .help("Delete stage15 audio.wav, raw stage1 crop PNGs, contact sheets, and temp demuxed streams while keeping manifests, SwiftData cues, and exported subtitles")
-                Spacer()
-            }
-            HStack(spacing: Space.xs) {
-                Toggle(
-                    "Auto-purge heavy cache after export",
-                    isOn: Binding(
-                        get: { model.autoPurgeHeavyCacheAfterExport },
-                        set: { model.autoPurgeHeavyCacheAfterExport = $0 }
+                .task(id: model.cacheRevision) {
+                    await model.waitForCacheWrites()
+                    guard !Task.isCancelled else { return }
+                    let cache = model.stageCache
+                    let bytes = await BackgroundIO.run { cache.totalJobsCacheSizeBytes() }
+                    if !Task.isCancelled { totalCacheBytes = bytes }
+                }
+                .onDisappear {
+                    purgeTask?.cancel()
+                    purgeTask = nil
+                    cacheTask?.cancel()
+                    cacheTask = nil
+                }
+                HStack(spacing: Space.sm) {
+                    Button("Purge Heavy Cache (Keep Final Subtitles)") {
+                        guard purgeTask == nil else { return }
+                        let cache = model.stageCache
+                        purgeTask = Task { [model] in
+                            try? await model.packetIndexCache?.clearAll()
+                            _ = await BackgroundIO.run { cache.purgeAllHeavyCaches() }
+                            model.cacheRevision &+= 1
+                            if !Task.isCancelled { purgeTask = nil }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(totalCacheBytes == 0 || purgeTask != nil)
+                    .help("Delete stage15 audio.wav, raw stage1 crop PNGs, contact sheets, and temp demuxed streams while keeping manifests, SwiftData cues, and exported subtitles")
+                    Spacer()
+                }
+                HStack(spacing: Space.xs) {
+                    Toggle(
+                        "Auto-purge heavy cache after export",
+                        isOn: Binding(
+                            get: { model.autoPurgeHeavyCacheAfterExport },
+                            set: { model.autoPurgeHeavyCacheAfterExport = $0 }
+                        )
                     )
-                )
-                .help("Automatically remove large temporary WAV and PNG crops once .srt / .ass files are exported")
-                InfoPopoverButton(
-                    title: "Auto-Purge Heavy Cache",
-                    message: "Off by default so you can re-inspect crops and cue audio clips anytime. Enable this to automatically delete stage15/audio.wav, raw stage1/crops PNGs, contact sheets, and extracted bitmap tracks immediately after a successful subtitle export."
-                )
+                    .help("Automatically remove large temporary WAV and PNG crops once .srt / .ass files are exported")
+                    InfoPopoverButton(
+                        title: "Auto-Purge Heavy Cache",
+                        message: "Off by default so you can re-inspect crops and cue audio clips anytime. Enable this to automatically delete stage15/audio.wav, raw stage1/crops PNGs, contact sheets, and extracted bitmap tracks immediately after a successful subtitle export."
+                    )
+                }
+                Text("Purging heavy cache reclaims disk space under jobs/ while preserving your extracted subtitle cues, manifests, and exported .srt / .ass files.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } label: {
+                Text("Job Cache Storage")
             }
-        } header: {
-            Text("Job Cache Storage")
-        } footer: {
-            Text("Purging heavy cache reclaims disk space under jobs/ while preserving your extracted subtitle cues, manifests, and exported .srt / .ass files.")
         }
 
         Section {
-            FullRowDisclosure(
-                "Hide Command Log",
-                collapsedTitle: "Show Command Log",
-                help: "Click anywhere on this row to show or hide live command output",
-                isExpanded: $deps.isCommandLogExpanded
-            ) {
+            DisclosureGroup(isExpanded: $deps.isCommandLogExpanded) {
                 WorkerCommandLog()
+            } label: {
+                Text("Command Log")
             }
-        } header: {
-            Text("Command Log")
         }
         .id("dependencies-bottom")
     }

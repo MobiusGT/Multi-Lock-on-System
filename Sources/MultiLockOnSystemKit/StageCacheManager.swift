@@ -132,6 +132,7 @@ public struct STTWordTimestamp: Equatable, Codable, Sendable {
 
 /// Persisted Stage 1.5 audio STT segment written to `Cache/<jobID>/stage15/stt.json`.
 public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
+    public var romanized: String?
     public var id: UUID
     public var startMs: Int
     public var endMs: Int
@@ -150,6 +151,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         endMs: Int,
         language: String,
         text: String,
+        romanized: String? = nil,
         words: [STTWordTimestamp]? = nil,
         speakerLabel: String? = nil,
         primaryDialogueText: String? = nil,
@@ -162,6 +164,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         self.endMs = endMs
         self.language = language
         self.text = text
+        self.romanized = romanized
         self.words = words
         self.speakerLabel = speakerLabel
         self.primaryDialogueText = primaryDialogueText
@@ -177,6 +180,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         endMs = try c.decode(Int.self, forKey: .endMs)
         language = try c.decode(String.self, forKey: .language)
         text = try c.decode(String.self, forKey: .text)
+        romanized = try c.decodeIfPresent(String.self, forKey: .romanized)
         words = try c.decodeIfPresent([STTWordTimestamp].self, forKey: .words)
         speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel)
         primaryDialogueText = try c.decodeIfPresent(String.self, forKey: .primaryDialogueText)

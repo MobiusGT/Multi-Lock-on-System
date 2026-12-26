@@ -53,6 +53,9 @@ struct AudioWaveformStripView: View {
     /// when expanded, the cached Peak + RMS window, so a `MagneticTimelineView` below stays pixel-synced.
     var onVisibleRangeChange: ((WaveformViewport, AudioWaveformDetailWindow?) -> Void)? = nil
 
+    var navigate: ((WaveformScrollEvent) -> Void)? = nil
+    @State private var panDistance: CGFloat = 0
+    @State private var compactViewport: WaveformViewport?
     @GestureState private var dragging = false
     private enum DragMode: Equatable {
         case start
@@ -139,7 +142,11 @@ struct AudioWaveformStripView: View {
         .onChange(of: dragging) { _, active in if !active { resetDrag() } }
         .onChange(of: activeStartMs) { resetDrag() }
         .onChange(of: activeEndMs) { resetDrag() }
-        .onChange(of: window?.windowStartMs) { resetDrag() }
+        .onChange(of: window?.windowStartMs) {
+            if panDistance == 0 { resetDrag() }
+            compactViewport = nil
+        }
+        .onChange(of: window?.windowEndMs) { compactViewport = nil }
         .onChange(of: visibleRangeReport, initial: true) { _, report in
             guard let report else { return }
             onVisibleRangeChange?(report.viewport, isExpanded ? detailWindow : nil)
@@ -164,11 +171,26 @@ struct AudioWaveformStripView: View {
     }
 
     /// The S-041 compact strip, unchanged for `KitGallery` and Sub Compare / Timing Fixer Compact mode.
+    // Standalone strips can explore the loaded audio. Paired strips hand
+    // navigation to their parent, which requests new audio beyond this range.
+    private func moveCompact(_ event: WaveformScrollEvent) -> Bool {
+        guard let window, navigate == nil else { return false }
+        let start = window.windowStartMs, end = window.windowEndMs
+        let available = end - start
+        guard available > WaveformZoom.minSpanMs else { return false }
+        let full = WaveformViewport(startMs: start, spanMs: available)
+        let next = event.applying(to: compactViewport ?? full, duration: end)
+        compactViewport = next.spanMs >= available ? nil
+            : WaveformViewport(startMs: max(start, next.startMs), spanMs: next.spanMs)
+        return true
+    }
+
     private var compactStrip: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
 
         return ZStack(alignment: .top) {
-            if let window {
+            if let source = window {
+                let window = compactViewport.map { source.displaying($0) } ?? source
                 GeometryReader { geo in
                     let size = geo.size
                     waveformCanvas(window: window, size: size)
@@ -185,6 +207,9 @@ struct AudioWaveformStripView: View {
                             .allowsHitTesting(false)
                         }
                         .contentShape(Rectangle())
+                        .background {
+                            if navigate == nil { WaveformScrollMonitor(onEvent: moveCompact) }
+                        }
                         .gesture(
                             DragGesture(minimumDistance: 0, coordinateSpace: .local)
                                 .updating($dragging) { _, state, _ in state = true }
@@ -285,6 +310,7 @@ struct AudioWaveformStripView: View {
     }
 
     private func resetDrag() {
+        panDistance = 0
         dragMode = nil
         draftStartMs = nil
         draftEndMs = nil
@@ -403,8 +429,8 @@ struct AudioWaveformStripView: View {
             }
 
             // 6. Active Start & End handle rails + top/bottom grip tabs
-            drawHandle(in: &context, x: selX0, height: h, color: dragMode == .start ? handleColor : Palette.accent, isLeading: true)
-            drawHandle(in: &context, x: selX1, height: h, color: dragMode == .end ? handleColor : Palette.accent, isLeading: false)
+            if selStart >= winStart && selStart <= window.windowEndMs { drawHandle(in: &context, x: selX0, height: h, color: dragMode == .start ? handleColor : Palette.accent, isLeading: true) }
+            if selEnd >= winStart && selEnd <= window.windowEndMs { drawHandle(in: &context, x: selX1, height: h, color: dragMode == .end ? handleColor : Palette.accent, isLeading: false) }
 
             if let suggestedRangeMs {
                 let left = xFor(ms: suggestedRangeMs.lowerBound).rounded()
@@ -478,12 +504,12 @@ struct AudioWaveformStripView: View {
             let endDist = abs(value.startLocation.x - endX)
             let travelled = hypot(value.translation.width, value.translation.height)
 
-            if startDist <= Self.handleHitRadiusPt && startDist <= endDist {
+            if activeStartMs >= frame.startMs, activeStartMs <= frame.endMs, startDist <= Self.handleHitRadiusPt && startDist <= endDist {
                 guard travelled >= dragThreshold else { return }
                 dragMode = .start
                 draftStartMs = activeStartMs
                 draftEndMs = activeEndMs
-            } else if endDist <= Self.handleHitRadiusPt {
+            } else if activeEndMs >= frame.startMs, activeEndMs <= frame.endMs, endDist <= Self.handleHitRadiusPt {
                 guard travelled >= dragThreshold else { return }
                 dragMode = .end
                 draftStartMs = activeStartMs
@@ -529,6 +555,14 @@ struct AudioWaveformStripView: View {
 
         case .seek:
             snappedCutMs = nil
+            let distance = value.translation.width
+            guard panDistance != 0 || abs(distance) >= Space.xs else { return }
+            let event = WaveformScrollEvent.pan(points: panDistance - distance, width: width)
+            if let navigate { navigate(event) }
+            else if let detail, isExpanded {
+                setViewport(event.applying(to: currentViewport(detail), duration: detail.mediaDurationMs), detail: detail)
+            } else if !moveCompact(event) { return }
+            panDistance = distance
 
         case nil:
             break
@@ -547,6 +581,7 @@ struct AudioWaveformStripView: View {
                 onCommitTiming(finalStart, finalEnd)
             }
         case .seek, nil:
+            guard panDistance == 0 else { return }
             let targetMs = msPosition(forX: value.location.x, width: width, frame: frame)
             onSeek(targetMs)
         }
@@ -665,19 +700,7 @@ struct AudioWaveformStripView: View {
 
     private func handleScroll(_ event: WaveformScrollEvent, detail: WaveformDetailContext) -> Bool {
         guard forcedState != .disabled, dragMode == nil else { return false }
-        let current = currentViewport(detail)
-        switch event {
-        case .pan(let points, let width):
-            let delta = Int((Double(points) / Double(max(1, width)) * Double(current.spanMs)).rounded())
-            setViewport(WaveformZoom.pan(current, byMs: delta, mediaDurationMs: detail.mediaDurationMs), detail: detail)
-        case .zoom(let scale, let anchorX, let width):
-            let anchor = current.ms(forX: Double(anchorX), width: Double(width))
-            let span = Int((Double(current.spanMs) * scale).rounded())
-            setViewport(
-                WaveformZoom.zoom(current, toSpanMs: span, anchorMs: anchor, mediaDurationMs: detail.mediaDurationMs),
-                detail: detail
-            )
-        }
+        setViewport(event.applying(to: currentViewport(detail), duration: detail.mediaDurationMs), detail: detail)
         return true
     }
 
@@ -1054,6 +1077,9 @@ struct CueWaveformPanel: View {
     var sceneCutMs: [Int] = []
     /// 19d: the spectrogram below the waveform, for the same time. Nil leaves it out.
     var spectrogramHeight: CGFloat? = nil
+    var showsWaveform = true
+    @State private var axis: WaveformViewport?
+    @State private var mediaDuration: Int?
     @State private var window: AudioWaveformWindow?
     /// The line of `window`. While its times change, its last waveform stays in sight.
     @State private var shownCue: UUID?
@@ -1070,20 +1096,40 @@ struct CueWaveformPanel: View {
         let start = cue.startMs
         let end = max(start + 1, cue.endMs)
         let frames = showsFrames && model.sttCompareTimingDisplay == .frames ? model.episodeFrames(of: cue.jobUID).timeline : nil
+        let range = AudioWaveformExtractor.computeWindowRange(cueStartMs: start, cueEndMs: end, mediaDurationMs: mediaDuration)
+        let view = axis ?? WaveformViewport(startMs: range.startMs, spanMs: range.endMs - range.startMs)
+        let navigate: (WaveformScrollEvent) -> Void = { event in
+            axis = event.applying(to: axis ?? view, duration: mediaDuration)
+        }
         VStack(spacing: Space.xs) {
-            strip(start: start, end: end, frames: frames)
+            if showsWaveform {
+                strip(start: start, end: end, frames: frames, window: window?.displaying(view), navigate: navigate)
+            }
             if let spectrogramHeight {
                 CueSpectrogramPanel(
                     cue: cue, neighbors: neighbors, height: spectrogramHeight,
-                    window: window.map { WaveformViewport(startMs: $0.windowStartMs, spanMs: $0.durationMs) }, drag: drag
+                    window: view, navigate: navigate, drag: showsWaveform ? drag : nil
                 )
                 .gridProbe("cue-spectrogram", area: "", edge: "=cue-spectrogram")
             }
         }
-        .task(id: Request(id: cue.uid, start: start, end: end, revision: model.cacheRevision, isDry: model.karaokePipeline.showsDryStem)) { await load(start: start, end: end) }
+        .background(WaveformScrollMonitor { event in navigate(event); return true })
+        .onChange(of: cue.uid, initial: true) {
+            axis = nil
+            let seconds = model.fetchJob(uid: cue.jobUID)?.durationSeconds ?? 0
+            mediaDuration = seconds > 0 ? Int(seconds * 1_000) : nil
+        }
+        .task(id: Request(id: cue.uid, start: view.startMs / 4_000, end: view.endMs / 4_000,
+                          revision: model.cacheRevision, isDry: model.karaokePipeline.showsDryStem, visible: showsWaveform)) {
+            guard showsWaveform else { return }
+            let first = view.startMs / 4_000 * 4_000
+            let last = (view.endMs / 4_000 + 1) * 4_000
+            await load(start: max(0, first - 4_000), end: last + 4_000)
+        }
     }
 
-    private func strip(start: Int, end: Int, frames: VideoFrameTimeline?) -> some View {
+    private func strip(start: Int, end: Int, frames: VideoFrameTimeline?, window: AudioWaveformWindow?,
+                       navigate: @escaping (WaveformScrollEvent) -> Void) -> some View {
         AudioWaveformStripView(
             window: window, activeStartMs: start, activeEndMs: end, playheadMs: -1,
             sceneCutMs: sceneCutMs, neighborSpans: neighbors, isLoading: window == nil && failure == nil,
@@ -1104,7 +1150,7 @@ struct CueWaveformPanel: View {
             playbackController: player,
             frames: frames,
             onPreviewWindow: showsPreview ? { range, _ in model.toggleAudioClip(for: cue, window: range) } : nil,
-            stripHeight: stripHeight
+            stripHeight: stripHeight, navigate: navigate
         )
         .overlay(alignment: .top) {
             if let window, let track = model.syllableTrack(of: cue) {
@@ -1139,7 +1185,10 @@ struct CueWaveformPanel: View {
             let video: URL? = job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) }
             let audioOrdinal = max(0, job?.selectedAudioTrackIndex ?? 0)
 
-            if !cached, let video {
+            // A whole-episode overview has too few buckets for a syllable.
+            // Prefer the high-resolution slice when the decoder is available.
+            let ffmpeg = model.dependencies.probes[.ffmpeg]?.executablePath
+            if !cached, ffmpeg == nil, let video {
                 let key = "\(video.path)#\(audioOrdinal)"
                 if cachedPeaksKey == key, let peaks = cachedPeaks {
                     window = PsychoFrameWaveformSlicer.sliceWindow(
@@ -1185,8 +1234,8 @@ struct CueWaveformPanel: View {
             let loaded = try await cache.loadWindow(
                 cachedWavURL: cached ? wav : nil, videoURL: video,
                 audioTrackIndex: audioOrdinal,
-                ffmpegPath: model.dependencies.probes[.ffmpeg]?.executablePath,
-                cueStartMs: start, cueEndMs: end, mediaDurationMs: nil
+                ffmpegPath: ffmpeg,
+                cueStartMs: start, cueEndMs: end, mediaDurationMs: mediaDuration, bucketCount: 4_096
             )
             if !Task.isCancelled { window = loaded }
         } catch is CancellationError {
@@ -1203,5 +1252,6 @@ struct CueWaveformPanel: View {
         let revision: Int
         /// 19d-3b: the voice alone.
         let isDry: Bool
+        let visible: Bool
     }
 }

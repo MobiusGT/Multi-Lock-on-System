@@ -51,7 +51,7 @@ public enum RemoteServerKind: String, CaseIterable, Identifiable, Codable, Senda
 }
 
 /// Reusable named LAN / NAS / remote server profile shared across Stage 1.5, 2, 2.5, and 3.5.
-/// Optional Bearer Tokens are stored exclusively in macOS Keychain under `keychainAccountKey` (never serialized here).
+/// Optional Bearer Tokens are stored exclusively in the app’s private file under `secretAccountKey` (never serialized here).
 public struct RemoteServerProfile: Identifiable, Equatable, Hashable, Codable, Sendable {
     public var id: UUID
     public var name: String
@@ -59,10 +59,10 @@ public struct RemoteServerProfile: Identifiable, Equatable, Hashable, Codable, S
     public var kind: RemoteServerKind
     public var discoveredModels: [String]
     public var lastCheckedSummary: String?
-    /// Optional for profiles saved before token intent was tracked. Secrets remain in Keychain.
+    /// Optional for profiles saved before token intent was tracked. Secrets remain locally.
     public var requiresBearerToken: Bool?
 
-    public var keychainAccountKey: String {
+    public var secretAccountKey: String {
         "api-key.remote-server.\(id.uuidString)"
     }
 

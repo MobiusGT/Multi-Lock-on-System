@@ -80,7 +80,7 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
 
     /// Replace a whole binding, including removal of a previous key for an
     /// anonymous endpoint. The OpenAI and Claude settings share a legacy
-    /// Keychain account, so reject reuse of its secret across providers.
+    /// credential account, so reject reuse of its secret across providers.
     package mutating func setEndpointEnvironment(
         _ values: [String: String], for role: WorkerEndpointRole
     ) throws {

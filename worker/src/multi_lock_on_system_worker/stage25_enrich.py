@@ -9,11 +9,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from .protocol import CueBatchTimer
 from .run_manifest import checkpointed
 from .gemini import MODELS, canonical_model, output_options
 from .safety import (
     bounded_json,
-    strip_json_fences,
     atomic_write_json,
     output_directory,
     fingerprint_for,
@@ -30,6 +30,8 @@ from multi_lock_on_system_worker.mlx_lm_session import (
     LOCAL_MAX_TOKENS,
     generate_text,
     is_json,
+    json_answer,
+    log_invalid_answer,
     load_text_model,
     translation_answer_tokens,
     translation_batch_lines,
@@ -250,11 +252,13 @@ def build_stage25_batch_prompt(
 
 
 def _parse_enrichment_json(raw_text: str, expected_ids: list[str]) -> dict[str, dict[str, str]]:
-    cleaned = strip_json_fences(raw_text)
+    cleaned = json_answer(raw_text)
+    if not cleaned:
+        raise Stage25ProviderError("Stage 2.5 LLM response was not valid JSON. No complete object or array.")
     try:
         parsed = bounded_json(cleaned)
     except ValueError as exc:
-        raise Stage25ProviderError(f"Stage 2.5 LLM response was not valid JSON: {exc}") from exc
+        raise Stage25ProviderError("Stage 2.5 LLM response was not valid JSON.") from exc
 
     items = parsed.get("segments") if isinstance(parsed, dict) else parsed
     if not isinstance(items, list):
@@ -377,6 +381,7 @@ def _call_local_mlx_or_ollama(
     max_tokens: int = LOCAL_MAX_TOKENS,
     accept: Callable[[str], bool] = is_json,
     error_cls: type[Exception] = Stage25ProviderError,
+    direct_json: bool = False,
 ) -> str:
     if base_url:
         return _call_openai_compatible_chat(
@@ -411,7 +416,7 @@ def _call_local_mlx_or_ollama(
     try:
         text = generate_text(
             mlx_model, tokenizer, prompt,
-            name=model, temperature=temperature, max_tokens=max_tokens, accept=accept, error_cls=error_cls,
+            name=model, temperature=temperature, max_tokens=max_tokens, accept=accept, error_cls=error_cls, direct_json=direct_json,
         )
         if usage is not None:
             usage.record_request(requests=1)
@@ -466,6 +471,7 @@ def run_stage25_enrich(
     payload: dict[str, Any],
     *,
     on_progress: Callable[[float, int, int, str], None] | None = None,
+    on_completion: Callable[[dict[str, Any]], None] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
     on_rate_limited: Callable[[RateLimitEvent], None] | None = None,
     llm_call: Callable[[str, str, str], str] | None = None,
@@ -622,13 +628,17 @@ def run_stage25_enrich(
 
     local_models: dict[str, Any] = {}
 
+    timer = CueBatchTimer(batches, on_completion)
+
     def _run_batch(
         batch_idx: int,
         batch: list[dict[str, Any]],
         cur_engine: str,
         cur_model: str,
         cur_base_url: str | None,
+        retry: bool = False,
     ) -> str | dict[str, dict[str, str]]:
+        timer.begin_attempt()
         start_pos = batch_offsets[batch_idx]
         prev_ctx = segments[max(0, start_pos - 2) : start_pos]
         next_ctx = segments[start_pos + len(batch) : start_pos + len(batch) + 2]
@@ -647,6 +657,8 @@ def run_stage25_enrich(
             preserve_honorifics=honorifics is not None,
         )
 
+        if retry:
+            prompt += "\nReturn only a complete JSON object containing segments for all requested IDs."
         if mock_iter is not None:
             try:
                 raw = next(mock_iter)
@@ -701,6 +713,7 @@ def run_stage25_enrich(
                 usage=usage,
                 max_tokens=translation_answer_tokens(),
                 accept=lambda answer: covers(answer, batch),
+                direct_json=True,
             )
             return raw
 
@@ -725,6 +738,7 @@ def run_stage25_enrich(
             if complete(cached, batch):
                 mapping = cached
                 completed_count += 1
+                timer.saved(len(batch), active_engine, active_model)
                 if on_progress:
                     on_progress(
                         0.20 + 0.78 * ((idx + 1) / total_batches),
@@ -778,10 +792,18 @@ def run_stage25_enrich(
                         }
 
                 if isinstance(mapping, str):
-                    mapping = _parse_enrichment_json(mapping, [seg["id"] for seg in batch])
+                    if active_engine == "localLLM" and not covers(mapping, batch):
+                        log_invalid_answer(mapping, json_answer(mapping), "invalid")
+                        mapping = _run_batch(idx, batch, active_engine, active_model, active_base_url, retry=True)
+                    try:
+                        mapping = _parse_enrichment_json(mapping, [seg["id"] for seg in batch])
+                    except Stage25ProviderError:
+                        log_invalid_answer(mapping, json_answer(mapping), "invalid")
+                        raise
                 if not complete(mapping, batch):
                     raise Stage25ProviderError("Incomplete enrichment batch. No checkpoint written.")
                 checkpoint_store.save_batch(idx, mapping)
+                timer.saved(len(batch), active_engine, active_model)
                 completed_count += 1
 
             for seg in batch:

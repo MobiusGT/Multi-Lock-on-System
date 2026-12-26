@@ -2,7 +2,7 @@ import MultiLockOnSystemKit
 import SwiftUI
 
 /// Settings > Engines & Pipeline: configure all 5 pluggable stages, live Gemini 3.x/4.x model refresh,
-/// RAM-budget-aware local MLX selections, macOS Keychain API keys, `Test Engine` checks,
+/// RAM-budget-aware local MLX selections, app-private API keys, `Test Engine` checks,
 /// full-row clickable Advanced Parameters disclosures, and contextual info popovers.
 struct EnginesSettings: View {
     @Environment(AppModel.self) private var model
@@ -408,7 +408,7 @@ private struct Stage15Card: View {
                 }
 
                 if activeEngine.requiresAPIKey {
-                    KeychainKeyRow(account: engines.configuration.stage15KeyAccount)
+                    APIKeyRow(account: engines.configuration.stage15KeyAccount)
                         .id(engines.configuration.stage15KeyAccount)
                 }
 
@@ -714,7 +714,7 @@ private struct Stage2Card: View {
             }
 
             if let account = activeEngine.apiKeyAccount {
-                KeychainKeyRow(account: account)
+                APIKeyRow(account: account)
             }
 
             FullRowDisclosure(
@@ -815,7 +815,7 @@ private struct Stage2Card: View {
                     )
 
                     if let escAccount = escProvider.apiKeyAccount, escAccount != activeEngine.apiKeyAccount {
-                        KeychainKeyRow(account: escAccount)
+                        APIKeyRow(account: escAccount)
                     }
 
                     Stepper(
@@ -1150,11 +1150,11 @@ private struct Stage25Card: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    LocalThinkingCaption()
+                    Text("Stage 2.5 requests JSON with thinking off and retries incomplete responses.").font(.caption).foregroundStyle(.secondary)
                 }
 
                 if let account = translator.apiKeyAccount {
-                    KeychainKeyRow(account: translator == .cloudLLM ? engines.configuration.translatorKeyAccount : account)
+                    APIKeyRow(account: translator == .cloudLLM ? engines.configuration.translatorKeyAccount : account)
                 }
             }
 
@@ -1290,7 +1290,7 @@ private struct Stage35Card: View {
                 if qaEngine == .localLLM { LocalThinkingCaption() }
 
                 if let account = qaEngine.apiKeyAccount {
-                    KeychainKeyRow(account: account)
+                    APIKeyRow(account: account)
                 }
 
                 FullRowDisclosure(
@@ -1651,10 +1651,11 @@ private struct InstalledModelPicker: View {
     }
 }
 
-private struct KeychainKeyRow: View {
+private struct APIKeyRow: View {
     @Environment(AppModel.self) private var model
     let account: APIKeyAccount
     @State private var draftKey: String = ""
+    @State private var storageFailed = false
 
     var body: some View {
         let isStored = model.engines.hasAPIKey(for: account)
@@ -1662,11 +1663,11 @@ private struct KeychainKeyRow: View {
             SecureField(
                 account.label,
                 text: $draftKey,
-                prompt: Text(isStored ? "Saved in Keychain" : "Paste API key")
+                prompt: Text(isStored ? "Saved locally" : "Paste API key")
             )
             .textFieldStyle(.roundedBorder)
-            .help("\(isStored ? "Enter a new key to replace the saved one. " : "")Stored securely in macOS Keychain under \(AppConstants.keychainService), never in UserDefaults")
-            .accessibilityHint("Stored securely in macOS Keychain under \(AppConstants.keychainService)")
+            .help("\(isStored ? "Enter a new key to replace the saved one. " : "")Stored in an owner-only plaintext file in Application Support, excluded from backups, never in UserDefaults")
+            .accessibilityHint("Stored in an owner-only plaintext file in Application Support, excluded from backups")
             .onSubmit { saveKey() }
 
             keyInfoPopover
@@ -1676,17 +1677,25 @@ private struct KeychainKeyRow: View {
             }
             .controlSize(.small)
             .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help("Save this API key into macOS Keychain")
+            .help("Save this API key into the app’s private file")
 
             if isStored {
                 Button("Remove", role: .destructive) {
-                    model.engines.deleteAPIKey(for: account)
-                    draftKey = ""
+                    if model.engines.deleteAPIKey(for: account) {
+                        draftKey = ""
+                    } else {
+                        storageFailed = true
+                    }
                 }
                 .controlSize(.small)
-                .help("Delete the stored \(account.label) from macOS Keychain")
+                .help("Delete the stored \(account.label) from the app’s private file")
                 .accessibilityLabel("Remove \(account.label)")
             }
+        }
+        .alert("Couldn’t update the API key", isPresented: $storageFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check that the app can write to its Application Support folder and that only your account can read and write secrets.json.")
         }
     }
 
@@ -1708,7 +1717,7 @@ private struct KeychainKeyRow: View {
         case .cloudSTT:
             InfoPopoverButton(
                 title: "Cloud STT API Key",
-                message: "Paste your OpenAI or compatible speech-to-text API key. Stored only in macOS Keychain."
+                message: "Paste your OpenAI or compatible speech-to-text API key. Stored only in the app’s private file."
             )
         case .deepl:
             InfoPopoverButton(
@@ -1723,6 +1732,8 @@ private struct KeychainKeyRow: View {
         guard !trimmed.isEmpty else { return }
         if model.engines.saveAPIKey(trimmed, for: account) {
             draftKey = ""
+        } else {
+            storageFailed = true
         }
     }
 }

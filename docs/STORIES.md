@@ -1982,6 +1982,18 @@ As a karaoke typesetter, I want every effect to look the same in rows and column
 
 Status: done
 
+### S-157: Capture, conversion and review fixes from live QA (`20n-QA1`)
+
+As a subtitler, I want to know which lines have been read, how much time is left and what will be saved if I pause a long conversion.
+
+- **Credentials** live in an owner-only, backup-excluded `secrets.json` under Application Support. Re-enter keys and server tokens once. Project archives and diagnostic logs exclude them.
+- **Capture & Queue** advances within a stage and times completed cues by model. Pause and resume at checkpoints. Fast Mode keeps Apple Vision readings, confidence and crops. Otherwise each line says **Vision Draft** until OCR or review replaces the draft. Overlapping Japanese speech and available Romaji appear after Stage 1.5.
+- **Worker** retries transient Gemini outages and incomplete local JSON, uses chat templates without thinking for Stage 2.5 and reports redacted diagnostics. A single installed local LLM is selected automatically. Stale cache warnings offer a job-only purge.
+- **Sub Review** remembers the spectrogram in each mode. Waveform and spectrogram pan and zoom together over the same time range. The spectrogram emphasizes speech from 80 Hz to 8 kHz.
+- **Settings and help** put Local Model Cache first, group Karaoke Models separately, explain Default Effect and walk through bitmap and hardsub conversion in the Field Guide. The inspector button ends the main toolbar.
+
+Status: implemented. The noisy ffmpeg decoder test timed out before Stage 1 reached boundary refinement. Its 60-second limit and OCR assertions remain in place.
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

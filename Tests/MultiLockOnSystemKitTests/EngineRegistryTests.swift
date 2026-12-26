@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MultiLockOnSystemKit
 
-@Suite("EngineRegistry & KeychainStore")
+@Suite("EngineRegistry & SecretStore")
 struct EngineRegistryTests {
     @Test("Covers all 5 pipeline stages and every specified provider")
     func coversAllStagesAndProviders() {
@@ -16,11 +16,10 @@ struct EngineRegistryTests {
         #expect(Stage35QAEngine.allCases == [.appleFoundationModels, .disabled, .geminiAPI, .openAICustom, .localLLM, .remoteLAN])
     }
 
-    @Test("Keychain store uses canonical service identifier and persists/deletes secrets cleanly")
-    func keychainStoreRoundTrip() throws {
+    @Test("Secret store uses canonical service identifier and persists/deletes secrets cleanly")
+    func secretStoreRoundTrip() throws {
         let store = InMemorySecretStore()
         #expect(store.serviceName == "com.mobiusgt.multi-lock-on-system")
-        #expect(MacOSKeychainStore().serviceName == "com.mobiusgt.multi-lock-on-system")
 
         #expect(try store.read(account: .gemini) == nil)
         try store.save("  test-gemini-secret-123  ", account: .gemini)

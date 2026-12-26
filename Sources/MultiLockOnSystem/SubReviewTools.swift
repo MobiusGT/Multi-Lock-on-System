@@ -47,11 +47,24 @@ final class SubReviewTools {
     static let styleKey = "subReview.karaokeStyle"
     static let tagKey = "subReview.karaokeTag"
 
-    /// **View ▸ Show Spectrogram**. Off until someone turns it on.
+    /// Keep the old preference for Detailed only. Each other layout opts in separately.
+    private var spectrogramMode = STTCompareViewMode.detailed
+    private var spectrogramModes: Set<STTCompareViewMode> = []
+    private static func key(_ mode: STTCompareViewMode) -> String {
+        mode == .detailed ? spectrogramKey : spectrogramKey + "." + mode.rawValue
+    }
+
+    func activate(_ mode: STTCompareViewMode) {
+        spectrogramMode = mode
+        mirror()
+    }
+
     var showsSpectrogram: Bool {
-        didSet {
-            guard showsSpectrogram != oldValue else { return }
-            defaults?.set(showsSpectrogram, forKey: Self.spectrogramKey)
+        get { spectrogramModes.contains(spectrogramMode) }
+        set {
+            if newValue { spectrogramModes.insert(spectrogramMode) }
+            else { spectrogramModes.remove(spectrogramMode) }
+            defaults?.set(newValue, forKey: Self.key(spectrogramMode))
             mirror()
         }
     }
@@ -115,7 +128,7 @@ final class SubReviewTools {
         animations = KaraokeAnimationShelf(defaults: defaults)
         pipeline = KaraokePipelineSettings(defaults: defaults)
         sound = KaraokeSoundShelf(defaults: defaults)
-        showsSpectrogram = defaults?.bool(forKey: Self.spectrogramKey) ?? false
+        spectrogramModes = Set(STTCompareViewMode.allCases.filter { defaults?.bool(forKey: Self.key($0)) == true })
         savedStyles = defaults?.data(forKey: Self.stylesKey).flatMap { try? JSONDecoder().decode([KaraokeStyle].self, from: $0) } ?? []
         self.style = style(Self.styleKey) ?? KaraokeStyle()
         tagStyle = defaults?.string(forKey: Self.tagKey).flatMap(KaraokeTagStyle.init) ?? .kf

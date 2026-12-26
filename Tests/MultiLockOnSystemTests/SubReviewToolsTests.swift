@@ -390,7 +390,7 @@ struct SubReviewSpectrogramTests {
         // Other tests have a model of their own for the same menu, so it is read before they get a turn.
         #expect(SubReviewMenuState.shared.showsSpectrogram)
         try await page.wait("The spectrogram") { page.describes("Spectrogram") }
-        #expect(page.describes("0 to 8 kilohertz, 2 scene cuts"))
+        #expect(page.describes("80 hertz to 8 kilohertz, 2 scene cuts"))
         let frame = try #require(page.frame(describedAs: "Spectrogram"))
         #expect(frame.height >= 40 && frame.width >= 200, "\(frame)")
         tools.showsSpectrogram = false

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A continuous spoken audio window from Stage 1.5 STT with no overlapping dialogue cue.
@@ -189,7 +190,12 @@ public enum MissingLineDetector: Sendable {
         return merged.compactMap { group -> MissingLineGap? in
             let duration = group.endMs - group.startMs
             guard duration >= minDuration else { return nil }
+            // The same speech gap must match its saved OCR row on resume.
+            // A spoken segment may contain several distinct uncovered ranges.
+            let key = group.ids.map(\.uuidString).joined(separator: "/") + "/\(group.startMs)/\(group.endMs)"
+            let id = SHA256.hash(data: Data(key.utf8)).withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
             return MissingLineGap(
+                id: id,
                 startMs: group.startMs,
                 endMs: group.endMs,
                 sttText: group.texts.joined(separator: " "),

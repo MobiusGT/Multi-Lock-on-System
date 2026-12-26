@@ -243,6 +243,7 @@ public struct WorkerStage1Payload: Equatable, Codable, Sendable {
 }
 
 public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
+    public var includeRomaji: Bool?
     public var jobID: String
     public var audioWavPath: String
     public var sourceLanguage: String
@@ -2400,6 +2401,7 @@ public struct WorkerTestEngineResult: Equatable, Codable, Sendable {
 
 /// Canonical Stage 1.5 STT segment output returned by every Stage 1.5 provider.
 public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
+    public var romanized: String?
     public var id: String
     public var startMs: Int
     public var endMs: Int
@@ -3194,7 +3196,28 @@ public struct WorkerGenericStageResult: Equatable, Codable, Sendable {
 }
 
 /// One NDJSON event emitted by the Python worker over `stdout`.
+/// Emitted once, after a durable checkpoint. Replayed rows and cold starts
+/// advance completed without supplying a timing sample.
+public struct CueCompletion: Equatable, Codable, Sendable {
+    public let modelID: String
+    public let completed: Int
+    public let total: Int
+    public let seconds: Double
+    public let cues: [WorkerStage2CueOutput]
+    public let count: Int?
+
+    public init(modelID: String, completed: Int, total: Int, seconds: Double, count: Int = 1, cues: [WorkerStage2CueOutput] = []) {
+        self.modelID = modelID
+        self.completed = completed
+        self.total = total
+        self.seconds = seconds
+        self.count = count
+        self.cues = cues
+    }
+}
+
 public struct WorkerEvent: Equatable, Codable, Sendable {
+    public var cueCompletion: CueCompletion?
     public enum Kind: String, CaseIterable, Codable, Sendable {
         case progress
         case log

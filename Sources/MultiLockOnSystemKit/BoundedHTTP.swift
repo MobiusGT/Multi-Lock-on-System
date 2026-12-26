@@ -1,6 +1,6 @@
 import Foundation
 
-/// Never forward a Keychain credential or an API-key query to a redirect target.
+/// Never forward a saved credential or an API-key query to a redirect target.
 private final class RejectProviderRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,

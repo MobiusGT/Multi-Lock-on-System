@@ -397,7 +397,7 @@ extension CompareLine {
         self.init(
             uid: cue.uid, index: cue.index, startMs: cue.startMs, endMs: cue.endMs, isItalic: cue.isItalic,
             isTop: cue.zoneRaw == ZoneKind.top.rawValue, isDualSpeaker: cue.isDualSpeaker, isTypeset: cue.isTypeset,
-            isVerified: cue.isVerified, isBookmarked: cue.isBookmarked, reasons: cue.flagReasons, original: cue.sttOriginal,
+            visionDraft: cue.showsVisionDraft, isVerified: cue.isVerified, isBookmarked: cue.isBookmarked, reasons: cue.flagReasons, original: cue.sttOriginal,
             romanized: cue.sttRomanized, english: cue.sttEnglish, speaker: cue.sttSpeakerLabel,
             speakerHelp: cue.sttReconciliationTooltip, isNearDuplicate: list.index.nearDuplicateIDs.contains(cue.uid),
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, locks: cue.cueLocks,
@@ -577,6 +577,7 @@ private struct TableRow: View {
                     }
                     .accessibilityLabel(Text(verbatim: "Polish cue #\(line.index)"))
 
+                    KeptPart(line.visionDraft ? true : nil, actions) { _, _ in LineMarkPill(mark: .visionDraft) }
                     KeptPart(line.isVerified ? true : nil, actions) { _, _ in LineMarkPill(mark: .verified) }
                     KeptPart(line.isTop ? true : nil, actions) { _, _ in LineMarkPill(mark: .top) }
                     SpeakerPart(line: line, actions: actions)
