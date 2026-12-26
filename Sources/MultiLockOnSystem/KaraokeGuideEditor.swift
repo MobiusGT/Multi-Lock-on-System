@@ -99,29 +99,46 @@ struct KaraokeVariationRow: View {
     }
 }
 
-// MARK: - 19w Bounce guide line track & trail controls
+// MARK: - 19w / 20g Bounce guide line track & trail controls
 
-/// Picker and color/opacity/width controls for the 15 optional bounce guide line tracks. Each change is one `⌘Z` step.
+/// Grouped picker, searchable popover, and color/opacity/width controls for all 95 optional bounce guide tracks & trails.
+/// Each change commits in one atomic `⌘Z` step and stores no UI state in `Models.swift`.
 struct KaraokeGuideTrackRow: View {
     let steps: KaraokeChoiceSteps
+    @State private var isBrowsing = false
+
+    var selection: Binding<KaraokeGuideTrackKind> {
+        steps.binding({ $0.animation.guideMotion?.trackKind ?? .none }, { $0.animation.setGuideTrack($1) })
+    }
 
     var body: some View {
         let motion = steps.now.animation.guideMotion ?? .plain
         let active = motion.trackKind.isActive
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.xs) {
-                AdaptiveOptionPicker(
-                    "Guide Track",
-                    options: KaraokeGuideTrackKind.allCases,
-                    selection: steps.binding({ $0.animation.guideMotion?.trackKind ?? .none }, { $0.animation.setGuideTrack($1) }),
-                    help: "Optional line track or trail following the guide’s movement"
-                ) { kind in
-                    if let category = kind.category { "\(category.title) · \(kind.title)" } else { kind.title }
+                Picker("Guide Track", selection: selection) {
+                    Text(KaraokeGuideTrackKind.none.title).tag(KaraokeGuideTrackKind.none)
+                    ForEach(KaraokeGuideTrackCategory.allCases, id: \.self) { category in
+                        Section(category.title) {
+                            ForEach(category.tracks, id: \.self) { kind in
+                                Text(kind.title).tag(kind)
+                            }
+                        }
+                    }
                 }
-                .fixedSize()
+                .pickerStyle(.menu)
+                .help("Optional line track or trail following the guide’s movement")
+                Button("Browse Trails…", systemImage: "magnifyingglass") { isBrowsing = true }
+                    .help("Search and filter all \(KaraokeGuideTrackKind.activeCases.count) bounce guide tracks and trails")
+                    .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
+                        KaraokeGuideTrackChooser(current: motion.trackKind) { chosen in
+                            isBrowsing = false
+                            steps.change { $0.animation.setGuideTrack(chosen) }
+                        }
+                    }
                 InfoPopoverButton(
                     title: "Bounce Guide Tracks",
-                    message: "15 optional libass-safe vector tracks that follow the guide’s movement and syllable contact points, always within the event limit of a line."
+                    message: "\(KaraokeGuideTrackKind.activeCases.count) optional libass-safe vector tracks and trails that follow the guide’s movement and syllable contact points, always within the event limit of a line."
                 )
             }
             if active {
@@ -160,6 +177,163 @@ struct KaraokeGuideTrackRow: View {
             }
         }
         .controlSize(.small)
+    }
+}
+
+/// 20g: Searchable, category-grouped trail picker popover backed by `KaraokeSearchEngine`.
+struct KaraokeGuideTrackChooser: View {
+    enum CategoryFilter: Hashable, Identifiable {
+        case all
+        case category(KaraokeGuideTrackCategory)
+
+        static let allCases: [CategoryFilter] = [.all] + KaraokeGuideTrackCategory.allCases.map(Self.category)
+
+        var id: String {
+            switch self {
+            case .all: "all"
+            case .category(let cat): cat.rawValue
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .all: "All Categories"
+            case .category(let cat): cat.title
+            }
+        }
+    }
+
+    static let entries: [KaraokeSearchEntry<KaraokeGuideTrackKind>] = KaraokeSearchCatalog.effects.compactMap { item in
+        guard case .track(let kind) = item.value else { return nil }
+        return KaraokeSearchEntry(
+            id: item.id, title: item.title, subtitle: kind.category?.title ?? item.groupTitle,
+            groupTitle: kind.category?.title ?? item.groupTitle, themeBucket: item.themeBucket,
+            keywords: item.keywords, value: kind
+        )
+    }
+
+    static let searchIndex = KaraokeSearchIndex(entries)
+
+    /// Pure filtering helper used by the popover and unit tests.
+    static func filtered(query: String, category: CategoryFilter) -> [KaraokeGuideTrackKind] {
+        let tokens = KaraokeSearchEngine.tokens(query)
+        if !tokens.isEmpty {
+            return KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+        }
+        switch category {
+        case .all: return KaraokeGuideTrackKind.activeCases
+        case .category(let cat): return cat.tracks
+        }
+    }
+
+    let current: KaraokeGuideTrackKind
+    let choose: (KaraokeGuideTrackKind) -> Void
+    @State private var selectedCategory: CategoryFilter = .all
+    @State private var search = ""
+
+    var body: some View {
+        let filtering = !KaraokeSearchEngine.tokens(search).isEmpty
+        let matches = filtering ? KaraokeSearchEngine.search(query: search, in: Self.searchIndex) : nil
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Category", options: CategoryFilter.allCases, selection: $selectedCategory, help: "Filter guide tracks and trails by category") {
+                    $0.title
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .disabled(filtering)
+                KaraokeSearchBar(title: "Search Guide Trails", text: $search, count: matches?.count)
+                    .layoutPriority(1)
+            }
+            .padding(.horizontal, Space.lg)
+            .padding(.top, Space.md)
+            if current.isActive {
+                HStack(spacing: Space.sm) {
+                    Text("Selected: \(current.title)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.sm)
+                    Button("Clear Track", systemImage: "xmark.circle") { choose(.none) }
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, Space.lg)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    if let matches {
+                        if matches.isEmpty {
+                            Label("No matching guide trails", systemImage: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                ForEach(matches) { hit in
+                                    row(hit.item.value, showCategory: true)
+                                }
+                            }
+                        }
+                    } else {
+                        let visibleCategories: [KaraokeGuideTrackCategory] = switch selectedCategory {
+                        case .all: KaraokeGuideTrackCategory.allCases
+                        case .category(let cat): [cat]
+                        }
+                        ForEach(visibleCategories, id: \.self) { category in
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text(category.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityAddTraits(.isHeader)
+                                ForEach(category.tracks, id: \.self) { kind in
+                                    row(kind, showCategory: false)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, Space.lg)
+                .padding(.bottom, Space.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: LayoutMetric.karaokeCardsHeight)
+        }
+        .frame(width: LayoutMetric.sheetCompact)
+    }
+
+    private func row(_ kind: KaraokeGuideTrackKind, showCategory: Bool) -> some View {
+        let isChosen = kind == current
+        return Button { choose(kind) } label: {
+            HStack(alignment: .top, spacing: Space.sm) {
+                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isChosen ? Palette.accent : .secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Space.xs) {
+                        Text(kind.title)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if showCategory, let cat = kind.category {
+                            Text(cat.title)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(kind.help)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.sm)
+            .padding(.vertical, Space.xs)
+            .background(isChosen ? Surface.card : Color.clear, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(kind.title)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .help(kind.help)
     }
 }
 

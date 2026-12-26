@@ -432,7 +432,7 @@ struct KaraokeImpactPresetTests {
         #expect(Set(presets.compactMap { $0.animation[signature: .rotateDown360]?.option }) == Set(KaraokeSignatureFXKind.rotateDown360.options))
         for name in names + Self.categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The pictures of before are not the ones of these effects.
-        #expect(KaraokePreviewSample.version == 13)
+        #expect(KaraokePreviewSample.version == 14)
         // The card of each one shows its impact, also when it waits for held syllables or for the beat.
         for preset in presets {
             var quiet = preset

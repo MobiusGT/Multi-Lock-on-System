@@ -1879,6 +1879,17 @@ Acceptance:
 - [UI] `Milestone20fAppTests`: `KaraokeTransitionEditor` exposes all handoffs grouped into **Classic**, **Motion & Physics**, and **Stylized & Dramatic** with atomic `⌘Z` undo and `CueLockFlags.text` protection; **Two-Line Handoffs** brings the gallery to 495 presets (`KaraokePreviewSample.version == 13`).
 Status: done
 
+### S-149: 80 bounce guide trails (`20g`)
+As a karaoke typesetter, I want 80 additional bounce guide trails (44 general and 36 stylized, trademark-free) that compose cleanly with every built-in/custom guide icon and every `20d` guide movement, browsable through a grouped, searchable trail picker.
+Checkpoint: `20g`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-124, S-126, S-129, S-133, S-140, S-144, S-146
+Acceptance:
+- [unit] `Milestone20gKitTests`: 80 new `KaraokeGuideTrackKind` cases (`R1`–`R80`) across 7 new `KaraokeGuideTrackCategory` groups appended last (all 15 `19w` tracks untouched; 95 active tracks total across 10 categories), backward-compatible `Codable` decode (unknown degrades to `.none`), `.gatx` round-trip safe, deterministic horizontal + vertical scripts respecting `trackColorHex`/`trackOpacity`/`trackWidthPx` and `20d` movements within budget (`<= 5,000` ceiling, `< 1,500` showcase lines, `PlayerRules` clean at 720p/1080p/2160p), `R1`/`R53` clone the active guide icon, `R24`/`R34`/`R80` emit pure `\p1` vector strokes with zero `\fn` tags, 100% byte-for-byte parity on all 495 earlier curated presets, and `20c` fuzzy search + `r1`–`r80` aliases locate all 80 trails and 16 showcase presets without `OwnedWords`.
+- [unit] `Milestone20gRenderTests`: all 80 new trails, all 16 curated **Guide Trails** presets, and `R24`/`R34`/`R80` under strict `inspectASS(allowSystemFontFallback: false)` render cleanly through `libass` (`inspectASS` and `rasterizeASSBitmaps`).
+- [UI] `Milestone20gAppTests`: `KaraokeGuideTrackRow` groups all 95 tracks by category and provides a searchable `KaraokeGuideTrackChooser` popover backed by `KaraokeSearchEngine`, with atomic `⌘Z` undo and `CueLockFlags.text` protection; **Guide Trails** brings the gallery to 511 presets (`KaraokePreviewSample.version == 14`).
+Status: done
+
 ---
 
 ## Seed Data

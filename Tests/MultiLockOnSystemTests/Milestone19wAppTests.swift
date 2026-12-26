@@ -12,7 +12,7 @@ import Testing
 struct Milestone19wRenderTests {
     private static let times = [1.65, 2.0, 2.35, 2.7, 3.05, 3.35]
 
-    @Test("Every 19w bounce guide line track renders cleanly in libass via inspectASS & rasterizeASSBitmaps", arguments: KaraokeGuideTrackKind.activeCases)
+    @Test("Every 19w bounce guide line track renders cleanly in libass via inspectASS & rasterizeASSBitmaps", arguments: KaraokeGuideTrackKind.classicCases)
     func trackInLibass(_ track: KaraokeGuideTrackKind) async throws {
         let icon = try #require(CompositeVectorIcon.animalBounceGuides.first { $0.name == "Black Cat" })
         let anim = KaraokeAnimation(

@@ -7,21 +7,22 @@ import Testing
 struct Milestone19wKitTests {
     // MARK: - 1. 15 Bounce Guide Line Tracks
 
-    @Test("15 active bounce guide line tracks across 3 categories with trademark-free titles")
+    @Test("15 active 19w bounce guide line tracks stay intact across their 3 categories with trademark-free titles")
     func trackCatalog() {
-        #expect(KaraokeGuideTrackKind.activeCases.count == 15)
-        #expect(KaraokeGuideTrackKind.allCases.count == 16)
-        #expect(KaraokeGuideTrackCategory.allCases.count == 3)
-        #expect(KaraokeGuideTrackCategory.allCases.map(\.tracks.count) == [5, 5, 5])
-        #expect(Set(KaraokeGuideTrackKind.allCases.map(\.title)).count == 16)
-        for kind in KaraokeGuideTrackKind.activeCases {
+        #expect(KaraokeGuideTrackKind.classicCases.count == 15)
+        #expect(KaraokeGuideTrackKind.activeCases.count == 95)
+        #expect(KaraokeGuideTrackKind.allCases.count == 96)
+        #expect(KaraokeGuideTrackCategory.classicCases.count == 3)
+        #expect(KaraokeGuideTrackCategory.classicCases.map(\.tracks.count) == [5, 5, 5])
+        #expect(Set(KaraokeGuideTrackKind.allCases.map(\.title)).count == 96)
+        for kind in KaraokeGuideTrackKind.classicCases {
             #expect(kind.isActive && kind.category != nil && !kind.title.isEmpty && !kind.help.isEmpty)
             #expect(OwnedWords.found(in: kind.title) == [], "\(kind.title)")
         }
         #expect(KaraokeGuideTrackKind.none.isActive == false && KaraokeGuideTrackKind.none.category == nil)
     }
 
-    @Test("All 15 bounce guide tracks emit libass-safe events within the event budget across resolutions & orientations", arguments: KaraokeGuideTrackKind.activeCases)
+    @Test("All 15 bounce guide tracks emit libass-safe events within the event budget across resolutions & orientations", arguments: KaraokeGuideTrackKind.classicCases)
     func allGuideTracksLibassAndBudget(_ track: KaraokeGuideTrackKind) throws {
         let baseMotion = KaraokeGuideMotion(squashes: true, flashes: false, opticalHitboxEnabled: true, trackKind: .none)
         let trackMotion = KaraokeGuideMotion(
@@ -261,7 +262,7 @@ struct Milestone19wKitTests {
 
         // Full coverage of all 15 tracks and all 13 FX
         let coveredTracks = Set(presets.compactMap { $0.animation.guideMotion?.trackKind }.filter(\.isActive))
-        #expect(coveredTracks == Set(KaraokeGuideTrackKind.activeCases))
+        #expect(coveredTracks == Set(KaraokeGuideTrackKind.classicCases))
         let coveredFX = Set(presets.flatMap(\.animation.foodAnimalFX).map(\.kind))
         #expect(coveredFX == Set(KaraokeFoodAnimalFXKind.allCases))
         let guideNames = Set(presets.compactMap { $0.animation.guideIcon?.name })

@@ -28,6 +28,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case lineScenes
     // 20f
     case twoLineHandoffs
+    // 20g
+    case guideTrails
 
     public var title: String {
         switch self {
@@ -77,6 +79,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .guideMovements: "Guide Movements"
         case .lineScenes: "Line Scenes"
         case .twoLineHandoffs: "Two-Line Handoffs"
+        case .guideTrails: "Guide Trails"
         }
     }
 
@@ -113,6 +116,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
             own = KaraokeAnimationPreset.lineScenes
         } else if category == .twoLineHandoffs {
             own = KaraokeAnimationPreset.twoLineHandoffs
+        } else if category == .guideTrails {
+            own = KaraokeAnimationPreset.guideTrails
         } else {
             let early = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
             let guides = KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]

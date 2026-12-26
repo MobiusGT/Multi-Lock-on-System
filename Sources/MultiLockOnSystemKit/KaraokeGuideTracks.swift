@@ -3,17 +3,35 @@ import Foundation
 
 // MARK: - 19w Optional bounce guide line tracks & trails
 
-/// Three families for the 15 optional bounce guide tracks that follow the guide's path.
+/// Families for the optional bounce guide tracks and trails that follow the guide's path.
 public enum KaraokeGuideTrackCategory: String, CaseIterable, Codable, Sendable {
     case motionLight
     case elementalAction
     case playfulStylized
+    // 20g: 44 general + 36 stylized bounce guide trails (appended last)
+    case motion
+    case nature
+    case japanese
+    case magicGothic
+    case mechaCyber
+    case gamesCute
+    case stylized
+
+    /// The original 3 categories from 19w.
+    public static let classicCases: [KaraokeGuideTrackCategory] = [.motionLight, .elementalAction, .playfulStylized]
 
     public var title: String {
         switch self {
         case .motionLight: "Motion & Light"
         case .elementalAction: "Elemental & Action"
         case .playfulStylized: "Playful & Stylized"
+        case .motion: "Motion"
+        case .nature: "Nature"
+        case .japanese: "Japanese"
+        case .magicGothic: "Magic & Gothic"
+        case .mechaCyber: "Mecha & Cyber"
+        case .gamesCute: "Games & Cute"
+        case .stylized: "Stylized"
         }
     }
 
@@ -25,29 +43,127 @@ public enum KaraokeGuideTrackCategory: String, CaseIterable, Codable, Sendable {
 /// Optional libass-safe `\p1` trail or guide line following the bouncing guide's path and syllable contact points.
 public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
     case none
-    // Motion & Light (5)
+    // Motion & Light (5 — 19w)
     case dottedBreadcrumbArc
     case glowingCometRibbon
     case prismaticRainbowArc
     case stardustSparkleCrumbs
     case neonLaserSightline
-    // Elemental & Action (5)
+    // Elemental & Action (5 — 19w)
     case lightningTether
     case fireSmokeExhaust
     case waterDropletWake
     case sakuraFeatherWake
     case sumiEInkBrushstroke
-    // Playful & Stylized (5)
+    // Playful & Stylized (5 — 19w)
     case musicalStaffWire
     case pawprintSteppingTrail
     case retroPixelBreadcrumbs
     case rollercoasterRailTrack
     case heartbeatWaveformLine
+    // 20g: Motion (8 — R1–R8)
+    case afterimages
+    case machRings
+    case doubleHelix
+    case contrail
+    case tireMarks
+    case lightWall
+    case brokenTracerDashes
+    case smearFrame
+    // 20g: Nature (9 — R9–R17)
+    case iceSlide
+    case growingVineWithFlowers
+    case lavaCrack
+    case sandPlume
+    case riverOfStars
+    case burningFuse
+    case snowPrints
+    case tallGrassParting
+    case mossAndMushrooms
+    // 20g: Japanese (8 — R18–R25)
+    case redThread
+    case prayerBeads
+    case sacredRopePaperStreamers
+    case lanternString
+    case floatingRiverLanterns
+    case carpStreamers
+    case fallingKana
+    case woodenSandalPrints
+    // 20g: Magic & Gothic (5 — R26–R30)
+    case runeSteppingPlates
+    case gymnastRibbon
+    case clockTicks
+    case spiderSilk
+    case drippingShadow
+    // 20g: Mecha & Cyber (6 — R31–R36)
+    case circuitTrace
+    case thrusterDiamonds
+    case hexPlates
+    case binaryStream
+    case chainLinks
+    case hazardTape
+    // 20g: Games & Cute (8 — R37–R44)
+    case popUpPlatforms
+    case coinLine
+    case treasureMapDashes
+    case fallingDominoes
+    case yarn
+    case runningStitch
+    case crayonScribble
+    case fairyLights
+    // 20g: Stylized (36 — R45–R80)
+    case splittingComet
+    case braidedCord
+    case bloomAndWitherSteps
+    case fishShapedWaves
+    case sootCarryingStarCandy
+    case railsOverWater
+    case railsIntoTheStars
+    case redTaillightStreaks
+    case overclockedAfterimages
+    case windingSerpentRoad
+    case rubberArmStretch
+    case sandStream
+    case wireAndGasJets
+    case pinkGumLine
+    case zigzagThunderStep
+    case iceWallSurge
+    case shadowRiderSmoke
+    case pipeSmokeRibbon
+    case riverOfLivingLight
+    case goldenButterflies
+    case dreamParade
+    case blueFlowerPath
+    case greenSpiralBore
+    case unravelingRedSeam
+    case puzzlePiecePath
+    case skateTracings
+    case rainbowAirCurrent
+    case gondolaWake
+    case tankTreads
+    case redCellStream
+    case musketRow
+    case utilityPoles
+    case paperBirdSwarm
+    case spinningTopGroove
+    case triangleEmbers
+    case notebookScrawl
 
-    /// All 15 active tracks, excluding `.none`.
+    /// All 95 active tracks and trails, excluding `.none`.
     public static let activeCases: [KaraokeGuideTrackKind] = allCases.filter { $0 != .none }
+    /// The original 15 active tracks from 19w.
+    public static let classicCases: [KaraokeGuideTrackKind] = Array(activeCases.prefix(15))
+    /// The 80 bounce guide trails (`R1–R80`) added in 20g.
+    public static let extendedCases: [KaraokeGuideTrackKind] = Array(activeCases.dropFirst(15))
     /// Unambiguous non-`.none` check (avoids `Optional.none` ambiguity when chained).
     public var isActive: Bool { self != .none }
+    /// Whether this track is one of the 80 `R1–R80` bounce guide trails added in 20g.
+    public var isExtended: Bool {
+        switch category {
+        case .motion, .nature, .japanese, .magicGothic, .mechaCyber, .gamesCute, .stylized: true
+        default: false
+        }
+    }
 
     public var category: KaraokeGuideTrackCategory? {
         switch self {
@@ -58,6 +174,25 @@ public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
             .elementalAction
         case .musicalStaffWire, .pawprintSteppingTrail, .retroPixelBreadcrumbs, .rollercoasterRailTrack, .heartbeatWaveformLine:
             .playfulStylized
+        case .afterimages, .machRings, .doubleHelix, .contrail, .tireMarks, .lightWall, .brokenTracerDashes, .smearFrame:
+            .motion
+        case .iceSlide, .growingVineWithFlowers, .lavaCrack, .sandPlume, .riverOfStars, .burningFuse, .snowPrints, .tallGrassParting, .mossAndMushrooms:
+            .nature
+        case .redThread, .prayerBeads, .sacredRopePaperStreamers, .lanternString, .floatingRiverLanterns, .carpStreamers, .fallingKana, .woodenSandalPrints:
+            .japanese
+        case .runeSteppingPlates, .gymnastRibbon, .clockTicks, .spiderSilk, .drippingShadow:
+            .magicGothic
+        case .circuitTrace, .thrusterDiamonds, .hexPlates, .binaryStream, .chainLinks, .hazardTape:
+            .mechaCyber
+        case .popUpPlatforms, .coinLine, .treasureMapDashes, .fallingDominoes, .yarn, .runningStitch, .crayonScribble, .fairyLights:
+            .gamesCute
+        case .splittingComet, .braidedCord, .bloomAndWitherSteps, .fishShapedWaves, .sootCarryingStarCandy, .railsOverWater,
+             .railsIntoTheStars, .redTaillightStreaks, .overclockedAfterimages, .windingSerpentRoad, .rubberArmStretch, .sandStream,
+             .wireAndGasJets, .pinkGumLine, .zigzagThunderStep, .iceWallSurge, .shadowRiderSmoke, .pipeSmokeRibbon,
+             .riverOfLivingLight, .goldenButterflies, .dreamParade, .blueFlowerPath, .greenSpiralBore, .unravelingRedSeam,
+             .puzzlePiecePath, .skateTracings, .rainbowAirCurrent, .gondolaWake, .tankTreads, .redCellStream, .musketRow,
+             .utilityPoles, .paperBirdSwarm, .spinningTopGroove, .triangleEmbers, .notebookScrawl:
+            .stylized
         }
     }
 
@@ -79,6 +214,93 @@ public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
         case .retroPixelBreadcrumbs: "Retro 8-Bit Pixel Breadcrumbs"
         case .rollercoasterRailTrack: "Stylized Rail Track"
         case .heartbeatWaveformLine: "Heartbeat Waveform Line"
+        // R1–R8
+        case .afterimages: "Afterimages"
+        case .machRings: "Mach Rings"
+        case .doubleHelix: "Double Helix"
+        case .contrail: "Contrail"
+        case .tireMarks: "Tire Marks"
+        case .lightWall: "Light Wall"
+        case .brokenTracerDashes: "Broken Tracer Dashes"
+        case .smearFrame: "Smear Frame"
+        // R9–R17
+        case .iceSlide: "Ice Slide"
+        case .growingVineWithFlowers: "Growing Vine with Flowers"
+        case .lavaCrack: "Lava Crack"
+        case .sandPlume: "Sand Plume"
+        case .riverOfStars: "River of Stars"
+        case .burningFuse: "Burning Fuse"
+        case .snowPrints: "Snow Prints"
+        case .tallGrassParting: "Tall Grass Parting"
+        case .mossAndMushrooms: "Moss and Mushrooms"
+        // R18–R25
+        case .redThread: "Red Thread"
+        case .prayerBeads: "Prayer Beads"
+        case .sacredRopePaperStreamers: "Sacred Rope with Paper Streamers"
+        case .lanternString: "Lantern String"
+        case .floatingRiverLanterns: "Floating River Lanterns"
+        case .carpStreamers: "Carp Streamers"
+        case .fallingKana: "Falling Kana"
+        case .woodenSandalPrints: "Wooden Sandal Prints"
+        // R26–R30
+        case .runeSteppingPlates: "Rune Stepping Plates"
+        case .gymnastRibbon: "Gymnast Ribbon"
+        case .clockTicks: "Clock Ticks"
+        case .spiderSilk: "Spider Silk"
+        case .drippingShadow: "Dripping Shadow"
+        // R31–R36
+        case .circuitTrace: "Circuit Trace"
+        case .thrusterDiamonds: "Thruster Diamonds"
+        case .hexPlates: "Hex Plates"
+        case .binaryStream: "Binary Stream"
+        case .chainLinks: "Chain Links"
+        case .hazardTape: "Hazard Tape"
+        // R37–R44
+        case .popUpPlatforms: "Pop-Up Platforms"
+        case .coinLine: "Coin Line"
+        case .treasureMapDashes: "Treasure Map Dashes"
+        case .fallingDominoes: "Falling Dominoes"
+        case .yarn: "Yarn"
+        case .runningStitch: "Running Stitch"
+        case .crayonScribble: "Crayon Scribble"
+        case .fairyLights: "Fairy Lights"
+        // R45–R80
+        case .splittingComet: "Splitting Comet"
+        case .braidedCord: "Braided Cord"
+        case .bloomAndWitherSteps: "Bloom and Wither Steps"
+        case .fishShapedWaves: "Fish-Shaped Waves"
+        case .sootCarryingStarCandy: "Soot Carrying Star Candy"
+        case .railsOverWater: "Rails over Water"
+        case .railsIntoTheStars: "Rails into the Stars"
+        case .redTaillightStreaks: "Red Taillight Streaks"
+        case .overclockedAfterimages: "Overclocked Afterimages"
+        case .windingSerpentRoad: "Winding Serpent Road"
+        case .rubberArmStretch: "Rubber Arm Stretch"
+        case .sandStream: "Sand Stream"
+        case .wireAndGasJets: "Wire and Gas Jets"
+        case .pinkGumLine: "Pink Gum Line"
+        case .zigzagThunderStep: "Zigzag Thunder Step"
+        case .iceWallSurge: "Ice Wall Surge"
+        case .shadowRiderSmoke: "Shadow Rider Smoke"
+        case .pipeSmokeRibbon: "Pipe-Smoke Ribbon"
+        case .riverOfLivingLight: "River of Living Light"
+        case .goldenButterflies: "Golden Butterflies"
+        case .dreamParade: "Dream Parade"
+        case .blueFlowerPath: "Blue Flower Path"
+        case .greenSpiralBore: "Green Spiral Bore"
+        case .unravelingRedSeam: "Unraveling Red Seam"
+        case .puzzlePiecePath: "Puzzle-Piece Path"
+        case .skateTracings: "Skate Tracings"
+        case .rainbowAirCurrent: "Rainbow Air Current"
+        case .gondolaWake: "Gondola Wake"
+        case .tankTreads: "Tank Treads"
+        case .redCellStream: "Red Cell Stream"
+        case .musketRow: "Musket Row"
+        case .utilityPoles: "Utility Poles"
+        case .paperBirdSwarm: "Paper Bird Swarm"
+        case .spinningTopGroove: "Spinning Top Groove"
+        case .triangleEmbers: "Triangle Embers"
+        case .notebookScrawl: "Notebook Scrawl"
         }
     }
 
@@ -100,13 +322,104 @@ public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
         case .retroPixelBreadcrumbs: "Chunky 8-bit quantized pixel blocks tracing the jump"
         case .rollercoasterRailTrack: "Twin stylized track rails with perpendicular cross-ties"
         case .heartbeatWaveformLine: "Audio-reactive waveform line driven by RMS loudness and beats, with a smooth heartbeat fallback"
+        // R1–R8
+        case .afterimages: "Fading copies of the active guide icon trailing along the hop arc"
+        case .machRings: "Angled supersonic pressure rings expanding behind the guide"
+        case .doubleHelix: "Two intertwining glowing sine strands twisting along the hop path"
+        case .contrail: "Twin wispy high-altitude vapor ribbons thinning and fading behind"
+        case .tireMarks: "Paired dark rubber tread skid marks stamped along the baseline"
+        case .lightWall: "A solid glowing vertical ribbon wall remaining upright behind the guide"
+        case .brokenTracerDashes: "Crisp staggered high-speed dashed tracer bars"
+        case .smearFrame: "A stretched, curved motion-blur wedge snapping between hops"
+        // R9–R17
+        case .iceSlide: "Crystalline pale-cyan ice ramp with frost glints forming beneath the arc"
+        case .growingVineWithFlowers: "Curling green vine unfurling behind with tiny blooming blossoms"
+        case .lavaCrack: "Glowing molten fissure line splitting beneath the path with ember sparks"
+        case .sandPlume: "Warm ochre dust clouds kicking up at every landing and hop"
+        case .riverOfStars: "Flowing translucent twilight band packed with twinkling star motes"
+        case .burningFuse: "Braided cord with a crackling spark head sizzling along the arc"
+        case .snowPrints: "Soft indented white-blue footprints fading in snow"
+        case .tallGrassParting: "Layered green grass blades leaning outward as the guide passes"
+        case .mossAndMushrooms: "Velvety moss patches with tiny capped mushrooms sprouting on landings"
+        // R18–R25
+        case .redThread: "Continuous taut crimson thread tied from the first syllable through the guide to the last"
+        case .prayerBeads: "Strung wooden or jade orb beads trailing in a smooth catenary curve"
+        case .sacredRopePaperStreamers: "Twisted braided shrine rope with zigzag white paper streamers"
+        case .lanternString: "Festive wire strung with glowing miniature paper lanterns"
+        case .floatingRiverLanterns: "Soft warm square lanterns drifting gently along the baseline"
+        case .carpStreamers: "Colorful miniature carp windsocks fluttering in the wake"
+        case .fallingKana: "Stylized vector kana-inspired brush strokes drifting downward"
+        case .woodenSandalPrints: "Paired two-tooth wooden sandal imprint stamps along the line"
+        // R26–R30
+        case .runeSteppingPlates: "Glowing geometric sigil discs flaring under each landing"
+        case .gymnastRibbon: "Wide flowing satin ribbon twisting in smooth S-curves"
+        case .clockTicks: "Arcing dial ticks and tiny hand notches marking each hop"
+        case .spiderSilk: "Delicate shimmering silver web strands linking consecutive landing points"
+        case .drippingShadow: "Inky black tendrils dripping softly downward from the path"
+        // R31–R36
+        case .circuitTrace: "Orthogonal copper circuit traces with glowing solder-pad nodes"
+        case .thrusterDiamonds: "Pulsing shock-diamond exhaust cones trailing each jump"
+        case .hexPlates: "Interlocking hexagonal tiles illuminating beneath each landing"
+        case .binaryStream: "Crisp vector binary bit-blocks streaming along the arc"
+        case .chainLinks: "Interlocking metallic chain links draping across the hop curve"
+        case .hazardTape: "Diagonal yellow-and-black caution stripe ribbon unfurling beneath"
+        // R37–R44
+        case .popUpPlatforms: "Classic floating tiled ledges snapping into place under landings"
+        case .coinLine: "Arc of gleaming spinning gold coins tracing the parabola"
+        case .treasureMapDashes: "Parchment-ink dashed route ending in a bold X on the last syllable"
+        case .fallingDominoes: "Row of upright domino tiles tipping forward as the guide passes"
+        case .yarn: "Soft looped wool thread unspooling loosely behind the guide"
+        case .runningStitch: "Neat dashed needlework seam stitching along the hop line"
+        case .crayonScribble: "Textured wobbly multi-stroke wax crayon arc"
+        case .fairyLights: "Delicate dark wire draped with warm glowing micro-bulbs"
+        // R45–R80
+        case .splittingComet: "Luminous twin-tailed comet streak splitting into cyan and rose forks"
+        case .braidedCord: "Multicolor woven braided cord twisting cleanly across syllables"
+        case .bloomAndWitherSteps: "Tiny flowers bloom brightly on landing, then gently wilt and fade"
+        case .fishShapedWaves: "Lively azure wave crests sculpted like leaping water-fish"
+        case .sootCarryingStarCandy: "Tiny fuzzy soot specks carrying pastel star-shaped candies"
+        case .railsOverWater: "Submerged twin train rails shimmering with shallow water ripples"
+        case .railsIntoTheStars: "Glowing twin railway tracks arching upward into starry mist"
+        case .redTaillightStreaks: "Long glowing crimson light-trails streaking smoothly through curves"
+        case .overclockedAfterimages: "Staggered guide silhouettes stepping through neon rainbow hues"
+        case .windingSerpentRoad: "Long golden-emerald winding causeway above wispy clouds"
+        case .rubberArmStretch: "Elastic snapping band stretching from the previous syllable and rebounding"
+        case .sandStream: "Cohesive ribbon of swirling golden sand grains flowing continuously"
+        case .wireAndGasJets: "Taut twin steel cables paired with white pressurized gas puffs"
+        case .pinkGumLine: "Glossy stretchy magenta-pink elastic strand linking landings"
+        case .zigzagThunderStep: "Sharp electric-gold jagged lightning zigzags snapping point to point"
+        case .iceWallSurge: "Jagged glacial ice spires erupting upward along the wake"
+        case .shadowRiderSmoke: "Billowing jet-black smoke wisps edged with faint violet shimmer"
+        case .pipeSmokeRibbon: "Ornate curling indigo-violet smoke tendrils with delicate loops"
+        case .riverOfLivingLight: "Serene pale-emerald luminescent stream pulsing with drifting motes"
+        case .goldenButterflies: "Fluttering warm gold butterflies scattering along the arc"
+        case .dreamParade: "Whimsical procession of tiny colorful carnival pennants and sparkles"
+        case .blueFlowerPath: "Delicate sky-blue petals blooming cleanly along every landing"
+        case .greenSpiralBore: "Rotating emerald drill-helix rings spiraling forward through the arc"
+        case .unravelingRedSeam: "Glowing crimson thread unraveling with crisp spark snips"
+        case .puzzlePiecePath: "Interlocking cobalt puzzle tiles snapping together under the guide"
+        case .skateTracings: "Crisp twin silver ice-blade arcs etched into shimmering frost"
+        case .rainbowAirCurrent: "Luminous translucent rainbow thermal ribbons curling behind"
+        case .gondolaWake: "Gentle V-shaped turquoise canal ripples fanning behind the guide"
+        case .tankTreads: "Chunky twin armored track imprints rolling cleanly along the baseline"
+        case .redCellStream: "Buoyant crimson biconcave discs drifting through a soft rose flow"
+        case .musketRow: "Slender antique silhouettes forming a neat rhythmic row behind the arc"
+        case .utilityPoles: "Silhouette power poles connected by gently swaying overhead wires"
+        case .paperBirdSwarm: "Tiny crisp white folded paper birds fluttering out in formation"
+        case .spinningTopGroove: "Concentric carved stadium rings trailing sparks behind each landing"
+        case .triangleEmbers: "Bold flat geometric pink-and-teal triangular flame shards"
+        case .notebookScrawl: "Faint ruled-paper stripes with crisp handwritten ink-stroke marks"
         }
     }
 
     /// Whether this track deals varied silhouettes or arc patterns through `KaraokeEffectVariationEngine`.
     public var usesVariation: Bool {
         switch self {
-        case .lightningTether, .stardustSparkleCrumbs, .fireSmokeExhaust, .waterDropletWake, .sakuraFeatherWake, .sumiEInkBrushstroke:
+        case .lightningTether, .stardustSparkleCrumbs, .fireSmokeExhaust, .waterDropletWake, .sakuraFeatherWake, .sumiEInkBrushstroke,
+             .growingVineWithFlowers, .lavaCrack, .sandPlume, .riverOfStars, .burningFuse, .tallGrassParting, .mossAndMushrooms,
+             .fallingKana, .drippingShadow, .binaryStream, .crayonScribble, .bloomAndWitherSteps, .sootCarryingStarCandy,
+             .sandStream, .zigzagThunderStep, .iceWallSurge, .shadowRiderSmoke, .goldenButterflies, .blueFlowerPath,
+             .paperBirdSwarm, .triangleEmbers, .notebookScrawl:
             true
         default:
             false
@@ -184,7 +497,7 @@ extension KaraokeLineAnimator {
         var out: [KaraokeAnimatedEvent] = []
         let perHopCap = max(1, budget / max(1, hops.count))
 
-        for hop in hops {
+        for (hopPos, hop) in hops.enumerated() {
             let remaining = budget - out.count
             guard remaining > 0 else { break }
             let hopLimit = min(remaining, max(1, perHopCap))
@@ -222,6 +535,13 @@ extension KaraokeLineAnimator {
                 made = emitRollercoasterRailTrack(hop: hop, color: primaryColor, opacity: baseOpacity, width: baseWidth, layer: trackLayer, limit: hopLimit)
             case .heartbeatWaveformLine:
                 made = emitHeartbeatWaveform(hop: hop, color: primaryColor, opacity: baseOpacity, width: baseWidth, layer: trackLayer, limit: hopLimit)
+            default:
+                let ctx = KaraokeGuideTrailContext(
+                    hops: hops, hop: hop, hopPosition: hopPos, isFirstHop: hopPos == 0, isLastHop: hopPos == hops.count - 1,
+                    color: primaryColor, customColor: customColor, opacity: baseOpacity, width: baseWidth,
+                    layer: trackLayer, engine: engine, guide: guide, sungColor: sungColor, limit: hopLimit
+                )
+                made = kind.category == .stylized ? emitStylizedGuideTrail(kind, ctx: ctx) : emitGeneralGuideTrail(kind, ctx: ctx)
             }
             out.append(contentsOf: made.prefix(remaining))
         }
@@ -231,7 +551,7 @@ extension KaraokeLineAnimator {
     private func defaultTrackColor(for kind: KaraokeGuideTrackKind, sungColor: String) -> String {
         func code(_ hex: String) -> String { ASSExporter.assColorCode(fromHex: hex) ?? sungColor }
         switch kind {
-        case .none, .dottedBreadcrumbArc, .glowingCometRibbon, .prismaticRainbowArc:
+        case .none, .dottedBreadcrumbArc, .glowingCometRibbon, .prismaticRainbowArc, .afterimages, .overclockedAfterimages:
             return sungColor
         case .stardustSparkleCrumbs: return code("#FFE57F")
         case .neonLaserSightline: return code("#3CF2FF")
@@ -245,19 +565,104 @@ extension KaraokeLineAnimator {
         case .retroPixelBreadcrumbs: return code("#5CF2A0")
         case .rollercoasterRailTrack: return code("#D8E2F0")
         case .heartbeatWaveformLine: return code("#FF5C8A")
+        // R2–R8 Motion
+        case .machRings: return code("#9CF4FF")
+        case .doubleHelix: return code("#FF6CE6")
+        case .contrail: return code("#E4F2FF")
+        case .tireMarks: return code("#2E313B")
+        case .lightWall: return code("#38E8FF")
+        case .brokenTracerDashes: return code("#FFCE47")
+        case .smearFrame: return code("#FF8C52")
+        // R9–R17 Nature
+        case .iceSlide: return code("#8BEBFF")
+        case .growingVineWithFlowers: return code("#48C768")
+        case .lavaCrack: return code("#FF4D1F")
+        case .sandPlume: return code("#D9A86C")
+        case .riverOfStars: return code("#4C5BFF")
+        case .burningFuse: return code("#B88958")
+        case .snowPrints: return code("#DDF4FF")
+        case .tallGrassParting: return code("#3FA854")
+        case .mossAndMushrooms: return code("#4D9E5B")
+        // R18–R25 Japanese
+        case .redThread: return code("#E62E43")
+        case .prayerBeads: return code("#42B883")
+        case .sacredRopePaperStreamers: return code("#D9B26F")
+        case .lanternString: return code("#FF5C47")
+        case .floatingRiverLanterns: return code("#FFD07A")
+        case .carpStreamers: return code("#F04E4E")
+        case .fallingKana: return code("#F0E6FF")
+        case .woodenSandalPrints: return code("#B58052")
+        // R26–R30 Magic & Gothic
+        case .runeSteppingPlates: return code("#A678FF")
+        case .gymnastRibbon: return code("#FF68B4")
+        case .clockTicks: return code("#F2CF78")
+        case .spiderSilk: return code("#DCE8F5")
+        case .drippingShadow: return code("#201B2B")
+        // R31–R36 Mecha & Cyber
+        case .circuitTrace: return code("#2CE6A8")
+        case .thrusterDiamonds: return code("#4EDBFF")
+        case .hexPlates: return code("#47C7FF")
+        case .binaryStream: return code("#42FF8E")
+        case .chainLinks: return code("#A8B7CC")
+        case .hazardTape: return code("#FFD426")
+        // R37–R44 Games & Cute
+        case .popUpPlatforms: return code("#68C959")
+        case .coinLine: return code("#FFD53D")
+        case .treasureMapDashes: return code("#C98E4B")
+        case .fallingDominoes: return code("#F2F4F8")
+        case .yarn: return code("#FF82A9")
+        case .runningStitch: return code("#FFF0C9")
+        case .crayonScribble: return code("#FF6B5C")
+        case .fairyLights: return code("#FFE58F")
+        // R45–R80 Stylized
+        case .splittingComet: return code("#54F2FF")
+        case .braidedCord: return code("#E84359")
+        case .bloomAndWitherSteps: return code("#FF7DB8")
+        case .fishShapedWaves: return code("#3DBEFF")
+        case .sootCarryingStarCandy: return code("#FFE07A")
+        case .railsOverWater: return code("#62D2E8")
+        case .railsIntoTheStars: return code("#8FA8FF")
+        case .redTaillightStreaks: return code("#FF2942")
+        case .windingSerpentRoad: return code("#4CC985")
+        case .rubberArmStretch: return code("#F2C29B")
+        case .sandStream: return code("#E6B86A")
+        case .wireAndGasJets: return code("#C2CEDE")
+        case .pinkGumLine: return code("#FF52B8")
+        case .zigzagThunderStep: return code("#FFE047")
+        case .iceWallSurge: return code("#7AE8FF")
+        case .shadowRiderSmoke: return code("#8F5BFF")
+        case .pipeSmokeRibbon: return code("#7D6BFF")
+        case .riverOfLivingLight: return code("#6BFFB8")
+        case .goldenButterflies: return code("#FFD454")
+        case .dreamParade: return code("#FF75B5")
+        case .blueFlowerPath: return code("#66C2FF")
+        case .greenSpiralBore: return code("#38EB8A")
+        case .unravelingRedSeam: return code("#F02E4C")
+        case .puzzlePiecePath: return code("#3B84FF")
+        case .skateTracings: return code("#D6ECFF")
+        case .rainbowAirCurrent: return code("#FF6B9D")
+        case .gondolaWake: return code("#4AE0D8")
+        case .tankTreads: return code("#5B635E")
+        case .redCellStream: return code("#E6324B")
+        case .musketRow: return code("#C9A96E")
+        case .utilityPoles: return code("#2D3042")
+        case .paperBirdSwarm: return code("#F5F7FA")
+        case .spinningTopGroove: return code("#5CC4FF")
+        case .triangleEmbers: return code("#FF4D94")
+        case .notebookScrawl: return code("#2C3240")
         }
     }
 
     // MARK: Track alpha & placement helpers
 
-    private static func assAlpha(_ opacity: Double) -> String {
+    static func assAlpha(_ opacity: Double) -> String {
         let clamped = min(max(opacity, 0), 1)
         let byte = min(255, max(0, Int(((1 - clamped) * 255).rounded())))
         return String(format: "&H%02X&", byte)
     }
 
     /// Converts script-space closed contours into an integer `\p1` drawing with exact `\an5\pos` center so libass aligns every vertex cleanly.
-    private static func placedDrawing(_ contours: [[CGPoint]]) -> (center: CGPoint, drawing: String)? {
+    static func placedDrawing(_ contours: [[CGPoint]]) -> (center: CGPoint, drawing: String)? {
         let valid = contours.compactMap { pts -> [(Int, Int)]? in
             guard pts.count >= 3 else { return nil }
             let rounded = pts.compactMap { pt -> (Int, Int)? in
@@ -286,7 +691,7 @@ extension KaraokeLineAnimator {
     }
 
     /// Builds a closed variable-width ribbon contour along `centerline` with half-widths `halfWidths`.
-    private static func ribbonContour(_ centerline: [CGPoint], halfWidths: [Double]) -> [CGPoint] {
+    static func ribbonContour(_ centerline: [CGPoint], halfWidths: [Double]) -> [CGPoint] {
         guard centerline.count >= 2, centerline.count == halfWidths.count else { return [] }
         var left: [CGPoint] = [], right: [CGPoint] = []
         for idx in centerline.indices {
@@ -302,7 +707,7 @@ extension KaraokeLineAnimator {
         return left + right.reversed()
     }
 
-    private static func discPoints(center: CGPoint, radius: Double, sides: Int = 10) -> [CGPoint] {
+    static func discPoints(center: CGPoint, radius: Double, sides: Int = 10) -> [CGPoint] {
         let r = max(1, radius)
         return (0..<sides).map { i in
             let a = Double(i) * 2 * .pi / Double(sides)
@@ -310,13 +715,13 @@ extension KaraokeLineAnimator {
         }
     }
 
-    private static func rotatedBox(center: CGPoint, halfW: Double, halfH: Double, angle: Double) -> [CGPoint] {
+    static func rotatedBox(center: CGPoint, halfW: Double, halfH: Double, angle: Double) -> [CGPoint] {
         let c = cos(angle), s = sin(angle)
         let corners = [(-halfW, -halfH), (halfW, -halfH), (halfW, halfH), (-halfW, halfH)]
         return corners.map { (x, y) in CGPoint(x: center.x + x * c - y * s, y: center.y + x * s + y * c) }
     }
 
-    private func clampWindow(_ startCs: Int, _ endCs: Int, minSpan: Int = 4) -> (Int, Int)? {
+    func clampWindow(_ startCs: Int, _ endCs: Int, minSpan: Int = 4) -> (Int, Int)? {
         let s = max(0, min(startCs, durationCs))
         let e = max(s, min(endCs, durationCs))
         if e - s >= minSpan { return (s, e) }
@@ -324,7 +729,7 @@ extension KaraokeLineAnimator {
         return expanded > s ? (s, expanded) : nil
     }
 
-    private func staticEvent(
+    func staticEvent(
         window: (Int, Int), layer: Int, contours: [[CGPoint]], color: String, opacity: Double, blur: Double = 0, fadeInMs: Int = 40, fadeOutMs: Int = 180, extraTags: String = ""
     ) -> KaraokeAnimatedEvent? {
         guard let placed = Self.placedDrawing(contours) else { return nil }

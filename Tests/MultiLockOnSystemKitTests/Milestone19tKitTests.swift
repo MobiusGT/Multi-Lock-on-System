@@ -9,7 +9,7 @@ struct Milestone19tKitTests {
         let presets = KaraokePresetCategory.iconic.flatMap(\.presets)
         let signatures = presets.flatMap(\.animation.signatures)
         let stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 41 && KaraokePreviewSample.version == 13)
+        #expect(presets.count == 41 && KaraokePreviewSample.version == 14)
         #expect(KaraokeSignatureFXKind.allCases[22] == .rotateDown360 && KaraokeWholeLineTransition.allCases[6] == .crossWipeCurtain)
         #expect(Set(signatures.map(\.kind)) == Set(KaraokeSignatureFXKind.allCases[23..<36]))
         #expect(Set(stages.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases[7..<21]))

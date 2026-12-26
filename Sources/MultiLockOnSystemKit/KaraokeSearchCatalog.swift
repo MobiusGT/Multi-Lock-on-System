@@ -63,7 +63,7 @@ extension KaraokePresetCategory {
         case .retroPop, .retroOVA, .gamingArcadeTabletop: .gaming
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
-        case .lineHandoffs, .guideMovements, .twoLineHandoffs: .action
+        case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails: .action
         case .lineScenes: .music
         }
     }
@@ -108,6 +108,7 @@ extension KaraokePresetCategory {
         case .guideMovements: "bounce guide motion movement"
         case .lineScenes: "scene stage backdrop background scenery setting"
         case .twoLineHandoffs: "two lines handoff relay swap choreography transition"
+        case .guideTrails: "bounce guide trail track path wake ribbon"
         }
     }
 }
@@ -146,7 +147,9 @@ public enum KaraokeSearchCatalog {
         tags += [animation.guideIcon, animation.particles?.icon, animation.backdrop?.icon].compactMap { $0?.name }
         if let motion = animation.guideMotion {
             if motion.movement != .classicHop { tags += [motion.movement.title, motion.movement.info.tags, motion.movement.help] }
-            if motion.trackKind.isActive { tags.append(motion.trackKind.title) }
+            if motion.trackKind.isActive {
+                tags += [motion.trackKind.title, motion.trackKind.help, motion.trackKind.category?.title ?? ""]
+            }
             if motion.impact.isActive { tags.append(motion.impact.kind.title) }
             if motion.flutterDrop != nil { tags.append("Butterfly Flutter-Drop") }
         }
@@ -222,11 +225,17 @@ public enum KaraokeSearchCatalog {
         }
         for track in KaraokeGuideTrackKind.activeCases {
             let theme: KaraokeSearchTheme = switch track.category {
-            case .elementalAction: .nature
-            case .playfulStylized: .gaming
-            default: .iconic
+            case .motionLight, .stylized: .iconic
+            case .elementalAction, .nature: .nature
+            case .playfulStylized, .gamesCute: .gaming
+            case .motion: .action
+            case .japanese: .festival
+            case .magicGothic: .magic
+            case .mechaCyber: .mecha
+            case nil: .iconic
             }
-            add(.track(track), "track." + track.rawValue, track.title, "Guide Track", theme, [track.category?.title ?? "", "trail", "arc", track.help])
+            add(.track(track), "track." + track.rawValue, track.title, "Guide Track", theme,
+                ["Guide Tracks & Impacts", track.category?.title ?? "", "trail", "track", "arc", track.help])
         }
         for impact in KaraokeBounceImpactKind.activeCases {
             let theme: KaraokeSearchTheme = switch impact.family {

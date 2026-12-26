@@ -187,10 +187,10 @@ struct Milestone20fKitTests {
     @Test("12 curated handoff presets append last (495 total), pass PlayerRules and .gatx, with zero audioReactive")
     func showcasePresets() throws {
         let presets = KaraokePresetCategory.twoLineHandoffs.presets
-        #expect(KaraokePresetCategory.allCases.last == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 46 && KaraokePreviewSample.version == 13)
-        #expect(presets.count == 12 && KaraokeAnimationPreset.curated.count == 495 && Array(KaraokeAnimationPreset.curated.suffix(12)) == presets)
+        #expect(KaraokePresetCategory.allCases[45] == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 47 && KaraokePreviewSample.version == 14)
+        #expect(presets.count == 12 && KaraokeAnimationPreset.curated.count == 511 && Array(KaraokeAnimationPreset.curated[483..<495]) == presets)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
-        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 495)
+        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 511)
         for preset in presets {
             #expect(OwnedWords.found(in: preset.name).isEmpty && preset.animation.audioReactive == nil && preset.palette != nil, "\(preset.name)")
             #expect(preset.animation.lineTransition?.handoffMode.isExtended == true, "\(preset.name)")

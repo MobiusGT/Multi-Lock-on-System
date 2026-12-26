@@ -27,7 +27,7 @@ extension Milestone20dKitTests {
     func storage() throws {
         #expect(Movement.Category.allCases.map { $0.movements.count } == [1, 16, 16])
         #expect(Movement.Category.allCases.flatMap(\.movements) == Movement.allCases)
-        #expect(KaraokePresetCategory.allCases[43] == .guideMovements && KaraokePreviewSample.version == 13)
+        #expect(KaraokePresetCategory.allCases[43] == .guideMovements && KaraokePreviewSample.version == 14)
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         for raw in ["{}", #"{"movement":"futurePath"}"#, #"{"movement":false}"#] {
             let guide = try decoder.decode(KaraokeGuideMotion.self, from: Data(raw.utf8))
