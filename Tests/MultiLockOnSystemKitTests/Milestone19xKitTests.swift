@@ -50,7 +50,7 @@ struct Milestone19xKitTests {
             + CompositeVectorIcon.foodAnimalBounceGuides
             + CompositeVectorIcon.thematicBounceGuides
         #expect(Set(allAppIcons.map(\.name)).count == allAppIcons.count, "Every built-in icon across 19l/19q/19w/19x must have a unique name")
-        #expect(KaraokeIconStore.namesOfTheApp == Set(allAppIcons.map(\.name)))
+        #expect(KaraokeIconStore.namesOfTheApp.isSuperset(of: Set(allAppIcons.map(\.name))))
 
         for icon in CompositeVectorIcon.thematicBounceGuides {
             #expect(!icon.name.isEmpty && OwnedWords.found(in: icon.name) == [], "\(icon.name)")
@@ -200,7 +200,7 @@ struct Milestone19xKitTests {
         let presets = categories.flatMap(\.presets)
         #expect(presets.count == 32)
         #expect(KaraokeAnimationPreset.curated[427..<459] == presets[...])
-        #expect(KaraokePreviewSample.version == 14)
+        #expect(KaraokePreviewSample.version == 15)
         #expect(Set(presets.map(\.name)).count == 32)
         #expect(Set(presets.map(\.animation)).count == 32)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

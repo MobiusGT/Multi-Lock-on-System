@@ -205,6 +205,13 @@ struct KaraokeIconChooser: View {
         case matsuri = "Festival & Matsuri"
         case spaceWeather = "Space, Sky & Weather"
         case gaming = "Gaming & Tabletop"
+        // 20h
+        case warriors = "Warriors"
+        case mecha = "Mecha"
+        case magical = "Magical"
+        case yokaiGothic = "Yokai & Gothic"
+        case schoolSummer = "School & Summer"
+        case sportsTravel = "Sports & Travel"
 
         var id: String { rawValue }
     }
@@ -238,10 +245,38 @@ struct KaraokeIconChooser: View {
         let matches = filtering ? index.map { KaraokeSearchEngine.search(query: search, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
-                AdaptiveOptionPicker("Category", options: Group.allCases, selection: $selectedGroup, help: "Filter bounce guides and icons by category") { $0.rawValue }
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .disabled(filtering)
+                Picker("Category", selection: $selectedGroup) {
+                    Section {
+                        Text(Group.all.rawValue).tag(Group.all)
+                        Text(Group.mine.rawValue).tag(Group.mine)
+                        Text(Group.icons.rawValue).tag(Group.icons)
+                        Text(Group.frames.rawValue).tag(Group.frames)
+                    }
+                    Section("Anime & Creature Guides") {
+                        Text(Group.anime.rawValue).tag(Group.anime)
+                        Text(Group.food.rawValue).tag(Group.food)
+                        Text(Group.animals.rawValue).tag(Group.animals)
+                    }
+                    Section("Themed Packs") {
+                        Text(Group.music.rawValue).tag(Group.music)
+                        Text(Group.matsuri.rawValue).tag(Group.matsuri)
+                        Text(Group.spaceWeather.rawValue).tag(Group.spaceWeather)
+                        Text(Group.gaming.rawValue).tag(Group.gaming)
+                    }
+                    Section("Guide Packs") {
+                        Text(Group.warriors.rawValue).tag(Group.warriors)
+                        Text(Group.mecha.rawValue).tag(Group.mecha)
+                        Text(Group.magical.rawValue).tag(Group.magical)
+                        Text(Group.yokaiGothic.rawValue).tag(Group.yokaiGothic)
+                        Text(Group.schoolSummer.rawValue).tag(Group.schoolSummer)
+                        Text(Group.sportsTravel.rawValue).tag(Group.sportsTravel)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(maxWidth: 148)
+                .help("Filter bounce guides and icons by category")
+                .disabled(filtering)
                 KaraokeSearchBar(title: "Search All Icons", text: $search, count: matches?.count)
                     .layoutPriority(1)
             }
@@ -297,6 +332,13 @@ struct KaraokeIconChooser: View {
         if selectedGroup == .all || selectedGroup == .matsuri { section(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
         if selectedGroup == .all || selectedGroup == .spaceWeather { section(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
         if selectedGroup == .all || selectedGroup == .gaming { section(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons) }
+        // 20h
+        if selectedGroup == .all || selectedGroup == .warriors { section(KaraokeGuidePackBatch1Theme.warriors.title, KaraokeGuidePackBatch1Theme.warriors.icons) }
+        if selectedGroup == .all || selectedGroup == .mecha { section(KaraokeGuidePackBatch1Theme.mecha.title, KaraokeGuidePackBatch1Theme.mecha.icons) }
+        if selectedGroup == .all || selectedGroup == .magical { section(KaraokeGuidePackBatch1Theme.magicalGirl.title, KaraokeGuidePackBatch1Theme.magicalGirl.icons) }
+        if selectedGroup == .all || selectedGroup == .yokaiGothic { section(KaraokeGuidePackBatch1Theme.yokaiGothic.title, KaraokeGuidePackBatch1Theme.yokaiGothic.icons) }
+        if selectedGroup == .all || selectedGroup == .schoolSummer { section(KaraokeGuidePackBatch1Theme.schoolSummer.title, KaraokeGuidePackBatch1Theme.schoolSummer.icons) }
+        if selectedGroup == .all || selectedGroup == .sportsTravel { section(KaraokeGuidePackBatch1Theme.sportsTravel.title, KaraokeGuidePackBatch1Theme.sportsTravel.icons) }
         if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
     }
 

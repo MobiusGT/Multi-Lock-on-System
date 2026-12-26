@@ -63,7 +63,7 @@ extension KaraokePresetCategory {
         case .retroPop, .retroOVA, .gamingArcadeTabletop: .gaming
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
-        case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails: .action
+        case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks: .action
         case .lineScenes: .music
         }
     }
@@ -109,6 +109,7 @@ extension KaraokePresetCategory {
         case .lineScenes: "scene stage backdrop background scenery setting"
         case .twoLineHandoffs: "two lines handoff relay swap choreography transition"
         case .guideTrails: "bounce guide trail track path wake ribbon"
+        case .guidePacks: "bounce guide pack icon warriors mecha magical yokai gothic school summer sports travel"
         }
     }
 }
@@ -166,9 +167,9 @@ public enum KaraokeSearchCatalog {
                       themeBucket: theme, keywords: tags, value: preset.name)
     }
 
-    public static func icon(_ icon: CompositeVectorIcon, group: String = "My Icons", theme: KaraokeSearchTheme = .packs) -> Icon {
+    public static func icon(_ icon: CompositeVectorIcon, group: String = "My Icons", theme: KaraokeSearchTheme = .packs, extra: [String] = []) -> Icon {
         Icon(id: "icon." + icon.name, title: icon.name, groupTitle: group, themeBucket: theme,
-             keywords: theme.tags + ["bounce", "guide", "hop"] + icon.parts.map(\.label), value: icon)
+             keywords: theme.tags + ["bounce", "guide", "hop"] + extra + icon.parts.map(\.label), value: icon)
     }
 
     public static let icons: [Icon] = {
@@ -194,6 +195,17 @@ public enum KaraokeSearchCatalog {
             case .gaming: .gaming
             }
             items += group.icons.map { icon($0, group: group.title, theme: theme) }
+        }
+        for group in KaraokeGuidePackBatch1Theme.allCases {
+            let (theme, tags): (KaraokeSearchTheme, [String]) = switch group {
+            case .warriors: (.action, ["warrior", "warriors", "martial arts", "samurai", "ninja", "dojo", "combat", "weapon"])
+            case .mecha: (.mecha, ["mecha", "robot", "sci-fi", "space", "tech", "machine", "orbital"])
+            case .magicalGirl: (.magic, ["magical girl", "magical", "witch", "fantasy", "charm", "spell", "enchanted"])
+            case .yokaiGothic: (.magic, ["yokai", "gothic", "spooky", "dark", "ghost", "folklore", "halloween", "supernatural"])
+            case .schoolSummer: (.nature, ["school", "summer", "classroom", "slice of life", "nostalgia", "vacation", "heat"])
+            case .sportsTravel: (.action, ["sports", "travel", "athlete", "vehicle", "journey", "ball", "court", "ride"])
+            }
+            items += group.icons.map { icon($0, group: group.title, theme: theme, extra: tags) }
         }
         return items + CompositeVectorIcon.settings.map { icon($0, group: "Frames & Bursts", theme: .iconic) }
     }()

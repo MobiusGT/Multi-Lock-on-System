@@ -1890,6 +1890,17 @@ Acceptance:
 - [UI] `Milestone20gAppTests`: `KaraokeGuideTrackRow` groups all 95 tracks by category and provides a searchable `KaraokeGuideTrackChooser` popover backed by `KaraokeSearchEngine`, with atomic `⌘Z` undo and `CueLockFlags.text` protection; **Guide Trails** brings the gallery to 511 presets (`KaraokePreviewSample.version == 14`).
 Status: done
 
+### S-150: 90 bounce guides batch 1 (`20h`)
+As a karaoke typesetter, I want 90 additional trademark-free CC0 bounce guide icons (`G1`–`G90`) across six thematic packs (**Warriors**, **Mecha**, **Magical Girl**, **Yokai & Gothic**, **School & Summer**, and **Sports & Travel**), browsable in a scalable 17-group icon chooser with `20c` fuzzy search (`g1`–`g90` + mood aliases) and paired with 12 curated **Guide Packs** showcase presets.
+Checkpoint: `20h`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-124, S-126, S-129, S-133, S-140, S-144, S-146, S-149
+Acceptance:
+- [unit] `Milestone20hKitTests`: 90 new `CompositeVectorIcon` bounce guides (`G1`–`G90`) across 6 `KaraokeGuidePackBatch1Theme` packs (`15 + 13 + 15 + 14 + 18 + 15`; all 146 earlier icons untouched, 236 built-in app icons total in `KaraokeIconStore.namesOfTheApp` with zero name collisions and zero `OwnedWords`), each strictly within `3...12` layers, `<= 400` vertices, centered within `±1.5`, unique human-readable `partLabel`s, `KaraokeOpticalHitbox` bounds, per-part color customization and `.gatx` round-trip (`changes.isEmpty`); `.guidePacks` (`"Guide Packs"`) appended last in `KaraokePresetCategory` (48 categories, 523 curated presets, 2 per theme, zero `audioReactive`, `< 1,500` events/line, `PlayerRules` clean at 720p/1080p/2160p, `KaraokePreviewSample.version == 15`), 100% byte-for-byte parity on all 511 earlier curated presets, and `20c` fuzzy search + `g1`–`g90`/mood aliases hit all 90 guides and 12 showcase presets without `OwnedWords`.
+- [unit] `Milestone20hRenderTests`: all 12 curated **Guide Packs** showcase presets and 12 representative guides (2 per theme) render cleanly through `libass` (`inspectASS` and `rasterizeASSBitmaps`) under `1,500` events/line.
+- [UI] `Milestone20hAppTests`: `KaraokeIconChooser` appends all 6 new groups last (17 groups total) in a compact sectioned `Picker` beside `KaraokeSearchBar`, preserves `LayoutMetric.karaokeCardsHeight` (`320`), supports cross-group `g1`–`g90` live search, and applies presets and per-part colors with atomic `⌘Z` undo and `CueLockFlags.text` protection.
+Status: done
+
 ---
 
 ## Seed Data

@@ -263,11 +263,11 @@ struct KaraokeEffectSlotTests {
 
 @Suite("19g Karaoke gallery")
 struct KaraokeGalleryTests {
-    @Test("There are 511 presets in 47 categories, all different, with names of their own")
+    @Test("There are 523 presets in 48 categories, all different, with names of their own")
     func gallery() {
         let curated = KaraokeAnimationPreset.curated
-        #expect(curated.count == 511 && Set(curated.map(\.name)).count == 511 && Set(curated.map(\.animation)).count == 511)
-        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18, 12, 11, 10, 8, 8, 8, 8, 7, 8, 7, 7, 7, 15, 12, 12, 16, 8, 12, 14, 17, 5, 8, 10, 11, 10, 10, 20, 9, 8, 8, 8, 8, 8, 16, 8, 12, 16])
+        #expect(curated.count == 523 && Set(curated.map(\.name)).count == 523 && Set(curated.map(\.animation)).count == 523)
+        #expect(KaraokePresetCategory.allCases.map(\.presets.count) == [10, 12, 13, 15, 11, 13, 10, 10, 17, 18, 12, 11, 10, 8, 8, 8, 8, 7, 8, 7, 7, 7, 15, 12, 12, 16, 8, 12, 14, 17, 5, 8, 10, 11, 10, 10, 20, 9, 8, 8, 8, 8, 8, 16, 8, 12, 16, 12])
         #expect(curated.allSatisfy { $0.fill != nil && !$0.animation.isEmpty && KaraokePresetCategory(of: $0.name) != nil })
         #expect(KaraokePresetCategory(of: "Classic Sweep") == nil && KaraokePresetCategory(of: "Falling Sakura") == .romancePetals)
         #expect(Set(curated.compactMap(\.animation.particles?.path)) == Set(KaraokeParticlePath.allCases))
