@@ -276,17 +276,17 @@ extension AppModel {
         }
 
         if let error {
-            capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: true)
+            capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: true, clearPendingPause: !isBatchRunning)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 2 failed"
         } else if let outcome {
             if outcome.wasCancelled {
-                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
-                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 if !outcome.cues.isEmpty {
                     applyStage2Outputs(outcome.cues, to: job, stage1Cues: stage1Cues)
                 }
@@ -300,7 +300,7 @@ extension AppModel {
                     NotificationService.shared.notifyRateLimitPaused(jobTitle: job.title, detail: savedMsg)
                 }
             } else {
-                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: true, failed: false)
+                capturePipeline.finishStage(.stage2VisionOCR, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 if let updatedStage1 = outcome.updatedStage1Cues {
                     syncUpdatedRecrops(updatedStage1, for: job, safeNames: safeNames)
                 }
@@ -805,17 +805,17 @@ extension AppModel {
         }
 
         if let error {
-            capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: true)
+            capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: true, clearPendingPause: !isBatchRunning)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 3.5 QA failed"
         } else if let outcome {
             if outcome.wasCancelled {
-                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
-                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 if !outcome.suggestions.isEmpty {
                     applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 }
@@ -826,7 +826,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage35TranslationQA
             } else {
-                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: true, failed: false)
+                capturePipeline.finishStage(.stage35TranslationQA, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 applyStage35QASuggestions(outcome.suggestions, to: job, preserveVerified: preserveVerified)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage35TranslationQA)

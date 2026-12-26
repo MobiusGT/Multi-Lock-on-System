@@ -20,7 +20,9 @@ extension AppModel {
     // MARK: - S-014 / S-015 Stage 1 Extraction Lifecycle
 
     func startExtractionForSelectedJob(forceStage1: Bool = false) {
-        guard let uid = selectedJobUID ?? firstJob()?.uid else { return }
+        guard let uid = selectedJobUID ?? firstJob()?.uid,
+              fetchJob(uid: uid)?.isOfflineSample != true
+        else { return }
         startStage1Extraction(for: uid, forceRerun: forceStage1)
     }
 
@@ -312,17 +314,17 @@ extension AppModel {
         }
 
         if let error {
-            capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: true)
+            capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: true, clearPendingPause: !isBatchRunning)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 1 failed"
         } else if let outcome {
             if outcome.wasCancelled {
-                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else {
-                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false)
+                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 syncSubtitleCues(from: outcome.cues, for: job)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage1CueDetection)

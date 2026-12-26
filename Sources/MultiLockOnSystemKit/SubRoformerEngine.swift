@@ -609,6 +609,153 @@ public enum SubRoformerWaveIO: Sendable {
         let count = min(left.count, right.count)
         let pcmByteCount = count * 2 * 2
         var wav = Data(capacity: 44 + pcmByteCount)
+        appendWaveHeader(pcmByteCount: pcmByteCount, sampleRate: sampleRate, to: &wav)
+
+        var interleaved = [Int16](repeating: 0, count: count * 2)
+        for i in 0..<count {
+            let l = SubRoformerEngine.sanitizeAndClampSample(left[i])
+            let r = SubRoformerEngine.sanitizeAndClampSample(right[i])
+            interleaved[i * 2] = Int16((l * 32767.0).rounded()).littleEndian
+            interleaved[i * 2 + 1] = Int16((r * 32767.0).rounded()).littleEndian
+        }
+        interleaved.withUnsafeBytes { wav.append(contentsOf: $0) }
+
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try wav.write(to: destination, options: .atomic)
+    }
+
+    static func resampleLinear(_ samples: [Float], from srcRate: Int, to dstRate: Int) -> [Float] {
+        guard !samples.isEmpty, srcRate != dstRate else { return samples }
+        let outCount = max(1, Int((Double(samples.count) * Double(dstRate) / Double(srcRate)).rounded()))
+        guard samples.count > 1 else { return [Float](repeating: samples[0], count: outCount) }
+        var output = [Float](repeating: 0, count: outCount)
+        samples.withUnsafeBufferPointer { buf in
+            resampleLinearRange(
+                sourceSamples: buf,
+                sourceBaseIndex: 0,
+                totalSourceCount: samples.count,
+                outputStartIndex: 0,
+                outputCount: outCount,
+                sourceRate: srcRate,
+                targetRate: dstRate,
+                into: &output,
+                outputOffset: 0
+            )
+        }
+        return output
+    }
+
+    /// Computes linear resampling indices in `Double` per block so long audio tracks past `2^24` samples
+    /// (~8.7–17.5 min at 16 kHz) never suffer `Float` index drift or sample skips, and strictly clamps
+    /// `vDSP_vlint` control indices so `Int(trunc(control)) <= sliceLength - 2` (never reading past buffer end).
+    static func resampleLinearRange(
+        sourceSamples: UnsafeBufferPointer<Float>,
+        sourceBaseIndex: Int,
+        totalSourceCount: Int,
+        outputStartIndex: Int,
+        outputCount: Int,
+        sourceRate: Int,
+        targetRate: Int,
+        into output: inout [Float],
+        outputOffset: Int = 0
+    ) {
+        guard outputCount > 0, !sourceSamples.isEmpty, totalSourceCount > 0 else { return }
+        if totalSourceCount == 1 || sourceSamples.count == 1 {
+            let value = sourceSamples[0]
+            for j in 0..<outputCount {
+                output[outputOffset + j] = value
+            }
+            return
+        }
+
+        let ratio = Double(sourceRate) / Double(targetRate)
+        let maxGlobalPos = Double(totalSourceCount - 1)
+        let lastAvailableIndex = sourceBaseIndex + sourceSamples.count - 1
+        let tailIndex = min(sourceSamples.count - 1, max(0, (totalSourceCount - 1) - sourceBaseIndex))
+        let tailValue = sourceSamples[tailIndex]
+
+        // Keep source span per block <= ~4,096 samples (< 2^12), preserving 12+ fractional bits in Float.
+        let outBlockSize = max(256, min(16_384, Int((4_096.0 / max(ratio, 1e-6)).rounded(.down))))
+        var control = [Float](repeating: 0, count: min(outBlockSize, outputCount))
+
+        var localOut = 0
+        while localOut < outputCount {
+            let blockLen = min(outBlockSize, outputCount - localOut)
+            let blockGlobalOutStart = outputStartIndex + localOut
+            let firstGlobalPos = Double(blockGlobalOutStart) * ratio
+
+            if firstGlobalPos >= maxGlobalPos {
+                for j in 0..<blockLen {
+                    output[outputOffset + localOut + j] = tailValue
+                }
+                localOut += blockLen
+                continue
+            }
+
+            let blockBaseGlobalSrc = min(
+                lastAvailableIndex - 1,
+                max(sourceBaseIndex, Int(floor(firstGlobalPos)))
+            )
+            let lastInBlockPos = Double(blockGlobalOutStart + blockLen - 1) * ratio
+            let blockMaxGlobalSrc = min(
+                lastAvailableIndex - 1,
+                max(blockBaseGlobalSrc, Int(floor(min(maxGlobalPos, lastInBlockPos))))
+            )
+            let sliceStartOffset = blockBaseGlobalSrc - sourceBaseIndex
+            let sliceLen = (blockMaxGlobalSrc - blockBaseGlobalSrc) + 2
+            let maxSafeControl = maxSafeVlintControl(forSliceLength: sliceLen)
+
+            var vlintCount = 0
+            for j in 0..<blockLen {
+                let globalPos = Double(blockGlobalOutStart + j) * ratio
+                if globalPos >= maxGlobalPos {
+                    break
+                }
+                let relPos = globalPos - Double(blockBaseGlobalSrc)
+                control[j] = min(maxSafeControl, max(0 as Float, Float(relPos)))
+                vlintCount += 1
+            }
+
+            if vlintCount > 0, let srcBase = sourceSamples.baseAddress {
+                let slicePtr = srcBase.advanced(by: sliceStartOffset)
+                output.withUnsafeMutableBufferPointer { outBuf in
+                    guard let outBase = outBuf.baseAddress else { return }
+                    vDSP_vlint(
+                        slicePtr,
+                        control,
+                        1,
+                        outBase.advanced(by: outputOffset + localOut),
+                        1,
+                        vDSP_Length(vlintCount),
+                        vDSP_Length(sliceLen)
+                    )
+                }
+            }
+
+            if vlintCount < blockLen {
+                for j in vlintCount..<blockLen {
+                    output[outputOffset + localOut + j] = tailValue
+                }
+            }
+
+            localOut += blockLen
+        }
+    }
+
+    /// Maximum Float control index for `vDSP_vlint` over a slice of length `sliceLength >= 2`
+    /// guaranteeing `Int(trunc(control)) <= sliceLength - 2` so `slice[p + 1]` is always in bounds.
+    static func maxSafeVlintControl(forSliceLength sliceLength: Int) -> Float {
+        precondition(sliceLength >= 2)
+        let maxValidBase = sliceLength - 2
+        let candidate = Float(sliceLength - 1).nextDown
+        if Int(trunc(candidate)) <= maxValidBase {
+            return candidate
+        }
+        return Float(maxValidBase)
+    }
+
+    fileprivate static func appendWaveHeader(pcmByteCount: Int, sampleRate: Int, to wav: inout Data) {
         wav.append(contentsOf: "RIFF".utf8)
         appendUInt32LE(UInt32(36 + pcmByteCount), to: &wav)
         wav.append(contentsOf: "WAVE".utf8)
@@ -622,37 +769,9 @@ public enum SubRoformerWaveIO: Sendable {
         appendUInt16LE(16, to: &wav)
         wav.append(contentsOf: "data".utf8)
         appendUInt32LE(UInt32(pcmByteCount), to: &wav)
-
-        var interleaved = [Int16](repeating: 0, count: count * 2)
-        for i in 0..<count {
-            let l = max(-1.0 as Float, min(1.0 as Float, left[i]))
-            let r = max(-1.0 as Float, min(1.0 as Float, right[i]))
-            interleaved[i * 2] = Int16((l * 32767.0).rounded()).littleEndian
-            interleaved[i * 2 + 1] = Int16((r * 32767.0).rounded()).littleEndian
-        }
-        interleaved.withUnsafeBytes { wav.append(contentsOf: $0) }
-
-        let parent = destination.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        try wav.write(to: destination, options: .atomic)
     }
 
-    private static func resampleLinear(_ samples: [Float], from srcRate: Int, to dstRate: Int) -> [Float] {
-        guard !samples.isEmpty, srcRate != dstRate else { return samples }
-        let outCount = max(1, Int((Double(samples.count) * Double(dstRate) / Double(srcRate)).rounded()))
-        guard samples.count > 1 else { return [Float](repeating: samples[0], count: outCount) }
-        var control = [Float](repeating: 0, count: outCount)
-        let ratio = Float(srcRate) / Float(dstRate)
-        let maxIdx = Float(samples.count - 1)
-        for i in 0..<outCount {
-            control[i] = min(maxIdx, Float(i) * ratio)
-        }
-        var output = [Float](repeating: 0, count: outCount)
-        vDSP_vlint(samples, control, 1, &output, 1, vDSP_Length(outCount), vDSP_Length(samples.count))
-        return output
-    }
-
-    private static func decodeSample(base: UnsafeRawPointer, byteOffset: Int, bits: Int, isFloat: Bool) -> Float {
+    fileprivate static func decodeSample(base: UnsafeRawPointer, byteOffset: Int, bits: Int, isFloat: Bool) -> Float {
         switch bits {
         case 8:
             let u = base.load(fromByteOffset: byteOffset, as: UInt8.self)
@@ -674,18 +793,21 @@ public enum SubRoformerWaveIO: Sendable {
             let b2 = UInt32(base.load(fromByteOffset: byteOffset + 2, as: UInt8.self)) << 16
             let b3 = UInt32(base.load(fromByteOffset: byteOffset + 3, as: UInt8.self)) << 24
             let bits32 = b0 | b1 | b2 | b3
-            if isFloat { return Float(bitPattern: bits32) }
+            if isFloat {
+                let value = Float(bitPattern: bits32)
+                return value.isFinite ? value : 0
+            }
             return Float(Int32(bitPattern: bits32)) / 2147483648.0
         default:
             return 0
         }
     }
 
-    private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
+    fileprivate static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
         UInt16(data[data.startIndex + offset]) | (UInt16(data[data.startIndex + offset + 1]) << 8)
     }
 
-    private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
+    fileprivate static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
         UInt32(data[data.startIndex + offset])
             | (UInt32(data[data.startIndex + offset + 1]) << 8)
             | (UInt32(data[data.startIndex + offset + 2]) << 16)
@@ -740,8 +862,14 @@ public struct SubRoformerEngine: Sendable {
         return (SubRoformerEngine(dsp: dsp, config: config), maskModel, bundle)
     }
 
-    /// Runs 48 kHz 4x OLA separation on `inputAudioURL` and writes vocals (stem 0) atomically to
-    /// `Cache/<jobUID>/stage15/vocal_isolated/SubRoformer.wav` (or an explicit `outputWavURL`).
+    /// Sanitizes non-finite (`NaN`/`±Inf`) samples to `0` and clamps finite values to `[-1.0, 1.0]`.
+    @inline(__always)
+    public static func sanitizeAndClampSample(_ sample: Float) -> Float {
+        sample.isFinite ? min(1.0, max(-1.0, sample)) : 0
+    }
+
+    /// Runs 48 kHz 4x OLA separation on `inputAudioURL` and streams finalized vocals (stem 0)
+    /// incrementally to a sibling temp file before atomically replacing `outputWavURL`.
     public func separateToWAV(
         inputAudioURL: URL,
         outputWavURL: URL,
@@ -754,33 +882,137 @@ public struct SubRoformerEngine: Sendable {
             throw SubRoformerError.refusedSourceOverwrite
         }
         let t0 = ProcessInfo.processInfo.systemUptime
-        let raw = try SubRoformerWaveIO.readStereoFloat32(
-            from: inputAudioURL,
+        let reader = try StreamingWaveReader(
+            url: inputAudioURL,
             targetSampleRate: config.sampleRate,
             startMs: startMs,
             endMs: endMs
         )
-        let (vocals, chunkCount) = try separateStereo(raw, maskModel: maskModel, onProgress: onProgress)
-        try SubRoformerWaveIO.writeStereoPCM16Atomically(
-            left: vocals.left,
-            right: vocals.right,
+        defer { reader.close() }
+
+        let origLen = reader.targetFrameCount
+        let writer = try StreamingPCM16WaveWriter(
+            destination: outputWavURL,
             sampleRate: config.sampleRate,
-            to: outputWavURL
+            expectedFrameCount: origLen
         )
+        defer { writer.cleanupIfUncommitted() }
+
+        var metricsAccumulator = StreamingMetricsAccumulator()
+        var totalChunks = 0
+
+        if origLen > 0 {
+            let chunkSize = config.chunkSize
+            let hop = config.olaHopSize
+            let olaWindow = Self.periodicHannWindow(length: chunkSize)
+            let chunkStarts = Self.computeChunkStarts(totalSamples: origLen, chunkSize: chunkSize, hop: hop)
+            totalChunks = chunkStarts.count
+
+            let context = DSPWorkContext(config: config, dsp: dsp)
+            var olaL = [Float](repeating: 0, count: chunkSize)
+            var olaR = [Float](repeating: 0, count: chunkSize)
+            var olaW = [Float](repeating: 0, count: chunkSize)
+            var chunkL = [Float](repeating: 0, count: chunkSize)
+            var chunkR = [Float](repeating: 0, count: chunkSize)
+            var emitL = [Float](repeating: 0, count: chunkSize)
+            var emitR = [Float](repeating: 0, count: chunkSize)
+            var emittedCount = 0
+
+            for (idx, start) in chunkStarts.enumerated() {
+                try Task.checkCancellation()
+                let available = min(chunkSize, max(0, origLen - start))
+                try reader.readTargetFrames(start: start, count: available, intoLeft: &chunkL, intoRight: &chunkR)
+                if available < chunkSize {
+                    for i in available..<chunkSize {
+                        chunkL[i] = 0
+                        chunkR[i] = 0
+                    }
+                }
+
+                let (vocL, vocR) = try autoreleasepool {
+                    try processChunk(left: chunkL, right: chunkR, context: context, maskModel: maskModel)
+                }
+
+                let localOffset = start - emittedCount
+                if totalChunks == 1 {
+                    for i in 0..<available {
+                        olaL[localOffset + i] = vocL[i]
+                        olaR[localOffset + i] = vocR[i]
+                        olaW[localOffset + i] = 1.0
+                    }
+                } else {
+                    for i in 0..<available {
+                        let w = olaWindow[i]
+                        olaL[localOffset + i] += vocL[i] * w
+                        olaR[localOffset + i] += vocR[i] * w
+                        olaW[localOffset + i] += w
+                    }
+                }
+
+                let finalizedEnd: Int = if idx + 1 < totalChunks {
+                    min(origLen, chunkStarts[idx + 1])
+                } else {
+                    origLen
+                }
+                let emitCount = max(0, finalizedEnd - emittedCount)
+
+                if emitCount > 0 {
+                    for i in 0..<emitCount {
+                        let w = olaW[i]
+                        if w > 1e-8 && w.isFinite {
+                            emitL[i] = Self.sanitizeAndClampSample(olaL[i] / w)
+                            emitR[i] = Self.sanitizeAndClampSample(olaR[i] / w)
+                        } else {
+                            emitL[i] = 0
+                            emitR[i] = 0
+                        }
+                    }
+
+                    metricsAccumulator.accumulate(
+                        rawLeft: chunkL,
+                        rawRight: chunkR,
+                        dryLeft: emitL,
+                        dryRight: emitR,
+                        count: emitCount
+                    )
+                    try writer.append(left: emitL, right: emitR, count: emitCount)
+
+                    let remaining = chunkSize - emitCount
+                    if remaining > 0 {
+                        for i in 0..<remaining {
+                            olaL[i] = olaL[emitCount + i]
+                            olaR[i] = olaR[emitCount + i]
+                            olaW[i] = olaW[emitCount + i]
+                        }
+                        for i in remaining..<chunkSize {
+                            olaL[i] = 0
+                            olaR[i] = 0
+                            olaW[i] = 0
+                        }
+                    } else {
+                        for i in 0..<chunkSize {
+                            olaL[i] = 0
+                            olaR[i] = 0
+                            olaW[i] = 0
+                        }
+                    }
+                    emittedCount += emitCount
+                }
+
+                onProgress?(Double(idx + 1) / Double(max(1, totalChunks)), idx + 1, totalChunks)
+            }
+        }
+
+        try writer.finishAtomically()
         let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - t0)
-        let metrics = VocalShootoutMetrics.compute(
-            rawLeft: raw.left,
-            rawRight: raw.right,
-            dryLeft: vocals.left,
-            dryRight: vocals.right
-        )
+        let metrics = metricsAccumulator.finalize()
         return SubRoformerSeparationResult(
             outputWavURL: outputWavURL,
             elapsedSeconds: (elapsed * 1000.0).rounded() / 1000.0,
             peakRssBytes: Self.currentPeakRSSBytes(),
             sampleRate: config.sampleRate,
-            durationSeconds: raw.durationSeconds,
-            chunkCount: chunkCount,
+            durationSeconds: reader.durationSeconds,
+            chunkCount: totalChunks,
             metrics: metrics
         )
     }
@@ -845,7 +1077,9 @@ public struct SubRoformerEngine: Sendable {
                 }
             }
 
-            let (vocL, vocR) = try processChunk(left: chunkL, right: chunkR, context: context, maskModel: maskModel)
+            let (vocL, vocR) = try autoreleasepool {
+                try processChunk(left: chunkL, right: chunkR, context: context, maskModel: maskModel)
+            }
 
             if totalChunks == 1 {
                 for i in 0..<available {
@@ -867,9 +1101,12 @@ public struct SubRoformerEngine: Sendable {
 
         for i in 0..<origLen {
             let w = weightSum[i]
-            if w > 1e-8 {
-                outL[i] = max(-1.0, min(1.0, outL[i] / w))
-                outR[i] = max(-1.0, min(1.0, outR[i] / w))
+            if w > 1e-8 && w.isFinite {
+                outL[i] = Self.sanitizeAndClampSample(outL[i] / w)
+                outR[i] = Self.sanitizeAndClampSample(outR[i] / w)
+            } else {
+                outL[i] = 0
+                outR[i] = 0
             }
         }
 
@@ -1394,5 +1631,407 @@ private final class DSPWorkContext {
         var n = 1
         while n < max(1, value) { n <<= 1 }
         return n
+    }
+}
+
+// MARK: - Streaming WAV I/O & Incremental Metrics (B-14)
+
+private final class StreamingWaveReader {
+    let sampleRate: Int
+    let targetSampleRate: Int
+    let channels: Int
+    let bitsPerSample: Int
+    let audioFormat: UInt16
+    let blockAlign: Int
+    let dataStart: Int
+    let firstFrame: Int
+    let sourceFrameCount: Int
+    let targetFrameCount: Int
+    let totalSourceMs: Int
+
+    private var handle: FileHandle?
+    private var srcLeft: [Float] = []
+    private var srcRight: [Float] = []
+
+    var durationSeconds: Double {
+        targetSampleRate > 0 ? Double(targetFrameCount) / Double(targetSampleRate) : 0
+    }
+
+    init(url: URL, targetSampleRate: Int, startMs: Int?, endMs: Int?) throws {
+        let resolved = url.standardizedFileURL
+        guard (try? resolved.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            throw SubRoformerError.invalidWaveFile("Refusing symlinked audio input.")
+        }
+        let fileHandle: FileHandle
+        do {
+            fileHandle = try FileHandle(forReadingFrom: resolved)
+        } catch {
+            throw SubRoformerError.invalidWaveFile("Missing or unreadable WAV file.")
+        }
+        var shouldCloseOnError = true
+        defer {
+            if shouldCloseOnError {
+                try? fileHandle.close()
+            }
+        }
+
+        let fileSize = Int(try fileHandle.seekToEnd())
+        guard fileSize >= 44 else {
+            throw SubRoformerError.invalidWaveFile("Missing or truncated WAV file.")
+        }
+
+        try fileHandle.seek(toOffset: 0)
+        guard let riffHeader = try fileHandle.read(upToCount: 12),
+              riffHeader.count == 12,
+              riffHeader.prefix(4) == Data("RIFF".utf8),
+              riffHeader.subdata(in: 8..<12) == Data("WAVE".utf8)
+        else {
+            throw SubRoformerError.invalidWaveFile("File is not a RIFF/WAVE container.")
+        }
+
+        var offset = 12
+        var parsedAudioFormat: UInt16 = 1
+        var parsedChannels = 0
+        var parsedSampleRate = 0
+        var parsedBitsPerSample = 0
+        var parsedDataRange: Range<Int>?
+
+        while offset + 8 <= fileSize {
+            try fileHandle.seek(toOffset: UInt64(offset))
+            guard let chunkHeader = try fileHandle.read(upToCount: 8), chunkHeader.count == 8 else {
+                break
+            }
+            let id = String(data: chunkHeader.subdata(in: 0..<4), encoding: .ascii) ?? ""
+            let size = Int(SubRoformerWaveIO.readUInt32LE(chunkHeader, at: 4))
+            let bodyStart = offset + 8
+            let bodyEnd = min(fileSize, bodyStart + size)
+            if id == "fmt " && bodyEnd - bodyStart >= 16 {
+                guard let fmtBody = try fileHandle.read(upToCount: 16), fmtBody.count == 16 else {
+                    break
+                }
+                parsedAudioFormat = SubRoformerWaveIO.readUInt16LE(fmtBody, at: 0)
+                parsedChannels = Int(SubRoformerWaveIO.readUInt16LE(fmtBody, at: 2))
+                parsedSampleRate = Int(SubRoformerWaveIO.readUInt32LE(fmtBody, at: 4))
+                parsedBitsPerSample = Int(SubRoformerWaveIO.readUInt16LE(fmtBody, at: 14))
+            } else if id == "data" {
+                parsedDataRange = bodyStart..<bodyEnd
+                break
+            }
+            offset = bodyStart + size + (size % 2)
+        }
+
+        guard let range = parsedDataRange,
+              (8_000...192_000).contains(parsedSampleRate),
+              (1...8).contains(parsedChannels),
+              [8, 16, 24, 32].contains(parsedBitsPerSample),
+              parsedAudioFormat == 1 || parsedAudioFormat == 3
+        else {
+            throw SubRoformerError.invalidWaveFile("Unsupported WAV header parameters.")
+        }
+
+        let bytesPerSample = parsedBitsPerSample / 8
+        let computedBlockAlign = parsedChannels * bytesPerSample
+        let totalFrames = (range.upperBound - range.lowerBound) / computedBlockAlign
+        guard totalFrames > 0 else {
+            throw SubRoformerError.invalidWaveFile("WAV has zero audio frames.")
+        }
+
+        let sourceMs = Int((Double(totalFrames) * 1000.0 / Double(parsedSampleRate)).rounded())
+        let clampedFirst = startMs.map {
+            min(totalFrames, max(0, Int((Double(max(0, $0)) / 1000.0) * Double(parsedSampleRate))))
+        } ?? 0
+        let clampedLast = endMs.map {
+            min(totalFrames, max(clampedFirst, Int((Double(max(0, $0)) / 1000.0) * Double(parsedSampleRate))))
+        } ?? totalFrames
+        let srcCount = clampedLast - clampedFirst
+
+        self.sampleRate = parsedSampleRate
+        self.targetSampleRate = targetSampleRate
+        self.channels = parsedChannels
+        self.bitsPerSample = parsedBitsPerSample
+        self.audioFormat = parsedAudioFormat
+        self.blockAlign = computedBlockAlign
+        self.dataStart = range.lowerBound
+        self.firstFrame = clampedFirst
+        self.sourceFrameCount = srcCount
+        self.totalSourceMs = sourceMs
+        if srcCount == 0 {
+            self.targetFrameCount = 0
+        } else if parsedSampleRate == targetSampleRate {
+            self.targetFrameCount = srcCount
+        } else {
+            self.targetFrameCount = max(1, Int((Double(srcCount) * Double(targetSampleRate) / Double(parsedSampleRate)).rounded()))
+        }
+        self.handle = fileHandle
+        shouldCloseOnError = false
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        if let h = handle {
+            try? h.close()
+            handle = nil
+        }
+    }
+
+    func readTargetFrames(start: Int, count: Int, intoLeft: inout [Float], intoRight: inout [Float]) throws {
+        guard count > 0, sourceFrameCount > 0 else { return }
+        if sampleRate == targetSampleRate {
+            try readSourceFrames(
+                relativeStart: start,
+                frameCount: count,
+                intoLeft: &intoLeft,
+                intoRight: &intoRight
+            )
+            return
+        }
+
+        if sourceFrameCount == 1 {
+            if srcLeft.isEmpty {
+                srcLeft = [0]
+                srcRight = [0]
+            }
+            try readSourceFrames(relativeStart: 0, frameCount: 1, intoLeft: &srcLeft, intoRight: &srcRight)
+            for i in 0..<count {
+                intoLeft[i] = srcLeft[0]
+                intoRight[i] = srcRight[0]
+            }
+            return
+        }
+
+        let ratio = Double(sampleRate) / Double(targetSampleRate)
+        let firstPos = Double(start) * ratio
+        let lastPos = Double(start + count - 1) * ratio
+        let srcStart = min(sourceFrameCount - 2, max(0, Int(floor(firstPos))))
+        let srcLastNeeded = min(sourceFrameCount - 1, max(srcStart + 1, Int(floor(lastPos)) + 1))
+        let srcLen = srcLastNeeded - srcStart + 1
+
+        if srcLeft.count < srcLen {
+            srcLeft = [Float](repeating: 0, count: srcLen)
+            srcRight = [Float](repeating: 0, count: srcLen)
+        }
+        try readSourceFrames(relativeStart: srcStart, frameCount: srcLen, intoLeft: &srcLeft, intoRight: &srcRight)
+
+        srcLeft.withUnsafeBufferPointer { lBuf in
+            let sub = UnsafeBufferPointer(start: lBuf.baseAddress, count: srcLen)
+            SubRoformerWaveIO.resampleLinearRange(
+                sourceSamples: sub,
+                sourceBaseIndex: srcStart,
+                totalSourceCount: sourceFrameCount,
+                outputStartIndex: start,
+                outputCount: count,
+                sourceRate: sampleRate,
+                targetRate: targetSampleRate,
+                into: &intoLeft,
+                outputOffset: 0
+            )
+        }
+        srcRight.withUnsafeBufferPointer { rBuf in
+            let sub = UnsafeBufferPointer(start: rBuf.baseAddress, count: srcLen)
+            SubRoformerWaveIO.resampleLinearRange(
+                sourceSamples: sub,
+                sourceBaseIndex: srcStart,
+                totalSourceCount: sourceFrameCount,
+                outputStartIndex: start,
+                outputCount: count,
+                sourceRate: sampleRate,
+                targetRate: targetSampleRate,
+                into: &intoRight,
+                outputOffset: 0
+            )
+        }
+    }
+
+    private func readSourceFrames(
+        relativeStart: Int,
+        frameCount: Int,
+        intoLeft: inout [Float],
+        intoRight: inout [Float]
+    ) throws {
+        guard let handle else {
+            throw SubRoformerError.invalidWaveFile("Audio reader handle already closed.")
+        }
+        let clampedCount = max(0, min(frameCount, sourceFrameCount - relativeStart))
+        guard clampedCount > 0 else { return }
+
+        let byteOffset = UInt64(dataStart + (firstFrame + relativeStart) * blockAlign)
+        let bytesToRead = clampedCount * blockAlign
+        try handle.seek(toOffset: byteOffset)
+        let data = try handle.read(upToCount: bytesToRead) ?? Data()
+        let decodedFrames = min(clampedCount, data.count / blockAlign)
+        let bytesPerSample = bitsPerSample / 8
+        let isFloat = audioFormat == 3
+
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            for f in 0..<decodedFrames {
+                let offset = f * blockAlign
+                let lVal = SubRoformerWaveIO.decodeSample(base: base, byteOffset: offset, bits: bitsPerSample, isFloat: isFloat)
+                let rVal = channels >= 2
+                    ? SubRoformerWaveIO.decodeSample(base: base, byteOffset: offset + bytesPerSample, bits: bitsPerSample, isFloat: isFloat)
+                    : lVal
+                intoLeft[f] = lVal
+                intoRight[f] = rVal
+            }
+        }
+        if decodedFrames < clampedCount {
+            for f in decodedFrames..<clampedCount {
+                intoLeft[f] = 0
+                intoRight[f] = 0
+            }
+        }
+    }
+}
+
+private final class StreamingPCM16WaveWriter {
+    private let destination: URL
+    private let tempURL: URL
+    private var handle: FileHandle?
+    private var interleaved: [Int16] = []
+    private var committed = false
+
+    init(destination: URL, sampleRate: Int, expectedFrameCount: Int) throws {
+        let pcmByteCount64 = UInt64(max(0, expectedFrameCount)) * 4
+        guard pcmByteCount64 <= UInt64(UInt32.max) - 36 else {
+            throw SubRoformerError.invalidWaveFile("Output WAV exceeds 4 GB RIFF container limit.")
+        }
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+        let temp = parent.appending(
+            path: ".\(destination.lastPathComponent).tmp-\(UUID().uuidString)",
+            directoryHint: .notDirectory
+        )
+        FileManager.default.createFile(atPath: temp.path, contents: nil)
+        let fileHandle = try FileHandle(forWritingTo: temp)
+
+        self.destination = destination
+        self.tempURL = temp
+        self.handle = fileHandle
+
+        var header = Data(capacity: 44)
+        SubRoformerWaveIO.appendWaveHeader(pcmByteCount: Int(pcmByteCount64), sampleRate: sampleRate, to: &header)
+        do {
+            try fileHandle.write(contentsOf: header)
+        } catch {
+            cleanupIfUncommitted()
+            throw error
+        }
+    }
+
+    deinit {
+        cleanupIfUncommitted()
+    }
+
+    func append(left: [Float], right: [Float], count: Int) throws {
+        guard count > 0, let handle else { return }
+        let needed = count * 2
+        if interleaved.count < needed {
+            interleaved = [Int16](repeating: 0, count: needed)
+        }
+        for i in 0..<count {
+            let l = SubRoformerEngine.sanitizeAndClampSample(left[i])
+            let r = SubRoformerEngine.sanitizeAndClampSample(right[i])
+            interleaved[i * 2] = Int16((l * 32767.0).rounded()).littleEndian
+            interleaved[i * 2 + 1] = Int16((r * 32767.0).rounded()).littleEndian
+        }
+        let byteCount = needed * MemoryLayout<Int16>.size
+        try interleaved.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            let view = Data(bytesNoCopy: base, count: byteCount, deallocator: .none)
+            try handle.write(contentsOf: view)
+        }
+    }
+
+    func finishAtomically() throws {
+        if let h = handle {
+            try h.close()
+            handle = nil
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            _ = try fm.replaceItemAt(destination, withItemAt: tempURL)
+        } else {
+            try fm.moveItem(at: tempURL, to: destination)
+        }
+        committed = true
+    }
+
+    func cleanupIfUncommitted() {
+        if let h = handle {
+            try? h.close()
+            handle = nil
+        }
+        if !committed {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+    }
+}
+
+private struct StreamingMetricsAccumulator {
+    private var frameCount = 0
+    private var rawSq = 0.0
+    private var drySq = 0.0
+    private var resSq = 0.0
+    private var clippingSampleCount = 0
+
+    mutating func accumulate(
+        rawLeft: [Float],
+        rawRight: [Float],
+        dryLeft: [Float],
+        dryRight: [Float],
+        count: Int
+    ) {
+        guard count > 0 else { return }
+        frameCount += count
+        for i in 0..<count {
+            let rl = Double(rawLeft[i])
+            let rr = Double(rawRight[i])
+            let dl = Double(dryLeft[i])
+            let dr = Double(dryRight[i])
+            let resL = rl - dl
+            let resR = rr - dr
+            rawSq += rl * rl + rr * rr
+            drySq += dl * dl + dr * dr
+            resSq += resL * resL + resR * resR
+            if abs(dl) >= 0.999 { clippingSampleCount += 1 }
+            if abs(dr) >= 0.999 { clippingSampleCount += 1 }
+        }
+    }
+
+    func finalize() -> VocalShootoutMetrics {
+        guard frameCount > 0 else {
+            return VocalShootoutMetrics(
+                rawRms: 0, dryRms: 0, residualRms: 0,
+                rawRmsDb: -120, dryRmsDb: -120, residualRmsDb: -120,
+                dryToResidualSnrDb: 0, vocalRetentionRatio: 0, clippingSampleCount: 0
+            )
+        }
+        let denom = Double(frameCount * 2)
+        let rawRms = sqrt(rawSq / denom)
+        let dryRms = sqrt(drySq / denom)
+        let resRms = sqrt(resSq / denom)
+        let eps = 1e-12
+
+        func toDb(_ v: Double) -> Double {
+            (20.0 * log10(max(v, eps)) * 1000.0).rounded() / 1000.0
+        }
+        let snrDb = (20.0 * log10(max(dryRms, eps) / max(resRms, eps)) * 1000.0).rounded() / 1000.0
+        let retention = rawRms > eps ? ((dryRms / max(rawRms, eps)) * 10_000.0).rounded() / 10_000.0 : 0.0
+
+        return VocalShootoutMetrics(
+            rawRms: (rawRms * 1_000_000.0).rounded() / 1_000_000.0,
+            dryRms: (dryRms * 1_000_000.0).rounded() / 1_000_000.0,
+            residualRms: (resRms * 1_000_000.0).rounded() / 1_000_000.0,
+            rawRmsDb: toDb(rawRms),
+            dryRmsDb: toDb(dryRms),
+            residualRmsDb: toDb(resRms),
+            dryToResidualSnrDb: snrDb,
+            vocalRetentionRatio: retention,
+            clippingSampleCount: clippingSampleCount
+        )
     }
 }

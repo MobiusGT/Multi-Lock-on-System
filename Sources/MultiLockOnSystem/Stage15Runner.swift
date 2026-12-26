@@ -249,6 +249,8 @@ enum Stage15Runner {
                     )
                 )
                 try? FileManager.default.removeItem(at: sourceMarker)
+                try? FileManager.default.removeItem(at: audioWavURL)
+                cacheManager.invalidateVocalIsolatedCache(for: request.jobUID)
                 let extracted = try AudioTrackExtractor.extractWav(
                     ffmpegPath: ffmpegPath,
                     videoPath: request.videoPath,

@@ -52,6 +52,7 @@ final class CaptureQueuePipelineController {
         jobUID: UUID,
         succeeded: Bool,
         failed: Bool,
+        clearPendingPause: Bool = false,
         now: Double = ProcessInfo.processInfo.systemUptime
     ) {
         if succeeded, let start = activeStageStartTime {
@@ -61,6 +62,9 @@ final class CaptureQueuePipelineController {
             failedStageByJob[jobUID] = stage
         } else if succeeded {
             failedStageByJob[jobUID] = nil
+        }
+        if clearPendingPause {
+            pauseAfterCurrentStage = false
         }
         activeStageStartTime = nil
         currentETASeconds = nil
@@ -133,9 +137,10 @@ final class CaptureQueuePipelineController {
         for jobUID: UUID,
         stageStates: [PipelineStage: StageCacheState],
         knownJobUIDs: Set<UUID>,
+        isJobBusy: Bool = false,
         cache: StageCacheManager
     ) async -> OrphanCleanupOutcome {
-        guard !isCleaningOrphans else { return OrphanCleanupOutcome(removedCount: 0, freedBytes: 0) }
+        guard !isCleaningOrphans, !isJobBusy else { return OrphanCleanupOutcome(removedCount: 0, freedBytes: 0) }
         isCleaningOrphans = true
         defer { isCleaningOrphans = false }
 
@@ -145,7 +150,7 @@ final class CaptureQueuePipelineController {
         }
         let refreshed = await BackgroundIO.run {
             (
-                StageCacheOrphanScanner.scanJob(jobUID, in: cache, stageStates: stageStates, isJobBusy: false),
+                StageCacheOrphanScanner.scanJob(jobUID, in: cache, stageStates: stageStates, isJobBusy: isJobBusy),
                 StageCacheOrphanScanner.scanWorkspaceOrphanJobFolders(in: cache, knownJobUIDs: knownJobUIDs)
             )
         }

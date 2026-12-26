@@ -23,9 +23,13 @@ extension AppModel {
                 in: job.probedAudioTracks,
                 preferredLanguage: newLanguage
             )
+            let previousTrack = job.selectedAudioTrackIndex
             job.selectedAudioTrackIndex = best
             if let track = job.probedAudioTracks.first(where: { $0.audioIndex == best }) {
                 job.selectedAudioTrackLabel = track.displayLabel
+            }
+            if previousTrack != best {
+                stageCache.invalidateVocalIsolatedCache(for: job.uid)
             }
         }
         try? container.mainContext.save()

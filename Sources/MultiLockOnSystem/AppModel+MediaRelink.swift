@@ -219,6 +219,9 @@ extension AppModel {
             } else {
                 job.sourcePath = stdPath
             }
+            if prevSourcePath != job.sourcePath || prevCompanionPath != job.companionVideoPath {
+                stageCache.invalidateVocalIsolatedCache(for: uid)
+            }
             let baseDesc = job.mediaSourceDescriptor ?? .file(path: stdPath)
             job.mediaSourceDescriptor = baseDesc.updatingFilePath(stdPath, fingerprint: newFingerprint)
             try? container.mainContext.save()
@@ -229,9 +232,13 @@ extension AppModel {
 
             undoManager?.registerUndo(withTarget: self) { model in
                 guard let restored = model.fetchJob(uid: uid) else { return }
+                let hadDifferentPath = restored.sourcePath != prevSourcePath || restored.companionVideoPath != prevCompanionPath
                 restored.sourcePath = prevSourcePath
                 restored.companionVideoPath = prevCompanionPath
                 restored.mediaSourceDescriptorJSON = prevDescriptorJSON
+                if hadDifferentPath {
+                    model.stageCache.invalidateVocalIsolatedCache(for: uid)
+                }
                 try? model.container.mainContext.save()
                 model.refreshMediaStatus(for: uid)
                 model.cacheRevision &+= 1
@@ -308,6 +315,9 @@ extension AppModel {
             } else {
                 job.sourcePath = stdPath
             }
+            if snapshots.last?.sourcePath != job.sourcePath || snapshots.last?.companionPath != job.companionVideoPath {
+                stageCache.invalidateVocalIsolatedCache(for: job.uid)
+            }
             let baseDesc = job.mediaSourceDescriptor ?? .file(path: stdPath)
             job.mediaSourceDescriptor = baseDesc.updatingFilePath(stdPath)
             mediaStatusByJobUID[job.uid] = .available
@@ -323,9 +333,13 @@ extension AppModel {
             undoManager?.registerUndo(withTarget: self) { model in
                 for snap in snapshots {
                     guard let job = model.fetchJob(uid: snap.uid) else { continue }
+                    let changed = job.sourcePath != snap.sourcePath || job.companionVideoPath != snap.companionPath
                     job.sourcePath = snap.sourcePath
                     job.companionVideoPath = snap.companionPath
                     job.mediaSourceDescriptorJSON = snap.descJSON
+                    if changed {
+                        model.stageCache.invalidateVocalIsolatedCache(for: snap.uid)
+                    }
                 }
                 try? model.container.mainContext.save()
                 model.refreshAllJobMediaStatuses()

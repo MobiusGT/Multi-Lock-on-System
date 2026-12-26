@@ -14,6 +14,7 @@ struct CaptureQueueStepperCard: View {
         let manifest = model.stageCacheManifest(for: job)
         let pipeline = model.capturePipeline
         let isRunningThisJob = model.isExtracting && model.extractionJobUID == job.uid
+        let isJobBusy = model.isJobBusyForCacheCleanup(job.uid)
         let activeStage = isRunningThisJob ? model.activeRunningStage : nil
         let stepper = CapturePipelineStepperModel.build(
             stageStates: states,
@@ -60,18 +61,19 @@ struct CaptureQueueStepperCard: View {
                     stepper: stepper,
                     states: states,
                     isRunningThisJob: isRunningThisJob,
+                    isJobBusy: isJobBusy,
                     orphanCount: orphanCount,
                     orphanBytes: orphanBytes
                 )
             }
         }
-        .task(id: "\(job.uid.uuidString)-\(model.cacheRevision)-\(isRunningThisJob)") {
+        .task(id: "\(job.uid.uuidString)-\(model.cacheRevision)-\(isJobBusy)") {
             guard !Task.isCancelled else { return }
             pipeline.scanOrphans(
                 for: job.uid,
                 stageStates: states,
                 knownJobUIDs: knownJobUIDs,
-                isJobBusy: isRunningThisJob || model.isBatchRunning,
+                isJobBusy: isJobBusy,
                 cache: model.stageCache
             )
         }
@@ -202,12 +204,14 @@ struct CaptureQueueStepperCard: View {
         stepper: CapturePipelineStepperModel,
         states: [PipelineStage: StageCacheState],
         isRunningThisJob: Bool,
+        isJobBusy: Bool,
         orphanCount: Int,
         orphanBytes: Int64
     ) -> some View {
         let pipeline = model.capturePipeline
+        let isOfflineSample = job.isOfflineSample
         return WrappingRow(spacing: Space.sm) {
-            if isRunningThisJob || model.isBatchRunning {
+            if model.isBatchRunning {
                 Button(
                     pipeline.pauseAfterCurrentStage ? "Pausing After Stage…" : "Pause After Stage",
                     systemImage: pipeline.pauseAfterCurrentStage ? "pause.circle.fill" : "pause.circle"
@@ -221,22 +225,37 @@ struct CaptureQueueStepperCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Finish and cache the active stage cleanly, then pause before starting the next stage")
+            } else if isRunningThisJob {
+                StatusBadge(
+                    title: "Running stage…",
+                    symbol: "arrow.trianglehead.2.clockwise",
+                    tone: .info
+                )
+                .fixedSize()
             } else if stepper.canResume {
                 Button(stepper.resumeActionTitle, systemImage: "play.circle.fill") {
                     model.resumeJobFromLastCompletedStage(for: job.uid)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(model.isExtracting || model.isBatchRunning)
-                .help("Reuse all completed cached stages and continue cleanly from the next pending or stale stage")
+                .disabled(isOfflineSample || model.isExtracting || model.isBatchRunning)
+                .help(
+                    isOfflineSample
+                        ? "Offline sample episodes include seeded cues for review and cannot run extraction"
+                        : "Reuse all completed cached stages and continue cleanly from the next pending or stale stage"
+                )
             } else if stepper.nextResumeStage != nil {
                 Button("Run Full Pipeline (1 → 3.5)", systemImage: "play.fill") {
                     model.startBatchQueue(jobUIDs: [job.uid], includeCompleted: true)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(model.isExtracting || model.isBatchRunning)
-                .help("Run all enabled stages from Stage 1 through Stage 3.5 sequentially, reusing any valid cached outputs")
+                .disabled(isOfflineSample || model.isExtracting || model.isBatchRunning)
+                .help(
+                    isOfflineSample
+                        ? "Offline sample episodes include seeded cues for review and cannot run extraction"
+                        : "Run all enabled stages from Stage 1 through Stage 3.5 sequentially, reusing any valid cached outputs"
+                )
             }
 
             if orphanCount > 0 {
@@ -251,11 +270,13 @@ struct CaptureQueueStepperCard: View {
                     pipeline.isCleaningOrphans ? "Cleaning…" : "Clean Orphan Cache",
                     systemImage: "sparkles"
                 ) {
+                    guard !model.isJobBusyForCacheCleanup(job.uid) else { return }
                     Task {
                         _ = await pipeline.cleanOrphans(
                             for: job.uid,
                             stageStates: states,
                             knownJobUIDs: knownJobUIDs,
+                            isJobBusy: model.isJobBusyForCacheCleanup(job.uid),
                             cache: model.stageCache
                         )
                         model.cacheRevision &+= 1
@@ -263,7 +284,7 @@ struct CaptureQueueStepperCard: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(pipeline.isCleaningOrphans || isRunningThisJob || model.isBatchRunning)
+                .disabled(pipeline.isCleaningOrphans || isJobBusy)
                 .help("Remove stale partial files, leftover checkpoints of completed stages, and orphaned cache directories under Cache/ without touching Projects/ or exported subtitles")
             } else {
                 Label("Cache clean", systemImage: "checkmark.shield")

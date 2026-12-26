@@ -1808,6 +1808,18 @@ Acceptance:
 - [unit] `Milestone19zAppTests` (`B-20`, `A-07`, `A-09`, `A-10`): `⌘Z` in a sheet reaches the window behind it only when the sheet passes `parentUndoManager`. **Undo** in the season banner leaves lines alone that somebody changed or locked since. A nudge is one `⌘Z` step with redo, and Combine keeps syllables at their sound.
 Status: done
 
+### S-143: Audit Fixes for Audio (`SubRoformer`), Stem Cache, Capture Queue & Vocal Shootout (`20a`)
+As a subtitler running long episodes and feature films through local vocal isolation, Auto-Time, Vocal Shootout, and multi-episode batch queues, I want `SubRoformer` to resample accurately past 2²⁴ samples with flat streaming memory and safe `NaN` handling, stale vocal stems to invalidate automatically on track change/relink/re-extraction without partial clips or flat 600 s cutoffs, Stage 3.5 pause/resume and multi-episode batch resumes to stay clean without failing offline sample jobs or deleting live Auto-Time temp files, and Vocal Shootout runs and heavy cache purges to stay race-free and reclaim disk space reliably.
+Checkpoint: `20a`
+Screens: **Capture & Queue**, **Sub Review**, **Karaoke**, **Vocal Separation Shootout**
+Depends: S-119, S-132, S-138
+Acceptance:
+- [unit] `M20aAudioPipelineAndCacheAuditTests`, `SubRoformerEngineTests` (`B-12`, `B-14`, `B-35`): `SubRoformerWaveIO.resampleLinearRange` computes resampling indices in `Double` per block with zero precision drift or sample skips past `2^24` samples and clamps `vDSP_vlint` controls strictly to `<= sliceLength - 2`; `SubRoformerEngine.separateToWAV` wraps per-chunk inference in `autoreleasepool` and streams finalized OLA samples atomically to WAV matching in-memory output and metrics while cleaning up temp files on cancellation; non-finite samples clamp to `0` instead of full-scale `1.0`.
+- [unit] `M20aAudioPipelineAndCacheAuditTests`, `M20aAppQueueAndShootoutAuditTests`, `Stage15STTTests` (`B-13`, `B-36`): `AudioTrackExtractor` writes extracted `audio.wav` atomically via temp files and cleans up on abort/cancellation, stores/verifies source fingerprints for `vocal_isolated` stems, and scales Auto-Time / vocal-separation deadlines proportionally to audio duration above the 600 s / 180 s floors; `episodeSound(of:)` verifies `matchesSource`, and track changes, relinks, and Stage 1.5 re-extractions delete stale `vocal_isolated` stems.
+- [unit] `M20aAudioPipelineAndCacheAuditTests`, `M20aAppQueueAndShootoutAuditTests`, `CaptureQueuePipelineEngineTests`, `V130AppWiringTests` (`B-15`, `B-25`, `B-37`, `B-38`): Stage 3.5 pause passes `.stage35TranslationQA` without leaving finished jobs queued or skipping auto-export, pause-after-stage clears whenever a run finishes, and Stage 3.5 failure sets `nextResumeStage` cleanly; offline sample jobs (`videoCodec == "offline"`) are guarded across batch/retry/UI; resuming a paused episode inside a multi-episode batch keeps trailing queued episodes; `isJobBusyForCacheCleanup` includes `subReviewTools.activity != nil` to protect live Auto-Time temp files.
+- [unit] `M20aAudioPipelineAndCacheAuditTests`, `M20aAppQueueAndShootoutAuditTests`, `StageCacheManagerTests` (`B-26`, `B-27`): `VocalShootoutController` guards every state mutation with a monotonic run token so cancelled prior runs never clobber freshly started runs and prunes old shootout run folders on start/cleanup; `StageCacheManager.purgeHeavyCache` reclaims both `stage15/vocal_isolated` and `shootout` folders while preserving manifests and JSON cues.
+Status: done
+
 ---
 
 ## Seed Data

@@ -9,6 +9,14 @@ private nonisolated struct ImportProbe: Sendable {
     let error: String?
 }
 
+extension ExtractionJob {
+    /// Offline sample episodes (e.g. *Rooftop Signal*) ship seeded cues for UI/review exploration
+    /// and have no source media file to extract.
+    var isOfflineSample: Bool {
+        videoCodec == "offline"
+    }
+}
+
 /// S-027 Batch Queue orchestration, folder import enqueueing, queue reordering,
 /// sequential execution with resumable per-stage cache reuse, rate-limit pause/resume,
 /// single-job failure isolation, and optional Auto-Export on completion.
@@ -212,6 +220,48 @@ extension AppModel {
 
     // MARK: - Sequential Batch Execution
 
+    /// True when this job is busy with extraction, a running batch queue, or active Sub Review / Auto-Time
+    /// background tools so orphan temp-file scanners and cleanups never delete live temporary files.
+    func isJobBusyForCacheCleanup(_ jobUID: UUID) -> Bool {
+        let isRunningThisJob = isExtracting && extractionJobUID == jobUID
+        return isRunningThisJob || isBatchRunning || subReviewTools.activity != nil
+    }
+
+    /// Computes the ordered job UIDs to enqueue when resuming `jobUID`, preserving any remaining
+    /// queued non-offline episodes from a paused multi-episode batch so the rest of the batch continues.
+    func resumeQueueJobUIDs(startingAt jobUID: UUID) -> [UUID] {
+        guard let anchor = fetchJob(uid: jobUID), !anchor.isOfflineSample else { return [] }
+        let wasPausedInBatch = capturePipeline.pausedAfterStageByJob[jobUID] != nil
+            || (batchJobUIDs.count > 1 && batchJobUIDs.contains(jobUID))
+            || (interruptedBatchJobUIDs.count > 1 && interruptedBatchJobUIDs.contains(jobUID))
+
+        let trailingCandidates: [UUID]
+        if let idx = batchJobUIDs.firstIndex(of: jobUID), idx + 1 < batchJobUIDs.count {
+            trailingCandidates = Array(batchJobUIDs[(idx + 1)...])
+        } else if let idx = interruptedBatchJobUIDs.firstIndex(of: jobUID), idx + 1 < interruptedBatchJobUIDs.count {
+            trailingCandidates = Array(interruptedBatchJobUIDs[(idx + 1)...])
+        } else if wasPausedInBatch && batchJobUIDs.isEmpty {
+            trailingCandidates = orderedQueueJobs()
+                .filter { $0.uid != jobUID && !$0.isOfflineSample && ($0.status == .queued || $0.status == .pausedRateLimited) }
+                .map(\.uid)
+        } else {
+            trailingCandidates = []
+        }
+
+        var queue: [UUID] = [jobUID]
+        var seen: Set<UUID> = [jobUID]
+        for uid in trailingCandidates {
+            guard !seen.contains(uid),
+                  let job = fetchJob(uid: uid),
+                  !job.isOfflineSample,
+                  job.status == .queued || job.status == .pausedRateLimited
+            else { continue }
+            seen.insert(uid)
+            queue.append(uid)
+        }
+        return queue
+    }
+
     /// Starts sequential batch extraction across pending/paused/failed jobs (or an explicit `jobUIDs` list),
     /// reusing valid per-stage caches, isolating single-job errors, pausing cleanly on daily quota limits,
     /// and optionally auto-exporting `.srt` and styled `.ass` upon completion.
@@ -224,17 +274,23 @@ extension AppModel {
         let ordered = orderedQueueJobs()
         let targets: [ExtractionJob]
         if let jobUIDs {
-            let set = Set(jobUIDs)
-            targets = ordered.filter { set.contains($0.uid) }
+            let byUID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.uid, $0) })
+            var seen: Set<UUID> = []
+            targets = jobUIDs.compactMap { uid -> ExtractionJob? in
+                guard seen.insert(uid).inserted, let job = byUID[uid], !job.isOfflineSample else { return nil }
+                return job
+            }
         } else {
             targets = ordered.filter { job in
-                includeCompleted
+                guard !job.isOfflineSample else { return false }
+                return includeCompleted
                     ? true
                     : (job.status == .queued || job.status == .pausedRateLimited || job.status == .failed)
             }
         }
         guard !targets.isEmpty else { return }
 
+        capturePipeline.cancelPauseAfterCurrentStage()
         batchJobUIDs = targets.map(\.uid)
         batchTotalCount = targets.count
         batchCurrentIndex = 0
@@ -258,18 +314,36 @@ extension AppModel {
     /// Resumes a rate-limit-paused or user-paused batch right from the remaining unfinished jobs.
     func resumeBatchQueue() {
         guard !isBatchRunning, !isExtracting else { return }
-        let remaining = orderedQueueJobs()
-            .filter { $0.status == .pausedRateLimited || $0.status == .queued }
+        let ordered = orderedQueueJobs()
+        let byUID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.uid, $0) })
+        let remaining: [UUID]
+        let fromSavedBatch = batchJobUIDs.compactMap { byUID[$0] }
+            .filter { !$0.isOfflineSample && ($0.status == .pausedRateLimited || $0.status == .queued) }
             .map(\.uid)
+        if !fromSavedBatch.isEmpty {
+            remaining = fromSavedBatch
+        } else {
+            remaining = ordered
+                .filter { !$0.isOfflineSample && ($0.status == .pausedRateLimited || $0.status == .queued) }
+                .map(\.uid)
+        }
         guard !remaining.isEmpty else { return }
+        for uid in remaining {
+            capturePipeline.clearPausedState(for: uid)
+        }
         startBatchQueue(jobUIDs: remaining)
     }
 
-    /// Resumes a single job safely from its last completed cached stage (skipping valid upstream caches).
+    /// Resumes a job safely from its last completed cached stage (skipping valid upstream caches),
+    /// and continues any remaining queued episodes if the pause happened inside a multi-episode batch.
     func resumeJobFromLastCompletedStage(for jobUID: UUID) {
         guard !isBatchRunning, !isExtracting else { return }
-        capturePipeline.clearPausedState(for: jobUID)
-        startBatchQueue(jobUIDs: [jobUID], includeCompleted: true)
+        let queue = resumeQueueJobUIDs(startingAt: jobUID)
+        guard !queue.isEmpty else { return }
+        for uid in queue {
+            capturePipeline.clearPausedState(for: uid)
+        }
+        startBatchQueue(jobUIDs: queue, includeCompleted: true)
     }
 
     /// Lets the currently running job finish cleanly, then pauses the batch before starting the next job.
@@ -288,6 +362,7 @@ extension AppModel {
         batchTask = nil
         stopExtraction()
         isBatchRunning = false
+        batchJobUIDs = []
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
         writeBatchQueueState(nil)
@@ -298,7 +373,7 @@ extension AppModel {
 
     func persistBatchQueueState(wasRunningOrPaused: Bool, pauseReason: String = "") {
         let uids = batchJobUIDs.isEmpty
-            ? orderedQueueJobs().filter { $0.status != .completed }.map(\.uid)
+            ? orderedQueueJobs().filter { !$0.isOfflineSample && $0.status != .completed }.map(\.uid)
             : batchJobUIDs
         guard !uids.isEmpty else {
             writeBatchQueueState(nil)
@@ -374,7 +449,7 @@ extension AppModel {
         let uids = saved.orderedJobUIDs
         let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { uids.contains($0.uid) })
         guard let jobs = try? container.mainContext.fetch(descriptor) else { return }
-        let unfinished = Set(jobs.filter { $0.status != .completed }.map(\.uid))
+        let unfinished = Set(jobs.filter { !$0.isOfflineSample && $0.status != .completed }.map(\.uid))
         let remainingUIDs = uids.filter { unfinished.contains($0) }
 
         guard !remainingUIDs.isEmpty else {
@@ -392,12 +467,15 @@ extension AppModel {
     }
 
     func resumeInterruptedBatch() {
-        let uids = interruptedBatchJobUIDs
+        let uids = interruptedBatchJobUIDs.filter { fetchJob(uid: $0)?.isOfflineSample != true }
         interruptedBatchBannerMessage = nil
         interruptedBatchJobUIDs = []
         guard !uids.isEmpty else {
             writeBatchQueueState(nil)
             return
+        }
+        for uid in uids {
+            capturePipeline.clearPausedState(for: uid)
         }
         startBatchQueue(jobUIDs: uids)
     }
@@ -421,6 +499,7 @@ extension AppModel {
         defer {
             // A stopped batch may already have been replaced while the old task unwinds.
             if !Task.isCancelled {
+                capturePipeline.cancelPauseAfterCurrentStage()
                 isBatchRunning = false
                 isBatchPausedAfterCurrent = false
                 batchTask = nil
@@ -451,6 +530,9 @@ extension AppModel {
                 batchCompletedCount += 1
                 capturePipeline.clearPausedState(for: jobUID)
                 persistBatchQueueState(wasRunningOrPaused: true, pauseReason: isBatchPausedAfterCurrent ? "Paused after current job" : "")
+            case .skippedOfflineSample:
+                capturePipeline.clearPausedState(for: jobUID)
+                continue
             case .pausedAfterStage(let stage):
                 if let pausedJob = fetchJob(uid: jobUID) {
                     pausedJob.status = .queued
@@ -492,6 +574,7 @@ extension AppModel {
         }
 
         if !Task.isCancelled && !isBatchPausedRateLimited && !isBatchPausedAfterCurrent {
+            batchJobUIDs = []
             writeBatchQueueState(nil)
         }
 
@@ -505,6 +588,7 @@ extension AppModel {
 
     private enum BatchSingleJobOutcome {
         case completed
+        case skippedOfflineSample
         case pausedAfterStage(PipelineStage)
         case rateLimitedPaused
         case failed(String)
@@ -513,9 +597,13 @@ extension AppModel {
 
     /// Runs all enabled stages sequentially for one job in the batch while respecting its resumable per-stage cache.
     private func runSingleJobInBatch(jobUID: UUID) async -> BatchSingleJobOutcome {
-        guard let sourcePath = fetchJob(uid: jobUID)?.sourcePath else {
+        guard let job = fetchJob(uid: jobUID) else {
             return .failed("Job was removed before execution.")
         }
+        if job.isOfflineSample {
+            return .skippedOfflineSample
+        }
+        let sourcePath = job.sourcePath
 
         // Verify primary source exists before spawning tools so bad paths fail fast without stalling the batch.
         let exists = await BackgroundIO.run { FileManager.default.fileExists(atPath: sourcePath) }
@@ -598,8 +686,8 @@ extension AppModel {
             if let err = extractionErrorMessage {
                 return .failed(err)
             }
-            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage25Enrichment, jobUID: jobUID) {
-                return .pausedAfterStage(.stage25Enrichment)
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage35TranslationQA, jobUID: jobUID) {
+                isBatchPausedAfterCurrent = true
             }
         }
 
@@ -619,8 +707,8 @@ extension AppModel {
             if let err = extractionErrorMessage {
                 return .failed(err)
             }
-            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage25Enrichment, jobUID: jobUID) {
-                return .pausedAfterStage(.stage25Enrichment)
+            if capturePipeline.consumePauseAfterStageIfRequested(completedStage: .stage35TranslationQA, jobUID: jobUID) {
+                isBatchPausedAfterCurrent = true
             }
         }
 

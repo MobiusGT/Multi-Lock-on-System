@@ -58,7 +58,7 @@ extension AppModel {
         _ stage: PipelineStage, jobUID: UUID, forceRerun: Bool,
         launch: @escaping @MainActor (AppModel, StagePreparation) -> Void
     ) {
-        guard !isExtracting, let job = fetchJob(uid: jobUID), flushPendingCueEdits() else { return }
+        guard !isExtracting, let job = fetchJob(uid: jobUID), !job.isOfflineSample, flushPendingCueEdits() else { return }
         let needsAudio = stage == .stage15AudioSTT || stage == .stage25Enrichment || stage == .stage35TranslationQA
         let media = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         pipelineIssue = nil

@@ -56,13 +56,23 @@ nonisolated struct SyllableSound: Sendable {
 }
 
 extension AppModel {
-    /// The sound of an episode: the WAV of Stage 1.5 when there is one, or its video.
+    /// The sound of an episode: the WAV of Stage 1.5 when it matches the current source video & track, or its video.
     func episodeSound(of jobUID: UUID) async -> AudioPCMSource {
-        let job = fetchJob(uid: jobUID), wav = stageCache.stage15AudioURL(for: jobUID)
-        let isValid = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: wav) }
+        let job = fetchJob(uid: jobUID)
+        let wav = stageCache.stage15AudioURL(for: jobUID, prepareForWrite: false)
+        let sourcePath = job?.sourcePath ?? ""
+        let trackIndex = job?.selectedAudioTrackIndex ?? 0
+        let isValid = await BackgroundIO.run {
+            if sourcePath.isEmpty {
+                return AudioTrackExtractor.isValidWaveFile(at: wav)
+            }
+            return AudioTrackExtractor.matchesSource(wav, videoPath: sourcePath, track: trackIndex)
+        }
         return AudioPCMSource(
-            cachedWavURL: isValid ? wav : nil, videoURL: job.flatMap { $0.sourcePath.isEmpty ? nil : URL(fileURLWithPath: $0.sourcePath) },
-            audioTrackIndex: job?.selectedAudioTrackIndex ?? 0, ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
+            cachedWavURL: isValid ? wav : nil,
+            videoURL: sourcePath.isEmpty ? nil : URL(fileURLWithPath: sourcePath),
+            audioTrackIndex: trackIndex,
+            ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath
         )
     }
 
@@ -163,11 +173,29 @@ extension AppModel {
             var found: [SyllableRequest.Target: SyllableTiming] = [:], lastIssue: String?
             do {
                 guard let source = await sound() else { return }
+                let episodeVocalFingerprint: String? = if pipeline.isolatesVocals, let vocals, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
+                    await BackgroundIO.run {
+                        let fingerprint = AudioTrackExtractor.vocalStemSourceFingerprint(
+                            inputWavURL: episodeWav,
+                            videoPath: source.videoURL?.path,
+                            track: source.audioTrackIndex
+                        )
+                        if FileManager.default.fileExists(atPath: vocals.path),
+                           !AudioTrackExtractor.matchesVocalIsolatedDirectory(vocals, expectedFingerprint: fingerprint) {
+                            AudioTrackExtractor.invalidateVocalIsolatedDirectory(vocals)
+                        }
+                        return fingerprint
+                    }
+                } else {
+                    nil
+                }
                 // Pre-separate full episode audio once via native Swift Core ML SubRoformer into
                 // `Cache/<id>/stage15/vocal_isolated/SubRoformer.wav` so `19o`'s Python worker reuses it directly.
-                if pipeline.vocalIsolation == .fourStems, let vocals, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
+                if pipeline.vocalIsolation == .fourStems, let vocals, let episodeVocalFingerprint, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
                     let cachedSubPath = vocals.appending(path: SubRoformerModelBundle.cachedStemFileName, directoryHint: .notDirectory)
-                    let alreadyCached = await BackgroundIO.run { AudioTrackExtractor.isValidWaveFile(at: cachedSubPath) }
+                    let alreadyCached = await BackgroundIO.run {
+                        AudioTrackExtractor.matchesVocalStemSource(cachedSubPath, expectedFingerprint: episodeVocalFingerprint)
+                    }
                     if !alreadyCached {
                         guard let modelDir = subRoformerModelDir else {
                             throw SubRoformerError.modelNotInstalled(
@@ -175,10 +203,25 @@ extension AppModel {
                             )
                         }
                         self?.subReviewTools.advance(to: .separatingVocals(model: "SubRoformer Core ML"))
-                        try await Self.runNativeSubRoformer(inputWAV: episodeWav, outputWAV: cachedSubPath, modelDirectory: modelDir)
+                        let durationSeconds = await BackgroundIO.run { AudioTrackExtractor.waveDurationSeconds(at: episodeWav) } ?? 0
+                        let timeoutSeconds = AudioTrackExtractor.autoTimeTimeoutSeconds(
+                            audioDurationSeconds: durationSeconds,
+                            isolatesVocals: true
+                        )
+                        try await Self.runNativeSubRoformer(
+                            inputWAV: episodeWav,
+                            outputWAV: cachedSubPath,
+                            modelDirectory: modelDir,
+                            timeoutSeconds: timeoutSeconds
+                        )
                         try Task.checkCancellation()
+                        try await BackgroundIO.run {
+                            try AudioTrackExtractor.writeVocalStemSourceMarker(for: cachedSubPath, fingerprint: episodeVocalFingerprint)
+                            try AudioTrackExtractor.writeVocalIsolatedDirectoryMarker(in: vocals, fingerprint: episodeVocalFingerprint)
+                        }
                     }
                 }
+                var recordedEpisodeVocalMarker = pipeline.vocalIsolation == .fourStems
                 for (place, request) in requests.enumerated() {
                     try Task.checkCancellation()
                     self?.subReviewTools.advance(to: .timingSyllables(line: place + 1, of: requests.count))
@@ -193,6 +236,17 @@ extension AppModel {
                             launch: worker,
                             box: box
                         )
+                        if !recordedEpisodeVocalMarker, let vocals, let episodeVocalFingerprint, !Task.isCancelled {
+                            recordedEpisodeVocalMarker = true
+                            await BackgroundIO.run {
+                                if FileManager.default.fileExists(atPath: vocals.path) {
+                                    try? AudioTrackExtractor.writeVocalIsolatedDirectoryMarker(
+                                        in: vocals,
+                                        fingerprint: episodeVocalFingerprint
+                                    )
+                                }
+                            }
+                        }
                     } catch KaraokeSyllableAlignmentError.unusable(let reason) {
                         lastIssue = reason
                     }
@@ -208,10 +262,28 @@ extension AppModel {
     }
 
     @concurrent
-    private nonisolated static func runNativeSubRoformer(inputWAV: URL, outputWAV: URL, modelDirectory: URL) async throws {
+    private nonisolated static func runNativeSubRoformer(
+        inputWAV: URL,
+        outputWAV: URL,
+        modelDirectory: URL,
+        timeoutSeconds: Int
+    ) async throws {
         try Task.checkCancellation()
-        let (engine, maskModel, _) = try SubRoformerEngine.load(fromModelDirectory: modelDirectory)
-        _ = try engine.separateToWAV(inputAudioURL: inputWAV, outputWavURL: outputWAV, maskModel: maskModel)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try Task.checkCancellation()
+                let (engine, maskModel, _) = try SubRoformerEngine.load(fromModelDirectory: modelDirectory)
+                _ = try engine.separateToWAV(inputAudioURL: inputWAV, outputWavURL: outputWAV, maskModel: maskModel)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeoutSeconds))
+                throw KaraokeSyllableAlignmentError.unusable(
+                    "Vocal separation timed out after \(timeoutSeconds) seconds."
+                )
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
     }
 
     private nonisolated static func timing(
@@ -229,6 +301,13 @@ extension AppModel {
             }
         }
 
+        let soundDurationSeconds = AudioTrackExtractor.waveDurationSeconds(at: sound.url)
+            ?? Double(max(0, request.endMs - request.startMs)) / 1000.0
+        let timeoutSeconds = AudioTrackExtractor.autoTimeTimeoutSeconds(
+            audioDurationSeconds: soundDurationSeconds,
+            isolatesVocals: pipeline.isolatesVocals
+        )
+
         if pipeline.vocalIsolation == .fourStems {
             let targetDir: URL
             if let dir = effectiveVocalCacheDir {
@@ -242,13 +321,30 @@ extension AppModel {
                 effectiveVocalCacheDir = tmp
             }
             let stemURL = targetDir.appending(path: SubRoformerModelBundle.cachedStemFileName, directoryHint: .notDirectory)
-            if !AudioTrackExtractor.isValidWaveFile(at: stemURL) {
+            let stemFingerprint = AudioTrackExtractor.vocalStemSourceFingerprint(
+                inputWavURL: sound.url,
+                videoPath: sound.isTemporary ? nil : source.videoURL?.path,
+                track: sound.isTemporary ? nil : source.audioTrackIndex
+            )
+            if !AudioTrackExtractor.matchesVocalStemSource(stemURL, expectedFingerprint: stemFingerprint) {
+                try? FileManager.default.removeItem(at: stemURL)
+                try? FileManager.default.removeItem(at: AudioTrackExtractor.vocalStemMarkerURL(for: stemURL))
                 guard let modelDir = subRoformerModelDir else {
                     throw SubRoformerError.modelNotInstalled(
                         "Download archimickey/SubRoformer in Settings > Dependencies before aligning with SubRoformer."
                     )
                 }
-                try await runNativeSubRoformer(inputWAV: sound.url, outputWAV: stemURL, modelDirectory: modelDir)
+                try await runNativeSubRoformer(
+                    inputWAV: sound.url,
+                    outputWAV: stemURL,
+                    modelDirectory: modelDir,
+                    timeoutSeconds: timeoutSeconds
+                )
+                try Task.checkCancellation()
+                try AudioTrackExtractor.writeVocalStemSourceMarker(for: stemURL, fingerprint: stemFingerprint)
+                if !sound.isTemporary {
+                    try AudioTrackExtractor.writeVocalIsolatedDirectoryMarker(in: targetDir, fingerprint: stemFingerprint)
+                }
             }
         }
 
@@ -258,7 +354,6 @@ extension AppModel {
         )
         // The voice of one line is not the voice of the episode, so it is not kept (except temp SubRoformer stem cleaned in defer).
         pipeline.apply(to: &payload, vocalCacheDirectory: effectiveVocalCacheDir)
-        let timeoutSeconds = pipeline.isolatesVocals ? 600 : 180
         let result = try await WorkerProcessClient.alignKaraokeSyllables(
             payload,
             launch: launch,

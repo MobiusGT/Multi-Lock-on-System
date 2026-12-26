@@ -245,17 +245,17 @@ extension AppModel {
         }
 
         if let error {
-            capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: true)
+            capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: true, clearPendingPause: !isBatchRunning)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 1.5 STT failed"
         } else if let outcome {
             if outcome.wasCancelled {
-                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
-                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.chunksProcessed) / \(outcome.totalBatches) audio chunks (saved on disk). Resume whenever quota resets."
                 job.activeStageSummary = "Paused (Rate Limited — \(outcome.chunksProcessed)/\(outcome.totalBatches) chunks)"
@@ -263,7 +263,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage15AudioSTT
             } else {
-                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: true, failed: false)
+                capturePipeline.finishStage(.stage15AudioSTT, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage15AudioSTT)
                 job.staleStages = remainingStale
@@ -492,17 +492,17 @@ extension AppModel {
         }
 
         if let error {
-            capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: true)
+            capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: true, clearPendingPause: !isBatchRunning)
             extractionErrorMessage = error.localizedDescription
             job.status = .failed
             job.activeStageSummary = "Stage 2.5 Enrichment failed"
         } else if let outcome {
             if outcome.wasCancelled {
-                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else if outcome.pausedRateLimited {
-                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false)
+                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 if !outcome.segments.isEmpty {
                     applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
                 }
@@ -513,7 +513,7 @@ extension AppModel {
                 rateLimitPausedJobUID = job.uid
                 rateLimitPausedStage = .stage25Enrichment
             } else {
-                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: true, failed: false)
+                capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage25Enrichment)

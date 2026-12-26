@@ -53,6 +53,8 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private let processBox = WorkerProcessBox()
+    @ObservationIgnored private(set) var activeRunToken: UInt64 = 0
+    @ObservationIgnored private(set) var activeRunDirectoryURL: URL?
 
     var orderedSelectedCandidates: [VocalShootoutCandidate] {
         let dereverb: KaraokeDereverbModel? = applyDereverb ? .bsRoformer : nil
@@ -76,15 +78,48 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
     }
 
     func cancelRun() {
+        activeRunToken &+= 1
         runTask?.cancel()
         runTask = nil
         processBox.terminateTreeAndClear()
         isRunning = false
     }
 
+    /// Cancels any active shootout run, stops audio audition, and removes the active run's scratch folder.
+    func cleanupRunArtifacts() {
+        cancelRun()
+        stopAudition()
+        report = nil
+        if let dir = activeRunDirectoryURL {
+            activeRunDirectoryURL = nil
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// Removes older `vocal_*` shootout run folders inside `shootoutRoot` (keeping `keepingURL` if provided).
+    nonisolated static func pruneOldShootoutRunFolders(in shootoutRoot: URL, keeping keepingURL: URL? = nil) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: shootoutRoot,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let keepPath = keepingURL?.standardizedFileURL.path
+        for entry in entries {
+            guard entry.lastPathComponent.hasPrefix("vocal_") else { continue }
+            if let keepPath, entry.standardizedFileURL.path == keepPath { continue }
+            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else { continue }
+            try? fm.removeItem(at: entry)
+        }
+    }
+
     func startShootout(request: VocalShootoutRequest, appModel: AppModel) {
         cancelRun()
         stopAudition()
+        if let previousRunDir = activeRunDirectoryURL {
+            activeRunDirectoryURL = nil
+            try? FileManager.default.removeItem(at: previousRunDir)
+        }
 
         let candidates = orderedSelectedCandidates
         guard !candidates.isEmpty else {
@@ -94,12 +129,6 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
 
         let startMs = max(0, Int((startSeconds * 1000.0).rounded()))
         let durationMs = max(1_000, min(60_000, Int((durationSeconds * 1000.0).rounded())))
-
-        errorMessage = nil
-        report = nil
-        isRunning = true
-        progressFraction = 0.03
-        progressMessage = "Preparing \(durationMs / 1000)-second stereo audio clip…"
 
         let jobUID = request.jobUID
         let job = jobUID.flatMap { appModel.fetchJob(uid: $0) }
@@ -127,42 +156,82 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
         }
 
         let box = processBox
+        let resolvedWorkerLaunch = workerLaunch
+        let initialMessage = "Preparing \(durationMs / 1000)-second stereo audio clip…"
+        launchShootoutTask(initialProgressMessage: initialMessage) { onProgress in
+            try await Self.executeShootout(
+                jobUID: jobUID,
+                mediaPath: mediaPath,
+                cachedStage15Wav: cachedStage15Wav,
+                trackIndex: trackIndex,
+                ffmpegPath: ffmpegPath,
+                storageRoot: storageRoot,
+                startMs: startMs,
+                durationMs: durationMs,
+                candidates: candidates,
+                subRoformerModelDir: subRoformerDir,
+                workerLaunch: resolvedWorkerLaunch,
+                processBox: box,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    /// Launches a shootout task tagged with a fresh monotonic run token so an older cancelled
+    /// task can never clobber `isRunning`, progress, report, or error state of a newer run.
+    func launchShootoutTask(
+        initialProgressMessage: String = "Preparing shootout…",
+        operation: @escaping @Sendable (@escaping @Sendable (Double, String) -> Void) async throws -> (report: VocalShootoutReport, runRoot: URL?)
+    ) {
+        cancelRun()
+        stopAudition()
+        if let previousRunDir = activeRunDirectoryURL {
+            activeRunDirectoryURL = nil
+            try? FileManager.default.removeItem(at: previousRunDir)
+        }
+
+        activeRunToken &+= 1
+        let token = activeRunToken
+
+        errorMessage = nil
+        report = nil
+        isRunning = true
+        progressFraction = 0.03
+        progressMessage = initialProgressMessage
+
         runTask = Task { [weak self] in
             do {
-                let result = try await Self.executeShootout(
-                    jobUID: jobUID,
-                    mediaPath: mediaPath,
-                    cachedStage15Wav: cachedStage15Wav,
-                    trackIndex: trackIndex,
-                    ffmpegPath: ffmpegPath,
-                    storageRoot: storageRoot,
-                    startMs: startMs,
-                    durationMs: durationMs,
-                    candidates: candidates,
-                    subRoformerModelDir: subRoformerDir,
-                    workerLaunch: workerLaunch,
-                    processBox: box
-                ) { [weak self] fraction, message in
+                let outcome = try await operation { [weak self] fraction, message in
                     Task { @MainActor [weak self] in
-                        guard let self, self.isRunning else { return }
+                        guard let self, self.activeRunToken == token, self.isRunning else { return }
                         self.progressFraction = fraction
                         self.progressMessage = message
                     }
                 }
-                guard let self, !Task.isCancelled else { return }
-                self.report = result
+                guard let self, self.activeRunToken == token, !Task.isCancelled else {
+                    if let staleRoot = outcome.runRoot {
+                        try? FileManager.default.removeItem(at: staleRoot)
+                    }
+                    return
+                }
+                self.activeRunDirectoryURL = outcome.runRoot
+                self.report = outcome.report
                 self.activeAudition = .raw
                 self.playbackTime = 0
-                self.playbackDuration = result.durationSeconds
+                self.playbackDuration = outcome.report.durationSeconds
                 self.isRunning = false
+                self.runTask = nil
                 self.progressFraction = 1.0
                 self.progressMessage = "Shootout complete."
             } catch is CancellationError {
-                self?.isRunning = false
+                guard let self, self.activeRunToken == token else { return }
+                self.isRunning = false
+                self.runTask = nil
             } catch {
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.activeRunToken == token, !Task.isCancelled else { return }
                 self.errorMessage = error.localizedDescription
                 self.isRunning = false
+                self.runTask = nil
             }
         }
     }
@@ -302,17 +371,24 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
         workerLaunch: WorkerLaunchConfiguration?,
         processBox: WorkerProcessBox,
         onProgress: @escaping @Sendable (Double, String) -> Void
-    ) async throws -> VocalShootoutReport {
+    ) async throws -> (report: VocalShootoutReport, runRoot: URL?) {
         let layout = ProjectStorageLayout(baseURL: storageRoot)
         let runRoot: URL
         if let jobUID {
             let base = try layout.shootoutCacheDirectory(for: jobUID, create: true)
             runRoot = base.appending(path: "vocal_\(UUID().uuidString)", directoryHint: .isDirectory)
+            Self.pruneOldShootoutRunFolders(in: base, keeping: runRoot)
         } else {
             runRoot = FileManager.default.temporaryDirectory
                 .appending(path: "mls-vocal-shootout-\(UUID().uuidString)", directoryHint: .isDirectory)
         }
         try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
+        var succeeded = false
+        defer {
+            if !succeeded {
+                try? FileManager.default.removeItem(at: runRoot)
+            }
+        }
 
         // Prepare a stereo 48 kHz clip covering the requested window for fair high-resolution benchmarking.
         let windowRawWav = runRoot.appending(path: "raw_window_48k.wav", directoryHint: .notDirectory)
@@ -483,7 +559,7 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
         }
 
         let orderedEntries = candidates.compactMap { entriesByID[$0.id] }
-        return VocalShootoutReport(
+        let report = VocalShootoutReport(
             rawClipPath: rawClipPathForAudition,
             windowStartMs: startMs,
             windowEndMs: startMs + Int((reportDurationSeconds * 1000.0).rounded()),
@@ -491,6 +567,8 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
             sampleRate: reportSampleRate,
             entries: orderedEntries
         )
+        succeeded = true
+        return (report, runRoot)
     }
 
     private nonisolated static func extractStereoWindowWAV(

@@ -682,11 +682,13 @@ struct CaptureQueuePage: View {
                         model.startExtractionForSelectedJob()
                     }
                 }
-                .disabled(jobs.isEmpty && !model.isExtracting && !model.isBatchRunning)
+                .disabled((jobs.isEmpty || selectedJob?.isOfflineSample == true) && !model.isExtracting && !model.isBatchRunning)
                 .help(
                     (model.isExtracting || model.isBatchRunning)
                         ? "Stop the active extraction or batch queue (Command-Period)"
-                        : "Run extraction for the selected job (Command-R)"
+                        : (selectedJob?.isOfflineSample == true
+                            ? "Offline sample episodes include seeded cues for review and cannot run extraction"
+                            : "Run extraction for the selected job (Command-R)")
                 )
             }
         }

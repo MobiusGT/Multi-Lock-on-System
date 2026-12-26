@@ -164,6 +164,7 @@ public struct CapturePipelineStepperModel: Equatable, Sendable {
                 } else if failedStage == stage {
                     state = .failed
                     detail = "Failed — retry from Stage \(step.badgeNumber)"
+                    if nextResume == nil { nextResume = stage }
                 } else if cacheState == .disabled {
                     state = .disabled
                     detail = "Disabled for this job"

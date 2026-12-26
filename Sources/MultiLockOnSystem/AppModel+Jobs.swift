@@ -439,6 +439,9 @@ extension AppModel {
         if let track = job.probedAudioTracks.first(where: { $0.audioIndex == audioIndex }) {
             job.selectedAudioTrackLabel = track.displayLabel
         }
+        if prevIndex != audioIndex {
+            stageCache.invalidateVocalIsolatedCache(for: jobUID)
+        }
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -465,15 +468,22 @@ extension AppModel {
             if let track = job.probedAudioTracks.first(where: { $0.audioIndex == best }) {
                 job.selectedAudioTrackLabel = track.displayLabel
             }
+            if best != prevTrackIndex {
+                stageCache.invalidateVocalIsolatedCache(for: jobUID)
+            }
         }
         try? container.mainContext.save()
 
         undoManager?.registerUndo(withTarget: self) { model in
             guard let target = model.fetchJob(uid: jobUID) else { return }
+            let currentTrack = target.selectedAudioTrackIndex
             target.presetUID = prevPresetUID
             target.presetName = prevPresetName
             target.selectedAudioTrackIndex = prevTrackIndex
             target.selectedAudioTrackLabel = prevTrackLabel
+            if currentTrack != prevTrackIndex {
+                model.stageCache.invalidateVocalIsolatedCache(for: jobUID)
+            }
             try? model.container.mainContext.save()
         }
         undoManager?.setActionName("Assign Show Preset")

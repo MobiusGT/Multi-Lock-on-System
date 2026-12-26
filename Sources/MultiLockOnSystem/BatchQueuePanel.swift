@@ -11,7 +11,7 @@ struct BatchQueueSectionView: View {
     let onSelectJob: (ExtractionJob) -> Void
 
     private var pendingCount: Int {
-        jobs.filter { $0.status == .queued || $0.status == .pausedRateLimited || $0.status == .failed }.count
+        jobs.filter { !$0.isOfflineSample && ($0.status == .queued || $0.status == .pausedRateLimited || $0.status == .failed) }.count
     }
 
     private var completedCount: Int {
@@ -280,7 +280,7 @@ private struct BatchJobRowCard: View {
 
             // Compact inline queue controls (Retry on failure, Move Up/Down)
             HStack(spacing: Space.xs) {
-                if job.status == .failed || job.status == .pausedRateLimited {
+                if !job.isOfflineSample && (job.status == .failed || job.status == .pausedRateLimited) {
                     Button {
                         onRetry()
                     } label: {
@@ -327,7 +327,7 @@ private struct BatchJobRowCard: View {
             Button(job.autoExportOnCompletion ? "Disable Auto-Export" : "Enable Auto-Export (.srt & .ass)") {
                 onToggleAutoExport()
             }
-            if job.status == .failed || job.status == .pausedRateLimited {
+            if !job.isOfflineSample && (job.status == .failed || job.status == .pausedRateLimited) {
                 Button("Retry Job") { onRetry() }
                     .disabled(isBatchRunning)
             }

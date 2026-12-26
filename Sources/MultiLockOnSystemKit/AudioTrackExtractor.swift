@@ -82,12 +82,155 @@ public enum AudioTrackExtractor: Sendable {
         "\(track)\n\(videoPath)"
     }
 
+    public static let vocalStemDirectoryMarkerFileName = "vocal_stem.source"
+
     public static func matchesSource(_ wav: URL, videoPath: String, track: Int) -> Bool {
         let marker = wav.deletingLastPathComponent().appending(path: "audio.source")
         guard let data = try? SafeFiles.read(marker, limit: 64 * 1024),
               String(decoding: data, as: UTF8.self) == sourceID(videoPath: videoPath, track: track)
         else { return false }
         return SafeFiles.regular(wav, limit: Int.max) && isValidWaveFile(at: wav)
+    }
+
+    /// Computes a deterministic fingerprint for the audio input backing cached `vocal_isolated` stems
+    /// (combining video path + track index with the input WAV's canonical path, byte size, and mtime).
+    public static func vocalStemSourceFingerprint(
+        inputWavURL: URL,
+        videoPath: String? = nil,
+        track: Int? = nil
+    ) -> String {
+        let stdPath = inputWavURL.standardizedFileURL.path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: stdPath)
+        let byteSize = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let mtimeMs = ((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0
+        let trackPart = track.map(String.init) ?? ""
+        let videoPart = videoPath ?? ""
+        return "v1\n\(trackPart)\n\(videoPart)\n\(stdPath)\n\(byteSize)\n\(Int64(mtimeMs.rounded()))"
+    }
+
+    public static func vocalStemMarkerURL(for stemWavURL: URL) -> URL {
+        stemWavURL.deletingLastPathComponent()
+            .appending(path: "\(stemWavURL.lastPathComponent).source", directoryHint: .notDirectory)
+    }
+
+    public static func vocalIsolatedDirectoryMarkerURL(in directory: URL) -> URL {
+        directory.appending(path: vocalStemDirectoryMarkerFileName, directoryHint: .notDirectory)
+    }
+
+    /// Verifies that a cached vocal stem WAV exists, is a valid RIFF/WAVE file, and matches its source fingerprint.
+    public static func matchesVocalStemSource(
+        _ stemWavURL: URL,
+        expectedFingerprint: String
+    ) -> Bool {
+        guard !expectedFingerprint.isEmpty else { return false }
+        let marker = vocalStemMarkerURL(for: stemWavURL)
+        guard let data = try? SafeFiles.read(marker, limit: 64 * 1024),
+              String(decoding: data, as: UTF8.self) == expectedFingerprint
+        else { return false }
+        return SafeFiles.regular(stemWavURL, limit: Int.max) && isValidWaveFile(at: stemWavURL)
+    }
+
+    public static func writeVocalStemSourceMarker(
+        for stemWavURL: URL,
+        fingerprint: String
+    ) throws {
+        let marker = vocalStemMarkerURL(for: stemWavURL)
+        try FileManager.default.createDirectory(
+            at: marker.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try fingerprint.write(to: marker, atomically: true, encoding: .utf8)
+    }
+
+    public static func matchesVocalIsolatedDirectory(
+        _ directory: URL,
+        expectedFingerprint: String
+    ) -> Bool {
+        guard !expectedFingerprint.isEmpty else { return false }
+        let marker = vocalIsolatedDirectoryMarkerURL(in: directory)
+        guard let data = try? SafeFiles.read(marker, limit: 64 * 1024),
+              String(decoding: data, as: UTF8.self) == expectedFingerprint
+        else { return false }
+        return true
+    }
+
+    public static func writeVocalIsolatedDirectoryMarker(
+        in directory: URL,
+        fingerprint: String
+    ) throws {
+        let marker = vocalIsolatedDirectoryMarkerURL(in: directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fingerprint.write(to: marker, atomically: true, encoding: .utf8)
+    }
+
+    /// Removes stale cached stems and markers from a `vocal_isolated` directory.
+    public static func invalidateVocalIsolatedDirectory(_ directory: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: directory.path) else { return }
+        try? fm.removeItem(at: directory)
+    }
+
+    /// Reads the duration in seconds of a RIFF/WAVE file from its `fmt ` and `data` headers in O(1).
+    public static func waveDurationSeconds(at url: URL) -> Double? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSizeU64 = try? handle.seekToEnd(), fileSizeU64 >= 44 else { return nil }
+        let fileSize = Int(min(fileSizeU64, UInt64(Int.max)))
+        try? handle.seek(toOffset: 0)
+        guard let riff = try? handle.read(upToCount: 12),
+              riff.count == 12,
+              riff.prefix(4) == Data("RIFF".utf8),
+              riff.subdata(in: 8..<12) == Data("WAVE".utf8)
+        else { return nil }
+
+        var offset = 12
+        var byteRate: UInt32 = 0
+        var dataSize: UInt32 = 0
+        var foundData = false
+
+        func readLE32(_ d: Data, at i: Int) -> UInt32 {
+            UInt32(d[d.startIndex + i])
+                | (UInt32(d[d.startIndex + i + 1]) << 8)
+                | (UInt32(d[d.startIndex + i + 2]) << 16)
+                | (UInt32(d[d.startIndex + i + 3]) << 24)
+        }
+
+        while offset + 8 <= fileSize {
+            try? handle.seek(toOffset: UInt64(offset))
+            guard let chunk = try? handle.read(upToCount: 8), chunk.count == 8 else { break }
+            let id = String(data: chunk.subdata(in: 0..<4), encoding: .ascii) ?? ""
+            let size = Int(readLE32(chunk, at: 4))
+            let bodyStart = offset + 8
+            let bodyEnd = min(fileSize, bodyStart + size)
+            if id == "fmt " && bodyEnd - bodyStart >= 16 {
+                guard let fmt = try? handle.read(upToCount: 16), fmt.count == 16 else { break }
+                byteRate = readLE32(fmt, at: 8)
+            } else if id == "data" {
+                dataSize = UInt32(max(0, bodyEnd - bodyStart))
+                foundData = true
+                break
+            }
+            offset = bodyStart + size + (size % 2)
+        }
+
+        guard foundData, byteRate > 0 else { return nil }
+        return Double(dataSize) / Double(byteRate)
+    }
+
+    /// Computes a duration-scaled deadline in seconds for vocal separation / Auto-Time alignment,
+    /// keeping a sensible minimum floor (600 s with vocal isolation, 180 s without) while scaling
+    /// proportionally for long episodes and feature films.
+    public static func autoTimeTimeoutSeconds(
+        audioDurationSeconds: Double,
+        isolatesVocals: Bool
+    ) -> Int {
+        let safeDuration = audioDurationSeconds.isFinite ? max(0, audioDurationSeconds) : 0
+        let raw: Double = if isolatesVocals {
+            max(600.0, 180.0 + safeDuration * 0.75)
+        } else {
+            max(180.0, 120.0 + safeDuration * 0.10)
+        }
+        return min(14_400, Int(raw.rounded(.up)))
     }
 
     /// Verifies that a file on disk begins with a valid `RIFF....WAVE` header and has PCM payload bytes.
@@ -121,10 +264,21 @@ public enum AudioTrackExtractor: Sendable {
         let parent = outputWavURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
 
+        let tempWavURL = parent.appending(
+            path: ".\(outputWavURL.lastPathComponent).tmp-\(UUID().uuidString).wav",
+            directoryHint: .notDirectory
+        )
+        var committed = false
+        defer {
+            if !committed {
+                try? FileManager.default.removeItem(at: tempWavURL)
+            }
+        }
+
         let args = extractWavArguments(
             videoPath: videoPath,
             audioTrackIndex: audioTrackIndex,
-            outputWavPath: outputWavURL.path
+            outputWavPath: tempWavURL.path
         )
 
         let process = Process()
@@ -147,14 +301,24 @@ public enum AudioTrackExtractor: Sendable {
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 
+        try Task.checkCancellation()
+
         guard process.terminationStatus == 0 else {
             let detail = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw AudioTrackExtractionError.ffmpegFailed(process.terminationStatus, detail)
         }
 
-        guard isValidWaveFile(at: outputWavURL) else {
+        guard isValidWaveFile(at: tempWavURL) else {
             throw AudioTrackExtractionError.invalidOutputWAV
         }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: outputWavURL.path) {
+            _ = try fm.replaceItemAt(outputWavURL, withItemAt: tempWavURL)
+        } else {
+            try fm.moveItem(at: tempWavURL, to: outputWavURL)
+        }
+        committed = true
 
         return outputWavURL
     }

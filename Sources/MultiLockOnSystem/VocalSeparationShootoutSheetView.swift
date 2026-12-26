@@ -78,8 +78,7 @@ struct VocalSeparationShootoutSheetView: View {
             controller.startSeconds = Double(request.defaultStartMs) / 1000.0
         }
         .onDisappear {
-            controller.cancelRun()
-            controller.stopAudition()
+            controller.cleanupRunArtifacts()
         }
     }
 

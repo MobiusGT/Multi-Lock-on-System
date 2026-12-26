@@ -436,6 +436,13 @@ public struct StageCacheManager: Sendable {
         (try? storage.vocalIsolatedCacheDirectory(for: jobUID, create: create)) ?? Self.unavailable
     }
 
+    /// Removes cached vocal-isolated stems and source markers for `jobUID` (e.g. on audio track change, relink, or re-extraction).
+    public func invalidateVocalIsolatedCache(for jobUID: UUID) {
+        let dir = stage15VocalIsolatedDirectory(for: jobUID, create: false)
+        guard dir != Self.unavailable else { return }
+        AudioTrackExtractor.invalidateVocalIsolatedDirectory(dir)
+    }
+
     public func stage2OCRURL(for jobUID: UUID) -> URL {
         (try? artifact("stage2/ocr.json", for: jobUID, create: true)) ?? Self.unavailable
     }
@@ -1079,24 +1086,29 @@ public struct StageCacheManager: Sendable {
         return directorySizeBytes(at: jobsDirectory)
     }
 
-    /// Deletes heavy media/image intermediate files (`stage15/audio.wav`, `stage1/crops/*.png`,
-    /// `stage2/sheets/*.png`, `stage1/extracted.sup`, `stage1/extracted_vobsub.mkv`) for `jobUID`
-    /// while strictly preserving `manifest.json`, structured JSON caches, and final subtitles.
+    /// Deletes heavy media/image intermediate files (`stage15/audio.wav`, `stage15/vocal_isolated/`,
+    /// `shootout/`, `stage1/crops/*.png`, `stage2/sheets/*.png`, `stage1/extracted.sup`,
+    /// `stage1/extracted_vobsub.mkv`) for `jobUID` while strictly preserving `manifest.json`,
+    /// structured JSON caches, and final subtitles.
     /// Returns the number of bytes reclaimed.
     @discardableResult
     public func purgeHeavyCache(for jobUID: UUID) -> Int64 {
         guard let dir = try? storage.stageDirectory(for: jobUID, create: false),
               (try? ProjectStorageLayout.checkDirectory(dir)) == true else { return 0 }
+        let shootoutDir = (try? storage.shootoutCacheDirectory(for: jobUID, create: false))
+            ?? dir.appending(path: "shootout", directoryHint: .isDirectory)
         let heavyTargets: [URL] = [
-            stage15AudioURL(for: jobUID),
-            stage1CropsDirectory(for: jobUID),
+            stage15AudioURL(for: jobUID, prepareForWrite: false),
+            stage15VocalIsolatedDirectory(for: jobUID, create: false),
+            shootoutDir,
+            dir.appending(path: "stage1", directoryHint: .isDirectory).appending(path: "crops", directoryHint: .isDirectory),
             dir.appending(path: "stage2", directoryHint: .isDirectory).appending(path: "sheets", directoryHint: .isDirectory),
             dir.appending(path: "stage1", directoryHint: .isDirectory).appending(path: "extracted.sup", directoryHint: .notDirectory),
             dir.appending(path: "stage1", directoryHint: .isDirectory).appending(path: "extracted_vobsub.mkv", directoryHint: .notDirectory),
         ]
         var freed: Int64 = 0
         let fm = FileManager.default
-        for target in heavyTargets where fm.fileExists(atPath: target.path) {
+        for target in heavyTargets where target != Self.unavailable && fm.fileExists(atPath: target.path) {
             guard !Task.isCancelled else { break }
             guard (try? ProjectStorageLayout.checkDirectory(target.deletingLastPathComponent())) == true,
                   (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { continue }
