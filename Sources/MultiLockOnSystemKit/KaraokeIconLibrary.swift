@@ -68,7 +68,7 @@ public struct KaraokeIconStore: Sendable, Equatable {
         }
     }
 
-    public static let namesOfTheApp = Set((CompositeVectorIcon.builtIn + CompositeVectorIcon.settings + CompositeVectorIcon.bounceGuides + CompositeVectorIcon.foodAnimalBounceGuides + CompositeVectorIcon.thematicBounceGuides + CompositeVectorIcon.guidePackBatch1BounceGuides).map(\.name))
+    public static let namesOfTheApp = Set((CompositeVectorIcon.builtIn + CompositeVectorIcon.settings + CompositeVectorIcon.bounceGuides + CompositeVectorIcon.foodAnimalBounceGuides + CompositeVectorIcon.thematicBounceGuides + CompositeVectorIcon.guidePackBatch1BounceGuides + CompositeVectorIcon.guidePackBatch2BounceGuides).map(\.name))
 
     /// `Logo`, then `Logo 2`.
     public static func name(for wanted: String, taken: Set<String>) -> String {

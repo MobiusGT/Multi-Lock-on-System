@@ -63,7 +63,7 @@ extension KaraokePresetCategory {
         case .retroPop, .retroOVA, .gamingArcadeTabletop: .gaming
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
-        case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks: .action
+        case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks, .stylizedGuides: .action
         case .lineScenes: .music
         }
     }
@@ -110,6 +110,7 @@ extension KaraokePresetCategory {
         case .twoLineHandoffs: "two lines handoff relay swap choreography transition"
         case .guideTrails: "bounce guide trail track path wake ribbon"
         case .guidePacks: "bounce guide pack icon warriors mecha magical yokai gothic school summer sports travel"
+        case .stylizedGuides: "bounce guide stylized icon music tabletop food treats aquatic wildlife blades masks keepsakes gadgets magic cards vehicles oddities"
         }
     }
 }
@@ -204,6 +205,29 @@ public enum KaraokeSearchCatalog {
             case .yokaiGothic: (.magic, ["yokai", "gothic", "spooky", "dark", "ghost", "folklore", "halloween", "supernatural"])
             case .schoolSummer: (.nature, ["school", "summer", "classroom", "slice of life", "nostalgia", "vacation", "heat"])
             case .sportsTravel: (.action, ["sports", "travel", "athlete", "vehicle", "journey", "ball", "court", "ride"])
+            }
+            items += group.icons.map { icon($0, group: group.title, theme: theme, extra: tags) }
+        }
+        for group in KaraokeGuidePackBatch2Theme.allCases {
+            if group == .musicTabletop {
+                let musicTags = ["music", "instrument", "stage", "concert", "band", "sound", "audio", "rhythm"]
+                let tabletopTags = ["tabletop", "board game", "card game", "traditional", "japanese", "game"]
+                items += group.icons.prefix(9).map { icon($0, group: group.title, theme: .music, extra: musicTags) }
+                items += group.icons.dropFirst(9).map { icon($0, group: group.title, theme: .gaming, extra: tabletopTags) }
+                continue
+            }
+            let (theme, tags): (KaraokeSearchTheme, [String]) = switch group {
+            case .musicTabletop: (.music, [])
+            case .foodTreats: (.food, ["food", "treat", "dessert", "sweet", "snack", "cafe", "pastry", "fruit", "tea"])
+            case .aquaticWildlife: (.animals, ["animal", "wildlife", "aquatic", "ocean", "sea", "creature", "cute", "pet", "nature"])
+            case .stylizedBlades: (.action, ["stylized", "blade", "sword", "weapon", "battle", "combat", "hero", "duel"])
+            case .stylizedMasks: (.action, ["stylized", "mask", "wearable", "helmet", "glasses", "scarf", "ring", "costume"])
+            case .stylizedSnacks: (.food, ["stylized", "food", "snack", "treat", "bento", "sweet", "fruit", "drink"])
+            case .stylizedKeepsakes: (.magic, ["stylized", "keepsake", "charm", "relic", "memory", "key", "crystal", "ribbon"])
+            case .stylizedGadgets: (.gaming, ["stylized", "gadget", "device", "retro", "toy", "tech", "tool", "mech"])
+            case .stylizedMagicCards: (.magic, ["stylized", "magic", "card", "charm", "clover", "notebook", "pendulum", "arcane"])
+            case .stylizedVehicles: (.mecha, ["stylized", "vehicle", "car", "bike", "tank", "boat", "train", "ride", "travel"])
+            case .stylizedOddities: (.iconic, ["stylized", "oddity", "curio", "quirky", "charm", "relic", "forest", "box"])
             }
             items += group.icons.map { icon($0, group: group.title, theme: theme, extra: tags) }
         }

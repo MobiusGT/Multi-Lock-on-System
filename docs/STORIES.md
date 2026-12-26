@@ -1901,6 +1901,17 @@ Acceptance:
 - [UI] `Milestone20hAppTests`: `KaraokeIconChooser` appends all 6 new groups last (17 groups total) in a compact sectioned `Picker` beside `KaraokeSearchBar`, preserves `LayoutMetric.karaokeCardsHeight` (`320`), supports cross-group `g1`–`g90` live search, and applies presets and per-part colors with atomic `⌘Z` undo and `CueLockFlags.text` protection.
 Status: done
 
+### S-151: 96 bounce guides batch 2 (`20i`)
+As a karaoke typesetter, I want 96 additional trademark-free CC0 bounce guide icons (`G91`–`G186`) — 40 expanded thematic guides (**Music & Tabletop**, **Food Treats**, **Aquatic & Wildlife**) and 56 stylized guides across **Blades & Battle**, **Masks & Wearables**, **Food & Snacks**, **Keepsakes**, **Gadgets**, **Magic & Cards**, **Vehicles**, and **Oddities** — bringing built-in app icons to 332 in a 20-group icon chooser with `20c` fuzzy search (`g91`–`g186` + query-only shorthand aliases) and 16 curated **Stylized Guides** showcase presets.
+Checkpoint: `20i`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-124, S-126, S-129, S-133, S-140, S-144, S-146, S-149, S-150
+Acceptance:
+- [unit] `Milestone20iKitTests`: 96 new `CompositeVectorIcon` bounce guides (`G91`–`G186`) across 11 `KaraokeGuidePackBatch2Theme` groups (`12 + 13 + 15 + 6 + 8 + 10 + 9 + 8 + 6 + 5 + 4`; all 236 earlier icons untouched, 332 built-in app icons total in `KaraokeIconStore.namesOfTheApp` with zero name collisions and zero `OwnedWords`), each strictly within `3...12` layers, `<= 400` vertices, centered within `±1.5`, unique human-readable `partLabel`s, `KaraokeOpticalHitbox` bounds, per-part color customization and `.gatx` round-trip (`changes.isEmpty`); `.stylizedGuides` (`"Stylized Guides"`) appended last in `KaraokePresetCategory` (49 categories, 539 curated presets, 16 showcases spanning all 8 domains, zero `audioReactive`, `< 1,500` events/line, `PlayerRules` clean at 720p/1080p/2160p, `KaraokePreviewSample.version == 16`), 100% byte-for-byte parity on all 523 earlier curated presets, and `20c` fuzzy search + `g91`–`g186`/shorthand aliases hit all 96 guides and 16 showcase presets without `OwnedWords`.
+- [unit] `Milestone20iRenderTests`: all 16 curated **Stylized Guides** showcase presets and 12 representative Batch 2 guides render cleanly through `libass` (`inspectASS` and `rasterizeASSBitmaps`) under `1,500` events/line.
+- [UI] `Milestone20iAppTests`: `KaraokeIconChooser` routes Batch 2 music/tabletop, food/snacks and wildlife cleanly and appends 3 Stylized groups last (20 groups total) under a **Stylized Guides** picker section beside `KaraokeSearchBar`, preserves `LayoutMetric.karaokeCardsHeight` (`320`), supports cross-group `g91`–`g186` live search, and applies presets and per-part colors with atomic `⌘Z` undo and `CueLockFlags.text` protection.
+Status: done
+
 ---
 
 ## Seed Data

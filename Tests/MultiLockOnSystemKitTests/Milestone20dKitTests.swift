@@ -27,7 +27,7 @@ extension Milestone20dKitTests {
     func storage() throws {
         #expect(Movement.Category.allCases.map { $0.movements.count } == [1, 16, 16])
         #expect(Movement.Category.allCases.flatMap(\.movements) == Movement.allCases)
-        #expect(KaraokePresetCategory.allCases[43] == .guideMovements && KaraokePreviewSample.version == 15)
+        #expect(KaraokePresetCategory.allCases[43] == .guideMovements && KaraokePreviewSample.version == 16)
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         for raw in ["{}", #"{"movement":"futurePath"}"#, #"{"movement":false}"#] {
             let guide = try decoder.decode(KaraokeGuideMotion.self, from: Data(raw.utf8))
@@ -46,7 +46,7 @@ extension Milestone20dKitTests {
             .init(drawing: path, colorHex: i == 0 ? "#60F0BA" : "#5500EE", opacity: i == 0 ? 0.8 : 1)
         }))
         let icons = KaraokeSearchCatalog.icons.map(\.value)
-        #expect(icons.count == 236)
+        #expect(icons.count == 332)
         for icon in icons + [custom] {
             let style = KaraokeStyle().animated(animation(movement, icon))
             let cue = CueKaraoke(leadCs: 0, syllables: [.init(text: "ha", durationCs: 8), .init(text: "na", durationCs: 24)], style: style)

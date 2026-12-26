@@ -63,8 +63,8 @@ struct Milestone20hKitTests {
         #expect(allAppIcons.count == 236)
         #expect(Set(allAppIcons.map(\.name)).count == 236, "Every built-in icon across all packs must have a unique name")
         #expect(Set(allAppIcons.map { $0.name.lowercased() }).count == 236, "Zero case-insensitive collisions")
-        #expect(KaraokeIconStore.namesOfTheApp == Set(allAppIcons.map(\.name)))
-        #expect(KaraokeIconStore.namesOfTheApp.count == 236)
+        #expect(KaraokeIconStore.namesOfTheApp.isSuperset(of: Set(allAppIcons.map(\.name))))
+        #expect(KaraokeIconStore.namesOfTheApp.count == 332)
 
         for theme in KaraokeGuidePackBatch1Theme.allCases {
             #expect(OwnedWords.found(in: theme.title).isEmpty, "\(theme.title)")
@@ -141,13 +141,13 @@ struct Milestone20hKitTests {
 
     @Test("12 curated Guide Packs presets append last (523 total), cover all 6 themes (2 each), stay < 1,500 events, pass PlayerRules & .gatx")
     func twelveCuratedGuidePackPresets() throws {
-        #expect(KaraokePresetCategory.allCases.count == 48 && KaraokePresetCategory.allCases.last == .guidePacks)
+        #expect(KaraokePresetCategory.allCases[47] == .guidePacks && KaraokePresetCategory.allCases.count == 49)
         #expect(KaraokePresetCategory.guidePacks.title == "Guide Packs")
-        #expect(KaraokePreviewSample.version == 15)
-        #expect(Self.showcases.count == 12 && KaraokeAnimationPreset.curated.count == 523)
-        #expect(Array(KaraokeAnimationPreset.curated.suffix(12)) == Self.showcases)
+        #expect(KaraokePreviewSample.version == 16)
+        #expect(Self.showcases.count == 12 && KaraokeAnimationPreset.curated.count == 539)
+        #expect(Array(KaraokeAnimationPreset.curated[511..<523]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
-        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 523)
+        #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 539)
 
         // Exactly 2 showcase presets per theme across all 6 new packs.
         for theme in KaraokeGuidePackBatch1Theme.allCases {
@@ -175,8 +175,8 @@ struct Milestone20hKitTests {
 
     @Test("20c fuzzy search and g1–g90 aliases locate all 90 guides and 12 presets without OwnedWords leakage")
     func searchAndAliases() {
-        #expect(KaraokeSearchCatalog.icons.count == 236)
-        #expect(KaraokeSearchCatalog.presets.count == 523)
+        #expect(KaraokeSearchCatalog.icons.count == 332)
+        #expect(KaraokeSearchCatalog.presets.count == 539)
 
         let iconIndex = KaraokeSearchIndex(KaraokeSearchCatalog.icons)
         let presetIndex = KaraokeSearchIndex(KaraokeSearchCatalog.presets)

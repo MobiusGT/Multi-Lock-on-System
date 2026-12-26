@@ -200,7 +200,7 @@ struct Milestone19xKitTests {
         let presets = categories.flatMap(\.presets)
         #expect(presets.count == 32)
         #expect(KaraokeAnimationPreset.curated[427..<459] == presets[...])
-        #expect(KaraokePreviewSample.version == 15)
+        #expect(KaraokePreviewSample.version == 16)
         #expect(Set(presets.map(\.name)).count == 32)
         #expect(Set(presets.map(\.animation)).count == 32)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

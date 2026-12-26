@@ -74,8 +74,8 @@ struct Milestone20hAppTests {
     @Test("Icon chooser appends all 6 new groups (17 total), renders every pack and preserves 320 pt card height", .timeLimit(.minutes(1)))
     func iconChooserShowsAll6NewPacksAndPreservesHeight() async throws {
         #expect(LayoutMetric.karaokeCardsHeight == 320)
-        #expect(KaraokeIconChooser.Group.allCases.count == 17)
-        #expect(Array(KaraokeIconChooser.Group.allCases.suffix(6)) == [
+        #expect(KaraokeIconChooser.Group.allCases.count == 20)
+        #expect(Array(KaraokeIconChooser.Group.allCases[11..<17]) == [
             .warriors, .mecha, .magical, .yokaiGothic, .schoolSummer, .sportsTravel,
         ])
 
