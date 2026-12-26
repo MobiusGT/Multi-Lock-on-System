@@ -36,7 +36,7 @@ struct Milestone20mKitTests {
         #expect(Self.batch.allSatisfy(\.isStylized) && Kind.allCases.prefix(86).allSatisfy { !$0.isStylized })
         #expect(Self.batch.allSatisfy { OwnedWords.found(in: $0.title).isEmpty } && Set(Kind.allCases.map(\.title)).count == 127)
         #expect(KaraokePresetCategory.allCases.last == .stylizedTransitions && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 21 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 22 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
         #expect(all.count == 619 && Array(all.suffix(20)) == Self.shows)
         #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)

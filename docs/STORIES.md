@@ -1992,7 +1992,22 @@ As a subtitler, I want to know which lines have been read, how much time is left
 - **Sub Review** remembers the spectrogram in each mode. Waveform and spectrogram pan and zoom together over the same time range. The spectrogram emphasizes speech from 80 Hz to 8 kHz.
 - **Settings and help** put Local Model Cache first, group Karaoke Models separately, explain Default Effect and walk through bitmap and hardsub conversion in the Field Guide. The inspector button ends the main toolbar.
 
-Status: implemented. The noisy ffmpeg decoder test timed out before Stage 1 reached boundary refinement. Its 60-second limit and OCR assertions remain in place.
+Status: done. S-158 explains the decoder test that timed out before Stage 1 reached boundary refinement.
+
+### S-158: Doubtful OCR words, Frame & Subtitle and the Karaoke page from live QA (`20n-QA2`)
+
+As a subtitler, I want doubtful words and wrong punctuation to stand out, and as a karaoke typesetter, I want to see my design move while I change it and start from the songs that the episode has already.
+
+- **The decoder test** that ran out of time in S-157 was held up by macOS and not by that change. On a nearly full disk macOS removes the text models that Vision has compiled every six minutes or so, and compiling them again takes 54 seconds on an M1 Pro, or 83 when they go before they are loaded. The models belong to the system, so an app cannot keep them: copies, a kept session and the CPU were all tried. The suite now lets macOS compile them before its first test. The 60-second limit and the assertions are the same.
+- **Doubtful words** are checked against the spelling of the Mac after Stage 1 and Stage 2, without AI. Names and terms of the glossary, the season and the Character Sheet, honorifics, numbers, contractions, compounds and acronyms are fine. **Possible Misspelling** names the words and lowers the confidence, down to 60% at most.
+- **Commas and periods** that OCR mixed up are flagged as **Period Instead of Comma**, **Comma Instead of Period** or **Stray Punctuation**. Ellipses, decimals, sites, abbreviations and names are left alone. Nothing changes the text, and approved or locked text gets no flag.
+- **Frame & Subtitle** closes with a click on the window behind it and keeps what was being typed.
+- **Karaoke page** starts with the video in its own shape, without bars, and beside it a design preview that never stops: it follows every change of effects and colors, and the last film stays until the next one is drawn. **Quick Presets**, fill, colors and the syllables of the line fill the rest. The badge about AI is gone.
+- **Customize This Preset** opens **Customize** with every setting of any of the 619 presets. Each group and option there shows a picture of what it does, drawn once by libass away from the main thread.
+- **Import from OP/ED Karaoke Cues** takes the lyrics of an opening or ending from the lines of the episode: Japanese first, then Romaji, then the subtitle text, with its translation and its time as the song span. **Align & Synthesize** keeps the times of those lines, and **Auto-Time Syllables** isolates the vocals of that part only. **Write Timings to Cues** gives the lines their `\k` times in one `⌘Z` step and skips locked ones.
+- **Transitions** `T72` and `T78` and handoffs `H15` and `H16` have their small shapes in the middle. Card previews use version 22, and all other scripts are byte for byte the same.
+
+Status: done
 
 ## Dropped
 

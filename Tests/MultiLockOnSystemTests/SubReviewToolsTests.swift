@@ -7,7 +7,7 @@ import Testing
 
 /// Lines of one second each, with their own store and without a window.
 @MainActor
-private final class Bench {
+final class Bench {
     let container: ModelContainer
     let model: AppModel
     let undo = UndoManager()

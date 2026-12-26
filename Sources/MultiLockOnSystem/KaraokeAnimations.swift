@@ -89,6 +89,8 @@ final class KaraokeAnimationShelf {
 
     /// 19g: the pictures of the cards. The app gives them a folder.
     @ObservationIgnored var previews = KaraokePreviewThumbnailCache(layout: nil)
+    /// 20n-QA2: the pictures of the options under **Customize**. They stay in memory, because each of them is drawn in a moment.
+    @ObservationIgnored var optionPictures = KaraokePreviewThumbnailCache(layout: nil, maxStills: 400)
     @ObservationIgnored private let defaults: UserDefaults?
     /// 19j: the file of the saved presets. Without one they are in the settings, as they were before.
     @ObservationIgnored private var files: KaraokeFileQueue<[KaraokeAnimationPreset]>?

@@ -389,7 +389,7 @@ extension KitCueReviewControls.Values {
     init(reviewing cue: SubtitleCue) {
         let warning = cue.timingWarningReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.init(
-            confidence: cue.engineBText.isEmpty ? nil : Stage2ConfidenceTier(score: cue.stage2Confidence),
+            confidence: cue.engineBText.isEmpty ? nil : Stage2ConfidenceTier(score: cue.textConfidence),
             timingWarning: cue.hasLowTimingConfidence && cue.reviewSignReason == nil
                 ? (warning.isEmpty ? "Check the cue’s start and end times before export." : warning) : nil,
             textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming

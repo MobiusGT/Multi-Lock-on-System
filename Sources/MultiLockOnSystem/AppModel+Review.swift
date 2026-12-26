@@ -458,6 +458,8 @@ extension AppModel {
                     .joined(separator: "|")
             }
         }
+        // 20n-QA2: the word is a correct one now, so no line doubts it any more.
+        checkOCRText(for: jobUID, onlyFlagged: true)
         updateFlaggedCount(for: jobUID)
         try? container.mainContext.save()
 
@@ -734,7 +736,7 @@ extension AppModel {
                     || $0.isMissingLineProbe || $0.qaNote != "")
         })
         if let count = try? container.mainContext.fetchCount(all) { job.cueCount = count }
-        if let count = try? container.mainContext.fetchCount(flagged) { job.flaggedCount = count }
+        if let count = try? container.mainContext.fetchCount(flagged) { job.flaggedCount = count - settledFindingCount(for: jobUID) }
     }
 
     func isPlayingAudioClip(of uid: UUID) -> Bool { audioClipPlayer.playingCueUID == uid && audioClipPlayer.isPlaying }

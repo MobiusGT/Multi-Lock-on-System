@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreText
 import Foundation
 import MultiLockOnSystemKit
 import os
@@ -166,7 +168,7 @@ struct Stage1WatchdogTests {
 }
 
 /// Runs the real Stage 1 with an ffmpeg stand-in, so slow, noisy and hung decoders can be told apart.
-@Suite("Stage 1 with a difficult decoder", .enabled(if: HardsubFixture.ffmpeg != nil), .timeLimit(.minutes(1)))
+@Suite("Stage 1 with a difficult decoder", .enabled(if: HardsubFixture.ffmpeg != nil), .timeLimit(.minutes(1)), .visionModelsReady)
 struct Stage1DecoderTests {
     private final class Updates: Sendable {
         private let all = OSAllocatedUnfairLock<[(time: ContinuousClock.Instant, message: String)]>(initialState: [])
@@ -286,4 +288,40 @@ struct Stage1DecoderTests {
         try await holder.value
         try await single.withPermit {}
     }
+}
+
+/// Lets macOS compile the text models of Vision before the first test of a suite, so the time limit of a test covers the scan and
+/// nothing else. macOS removes those models when the disk is nearly full, every few minutes, and an app cannot keep them. Two of
+/// them take about 25 seconds each on an M1 Pro.
+struct VisionModelsReadyTrait: SuiteTrait, TestScoping {
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @concurrent @Sendable () async throws -> Void) async throws {
+        let image = try #require(Self.image("We have to hurry"))
+        // It blocks a thread for all of that time. When it fails, the tests say what is wrong.
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                let reading = try? Stage1Runner.recognizeText(in: image, sourceLanguage: "eng", isCancelled: { false })
+                if reading == nil { print("Vision has no text model ready") }
+                done.resume()
+            }
+        }
+        try await function()
+    }
+
+    private static func image(_ text: String) -> CGImage? {
+        guard let context = CGContext(
+            data: nil, width: 640, height: 120, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 120))
+        let line = NSAttributedString(string: text, attributes: [
+            .init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica-Bold" as CFString, 40, nil),
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+        ])
+        context.textPosition = CGPoint(x: 80, y: 45)
+        CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        return context.makeImage()
+    }
+}
+
+extension Trait where Self == VisionModelsReadyTrait {
+    static var visionModelsReady: Self { Self() }
 }

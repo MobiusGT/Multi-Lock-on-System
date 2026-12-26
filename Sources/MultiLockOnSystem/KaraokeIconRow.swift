@@ -125,9 +125,13 @@ struct KaraokeGuideMotionRow: View {
     var body: some View {
         WrappingRow(spacing: Space.md) {
             ForEach(Self.parts, id: \.title) { part in
-                Toggle(part.title, isOn: steps.binding({ $0.animation.guideMotion?[keyPath: part.path] ?? false }, { $0.animation.setGuide(part.path, $1) }))
-                .toggleStyle(.checkbox)
-                .help(part.help)
+                KaraokePictureToggle(
+                    title: part.title, help: part.help,
+                    look: steps.look(part.title) {
+                        $0.selectFill(.bouncingBallGuide)
+                        $0.animation.setGuide(part.path, true)
+                    }, isOn: steps.binding({ $0.animation.guideMotion?[keyPath: part.path] ?? false }, { $0.animation.setGuide(part.path, $1) })
+                )
             }
         }
         .controlSize(.small)

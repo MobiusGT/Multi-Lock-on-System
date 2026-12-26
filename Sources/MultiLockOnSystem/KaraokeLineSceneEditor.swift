@@ -15,20 +15,27 @@ struct KaraokeLineSceneRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Picker("Scene", selection: selection) {
-                Text("None").tag(KaraokeLineSceneKind?.none)
-                ForEach(KaraokeLineSceneKind.Family.allCases, id: \.self) { family in
-                    Section(family.title) {
-                        ForEach(family.kinds, id: \.self) { kind in
-                            Text(kind.title).tag(Optional(kind))
+            HStack(spacing: Space.sm) {
+                Picker("Scene", selection: selection) {
+                    Text("None").tag(KaraokeLineSceneKind?.none)
+                    ForEach(KaraokeLineSceneKind.Family.allCases, id: \.self) { family in
+                        Section(family.title) {
+                            ForEach(family.kinds, id: \.self) { kind in
+                                Text(kind.title).tag(Optional(kind))
+                            }
                         }
                     }
                 }
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .fixedSize()
+                .help(Self.help)
+                // 20n-QA2
+                KaraokePictureWell(
+                    title: "Scene", options: KaraokeLineSceneKind.Family.allCases.flatMap(\.kinds).map(Optional.some), selection: selection, example: KaraokeLineSceneKind.allCases.first,
+                    name: { $0?.title ?? "None" }, help: { $0?.help ?? Self.help }
+                ) { kind in steps.look(kind?.title ?? "None") { $0.animation.setScene(kind) } }
             }
-            .pickerStyle(.menu)
-            .controlSize(.small)
-            .fixedSize()
-            .help(Self.help)
             if let scene = steps.now.animation.scene {
                 KaraokeSlotNote(scene.kind.help)
                 if scene.kind.hasForeground {

@@ -32,7 +32,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Transcript | Time-aligned spoken audio text produced by Stage 1.5 speech-to-text (STT) | audio text, captions, STT raw |
 | Romanization | Phonetic Latin-script rendering of a non-Latin transcript (e.g., Romaji, Pinyin) | phonetic text, transliteration |
 | STT Translation | Context-aware English translation of the spoken audio transcript shown beside a cue | audio English, back-translation |
-| Flag | A verification reason badge marking a cue for review (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`) | warning, issue, error tag |
+| Flag | A verification reason badge marking a cue for review (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`, and for OCR text `Possible Misspelling`, `Period Instead of Comma`, `Comma Instead of Period` and `Stray Punctuation`) | warning, issue, error tag |
 | Near-Duplicate | One of two or more consecutive cues whose text is almost the same, so they may be one subtitle | repeat, duplicate cue, copy |
 | Missing-Line Probe | A frame automatically sampled where speech occurred with no overlapping Stage 1 OCR cue | gap frame, audio probe, orphan |
 | Release Notes | Optional `<filename>_release_notes.md` summary logging approved translation revisions | changelog, diff report, QA log |
@@ -53,6 +53,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
+| Design Preview | The loop at the top of the Karaoke page that shows the effects and colors of now on the chosen line, over and over | Live Preview, Demo |
+| Customize This Preset | Opens **Customize** with every setting of the chosen preset: colors, fill, guide, effects, transitions and scene. **Edit Effects** does it for a saved preset | Edit Preset, Fork |
+| Import from OP/ED Karaoke Cues | Take the lyrics, translation and time of an opening or ending from the lines of the episode. The badge says whether they are **Japanese**, **Romaji** or **Primary Text**, the text of the subtitle | Pull Lyrics, Sync from Cues |
+| Write Timings to Cues | Give the lines that the lyrics came from their `\k` times, in one `⌘Z` step. Locked lines stay as they are | Export to Cues, Push Timing |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |
 | Entrance, Exit, Fill, Beat, Particles | Some of the parts of a Karaoke Animation under **Customize**: the start of the line, its end, how a syllable takes its color, what it does while it is sung, and the small shapes around it. Entrances, exits and beats have sliders for **Intensity** and **Speed**, particles for **Density** and **Size** | Intro, Outro, Highlight, Sparks, Emitter |
 | Whole Line, Choreography | How a whole line of karaoke comes in and leaves: two effects, each with **Direction**, **Pace**, **Moves As** and **Order**. **Leave the Same Way** uses one for both. A Song Block can have one for all of its lines | Macro FX, Staging |

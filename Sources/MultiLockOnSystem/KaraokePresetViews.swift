@@ -13,7 +13,7 @@ struct KaraokePresetItems: View {
 
     var body: some View {
         let isSaved = shelf.isSaved(preset.name)
-        if !preset.isOnlyForSongs { Button(isSaved ? "Edit Effects" : "Customize", systemImage: "slider.horizontal.3", action: edit) }
+        if !preset.isOnlyForSongs { Button(isSaved ? "Edit Effects" : KaraokeCustomizeButton.title, systemImage: "slider.horizontal.3", action: edit) }
         if isSaved {
             Button("Edit Details…", systemImage: "pencil") { shelf.describing = .init(name: preset.name) }
         }

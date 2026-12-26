@@ -7,6 +7,11 @@ import Foundation
 /// All digits for `H19` **Worldline Shift** are pure `\p1` 7-segment vector paths — never system fonts.
 enum KaraokeHandoffShape {
     static let bar = "m 0 38 l 100 38 100 62 0 62"
+    /// 20n-QA2: the same drawings from their own corners. libass puts the middle of a drawing on its place and leaves out the empty
+    /// room before it, so one that starts at 0, 38 stands too low.
+    static let centeredBar = KaraokeLineAnimator.fromCorner(bar)
+    static let centeredWedge = KaraokeLineAnimator.fromCorner(wedge)
+    static let centeredPetal = KaraokeLineAnimator.fromCorner(petal)
     static let diamond = "m 50 0 l 100 50 50 100 0 50"
     static let star4 = "m 50 0 l 61 39 100 50 61 61 50 100 39 61 0 50 39 39"
     static let ring = IconicShape.ring
@@ -253,8 +258,8 @@ extension KaraokeLineAnimator {
 
         case .twilightBodySwap:
             if !isArrival {
-                pass.draw(KaraokeHandoffShape.bar, "#FFB46E", first..<last, CGPoint(x: mid.x - 36 * px, y: mid.y), box.width * 0.95, box.height * 1.15, to: CGPoint(x: mid.x + 36 * px, y: mid.y), above: false, alpha: "88", blur: 4.5, change: "\\1a&HFF&")
-                pass.draw(KaraokeHandoffShape.bar, "#B478E8", first..<last, CGPoint(x: mid.x + 36 * px, y: mid.y), box.width * 0.95, box.height * 1.15, to: CGPoint(x: mid.x - 36 * px, y: mid.y), above: false, alpha: "88", blur: 4.5, change: "\\1a&HFF&")
+                pass.draw(KaraokeHandoffShape.centeredBar, "#FFB46E", first..<last, CGPoint(x: mid.x - 36 * px, y: mid.y), box.width * 0.95, box.height * 1.15, to: CGPoint(x: mid.x + 36 * px, y: mid.y), above: false, alpha: "88", blur: 4.5, change: "\\1a&HFF&")
+                pass.draw(KaraokeHandoffShape.centeredBar, "#B478E8", first..<last, CGPoint(x: mid.x + 36 * px, y: mid.y), box.width * 0.95, box.height * 1.15, to: CGPoint(x: mid.x - 36 * px, y: mid.y), above: false, alpha: "88", blur: 4.5, change: "\\1a&HFF&")
             } else {
                 for i in 0..<3 {
                     let x = box.minX + box.width * (0.2 + 0.3 * Double(i))
@@ -265,7 +270,7 @@ extension KaraokeLineAnimator {
 
         case .otherSelf:
             if isArrival {
-                pass.draw(KaraokeHandoffShape.bar, "#A6E4FF", first..<last, CGPoint(x: mid.x, y: mid.y - 16 * px), box.width * 0.94, box.height * 0.88, to: mid, above: false, alpha: "82", blur: 5.0, change: "\\1a&HFF&")
+                pass.draw(KaraokeHandoffShape.centeredBar, "#A6E4FF", first..<last, CGPoint(x: mid.x, y: mid.y - 16 * px), box.width * 0.94, box.height * 0.88, to: mid, above: false, alpha: "82", blur: 5.0, change: "\\1a&HFF&")
                 for i in 0..<3 {
                     let x = box.minX + box.width * (0.18 + 0.32 * Double(i))
                     pass.draw(IconicShape.disc, "#D2F4FF", first..<last, CGPoint(x: x, y: box.maxY), 9 * px, 14 * px, to: CGPoint(x: x, y: box.minY - 14 * px), above: true, alpha: "55", blur: 2.2, change: "\\1a&HFF&")

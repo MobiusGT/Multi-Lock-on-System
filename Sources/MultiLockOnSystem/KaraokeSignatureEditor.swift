@@ -12,9 +12,10 @@ struct KaraokeSignatureRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(kind.title, isOn: steps.binding({ $0.animation[signature: kind] != nil }, { $0.animation[signature: kind] = $1 ? KaraokeSignatureFX(kind) : nil }))
-                .toggleStyle(.checkbox)
-                .help(kind.help)
+            KaraokePictureToggle(
+                title: kind.title, help: kind.help, look: steps.look(kind.title) { $0.animation[signature: kind] = KaraokeSignatureFX(kind) },
+                isOn: steps.binding({ $0.animation[signature: kind] != nil }, { $0.animation[signature: kind] = $1 ? KaraokeSignatureFX(kind) : nil })
+            )
             if let effect = steps.now.animation[signature: kind] {
                 VStack(alignment: .leading, spacing: Space.xs) { controls(effect) }
                     .padding(.leading, Space.xl)
@@ -70,6 +71,17 @@ struct KaraokeSignatureRow: View {
                     selection: steps.binding({ $0.animation[signature: .elementalForce]?.element ?? effect.element }, { $0.animation[signature: .elementalForce]?.setElement($1) }), help: "How \(family.title) looks"
                 ) { $0.title }
                 .fixedSize()
+                KaraokePictureWell(
+                    title: "Style", options: family.styles,
+                    selection: steps.binding({ $0.animation[signature: .elementalForce]?.element ?? effect.element }, { $0.animation[signature: .elementalForce]?.setElement($1) }),
+                    example: effect.element, name: \.title, help: \.help
+                ) { style in
+                    steps.look(style.title) { choice in
+                        var force = KaraokeSignatureFX(.elementalForce)
+                        force.setElement(style)
+                        choice.animation[signature: .elementalForce] = force
+                    }
+                }
             }
         }
         KaraokeSlotNote(effect.element.help + ".")

@@ -337,6 +337,8 @@ extension AppModel {
             cue.engineBText = hasText ? row.text : ""
             cue.stage2Confidence = row.confidence
             cue.visionDraft = false
+            // The doubts were about the draft. The whole stage is checked at its end.
+            cue.setTextFindings([])
             if hasText, !cue.keepsSongText, !cue.shouldSuppressLowTextConfidenceComment, cue.cueLocks.canMutateText {
                 cue.editedText = row.text
             }
@@ -591,6 +593,7 @@ extension AppModel {
             if !job.enableStage2VLM, !job.inputSourceKind.isBitmapSubtitle { cue.flagLowVisionConfidence() }
         }
         lastBatchSkippedLockedCount = skippedLocked
+        checkOCRText(for: jobUID)
 
         job.cueCount = cues.count
         job.flaggedCount = cues.filter(\.isFlagged).count

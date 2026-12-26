@@ -36,6 +36,13 @@ enum LayoutMetric {
     static let karaokeCardsHeight: CGFloat = 320
     /// The dark backdrop that shows a preset where there is no video.
     static let karaokeStage = CGSize(width: 384, height: 216)
+    /// 20n-QA2: the video at the top of the Karaoke page, the row while there is none, and the least that the tools beside it keep.
+    static let karaokeLiveVideoHeight: CGFloat = 288
+    static let karaokeEmptyStageHeight: CGFloat = 240
+    static let karaokeStageToolsWidth: CGFloat = 272
+    /// 20n-QA2: the picture of an effect beside its name. It has the shape of the card pictures.
+    nonisolated static let karaokeOptionPicture = CGSize(width: 128, height: 36)
+    static let karaokeGroupPictureWidth: CGFloat = 96
     /// 19l: of a picture and of its icon, next to each other.
     static let iconPreviewHeight: CGFloat = 168
     static let sheetSeriesContentHeight: CGFloat = 288

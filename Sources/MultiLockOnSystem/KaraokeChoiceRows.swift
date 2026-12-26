@@ -74,18 +74,17 @@ struct KaraokeEffectRow: View {
     let title: String
     let help: String
     let hasIntensity: Bool
+    let look: KaraokeOptionLook
     @Binding var amount: KaraokeEffectAmount?
     let steps: KaraokeChoiceSteps
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(title, isOn: Binding(get: { amount != nil }, set: { isOn in
+            KaraokePictureToggle(title: title, help: help, look: look, isOn: Binding(get: { amount != nil }, set: { isOn in
                 let before = steps.now
                 amount = isOn ? KaraokeEffectAmount() : nil
                 steps.settle(before)
             }))
-            .toggleStyle(.checkbox)
-            .help(help)
             if let shown = amount {
                 KaraokeAmountSliders(title: title, amount: shown, hasIntensity: hasIntensity, steps: steps) { amount?[keyPath: $0] = $1 }
                     .padding(.leading, Space.xl)

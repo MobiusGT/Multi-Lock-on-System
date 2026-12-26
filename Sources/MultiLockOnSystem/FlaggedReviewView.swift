@@ -694,8 +694,8 @@ private struct FlaggedReviewWorkspace: View {
                     VStack(alignment: .leading, spacing: Space.sm) {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: Space.xs) {
-                                ForEach(cue.flagReasons, id: \.self) { rawReason in
-                                    let parsed = CueFlagReason(rawValue: rawReason)
+                                ForEach(cue.shownFlagReasons, id: \.self) { rawReason in
+                                    let parsed = CueFlagReason(reason: rawReason)
                                     StatusBadge(
                                         title: rawReason,
                                         symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
@@ -1205,6 +1205,7 @@ private struct ReviewCueRow: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
         let stroke: Color = isSelected ? (appearsActive ? Palette.accent : Surface.hairline) : Surface.hairline.opacity(0.6)
+        let reasons = cue.shownFlagReasons
 
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -1224,8 +1225,8 @@ private struct ReviewCueRow: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Surface.success)
-                    } else if let firstReason = cue.flagReasons.first {
-                        let parsed = CueFlagReason(rawValue: firstReason)
+                    } else if let firstReason = reasons.first {
+                        let parsed = CueFlagReason(reason: firstReason)
                         Image(systemName: parsed?.symbol ?? "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(Surface.warning)
@@ -1237,8 +1238,8 @@ private struct ReviewCueRow: View {
                     .foregroundStyle(cue.isNoise ? .secondary : .primary)
                     .lineLimit(2)
 
-                if let primaryReason = cue.flagReasons.first {
-                    Text(cue.flagReasons.count > 1 ? "\(primaryReason) +\(cue.flagReasons.count - 1)" : primaryReason)
+                if let primaryReason = reasons.first {
+                    Text(reasons.count > 1 ? "\(primaryReason) +\(reasons.count - 1)" : primaryReason)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

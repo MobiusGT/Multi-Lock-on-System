@@ -483,6 +483,9 @@ extension KaraokeAnimation {
         init(from decoder: Decoder) throws { effects = try [One](from: decoder).compactMap(\.effect) }
     }
 
+    /// 20n-QA2: whether something is drawn once behind the whole line, which is then as wide as the picture.
+    public var isStaged: Bool { staged != nil }
+
     /// The scene of a line and its line-wide effects. Both have the same stage, the same room and the same way from line to line.
     var staged: KaraokeStagedScene? { KaraokeStagedScene(scene: scene, effects: sungFX.filter(\.kind.isLineWide)) }
 }

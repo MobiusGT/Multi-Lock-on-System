@@ -38,8 +38,10 @@ actor KaraokePreviewThumbnailCache {
     private var strips: [(name: String, frames: [CGImage])] = []
     private var written = 0
 
-    init(layout: ProjectStorageLayout?, renderer: @escaping Renderer = KaraokePreviewThumbnailCache.rasterize) {
-        (self.layout, self.renderer) = (layout, renderer)
+    private let stillLimit: Int
+
+    init(layout: ProjectStorageLayout?, maxStills: Int = KaraokePreviewThumbnailCache.maxStills, renderer: @escaping Renderer = KaraokePreviewThumbnailCache.rasterize) {
+        (self.layout, stillLimit, self.renderer) = (layout, maxStills, renderer)
     }
 
     // MARK: Pictures
@@ -74,6 +76,19 @@ actor KaraokePreviewThumbnailCache {
         return try await drawn(sample)
     }
 
+    /// 20n-QA2: an option of the **Customize** page at the moment that tells most about it.
+    func picture(of look: KaraokeOptionLook) async throws -> CGImage {
+        let name = "\(look.sample.folderName)@\(look.moment.rawValue)"
+        if let known = stills[name] {
+            keep(known.image, name)
+            return known.image
+        }
+        let drawn = try await frames(of: look.sample), plain = try await frames(of: look.plain)
+        let image = drawn[KaraokeOptionLook.telling(drawn, plain: plain, moment: look.moment)]
+        keep(image, name)
+        return image
+    }
+
     /// After **Clear All Job Cache**. The files are gone already.
     nonisolated func forget() { Task { await self.empty() } }
 
@@ -85,7 +100,7 @@ actor KaraokePreviewThumbnailCache {
     private func keep(_ image: CGImage, _ name: String) {
         uses += 1
         stills[name] = (image, uses)
-        if stills.count > Self.maxStills, let oldest = stills.min(by: { $0.value.use < $1.value.use }) { stills[oldest.key] = nil }
+        if stills.count > stillLimit, let oldest = stills.min(by: { $0.value.use < $1.value.use }) { stills[oldest.key] = nil }
     }
 
     private func keep(_ frames: [CGImage], _ name: String) {

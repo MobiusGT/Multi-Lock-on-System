@@ -15,6 +15,13 @@ struct KaraokeBounceImpactEditor: View {
 
     let steps: KaraokeChoiceSteps
 
+    static func look(_ kind: KaraokeBounceImpactKind, _ steps: KaraokeChoiceSteps) -> KaraokeOptionLook {
+        steps.look(kind.title) {
+            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setBounceImpact(kind)
+        }
+    }
+
     var body: some View {
         let impact = steps.now.animation.guideMotion?.impact ?? .none
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -27,6 +34,10 @@ struct KaraokeBounceImpactEditor: View {
                     if let family = kind.family { "\(family.title) · \(kind.title)" } else { kind.title }
                 }
                 .fixedSize()
+                KaraokePictureWell(
+                    title: Self.title, options: KaraokeBounceImpactKind.activeCases,
+                    selection: steps.binding({ $0.animation.guideMotion?.impact.kind ?? .none }, { $0.animation.setBounceImpact($1) }), example: .miniFireball, name: \.title, help: \.help
+                ) { Self.look($0, steps) }
                 InfoPopoverButton(
                     title: Self.title,
                     message: "The impact starts at the exact point where the guide touches the ink of a syllable. Two landings in a row never have the same shape, and every export of a line is the same. On a very full line some landings have fewer shapes."
@@ -92,12 +103,22 @@ struct KaraokeFlutterDropEditor: View {
 
     let steps: KaraokeChoiceSteps
 
+    static func look(_ drop: KaraokeFlutterDrop, _ steps: KaraokeChoiceSteps) -> KaraokeOptionLook {
+        steps.look(title) {
+            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setFlutterDrop(drop)
+        }
+    }
+
     var body: some View {
         let flutter = steps.now.animation.guideMotion?.flutterDrop
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle("Flutter from Syllable to Syllable", isOn: steps.binding({ $0.animation.guideMotion?.flutterDrop != nil }, { $0.animation.setFlutterDrop($1 ? KaraokeFlutterDrop() : nil) }))
-                .toggleStyle(.checkbox)
-                .help("The guide becomes a luminous butterfly that beats its wings on every hop and leans into its way. Any other icon can fly like this too: choose it afterward")
+            KaraokePictureToggle(
+                title: "Flutter from Syllable to Syllable",
+                help: "The guide becomes a luminous butterfly that beats its wings on every hop and leans into its way. Any other icon can fly like this too: choose it afterward",
+                look: Self.look(KaraokeFlutterDrop(), steps),
+                isOn: steps.binding({ $0.animation.guideMotion?.flutterDrop != nil }, { $0.animation.setFlutterDrop($1 ? KaraokeFlutterDrop() : nil) })
+            )
             if let flutter {
                 WrappingRow(spacing: Space.md) {
                     AdaptiveOptionPicker(

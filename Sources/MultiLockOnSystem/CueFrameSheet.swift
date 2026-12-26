@@ -69,6 +69,8 @@ struct CueFrameSheet: View {
         .gridArea("frame-sheet")
         .noInitialFocus()
         .background { ReviewKeyMonitor(tab: .sttCompare, handle: handle) }
+        // 20n-QA2: what was typed is saved first, like with **Done**.
+        .closesOnClickAway(close)
         .modifier(LineVideoOwner(cue: cue))
         .modifier(KaraokeAnimationSheetHost())
         .onChange(of: undoManager.map(ObjectIdentifier.init), initial: true) { if let undoManager { keepHistory(undoManager) } }
@@ -88,7 +90,7 @@ struct CueFrameSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.small)
                 .fixedSize()
-                .help("Close the full frame (Esc)")
+                .help("Close the full frame (Esc). A click outside it does the same")
         }
     }
 
@@ -149,6 +151,8 @@ struct CueFrameSheet: View {
 
     /// The sheet takes a moment to slide away, and its video must not be heard while it does.
     private func close() {
+        focus = nil
+        model.flushPendingCueEdits()
         model.galleryPlayer.pause()
         dismiss()
     }

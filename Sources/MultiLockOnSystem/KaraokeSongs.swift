@@ -89,6 +89,9 @@ final class KaraokeSongShelf {
     /// 19j: how bright the video was behind a song when someone checked it last.
     var pictures: [UUID: Picture] = [:]
 
+    /// 20n-QA2: the opening and ending as they are in Sub Review.
+    let cues = KaraokeCueShelf()
+
     @ObservationIgnored private var task: Task<Void, Never>?
 
     func isLoaded(_ episode: UUID) -> Bool { songs[episode] != nil }

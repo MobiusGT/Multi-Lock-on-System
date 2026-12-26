@@ -500,6 +500,18 @@ nonisolated final class SubtitleCue {
         visionDraft && !shouldSuppressLowTextConfidenceComment && !isVerified && engineBText.isEmpty
     }
 
+    /// 20n-QA2: how sure the text is with the doubts of `OCRTextConfidence`. `stage2Confidence` stays what was read.
+    var textConfidence: Double { OCRTextConfidence.confidence(stage2Confidence, reasons: flagReasons, text: editedText) }
+
+    /// 20n-QA2: replaces the doubts about this text. They are flags like the others.
+    func setTextFindings(_ findings: [OCRTextFinding]) {
+        let others = flagReasonsRaw.split(separator: "|").map(String.init).filter { !OCRTextConfidence.isFinding($0) }
+        flagReasonsRaw = (others + findings.map(\.reason)).joined(separator: "|")
+    }
+
+    /// Text that a person wrote, approved or locked is settled. OCR has no doubts about it.
+    var hasSettledText: Bool { shouldSuppressLowTextConfidenceComment || cueLocks.isTextLocked }
+
     func flagLowVisionConfidence() {
         let reason = "Low Vision Confidence"
         if stage2Confidence < 0.88, !shouldSuppressLowTextConfidenceComment, !flagReasons.contains(reason) {
@@ -646,8 +658,16 @@ nonisolated final class SubtitleCue {
     /// **Karaoke** is off.
     var flagReasons: [String] {
         guard !flagReasonsRaw.isEmpty else { return [] }
-        let reasons = flagReasonsRaw.split(separator: "|").map(String.init)
+        var reasons = flagReasonsRaw.split(separator: "|").map(String.init)
+        if isKaraoke || hasSettledText { reasons.removeAll(where: OCRTextConfidence.isFinding) }
         return isKaraoke ? reasons.filter { $0 != CueFlagReason.unknownTerm.rawValue } : reasons
+    }
+
+    /// The flags to show. **Possible Misspelling** names the words that **Unknown Term** only counts.
+    var shownFlagReasons: [String] {
+        let reasons = flagReasons
+        guard reasons.contains(where: { CueFlagReason(reason: $0) == .possibleMisspelling }) else { return reasons }
+        return reasons.filter { $0 != CueFlagReason.unknownTerm.rawValue }
     }
 
     var isFlagged: Bool {

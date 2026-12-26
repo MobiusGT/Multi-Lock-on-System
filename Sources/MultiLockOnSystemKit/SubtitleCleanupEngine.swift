@@ -11,6 +11,11 @@ public enum CueFlagReason: String, CaseIterable, Identifiable, Codable, Sendable
     case unknownTerm = "Unknown Term"
     case sttMeaningDivergence = "STT Meaning Divergence"
     case translationQA = "Translation QA"
+    // 20n-QA2: what `OCRTextConfidence` finds. The words follow after a colon.
+    case possibleMisspelling = "Possible Misspelling"
+    case periodInsteadOfComma = "Period Instead of Comma"
+    case commaInsteadOfPeriod = "Comma Instead of Period"
+    case strayPunctuation = "Stray Punctuation"
 
     public var id: String { rawValue }
 
@@ -25,6 +30,8 @@ public enum CueFlagReason: String, CaseIterable, Identifiable, Codable, Sendable
         case .unknownTerm: "book.closed.fill"
         case .sttMeaningDivergence: "captions.bubble.fill"
         case .translationQA: "sparkles"
+        case .possibleMisspelling: "textformat.abc.dottedunderline"
+        case .periodInsteadOfComma, .commaInsteadOfPeriod, .strayPunctuation: "exclamationmark.bubble.fill"
         }
     }
 }

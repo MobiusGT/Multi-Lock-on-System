@@ -13,14 +13,20 @@ struct KaraokeVariantEditor<Kind: CaseIterable & Codable & Hashable & Sendable>:
 
     var body: some View {
         let variant = steps.now.animation[keyPath: path]
-        AdaptiveOptionPicker(
-            slot.rawValue, options: [nil] + Array(Kind.allCases).map(Optional.some),
-            selection: steps.binding({ $0.animation[keyPath: path]?.kind }, { choice, kind in
-                // Its strength stays while someone tries out the others.
-                choice.animation[keyPath: path] = kind.map { KaraokeVariant($0, choice.animation[keyPath: path]?.amount ?? KaraokeEffectAmount()) }
-            }), help: slot.help
-        ) { $0.map(title) ?? "None" }
-        .fixedSize()
+        let selection = steps.binding({ $0.animation[keyPath: path]?.kind }, { choice, kind in
+            // Its strength stays while someone tries out the others.
+            choice.animation[keyPath: path] = kind.map { KaraokeVariant($0, choice.animation[keyPath: path]?.amount ?? KaraokeEffectAmount()) }
+        })
+        HStack(spacing: Space.sm) {
+            AdaptiveOptionPicker(slot.rawValue, options: [nil] + Array(Kind.allCases).map(Optional.some), selection: selection, help: slot.help) { $0.map(title) ?? "None" }
+                .fixedSize()
+            KaraokePictureWell(
+                title: slot.rawValue, options: Array(Kind.allCases).map(Optional.some), selection: selection, example: Kind.allCases.first, name: { $0.map(title) ?? "None" },
+                help: { $0.map(explained) ?? slot.help }
+            ) { kind in
+                steps.look(kind.map(title) ?? "None") { $0.animation[keyPath: path] = kind.map { KaraokeVariant($0, KaraokeEffectAmount()) } }
+            }
+        }
         if let variant {
             KaraokeSlotNote(explained(variant.kind) + ".")
             KaraokeAmountSliders(title: slot.rawValue, amount: variant.amount, steps: steps) { part, value in
@@ -36,14 +42,20 @@ struct KaraokePopOffEditor: View {
 
     var body: some View {
         let popOff = steps.now.animation.popOff
-        AdaptiveOptionPicker(
-            "Pop-Off", options: [nil] + PopOffStructure.allCases.map(Optional.some),
-            selection: steps.binding({ $0.animation.popOff?.structure }, { choice, structure in
-                guard let structure else { return choice.animation.popOff = nil }
-                if choice.animation.popOff == nil { choice.animation.popOff = PopOffFallConfig(structure: structure) } else { choice.animation.popOff?.structure = structure }
-            }), help: "Whether the sung letters leave themselves, or a copy of them does"
-        ) { $0?.title ?? "None" }
-        .fixedSize()
+        let selection = steps.binding({ $0.animation.popOff?.structure }, { choice, structure in
+            guard let structure else { return choice.animation.popOff = nil }
+            if choice.animation.popOff == nil { choice.animation.popOff = PopOffFallConfig(structure: structure) } else { choice.animation.popOff?.structure = structure }
+        })
+        HStack(spacing: Space.sm) {
+            AdaptiveOptionPicker(
+                "Pop-Off", options: [nil] + PopOffStructure.allCases.map(Optional.some), selection: selection, help: "Whether the sung letters leave themselves, or a copy of them does"
+            ) { $0?.title ?? "None" }
+            .fixedSize()
+            KaraokePictureWell(
+                title: "Pop-Off", options: PopOffStructure.allCases.map(Optional.some), selection: selection, example: PopOffStructure.allCases.first, name: { $0?.title ?? "None" },
+                help: { $0?.help ?? "" }
+            ) { structure in steps.look(structure?.title ?? "None") { $0.animation.popOff = structure.map { PopOffFallConfig(structure: $0) } } }
+        }
         if let popOff {
             KaraokeSlotNote(popOff.structure.help + ".")
             AdaptiveOptionPicker(
@@ -52,11 +64,17 @@ struct KaraokePopOffEditor: View {
                 help: "How much of a syllable pops off at once"
             ) { $0.title }
             .fixedSize()
-            AdaptiveOptionPicker(
-                "Fall", options: PopOffPhysics.allCases,
-                selection: steps.binding({ $0.animation.popOff?.physics ?? .gravityArcDrop }, { $0.animation.popOff?.physics = $1 }), help: popOff.physics.help
-            ) { $0.title }
-            .fixedSize()
+            let fall = steps.binding({ $0.animation.popOff?.physics ?? .gravityArcDrop }, { $0.animation.popOff?.physics = $1 })
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Fall", options: PopOffPhysics.allCases, selection: fall, help: popOff.physics.help) { $0.title }
+                    .fixedSize()
+                KaraokePictureWell(title: "Fall", options: PopOffPhysics.allCases, selection: fall, example: popOff.physics, name: \.title, help: \.help) { physics in
+                    steps.look(physics.title) {
+                        $0.animation.popOff = PopOffFallConfig(structure: popOff.structure)
+                        $0.animation.popOff?.physics = physics
+                    }
+                }
+            }
             KaraokeSlotNote(popOff.physics.help + ".")
             KaraokeAmountSliders(title: "Pop-Off & Fall", amount: popOff.amount, steps: steps) { part, value in
                 steps.choice.wrappedValue.animation.popOff?.amount[keyPath: part] = value
@@ -74,11 +92,19 @@ struct KaraokeBackdropEditor: View {
     var body: some View {
         if let backdrop = steps.now.animation.backdrop {
             if backdrop.variant.usesShape {
-                AdaptiveOptionPicker(
-                    "Backdrop Shape", options: KaraokeBackdropShape.allCases,
-                    selection: steps.binding({ $0.animation.backdrop?.shape ?? .hollowRing }, { $0.animation.backdrop?.shape = $1 }), help: "What is drawn behind each syllable"
-                ) { $0.title }
-                .fixedSize()
+                let shape = steps.binding({ $0.animation.backdrop?.shape ?? .hollowRing }, { $0.animation.backdrop?.shape = $1 })
+                HStack(spacing: Space.sm) {
+                    AdaptiveOptionPicker("Backdrop Shape", options: KaraokeBackdropShape.allCases, selection: shape, help: "What is drawn behind each syllable") { $0.title }
+                        .fixedSize()
+                    KaraokePictureWell(
+                        title: "Backdrop Shape", options: KaraokeBackdropShape.allCases, selection: shape, example: backdrop.shape, name: \.title, help: { "Draw behind each syllable: \($0.title)" }
+                    ) { shape in
+                        steps.look(shape.title) {
+                            KaraokeAnimationEffects.setBackdrop(&$0, backdrop.variant)
+                            $0.animation.backdrop?.shape = shape
+                        }
+                    }
+                }
             }
             Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
                 slider("Size", backdrop.scale, BehindSyllableBackdrop.scaleRange, help: "How large the shape is. It grows with the syllable", .times, \.scale)

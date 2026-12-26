@@ -24,7 +24,7 @@ private actor ExportCueReader {
 extension ExportableSubtitleCue {
     /// Snapshot synchronously on the model's owning actor (editor or export reader).
     nonisolated init(record cue: SubtitleCue) {
-        let lowText = !cue.engineBText.isEmpty && Stage2ConfidenceTier(score: cue.stage2Confidence) == .low
+        let lowText = !cue.engineBText.isEmpty && Stage2ConfidenceTier(score: cue.textConfidence) == .low
         self.init(
             index: cue.index, startMs: cue.startMs, endMs: cue.endMs,
             zone: cue.zoneRaw == "top" ? .top : .bottom, text: cue.editedText,

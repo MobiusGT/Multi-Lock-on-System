@@ -17,7 +17,7 @@ struct KaraokeSungFXBar: View {
                 Button("Browse Sung FX…", systemImage: "magnifyingglass") { isBrowsing = true }
                     .help("Search and filter all \(KaraokeSungFXKind.allCases.count) sung effects")
                     .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
-                        KaraokeSungFXChooser(chosen: Set(steps.now.animation.sungFX.map(\.kind)), toggle: toggle, clear: clear)
+                        KaraokeSungFXChooser(chosen: Set(steps.now.animation.sungFX.map(\.kind)), colors: steps.now.palette, toggle: toggle, clear: clear)
                     }
                 if !chosen.isEmpty {
                     Button("Clear All", systemImage: "xmark.circle", action: clear)
@@ -84,6 +84,7 @@ struct KaraokeSungFXChooser: View {
     }
 
     let chosen: Set<KaraokeSungFXKind>
+    var colors: KaraokeColorPalette?
     let toggle: (KaraokeSungFXKind) -> Void
     let clear: () -> Void
     @State private var genre: GenreFilter = .all
@@ -139,7 +140,7 @@ struct KaraokeSungFXChooser: View {
             }
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
-        .frame(width: LayoutMetric.sheetCompact)
+        .frame(width: LayoutMetric.sheetRegular)
         .task { index = await Self.loadIndex() }
     }
 
@@ -154,6 +155,7 @@ struct KaraokeSungFXChooser: View {
                 Image(systemName: isChosen ? "checkmark.square.fill" : "square")
                     .foregroundStyle(isChosen ? Palette.accent : .secondary)
                     .accessibilityHidden(true)
+                KaraokeOptionPicture(look: KaraokeSungFXRow.look(kind, colors: colors))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Space.xs) {
                         Text(kind.title)
@@ -192,13 +194,15 @@ struct KaraokeSungFXRow: View {
     let kind: KaraokeSungFXKind
     let steps: KaraokeChoiceSteps
 
+    static func look(_ kind: KaraokeSungFXKind, colors: KaraokeColorPalette?) -> KaraokeOptionLook {
+        KaraokeOptionLook(kind.title, colors: colors) { $0.animation[sung: kind] = KaraokeSungFX(kind) }
+    }
+
     var isOn: Binding<Bool> { steps.binding({ $0.animation[sung: kind] != nil }, { $0.animation[sung: kind] = $1 ? KaraokeSungFX(kind) : nil }) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(kind.title, isOn: isOn)
-                .toggleStyle(.checkbox)
-                .help(kind.help)
+            KaraokePictureToggle(title: kind.title, help: kind.help, look: Self.look(kind, colors: steps.now.palette), isOn: isOn)
             if let effect = steps.now.animation[sung: kind] {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     KaraokeSlotNote(kind.help + "." + (kind.isLineWide ? " It is drawn once, behind all texts of the line." : ""))

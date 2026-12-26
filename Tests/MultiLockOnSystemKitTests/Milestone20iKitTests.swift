@@ -160,7 +160,7 @@ struct Milestone20iKitTests {
     func sixteenCuratedStylizedGuidePresets() throws {
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[48] == .stylizedGuides)
         #expect(KaraokePresetCategory.stylizedGuides.title == "Stylized Guides")
-        #expect(KaraokePreviewSample.version == 21)
+        #expect(KaraokePreviewSample.version == 22)
         #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Array(KaraokeAnimationPreset.curated[523..<539]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

@@ -23,6 +23,9 @@ struct PsychoFramePlayerView: View {
     var externalOnionSkinImage: CGImage? = nil
     /// 19j: handles of a page on top of the video. It gets the rectangle that the picture has in the view.
     var stageOverlay: ((CGRect) -> AnyView)? = nil
+    /// 20n-QA2: gives the video exactly the shape of its picture, and `companion` the rest of the row. The controls are below both.
+    var stage: KaraokeStageSolver? = nil
+    var companion: AnyView? = nil
 
     @State private var videoContentRect: CGRect = .zero
     @State private var showCollisionBoxOverlay: Bool = false
@@ -41,9 +44,9 @@ struct PsychoFramePlayerView: View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
 
         // One `AnyLayout` keeps the Metal viewport's identity when the window crosses the compact size.
-        let arrangement = isCompact
+        let arrangement = stage.map { AnyLayout(PlayerStageLayout(solver: $0, spacing: Space.sm)) } ?? (isCompact
             ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.md))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm)))
 
         arrangement {
             ZStack {
@@ -114,12 +117,15 @@ struct PsychoFramePlayerView: View {
                 }
             }
             .frame(minWidth: compactVideoWidth, maxWidth: compactVideoWidth ?? .infinity)
-            .frame(minHeight: viewportHeight ?? 240, maxHeight: viewportHeight ?? .infinity)
+            .frame(minHeight: stage == nil ? viewportHeight ?? 240 : 0, maxHeight: stage == nil ? viewportHeight ?? .infinity : .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
                     .strokeBorder(Surface.hairline, lineWidth: 1)
             }
+            .layoutValue(key: PlayerStageLayout.Key.self, value: .video)
+
+            if let companion { companion.layoutValue(key: PlayerStageLayout.Key.self, value: .tools) }
 
             VStack(alignment: .leading, spacing: Space.sm) {
                 // Floating Onion-Skin and eyedropper glass pills share one sampling region. The

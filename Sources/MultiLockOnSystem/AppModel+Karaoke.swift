@@ -384,7 +384,8 @@ extension AppModel {
     /// No credentials are bound: `WorkerLaunchConfiguration.validated(for:)` keeps them cleared.
     func alignAndSynthesizeKaraoke(launchOverride: WorkerLaunchConfiguration? = nil) {
         guard !karaokeIsAligning else { return }
-        let lyrics = Self.karaokeLyricInputs(lyrics: karaokeLyricsText, translations: karaokeTranslationText)
+        // 20n-QA2: lyrics that came from the episode have the times of its lines.
+        let (lyrics, cueRows) = linkedKaraokeLyrics()
         guard !lyrics.isEmpty else {
             karaokeErrorMessage = "Paste the Japanese lyrics, one line per sung line, before aligning."
             return
@@ -408,7 +409,9 @@ extension AppModel {
         let cache = stageCache
         let songStart = karaokeSongStartMs
         let songEnd = karaokeSongEndMs
-        let cutMode = karaokeCutMode
+        let requestedCutMode = karaokeCutMode
+        // They are the cut that is on air, so none of them is left out.
+        let isFromEpisode = cueRows.count == lyrics.count, cutMode = isFromEpisode ? .fullSize : requestedCutMode
         let mediaPath = karaokeVideoURL?.path
         let box = WorkerProcessBox()
         karaokeProcessBox = box
@@ -437,7 +440,7 @@ extension AppModel {
                 lyrics: lyrics, asrSegments: anchors, songStartMs: songStart, songEndMs: songEnd, cutMode: cutMode
             )
             do {
-                let document = try await WorkerProcessClient.alignKaraoke(
+                var document = try await WorkerProcessClient.alignKaraoke(
                     payload, launch: workerLaunch, processBox: box, deadline: .now() + .seconds(180)
                 ) { [weak self] event in
                     DispatchQueue.main.async { [weak self] in
@@ -448,7 +451,9 @@ extension AppModel {
                     }
                 }
                 guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
-                let notes = anchors.isEmpty
+                document.lines = document.lines.map { cueRows[$0.sourceIndex]?.lane == .romaji ? $0.splittingRomaji : $0 }
+                if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
+                let notes = anchors.isEmpty && !isFromEpisode
                     ? ["No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone."]
                     : []
                 self.applyKaraokeDocument(document, mediaPath: mediaPath, notes: notes)

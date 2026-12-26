@@ -28,7 +28,7 @@ private actor AutoMasterCueReader {
             for cue in records {
                 if cue.isFlagged { flagged += 1 }
                 guard !cue.isNoise else { continue }
-                let hasLowText = !cue.engineBText.isEmpty && Stage2ConfidenceTier(score: cue.stage2Confidence) == .low
+                let hasLowText = !cue.engineBText.isEmpty && Stage2ConfidenceTier(score: cue.textConfidence) == .low
                 if hasLowText && !(cue.userModifiedText || cue.userApprovedText) {
                     unapprovedText += 1
                 }

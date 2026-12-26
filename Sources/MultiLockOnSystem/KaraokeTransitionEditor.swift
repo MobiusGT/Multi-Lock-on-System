@@ -28,7 +28,7 @@ struct KaraokeTransitionEditor: View {
             Button("Browse Transitions…", systemImage: "magnifyingglass") { isBrowsing = true }
                 .help("Find a transition by name, genre or number for either end of the line")
                 .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
-                    KaraokeTransitionChooser(config: config) { kind, exit in
+                    KaraokeTransitionChooser(config: config, colors: steps.now.palette) { kind, exit in
                         select(kind, exit: exit)
                         isBrowsing = false
                     }
@@ -40,8 +40,9 @@ struct KaraokeTransitionEditor: View {
                 WrappingRow(spacing: Space.md) { details(active) }
             }
         }
-        if let entry = shown.entryTransition { KaraokeSlotNote("Enters: \(entry.help(isExit: false)).") }
-        if let exit = shown.exitTransition { KaraokeSlotNote("Leaves: \(exit.help(isExit: true)).") }
+        // 20n-QA2: with their settings, such as the color of a beam.
+        if let entry = shown.entryTransition { described("Enters: \(entry.help(isExit: false)).", .entrance, shown) { $0.exitTransition = nil } }
+        if let exit = shown.exitTransition { described("Leaves: \(exit.help(isExit: true)).", .exit, shown) { $0.entryTransition = nil } }
         if shown.entryTransition != nil || shown.exitTransition != nil {
             sliders { slider("Duration", shown.durationMs, KaraokeLineTransitionConfig.durationRange, help: "How long the line is on its way", \.durationMs) }
             KaraokeSlotNote("It takes the place of the effect under Whole Line, in the time that the line has before and after it is sung.")
@@ -68,6 +69,11 @@ struct KaraokeTransitionEditor: View {
             .controlSize(.small)
             .fixedSize()
             .help(shown.handoffMode.help)
+            KaraokePictureWell(
+                title: "Handoff", options: KaraokeLineHandoffMode.Group.allCases.flatMap(\.modes),
+                selection: steps.binding({ ($0.animation.lineTransition ?? .init()).handoffMode }, { choice, mode in Self.change(&choice, isInSong) { $0.handoffMode = mode } }),
+                example: .batonPass, name: \.title, help: \.help
+            ) { mode in steps.look(mode.title, .handoff) { $0.animation.lineTransition = KaraokeLineTransitionConfig(handoff: mode) } }
             switch shown.handoffMode {
             case .knockOff:
                 picker("Knocked", KaraokeKnockOffDirection.allCases, \.knockOffDirection, help: "Where this line goes. The next one comes from the other side") { $0.title }
@@ -85,6 +91,20 @@ struct KaraokeTransitionEditor: View {
             KaraokeSlotNote((shown.handoffMode == .knockOff ? shown.knockOffPhysics.help : shown.handoffMode.help) + ".")
             sliders { slider("Longest Gap", shown.handoffWindowMs, KaraokeLineTransitionConfig.windowRange, help: "Lines that are further apart come and go on their own", \.handoffWindowMs) }
             KaraokeSlotNote("Two lines hand over when both have a handoff and share one row. With Two Rows each line keeps its own way.")
+        }
+    }
+
+    private func described(
+        _ text: String, _ moment: KaraokeOptionLook.Moment, _ shown: KaraokeLineTransitionConfig, _ make: (inout KaraokeLineTransitionConfig) -> Void
+    ) -> some View {
+        HStack(spacing: Space.sm) {
+            KaraokeOptionPicture(look: steps.look(text, moment) {
+                var one = shown
+                one.handoffMode = .none
+                make(&one)
+                $0.animation.lineTransition = one
+            })
+            KaraokeSlotNote(text)
         }
     }
 
@@ -202,11 +222,13 @@ struct KaraokePairedTrackEditor: View {
 
     var body: some View {
         let shown = config
-        Toggle("Swap the Colors", isOn: steps.binding({ ($0.animation.pairedTrackFX ?? Self.none).opposingColorInversion }, { choice, isOn in
-            Self.change(&choice, isInSong) { $0.opposingColorInversion = isOn }
-        }))
-        .toggleStyle(.checkbox)
-        .help("The second text goes from the color of sung syllables to the one of those that come next, while the first one goes the other way")
+        KaraokePictureToggle(
+            title: "Swap the Colors", help: "The second text goes from the color of sung syllables to the one of those that come next, while the first one goes the other way",
+            look: steps.look("Swap the Colors") { $0.animation.pairedTrackFX = KaraokePairedTrackFXConfig(opposingColorInversion: true, counterPanDeltaPx: shown.counterPanDeltaPx) },
+            isOn: steps.binding({ ($0.animation.pairedTrackFX ?? Self.none).opposingColorInversion }, { choice, isOn in
+                Self.change(&choice, isInSong) { $0.opposingColorInversion = isOn }
+            })
+        )
         Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
             KaraokeSliderRow(
                 name: "Counter-Pan", title: Self.title, value: shown.counterPanDeltaPx, range: KaraokePairedTrackFXConfig.panRange,
@@ -266,6 +288,7 @@ struct KaraokeTransitionChooser: View {
     }
 
     let config: KaraokeLineTransitionConfig
+    var colors: KaraokeColorPalette?
     let choose: (Kind, Bool) -> Void
     @State private var search = ""
     @State private var genre: GenreFilter = .all
@@ -314,7 +337,7 @@ struct KaraokeTransitionChooser: View {
             }
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
-        .frame(width: LayoutMetric.sheetCompact)
+        .frame(width: LayoutMetric.sheetRegular)
         .task { index = await Self.loadIndex() }
     }
 
@@ -325,6 +348,9 @@ struct KaraokeTransitionChooser: View {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(selected ? Palette.accent : .secondary)
                     .accessibilityHidden(true)
+                KaraokeOptionPicture(look: KaraokeOptionLook(kind.title, exit ? .exit : .entrance, colors: colors) {
+                    $0.animation.lineTransition = exit ? KaraokeLineTransitionConfig(exit: kind) : KaraokeLineTransitionConfig(entry: kind)
+                })
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(kind.title).font(.callout)
                     if showsGenre { Text(kind.group.rawValue).font(.caption2).foregroundStyle(.secondary) }

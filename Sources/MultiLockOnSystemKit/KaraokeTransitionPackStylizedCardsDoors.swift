@@ -366,7 +366,7 @@ extension KaraokeTransitionPack {
                 for (from, to, a, b) in [(t, t + 0.09, 90 * Double(click), 90 * Double(click + 1)), (t + 0.09, ends, 90 * Double(click + 1), 90 * Double(click + 1))] {
                     for q in 0..<4 { draw(Art.quarter, hues[q], from, to, place, s / 2, s / 2, turn: a - 90 * Double(q), spin: b - 90 * Double(q), fade: 0, pivot: mid) }
                     draw(dot, white, from, to, mid, s * 0.18, s * 0.18, fade: 0)
-                    draw(KaraokeHandoffShape.wedge, ink, from, to, at(0, -0.42), h * 0.17, h * 0.17, turn: 180, fade: 0)
+                    draw(KaraokeHandoffShape.centeredWedge, ink, from, to, at(0, -0.42), h * 0.17, h * 0.17, turn: 180, fade: 0)
                 }
             }
             for side in [-1.0, 1] { draw(tile, hues[3], 0.66, 0.95, at(side * 0.25), w * 0.5, h, to: at(side * 0.75), fade: 10, link: .joins) }
@@ -452,7 +452,7 @@ extension KaraokeTransitionPack {
                     draw(Art.canopy[i % 3], greens[i % 3], t, 0.95, at(x * 0.3, 0.1), size * 0.22, size * 0.2, to: at(x, y), spin: place > 0 ? -14 : 14, zoom: 5.4, alpha: "18", fade: 90)
                 }
             }
-            for i in 0..<9 { draw(KaraokeHandoffShape.petal, greens[i % 3], 0.42 + Double(i) * 0.03, 1, at(sample(i, -0.4, 0.4), -0.42), 7 * u, 12 * u, to: at(sample(i + 10, -0.46, 0.46), 0.5), turn: 20, spin: 260) }
+            for i in 0..<9 { draw(KaraokeHandoffShape.centeredPetal, greens[i % 3], 0.42 + Double(i) * 0.03, 1, at(sample(i, -0.4, 0.4), -0.42), 7 * u, 12 * u, to: at(sample(i + 10, -0.46, 0.46), 0.5), turn: 20, spin: 260) }
         default: break
         }
     }

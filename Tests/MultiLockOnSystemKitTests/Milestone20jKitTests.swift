@@ -317,7 +317,7 @@ struct Milestone20jKitTests {
 
     @Test("20 presets keep their places, cover the first seven groups, are calm enough for players, and belong to nobody else") func presets() throws {
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[49] == .sungEffectsPack && KaraokePresetCategory.sungEffectsPack.title == "Sung FX Pack")
-        #expect(KaraokePreviewSample.version == 21 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[539..<559]) == Self.showcases)
+        #expect(KaraokePreviewSample.version == 22 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[539..<559]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 619)
         let kinds = Self.showcases.map { $0.animation.sungFX.map(\.kind) }
         for family in Kind.Family.allCases.prefix(7) { #expect(kinds.count { $0.contains { $0.family == family } } >= 2, "\(family)") }

@@ -131,7 +131,9 @@ extension AppModel {
         }
         guard !requests.isEmpty else { return }
         let jobUID = karaokeJobUID, source = karaokePCMSource
-        timeSyllables(requests, language: "ja", episode: jobUID, launchOverride: launchOverride) { [weak self] in
+        // 20n-QA2: the voice of this song is enough. Nobody waits for the rest of the episode.
+        let song = lines.map(\.startMs).min().flatMap { start in lines.map(\.endMs).max().map { start...max(start, $0) } }
+        timeSyllables(requests, language: "ja", episode: jobUID, song: song, launchOverride: launchOverride) { [weak self] in
             if let jobUID { await self?.episodeSound(of: jobUID) } else { source }
         } then: { [weak self, weak undoManager] found in
             guard let self else { return }
@@ -153,7 +155,7 @@ extension AppModel {
     /// Asks the worker about one line after the other. A line that it cannot match is left out, and any other failure ends the work
     /// before a line has changed.
     private func timeSyllables(
-        _ requests: [SyllableRequest], language: String?, episode: UUID?, launchOverride: WorkerLaunchConfiguration?,
+        _ requests: [SyllableRequest], language: String?, episode: UUID?, song window: ClosedRange<Int>? = nil, launchOverride: WorkerLaunchConfiguration?,
         sound: @escaping @MainActor () async -> AudioPCMSource?, then finish: @escaping @MainActor ([SyllableRequest.Target: SyllableTiming]) -> Void
     ) {
         let title = "Syllables Not Timed"
@@ -189,9 +191,14 @@ extension AppModel {
                 } else {
                     nil
                 }
+                // 20n-QA2: a song has its own cut of the sound, unless the voice of the episode is there from before.
+                let hasEpisodeVoice = vocals.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                let song = if pipeline.isolatesVocals, let window, !hasEpisodeVoice { await KaraokeSongSound.make(of: window, from: source) } else { KaraokeSongSound?.none }
+                defer { song?.remove() }
+                try Task.checkCancellation()
                 // Pre-separate full episode audio once via native Swift Core ML SubRoformer into
                 // `Cache/<id>/stage15/vocal_isolated/SubRoformer.wav` so `19o`'s Python worker reuses it directly.
-                if pipeline.vocalIsolation == .fourStems, let vocals, let episodeVocalFingerprint, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
+                if song == nil, pipeline.vocalIsolation == .fourStems, let vocals, let episodeVocalFingerprint, source.prefersCachedWAV, let episodeWav = source.cachedWavURL {
                     let cachedSubPath = vocals.appending(path: SubRoformerModelBundle.cachedStemFileName, directoryHint: .notDirectory)
                     let alreadyCached = await BackgroundIO.run {
                         AudioTrackExtractor.matchesVocalStemSource(cachedSubPath, expectedFingerprint: episodeVocalFingerprint)
@@ -221,7 +228,7 @@ extension AppModel {
                         }
                     }
                 }
-                var recordedEpisodeVocalMarker = pipeline.vocalIsolation == .fourStems
+                var recordedEpisodeVocalMarker = pipeline.vocalIsolation == .fourStems || song != nil
                 for (place, request) in requests.enumerated() {
                     try Task.checkCancellation()
                     self?.subReviewTools.advance(to: .timingSyllables(line: place + 1, of: requests.count))
@@ -232,6 +239,7 @@ extension AppModel {
                             source: source,
                             pipeline: pipeline,
                             vocals: vocals,
+                            song: song,
                             subRoformerModelDir: subRoformerModelDir,
                             launch: worker,
                             box: box
@@ -288,12 +296,12 @@ extension AppModel {
 
     private nonisolated static func timing(
         of request: SyllableRequest, language: String?, source: AudioPCMSource, pipeline: KaraokePipelineConfiguration, vocals: URL?,
-        subRoformerModelDir: URL?, launch: WorkerLaunchConfiguration, box: WorkerProcessBox
+        song: KaraokeSongSound?, subRoformerModelDir: URL?, launch: WorkerLaunchConfiguration, box: WorkerProcessBox
     ) async throws -> SyllableTiming {
-        let sound = try await SyllableSound.make(for: request, from: source)
+        let sound = if let song { song.sound } else { try await SyllableSound.make(for: request, from: source) }
         defer { sound.remove() }
 
-        var effectiveVocalCacheDir: URL? = sound.isTemporary ? nil : vocals
+        var effectiveVocalCacheDir: URL? = song?.vocals ?? (sound.isTemporary ? nil : vocals)
         var tempSubRoformerDir: URL?
         defer {
             if let tempSubRoformerDir {
@@ -370,7 +378,7 @@ extension AppModel {
 extension AppModel {
     /// 19d-3b: the look of a line that had no karaoke before: the last one that was chosen, with the combination of the Karaoke
     /// Pipeline if it has one. A line that was timed already keeps its own.
-    private var newKaraokeLook: (tag: KaraokeTagStyle, style: KaraokeStyle) {
+    var newKaraokeLook: (tag: KaraokeTagStyle, style: KaraokeStyle) {
         var (tag, style) = (subReviewTools.tagStyle, subReviewTools.style)
         let pipeline = karaokePipeline
         if pipeline.defaultEffect == .animation, let preset = subReviewTools.animations.preset(named: pipeline.animationName) {
@@ -435,7 +443,7 @@ extension AppModel {
     }
 }
 
-private extension CueKaraoke {
+extension CueKaraoke {
     /// 19k: with the sound of its line when its animation follows one.
     func following(_ sound: KaraokeSoundEnvelope?) -> Self {
         var copy = self

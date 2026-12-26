@@ -10,18 +10,29 @@ struct KaraokeGuideMovementRow: View {
     }
 
     var body: some View {
-        Picker("Guide Movement", selection: selection) {
-            ForEach(KaraokeGuideMovement.Category.allCases, id: \.self) { category in
-                Section(category.rawValue) {
-                    ForEach(category.movements, id: \.self) { movement in
-                        Text(movement.title).tag(movement)
+        HStack(spacing: Space.sm) {
+            Picker("Guide Movement", selection: selection) {
+                ForEach(KaraokeGuideMovement.Category.allCases, id: \.self) { category in
+                    Section(category.rawValue) {
+                        ForEach(category.movements, id: \.self) { movement in
+                            Text(movement.title).tag(movement)
+                        }
                     }
                 }
             }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .help(selection.wrappedValue.help)
+            // 20n-QA2
+            KaraokePictureWell(
+                title: "Guide Movement", options: KaraokeGuideMovement.Category.allCases.flatMap(\.movements), selection: selection, example: .classicHop, name: \.title, help: \.help
+            ) { movement in
+                steps.look(movement.title) {
+                    $0.selectFill(.bouncingBallGuide)
+                    $0.animation.setGuide(\.movement, movement)
+                }
+            }
         }
-        .pickerStyle(.menu)
-        .controlSize(.small)
-        .help(selection.wrappedValue.help)
     }
 }
 
@@ -107,6 +118,13 @@ struct KaraokeGuideTrackRow: View {
     let steps: KaraokeChoiceSteps
     @State private var isBrowsing = false
 
+    static func look(_ kind: KaraokeGuideTrackKind, colors: KaraokeColorPalette?) -> KaraokeOptionLook {
+        KaraokeOptionLook(kind.title, colors: colors) {
+            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setGuideTrack(kind)
+        }
+    }
+
     var selection: Binding<KaraokeGuideTrackKind> {
         steps.binding({ $0.animation.guideMotion?.trackKind ?? .none }, { $0.animation.setGuideTrack($1) })
     }
@@ -116,6 +134,7 @@ struct KaraokeGuideTrackRow: View {
         let active = motion.trackKind.isActive
         VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.xs) {
+                KaraokeOptionPicture(look: Self.look(active ? motion.trackKind : KaraokeGuideTrackKind.activeCases[0], colors: steps.now.palette), isDimmed: !active)
                 Picker("Guide Track", selection: selection) {
                     Text(KaraokeGuideTrackKind.none.title).tag(KaraokeGuideTrackKind.none)
                     ForEach(KaraokeGuideTrackCategory.allCases, id: \.self) { category in
@@ -131,7 +150,7 @@ struct KaraokeGuideTrackRow: View {
                 Button("Browse Trails…", systemImage: "magnifyingglass") { isBrowsing = true }
                     .help("Search and filter all \(KaraokeGuideTrackKind.activeCases.count) bounce guide tracks and trails")
                     .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
-                        KaraokeGuideTrackChooser(current: motion.trackKind) { chosen in
+                        KaraokeGuideTrackChooser(current: motion.trackKind, colors: steps.now.palette) { chosen in
                             isBrowsing = false
                             steps.change { $0.animation.setGuideTrack(chosen) }
                         }
@@ -231,6 +250,7 @@ struct KaraokeGuideTrackChooser: View {
     }
 
     let current: KaraokeGuideTrackKind
+    var colors: KaraokeColorPalette?
     let choose: (KaraokeGuideTrackKind) -> Void
     @State private var selectedCategory: CategoryFilter = .all
     @State private var search = ""
@@ -271,7 +291,7 @@ struct KaraokeGuideTrackChooser: View {
                             Label("No matching guide trails", systemImage: "magnifyingglass")
                                 .foregroundStyle(.secondary)
                         } else {
-                            VStack(alignment: .leading, spacing: Space.xs) {
+                            LazyVStack(alignment: .leading, spacing: Space.xs) {
                                 ForEach(matches) { hit in
                                     row(hit.item.value, showCategory: true)
                                 }
@@ -283,7 +303,7 @@ struct KaraokeGuideTrackChooser: View {
                         case .category(let cat): [cat]
                         }
                         ForEach(visibleCategories, id: \.self) { category in
-                            VStack(alignment: .leading, spacing: Space.xs) {
+                            LazyVStack(alignment: .leading, spacing: Space.xs) {
                                 Text(category.title)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -301,7 +321,7 @@ struct KaraokeGuideTrackChooser: View {
             }
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
-        .frame(width: LayoutMetric.sheetCompact)
+        .frame(width: LayoutMetric.sheetRegular)
         .task { index = await Self.loadIndex() }
     }
 
@@ -312,6 +332,7 @@ struct KaraokeGuideTrackChooser: View {
                 Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isChosen ? Palette.accent : .secondary)
                     .accessibilityHidden(true)
+                KaraokeOptionPicture(look: KaraokeGuideTrackRow.look(kind, colors: colors))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: Space.xs) {
                         Text(kind.title)
@@ -352,12 +373,10 @@ struct KaraokeFoodAnimalFXRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(
-                kind.title,
+            KaraokePictureToggle(
+                title: kind.title, help: kind.help, look: steps.look(kind.title) { $0.animation[foodAnimal: kind] = KaraokeFoodAnimalFX(kind) },
                 isOn: steps.binding({ $0.animation[foodAnimal: kind] != nil }, { $0.animation[foodAnimal: kind] = $1 ? KaraokeFoodAnimalFX(kind) : nil })
             )
-            .toggleStyle(.checkbox)
-            .help(kind.help)
             if let effect = steps.now.animation[foodAnimal: kind] {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     KaraokeSlotNote(kind.help + ".")
@@ -416,12 +435,10 @@ struct KaraokeThematicFXRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Toggle(
-                kind.title,
+            KaraokePictureToggle(
+                title: kind.title, help: kind.help, look: steps.look(kind.title) { $0.animation[thematic: kind] = KaraokeThematicFX(kind) },
                 isOn: steps.binding({ $0.animation[thematic: kind] != nil }, { $0.animation[thematic: kind] = $1 ? KaraokeThematicFX(kind) : nil })
             )
-            .toggleStyle(.checkbox)
-            .help(kind.help)
             if let effect = steps.now.animation[thematic: kind] {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     KaraokeSlotNote(kind.help + ".")

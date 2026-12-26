@@ -14,7 +14,7 @@ private enum KaraokeField: Hashable {
     case syllableDuration(Int, Int)
 }
 
-/// S-057 Dedicated `Karaoke` (`⌘9`) workspace: zero-AI lyric alignment, `\k` / `\kf` synthesis in
+/// S-057 Dedicated `Karaoke` (`⌘9`) workspace: local lyric alignment, `\k` / `\kf` synthesis in
 /// Classic Fansub or Vertical layouts, and live `PsychoFrame` preview of the standalone `.ass` script.
 struct KaraokePage: View {
     @Environment(AppModel.self) private var model
@@ -25,7 +25,13 @@ struct KaraokePage: View {
     @State private var showThemeSignatures = false
     @State private var showAnimations = false
     @State private var animationName = ""
+    /// 20n-QA2: the design that plays over and over, and whether the stage stays at the top.
+    @State private var loop = KaraokeDesignLoop()
+    @State private var pin = KaraokeStagePin()
+    @State private var animationJumps = 0
     @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
+
+    private static let animationsID = "karaoke-animations-section"
 
     private var selectedLine: KaraokeLine? {
         model.karaokeLine(withIndex: model.karaokeSelectedLineIndex)
@@ -40,7 +46,7 @@ struct KaraokePage: View {
 
     private var subtitleText: String {
         guard let document = model.karaokeDocument else {
-            return "Bilingual \\k and \\kf karaoke with no AI"
+            return "Bilingual \\k and \\kf karaoke"
         }
         let config = model.karaokeRenderConfig
         return "\(document.lines.count) karaoke lines • \(config.layout.title) • \(config.tagStyle.title)"
@@ -64,8 +70,13 @@ struct KaraokePage: View {
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.lg) {
+                        // 20n-QA2: first, so the video and the design are in sight while someone works on them.
+                        liveStage
+                            .modifier(KaraokeStagePinning(pin: pin))
+                        if model.magneticTimelinePreferences.showInKaraoke, model.karaokeDocument != nil {
+                            SectionCard { magneticLane }
+                        }
                         lyricsCard
-                        previewCard
                         KaraokeSongsCard()
                         if model.karaokeIsAligning {
                             alignmentProgressCard
@@ -73,16 +84,19 @@ struct KaraokePage: View {
                         linesSection
                     }
                     .padding(Space.margin)
+                    .environment(pin)
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { pin.measure(viewport: $0) }
                 // 19k: the next line of the timing studio.
                 .onChange(of: model.karaokeSound.jump) { _, jump in
                     switch jump {
-                    case .line(let index): reader.scrollTo(index, anchor: .center)
-                    case .group(let id): reader.scrollTo(Optional(id), anchor: .center)
+                    case .line(let index): reader.scrollTo(index, anchor: pin.restingPlace)
+                    case .group(let id): reader.scrollTo(Optional(id), anchor: pin.restingPlace)
                     case nil: return
                     }
                     model.karaokeSound.jump = nil
                 }
+                .onChange(of: animationJumps) { reader.scrollTo(KaraokeJumpAnchor.ID(Self.animationsID), anchor: .top) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -150,9 +164,6 @@ struct KaraokePage: View {
                     uid.flatMap { titles[$0] } ?? attachedTitle
                 }
                 .frame(maxWidth: 320)
-
-                StatusBadge(title: "No AI", symbol: "lock.shield", tone: .ready)
-                    .help("Karaoke alignment runs locally with no cloud AI and no credentials")
 
                 ClearContentsButton(
                     "Clear Karaoke", isDisabled: model.karaokeDocument == nil || model.karaokeIsAligning,
@@ -223,6 +234,8 @@ struct KaraokePage: View {
                 Label("Lyrics & Timing", systemImage: "music.note.list")
                     .font(.headline)
 
+                KaraokeCueImportRow()
+
                 songSpanRow
 
                 HStack(alignment: .top, spacing: Space.md) {
@@ -260,6 +273,7 @@ struct KaraokePage: View {
                 ) {
                     animations
                 }
+                .modifier(KaraokeJumpAnchor(id: Self.animationsID))
 
                 FullRowDisclosure(
                     "Theme Signatures (vDSP)",
@@ -270,6 +284,7 @@ struct KaraokePage: View {
                 }
             }
         }
+        .modifier(KaraokeCueReader())
         .gridProbe("karaoke-lyrics", area: "page")
     }
 
@@ -475,7 +490,19 @@ struct KaraokePage: View {
         return choice.animation.isEmpty ? "None" : model.subReviewTools.animations.preset(for: choice, named: animationName)?.name ?? "Custom"
     }
 
-    /// The video below shows every change at once and plays the line over and over. A click or a drag of a slider is one undo step.
+    /// 20n-QA2: everything of the chosen preset, one by one.
+    private func customizeAnimation() {
+        let gallery = model.subReviewTools.animations.gallery, choice = model.karaokeAnimationChoice
+        if gallery.page == .customize { gallery.effects.open(for: choice) } else { gallery.page = .customize }
+        showAnimations = true
+        // The section has to be there before the page can go to it.
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            animationJumps += 1
+        }
+    }
+
+    /// The stage at the top shows every change at once and plays the line over and over. A click or a drag of a slider is one undo step.
     private var animations: some View {
         @Bindable var model = model
         let choice = model.karaokeAnimationChoice, start = (selectedLine ?? model.karaokeDocument?.lines.first)?.startMs ?? model.karaokeSongStartMs
@@ -486,9 +513,11 @@ struct KaraokePage: View {
         }
         return VStack(alignment: .leading, spacing: Space.md) {
             KaraokeAnimationLibraryView(choice: $model.karaokeAnimationChoice, name: $animationName, cardsHeight: LayoutMetric.karaokeCardsHeight, settle: keep)
-            if model.karaokeVideoURL == nil {
-                let look = KaraokeAnimationPreset(name: "Stage", fill: choice.fill, animation: choice.animation)
-                KaraokeBackdropStage(scene: .sample(KaraokePreviewSample(look, palette: model.karaokePageColors)), size: LayoutMetric.karaokeStage)
+            // In a low window the stage scrolls away, so its loop is here too. Both show the same film.
+            if !pin.isPinned {
+                KaraokeDesignLoopView(loop: loop)
+                    .frame(maxWidth: LayoutMetric.sheetWide)
+                    .frame(height: LayoutMetric.iconPreviewHeight)
             }
             KaraokeThemeColors(
                 choice: $model.karaokeAnimationChoice, base: model.karaokePageColors,
@@ -502,84 +531,92 @@ struct KaraokePage: View {
 
     // MARK: - Live PsychoFrame Preview
 
-    private var previewCard: some View {
+    /// 20n-QA2: the video has exactly the shape of its picture, and the tools for the design take the rest of the row.
+    private var liveStage: some View {
         let config = model.karaokeRenderConfig
 
-        return SectionCard {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                WrappingRow(spacing: Space.sm) {
-                    Label("Live Karaoke Preview", systemImage: "play.rectangle.on.rectangle")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    StatusBadge(
-                        title: config.layout.title,
-                        symbol: config.layout.isVertical ? "text.alignright" : "text.aligncenter",
-                        tone: .info
-                    )
-                    .help(config.layout.isVertical
-                        ? "Japanese columns use \(KaraokeEngine.verticalFontName(config.japaneseFontName)) with \\frz-90 inside the title-safe area"
-                        : "Romaji on top, Japanese at the bottom")
-                    StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
-                        .help("Karaoke timing tag used for every syllable")
-                    HStack(spacing: Space.sm) {
-                        if model.karaokeDocument != nil, model.magneticTimelinePreferences.showInKaraoke {
-                            shotCutControl
-                        }
-                        if model.karaokeDocument != nil {
-                            Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
-                                Label("Timeline", systemImage: "rectangle.split.3x1")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .toggleStyle(.button)
-                            .controlSize(.small)
-                            .help("Show or hide the Magnetic Timeline lane for the song span")
-                        }
-                        Toggle(isOn: $showsSubtitleOnVideo) {
-                            Label("Subtitle on Video", systemImage: "captions.bubble")
+        return VStack(alignment: .leading, spacing: Space.sm) {
+            WrappingRow(spacing: Space.sm) {
+                Label("Live Karaoke Preview", systemImage: "play.rectangle.on.rectangle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                StatusBadge(
+                    title: config.layout.title,
+                    symbol: config.layout.isVertical ? "text.alignright" : "text.aligncenter",
+                    tone: .info
+                )
+                .help(config.layout.isVertical
+                    ? "Japanese columns use \(KaraokeEngine.verticalFontName(config.japaneseFontName)) with \\frz-90 inside the title-safe area"
+                    : "Romaji on top, Japanese at the bottom")
+                StatusBadge(title: config.tagStyle.title, symbol: "timer", tone: .neutral)
+                    .help("Karaoke timing tag used for every syllable")
+                HStack(spacing: Space.sm) {
+                    if model.karaokeDocument != nil, model.magneticTimelinePreferences.showInKaraoke {
+                        shotCutControl
+                    }
+                    if model.karaokeDocument != nil {
+                        Toggle(isOn: Bindable(model).magneticTimelinePreferences.showInKaraoke) {
+                            Label("Timeline", systemImage: "rectangle.split.3x1")
                                 .font(.caption.weight(.medium))
                         }
                         .toggleStyle(.button)
                         .controlSize(.small)
-                        .help("Show the karaoke on the video as its export looks, here and in Sub Review")
-                        if let line = selectedLine {
-                            Button {
-                                model.previewKaraokeLine(line.index)
-                            } label: {
-                                Label("Preview Line", systemImage: "play.fill")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!hasPreviewVideo)
-                            .help(hasPreviewVideo ? "Play the selected line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
-                        }
+                        .help("Show or hide the Magnetic Timeline lane for the song span")
                     }
-                    .rowTrailing()
+                    Toggle(isOn: $showsSubtitleOnVideo) {
+                        Label("Subtitle on Video", systemImage: "captions.bubble")
+                            .font(.caption.weight(.medium))
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .help("Show the karaoke on the video as its export looks, here and in Sub Review")
+                    if let line = selectedLine {
+                        Button {
+                            model.previewKaraokeLine(line.index)
+                        } label: {
+                            Label("Preview Line", systemImage: "play.fill")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!hasPreviewVideo)
+                        .help(hasPreviewVideo ? "Play the selected line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
+                    }
                 }
+                .rowTrailing()
+            }
 
-                PsychoFramePlayerView(
-                    controller: model.karaokePreviewPlayer,
-                    activeCueStartMs: selectedLine?.startMs,
-                    activeCueEndMs: selectedLine?.endMs,
-                    onAttachVideo: { pickVideoFile() },
-                    // 19j
-                    stageOverlay: { AnyView(KaraokePlacementHandles(picture: $0)) }
-                )
+            PsychoFramePlayerView(
+                controller: model.karaokePreviewPlayer,
+                activeCueStartMs: selectedLine?.startMs,
+                activeCueEndMs: selectedLine?.endMs,
+                onAttachVideo: { pickVideoFile() },
+                viewportHeight: nil,
+                // 19j
+                stageOverlay: { AnyView(KaraokePlacementHandles(picture: $0)) },
+                stage: KaraokeStageSolver(
+                    aspectRatio: stageAspectRatio, maxVideoHeight: LayoutMetric.karaokeLiveVideoHeight, emptyHeight: LayoutMetric.karaokeEmptyStageHeight,
+                    minToolsWidth: LayoutMetric.karaokeStageToolsWidth, spacing: Space.md
+                ),
+                companion: AnyView(KaraokeStageTools(loop: loop, animationName: $animationName, customize: customizeAnimation))
+            )
 
-                if model.magneticTimelinePreferences.showInKaraoke, model.karaokeDocument != nil {
-                    magneticLane
-                }
-
-                if model.karaokeDocument == nil, !hasSongs {
-                    Text("Click Align & Synthesize to show the karaoke script on the video.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            if model.karaokeDocument == nil, !hasSongs {
+                Text("Click Align & Synthesize to show the karaoke script on the video.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .gridProbe("karaoke-preview", area: "page")
         .task(id: model.karaokeVideoURL) { await model.refreshKaraokeSceneCuts() }
         .onChange(of: showsSubtitleOnVideo) { model.drawKaraokeScript() }
+    }
+
+    /// As the video is shown. Until it is open, the size that is known of its file decides. Nil without a video.
+    private var stageAspectRatio: Double? {
+        guard model.karaokePreviewPlayer.loadedVideoURL != nil else { return nil }
+        if let size = model.karaokePreviewPlayer.probeResult?.displaySize, size.width > 0, size.height > 0 { return Double(size.width) / Double(size.height) }
+        return Double(max(1, model.karaokeVideoWidth)) / Double(max(1, model.karaokeVideoHeight))
     }
 
     /// 12-13 compact, cancellable **Detect Shot Cuts** so lyric blocks snap to video cuts without
@@ -749,6 +786,13 @@ struct KaraokePage: View {
                 .help("Reading source for ASCII Modified Hepburn Romaji")
             }
             Spacer(minLength: Space.sm)
+            if model.hasKaraokeCueTargets {
+                Button("Write Timings to Cues", systemImage: "square.and.arrow.up.on.square") { model.writeKaraokeTimingsToCues(undoManager: undoManager) }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
+                    .help("Give the lines in Sub Review that these lyrics came from their \\k times. Locked lines stay as they are (undo with ⌘Z)")
+            }
             Button("Auto-Time Syllables", systemImage: "metronome") { model.autoTimeKaraokeLines(undoManager: undoManager) }
                 .controlSize(.small)
                 .fixedSize()

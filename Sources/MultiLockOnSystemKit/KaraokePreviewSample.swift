@@ -18,7 +18,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public static let videoWidth = 1_280
     public static let videoHeight = 720
     /// Another number draws all pictures again, after a change of what an effect looks like.
-    static let version = 21
+    static let version = 22
 
     public let name: String
     public let fill: KaraokeTagStyle

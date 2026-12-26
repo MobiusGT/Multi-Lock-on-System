@@ -35,7 +35,7 @@ struct Milestone20kKitTests {
         #expect(all.syllableSungFX.count == 47 && all.staged?.eventBudget == 300)
         #expect(all.staged?.effects.map(\.kind.number) == [72, 74, 78, 86, 87, 89, 90, 101, 102, 103, 104, 105, 107, 108, 112, 113, 114, 115, 119, 121, 124])
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[50] == .stylizedSungFX)
-        #expect(KaraokePreviewSample.version == 21 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 22 && Self.shows.count == 20)
         #expect(KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[559..<579]) == Self.shows)
         for family in families {
             let kinds = Self.shows.flatMap(\.animation.sungFX).map(\.kind).filter { $0.family == family }

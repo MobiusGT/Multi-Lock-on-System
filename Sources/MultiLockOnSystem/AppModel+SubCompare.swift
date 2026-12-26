@@ -334,7 +334,7 @@ extension AppModel {
         let dialogue = jobCues.lazy.filter { !$0.isNoise && !$0.editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let sourceLanguage = resolvedPreset(for: job)?.sourceLanguage ?? "jpn"
         for (i, cue) in zip(parsed.indices, dialogue) {
-            if !cue.engineBText.isEmpty { parsed[i].confidence = cue.stage2Confidence }
+            if !cue.engineBText.isEmpty { parsed[i].confidence = cue.textConfidence }
             if cue.isSign { parsed[i].styleName = "Typeset" }
             else if !cue.typesetCategory.isEmpty { parsed[i].styleName = cue.typesetCategory }
             // 12-13: keep Stage 2.5 honorific spans with the track so Master exports match jobs.

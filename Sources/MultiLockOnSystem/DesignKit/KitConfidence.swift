@@ -183,7 +183,7 @@ extension KitCueReviewControls {
         let reason = cue.timingWarningReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let warning = reason.isEmpty ? "Check the cue’s start and end times before export." : reason
         self.init(
-            confidence: cue.engineBText.isEmpty ? nil : Stage2ConfidenceTier(score: cue.stage2Confidence),
+            confidence: cue.engineBText.isEmpty ? nil : Stage2ConfidenceTier(score: cue.textConfidence),
             timingWarning: cue.hasLowTimingConfidence ? warning : nil,
             textApproved: cue.userApprovedText,
             timingApproved: cue.userApprovedTiming,

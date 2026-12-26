@@ -10,6 +10,43 @@ nonisolated enum KaraokeBackdropScene: Equatable, Sendable {
     case line(LineSubtitle)
     /// `Ka-ra-o-ke`, for a page without a song.
     case sample(KaraokePreviewSample)
+    /// 20n-QA2: a line of the Karaoke page, with the ones beside it so a handoff has its partner.
+    case song(KaraokeSongLoop)
+}
+
+/// 20n-QA2: one line of the song on the Karaoke page, in the design of the page.
+nonisolated struct KaraokeSongLoop: Equatable, Sendable {
+    let line: KaraokeLine
+    let neighbors: [KaraokeLine]
+    let sound: KaraokeSoundEnvelope?
+    var config: KaraokeRenderConfig
+
+    /// Nil without a line that has something to sing.
+    init?(document: KaraokeDocument?, selected: Int?, config: KaraokeRenderConfig) {
+        guard let document, let place = document.lines.firstIndex(where: { $0.index == selected }) ?? document.lines.indices.first else { return nil }
+        let line = document.lines[place], around = [place - 1, place + 1].filter(document.lines.indices.contains)
+        guard !line.syllables.isEmpty else { return nil }
+        (self.line, neighbors, sound) = (line, around.map { document.lines[$0] }, document.sound)
+        var config = config
+        // Romaji and Japanese are far apart in the picture, and the loop looks at the design from close up. The video shows both.
+        if config.showRomaji, !line.romaji.trimmingCharacters(in: .whitespaces).isEmpty { config.showJapanese = false }
+        config.showTranslation = false
+        self.config = config
+    }
+
+    /// When the line can be seen, with its lead-in and lead-out.
+    var times: ClosedRange<Int> {
+        let leads = config.animation.shownLeads(startMs: line.startMs)
+        return line.startMs - leads.inMs...max(line.startMs + 100, line.endMs + leads.outMs)
+    }
+
+    func script() -> String {
+        var config = config
+        config.applyMeasuredAdvanceRatios()
+        var document = KaraokeDocument(lines: (neighbors + [line]).sorted { ($0.startMs, $0.index) < ($1.startMs, $1.index) })
+        document.sound = sound
+        return KaraokeEngine.script(document, config: config)
+    }
 }
 
 /// The pictures of a scene, drawn by libass as the video would show them. A picture holds only the part that has something on it.
@@ -20,18 +57,51 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         let place: CGRect
     }
 
-    /// Twenty pictures a second for four seconds. A longer line has as many, further apart.
-    static let maxFrames = 80
-    static let shortestFrameMs = 50
-    /// Pixels: twice the size of the stage.
-    static let width = 768
+    /// 20n-QA2: how many pictures there are, and how large they are.
+    struct Quality: Equatable, Sendable {
+        var maxFrames: Int
+        var shortestFrameMs: Int
+        /// Pixels of the whole picture.
+        var width: Int
+
+        /// Twenty pictures a second for four seconds, in twice the size of the stage. A longer line has as many, further apart.
+        static let stage = Self(maxFrames: 80, shortestFrameMs: 50, width: 768)
+        /// The first look at a change, which is there in a moment.
+        static let draft = Self(maxFrames: 40, shortestFrameMs: 66, width: 960)
+        /// Thirty pictures a second for five seconds, from close up.
+        static let sharp = Self(maxFrames: 150, shortestFrameMs: 33, width: 1_920)
+
+        /// The sharpest one whose pictures together stay small in memory. A scene as wide as the video needs many times what a word does.
+        static func sharp(after draft: KaraokeBackdropFilm) -> Self {
+            var quality = sharp
+            let count = Double(min(quality.maxFrames, max(1, draft.durationMs / quality.shortestFrameMs)))
+            let drawn = draft.frames.reduce(0.0) { $0 + Double(($1.image?.bytesPerRow ?? 0) * ($1.image?.height ?? 0)) } / Double(max(1, draft.frames.count))
+            let scale = (maxBytes / max(1, drawn * count)).squareRoot()
+            quality.width = min(quality.width, max(Self.draft.width, Int(Double(Self.draft.width) * scale) / 16 * 16))
+            return quality
+        }
+
+        private static let maxBytes = 96.0 * 1_024 * 1_024
+    }
 
     let frames: [Frame]
     let frameMs: Int
+    /// 20n-QA2: the part of the picture that the loop of the Karaoke page looks at, from 0 to 1.
+    var focus = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// Width divided by height of the whole picture.
+    var aspectRatio = 16.0 / 9
+
+    var durationMs: Int { frames.count * frameMs }
+
+    /// The picture at a moment, which only depends on the clock. A film that takes the place of another one goes on where that one was.
+    func place(atMs ms: Int) -> Int { max(0, ms) % max(1, durationMs) / max(1, frameMs) }
+
+    /// In the middle, where the line is fully there.
+    var restPlace: Int { frames.count / 2 }
 
     /// Nil when there is nothing to show.
     @concurrent
-    static func film(_ scene: KaraokeBackdropScene) async throws -> Self? {
+    static func film(_ scene: KaraokeBackdropScene, quality: Quality = .stage) async throws -> Self? {
         let script: String, startMs: Int, durationMs: Int, shape: CGSize
         switch scene {
         case .line(let line):
@@ -42,9 +112,13 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         case .sample(let sample):
             (script, startMs, durationMs) = (sample.script, 0, KaraokePreviewSample.durationMs)
             shape = CGSize(width: KaraokePreviewSample.videoWidth, height: KaraokePreviewSample.videoHeight)
+        case .song(let loop):
+            let times = loop.times
+            (script, startMs, durationMs) = (loop.script(), times.lowerBound, times.upperBound - times.lowerBound)
+            shape = CGSize(width: max(1, loop.config.videoWidth), height: max(1, loop.config.videoHeight))
         }
         try Task.checkCancellation()
-        let frameMs = max(shortestFrameMs, durationMs / maxFrames), count = max(1, durationMs / frameMs)
+        let frameMs = max(quality.shortestFrameMs, durationMs / quality.maxFrames), count = max(1, durationMs / frameMs), width = quality.width
         let size = VideoSize(width: width, height: min(width, Int((Double(width) * shape.height / shape.width).rounded())))
         let request = ASSBitmapRasterizationRequest(
             script: .string(script), canvasSize: size, times: .seconds((0..<count).map { (Double(startMs) + (Double($0) + 0.5) * Double(frameMs)) / 1_000 }),
@@ -59,7 +133,40 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
                 height: place.height / CGFloat(size.height)
             )))
         }
-        return frames.isEmpty ? nil : Self(frames: frames, frameMs: frameMs)
+        guard !frames.isEmpty else { return nil }
+        var film = Self(frames: frames, frameMs: frameMs, aspectRatio: shape.width / shape.height)
+        film.focus = film.focus(of: scene)
+        return film
+    }
+
+    /// A word of the app is always in the same place, so the loop never jumps when an effect is wider than another one. A line of the
+    /// song is where its style puts it.
+    private func focus(of scene: KaraokeBackdropScene) -> CGRect {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        switch scene {
+        case .line: return whole
+        case .sample(let sample):
+            // 20e: a scene is as wide as the picture.
+            let width = sample.animation.isStaged ? 0.625 : 0.375
+            return CGRect(x: 0.5 - width / 2, y: 0.5 - width / 2, width: width, height: width)
+        case .song(let loop):
+            guard !loop.config.animation.isStaged, frames.indices.contains(restPlace), !frames[restPlace].place.isEmpty else { return whole }
+            let text = frames[restPlace].place
+            // The size goes in steps, so a glow that is a little wider moves nothing. The middle has finer ones, or the text sits beside it.
+            let width = min(1, max(0.35, (text.width * 1.2 * 20).rounded(.up) / 20)), height = min(1, max(0.2, (text.height * 1.6 * 20).rounded(.up) / 20))
+            let x = (text.midX * 100).rounded() / 100, y = (text.midY * 100).rounded() / 100
+            return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
+        }
+    }
+
+    /// Where a picture goes in a view of this size: all of `focus` is in sight, and as much around it as there is room for.
+    func rect(of place: CGRect, in size: CGSize) -> CGRect {
+        let whole = CGSize(width: aspectRatio, height: 1)
+        let scale = min(size.width / max(0.01, focus.width * whole.width), size.height / max(0.01, focus.height * whole.height))
+        let width = whole.width * scale, height = whole.height * scale
+        // The middle of the focus is in the middle of the view. The backdrop is one color, so nothing shows where the picture ends.
+        let x = size.width / 2 - focus.midX * width, y = size.height / 2 - focus.midY * height
+        return CGRect(x: x + place.minX * width, y: y + place.minY * height, width: place.width * width, height: place.height * height)
     }
 }
 

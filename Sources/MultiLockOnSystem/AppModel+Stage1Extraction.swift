@@ -409,6 +409,7 @@ extension AppModel {
         }
         job.cueCount = cached.count
         suppressShowNoise(in: job)
+        checkOCRText(for: job.uid)
         job.flaggedCount = fetchCues(for: job.uid).count { $0.isFlagged || ($0.isTextClipped && !$0.isNoise) }
         try? container.mainContext.save()
         syncMenuState()

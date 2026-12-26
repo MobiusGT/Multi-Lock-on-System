@@ -27,20 +27,29 @@ struct KaraokeAnimationEffects: View {
                 searchResults
             } else {
                 ForEach(browser.parts, id: \.self) { part in
-                    row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
+                    let used = part.used(in: choice)
+                    row(.part(part), title: part.rawValue, used: used, help: part.help, none: "None", look: Browser.look(of: part, in: choice), isDimmed: used.isEmpty) { rows(of: part) }
                 }
                 // 19q
                 if choice.animation.canVary { KaraokeVariationRow(steps: steps) }
                 if browser.showsSound {
                     row(
                         .sound, title: KaraokeAudioReactiveEditor.title, used: choice.animation.audioReactive.map { [$0.driver.title] } ?? [], help: KaraokeAudioReactiveEditor.help,
-                        none: "Off"
+                        none: "Off", look: soundLook, isDimmed: choice.animation.audioReactive == nil
                     ) { KaraokeAudioReactiveEditor(steps: steps) }
                 }
             }
         }
         .task { await browser.prepare() }
         .task(id: Browser.Styling(choice)) { await browser.count(Browser.Styling(choice)) }
+    }
+
+    /// Beats that are stronger from syllable to syllable, as they are with a sound.
+    private var soundLook: KaraokeOptionLook {
+        steps.look(KaraokeAudioReactiveEditor.title) {
+            $0.animation.beats[.pop] = KaraokeEffectAmount(intensity: 1.5)
+            $0.animation.audioReactive = choice.animation.audioReactive ?? KaraokeAudioReactiveConfig()
+        }
     }
 
     @ViewBuilder
@@ -71,6 +80,7 @@ struct KaraokeAnimationEffects: View {
         return HStack(spacing: Space.sm) {
             Button { browser.select(entry, steps: steps) } label: {
                 HStack(spacing: Space.sm) {
+                    if let look = Browser.look(of: entry, colors: choice.palette) { KaraokeOptionPicture(look: look) }
                     Text(entry.title).multilineTextAlignment(.leading)
                     if detail != entry.title {
                         Text(detail).foregroundStyle(.secondary).font(.caption).lineLimit(1)
@@ -99,16 +109,17 @@ struct KaraokeAnimationEffects: View {
 
     /// Closed, it says what is chosen in it.
     private func row(
-        _ row: Browser.Row, title: String, used: [String], help: String, none: String? = nil, @ViewBuilder content: () -> some View
+        _ row: Browser.Row, title: String, used: [String], help: String, none: String? = nil, look: KaraokeOptionLook, isDimmed: Bool, @ViewBuilder content: () -> some View
     ) -> some View {
         let shown = used.isEmpty ? none : used.joined(separator: ", ")
         return FullRowDisclosure(
             title, collapsedTitle: shown.map { "\(title) · \($0)" }, help: help,
-            isExpanded: Binding(get: { browser.isOpen(row) }, set: { browser.set(row, isOpen: $0, for: choice) })
+            isExpanded: Binding(get: { browser.isOpen(row) }, set: { browser.set(row, isOpen: $0, for: choice) }),
+            accessory: AnyView(KaraokeOptionPicture(look: look, isDimmed: isDimmed, width: LayoutMetric.karaokeGroupPictureWidth))
         ) {
             VStack(alignment: .leading, spacing: Space.sm, content: content)
         }
-        .id(row)
+        .modifier(KaraokeJumpAnchor(id: row))
     }
 
     @ViewBuilder
@@ -130,7 +141,10 @@ struct KaraokeAnimationEffects: View {
 
     private func groups(_ groups: [Browser.Group], of part: Browser.Part) -> some View {
         ForEach(groups, id: \.self) { group in
-            row(.group(group), title: group.title, used: group.used(in: choice), help: "Show the effects of \(group.title)") { options(of: group, in: part) }
+            let used = group.used(in: choice)
+            row(
+                .group(group), title: group.title, used: used, help: "Show the effects of \(group.title)", look: Browser.look(of: group, of: part, in: choice), isDimmed: used.isEmpty
+            ) { options(of: group, in: part) }
         }
     }
 
@@ -155,10 +169,10 @@ struct KaraokeAnimationEffects: View {
                 KaraokeGuideTrackRow(steps: steps)
                 // 19r
                 let motion = choice.animation.guideMotion ?? .plain
-                row(.bounceImpact, title: KaraokeBounceImpactEditor.title, used: motion.impact.isActive ? [motion.impact.kind.title] : [], help: KaraokeBounceImpactEditor.help, none: "None") {
+                row(.bounceImpact, title: KaraokeBounceImpactEditor.title, used: motion.impact.isActive ? [motion.impact.kind.title] : [], help: KaraokeBounceImpactEditor.help, none: "None", look: KaraokeBounceImpactEditor.look(motion.impact.isActive ? motion.impact.kind : .miniFireball, steps), isDimmed: !motion.impact.isActive) {
                     KaraokeBounceImpactEditor(steps: steps)
                 }
-                row(.flutterDrop, title: KaraokeFlutterDropEditor.title, used: motion.flutterDrop.map { [$0.flight.title] } ?? [], help: KaraokeFlutterDropEditor.help, none: "Off") {
+                row(.flutterDrop, title: KaraokeFlutterDropEditor.title, used: motion.flutterDrop.map { [$0.flight.title] } ?? [], help: KaraokeFlutterDropEditor.help, none: "Off", look: KaraokeFlutterDropEditor.look(motion.flutterDrop ?? KaraokeFlutterDrop(), steps), isDimmed: motion.flutterDrop == nil) {
                     KaraokeFlutterDropEditor(steps: steps)
                 }
             }
@@ -171,12 +185,18 @@ struct KaraokeAnimationEffects: View {
             case .kinetic, .color: EmptyView()
             }
             ForEach(category.beats.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { effect in
-                KaraokeEffectRow(title: effect.title, help: effect.help, hasIntensity: true, amount: amount(\.beats[effect]), steps: steps)
+                KaraokeEffectRow(
+                    title: effect.title, help: effect.help, hasIntensity: true, look: steps.look(effect.title) { $0.animation.beats[effect] = KaraokeEffectAmount() },
+                    amount: amount(\.beats[effect]), steps: steps
+                )
             }
         case .shape(let category):
             pills(category.shapes, in: group, of: part, title: \.title, help: { "Fly a shape around each syllable: \($0.title)" }, chosen: choice.animation.particles?.shape, set: Self.setShape)
         case .path(let category):
-            pills(category.paths, in: group, of: part, title: \.title, help: \.help, chosen: choice.animation.particles?.path) { $0.animation.particles?.path = $1 }
+            pills(category.paths, in: group, of: part, title: \.title, help: \.help, chosen: choice.animation.particles?.path) {
+                if $0.animation.particles == nil { Self.setShape(&$0, choice.animation.particles?.shape ?? .sparkle) }
+                $0.animation.particles?.path = $1
+            }
             if let path = choice.animation.particles?.path, path.category == category { KaraokeSlotNote(path.help + ".") }
         case .backdrop(let category):
             pills(category.variants, in: group, of: part, title: \.title, help: \.help, chosen: choice.animation.backdrop?.variant, set: Self.setBackdrop)
@@ -208,7 +228,9 @@ struct KaraokeAnimationEffects: View {
     ) -> some View {
         ForEach(category.effects.filter { browser.finds(.init($0.title, $0.help(isExit: isExit)), in: group, of: part) }, id: \.self) { effect in
             KaraokeEffectRow(
-                title: effect.title, help: effect.help(isExit: isExit), hasIntensity: effect.hasIntensity, amount: amount(side.appending(path: \.[effect])), steps: steps
+                title: effect.title, help: effect.help(isExit: isExit), hasIntensity: effect.hasIntensity,
+                look: steps.look(effect.title, isExit ? .exit : .entrance) { $0.animation[keyPath: side][effect] = KaraokeEffectAmount() },
+                amount: amount(side.appending(path: \.[effect])), steps: steps
             )
         }
     }
@@ -221,7 +243,7 @@ struct KaraokeAnimationEffects: View {
         let shown = kinds.map { (kind: $0, option: Browser.Option(title($0), help($0))) }.filter { browser.finds($0.option, in: group, of: part) }
         return WrappingRow(spacing: Space.xs) {
             ForEach(shown, id: \.kind) { kind, option in
-                KaraokePill(title: option.title, isOn: kind == chosen, help: option.help) { steps.change { set(&$0, kind) } }
+                KaraokePicturePill(title: option.title, isOn: kind == chosen, help: option.help, look: steps.look(option.title) { set(&$0, kind) }) { steps.change { set(&$0, kind) } }
             }
         }
     }
@@ -232,11 +254,12 @@ struct KaraokeAnimationEffects: View {
     private var particles: some View {
         let layer = choice.animation.particles, shown = browser.groups(of: .particles)
         let shapes = shown.filter { if case .shape = $0 { true } else { false } }, paths = shown.filter { if case .path = $0 { true } else { false } }
-        Toggle("Shapes Around Sung Syllables", isOn: steps.binding({ $0.animation.particles != nil }, { choice, isOn in
-            if isOn { Self.setShape(&choice, .sparkle) } else { choice.animation.particles = nil }
-        }))
-        .toggleStyle(.checkbox)
-        .help("All of them are drawn with \\p1, so the video needs no extra files")
+        KaraokePictureToggle(
+            title: "Shapes Around Sung Syllables", help: "All of them are drawn with \\p1, so the video needs no extra files", look: Browser.look(of: .particles, in: choice),
+            isOn: steps.binding({ $0.animation.particles != nil }, { choice, isOn in
+                if isOn { Self.setShape(&choice, .sparkle) } else { choice.animation.particles = nil }
+            })
+        )
         if !shapes.isEmpty { title("Shape") }
         groups(shapes, of: .particles)
         if let layer {
@@ -279,11 +302,12 @@ struct KaraokeAnimationEffects: View {
 
     @ViewBuilder
     private var backdrop: some View {
-        Toggle("A Shape Behind Sung Syllables", isOn: steps.binding({ $0.animation.backdrop != nil }, { choice, isOn in
-            if isOn { Self.setBackdrop(&choice, BehindSyllableBackdrop().variant) } else { choice.animation.backdrop = nil }
-        }))
-        .toggleStyle(.checkbox)
-        .help("It is drawn with \\p1 below the text, so the video needs no extra files")
+        KaraokePictureToggle(
+            title: "A Shape Behind Sung Syllables", help: "It is drawn with \\p1 below the text, so the video needs no extra files", look: Browser.look(of: .backdrop, in: choice),
+            isOn: steps.binding({ $0.animation.backdrop != nil }, { choice, isOn in
+                if isOn { Self.setBackdrop(&choice, BehindSyllableBackdrop().variant) } else { choice.animation.backdrop = nil }
+            })
+        )
         groups(browser.groups(of: .backdrop), of: .backdrop)
         if let backdrop = choice.animation.backdrop, backdrop.variant.usesShape {
             KaraokeIconRow(use: "the shape behind each syllable", icon: backdrop.icon, steps: steps) { $0.animation.backdrop?.icon = $1 }

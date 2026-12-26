@@ -19,9 +19,11 @@ struct KaraokeChoreographyEditor: View {
 
     var body: some View {
         if !isChorus {
-            Toggle("Move the Whole Line", isOn: steps.binding({ $0.animation.choreography != nil }, { $0.animation.choreography = $1 ? KaraokeLineChoreography() : nil }))
-                .toggleStyle(.checkbox)
-                .help("The line is on screen a moment before it is sung and after it, and comes in and goes out as a whole")
+            KaraokePictureToggle(
+                title: "Move the Whole Line", help: "The line is on screen a moment before it is sung and after it, and comes in and goes out as a whole",
+                look: steps.look("Move the Whole Line", .entrance) { $0.animation.choreography = KaraokeLineChoreography() },
+                isOn: steps.binding({ $0.animation.choreography != nil }, { $0.animation.choreography = $1 ? KaraokeLineChoreography() : nil })
+            )
         }
         if let choreography = steps.now.animation.choreography {
             KaraokeWayEditor(side: .entrance, choreography: choreography, steps: steps)
@@ -117,6 +119,20 @@ private struct KaraokeWayEditor: View {
                 // Every effect starts with what looks best for it.
                 choice.animation.choreography?[keyPath: side.path] = effect.map { .usual($0, isExit: isExit) }
             }))
+            // 20n-QA2
+            KaraokePictureWell(
+                title: "\(side.rawValue) Effect", options: KaraokeLineEffectCategory.allCases.flatMap(\.effects).map(Optional.some),
+                selection: steps.binding({ $0.animation.choreography?[keyPath: side.path]?.effect }, { choice, effect in
+                    choice.animation.choreography?[keyPath: side.path] = effect.map { .usual($0, isExit: isExit) }
+                }), example: KaraokeLineEffect.allCases.first, name: { $0?.title ?? "None" }, help: { $0?.help(isExit: isExit) ?? "" }
+            ) { effect in
+                steps.look(effect?.title ?? "None", isExit ? .exit : .entrance) {
+                    var line = KaraokeLineChoreography(entrance: nil)
+                    line.isLinked = false
+                    line[keyPath: side.path] = effect.map { .usual($0, isExit: isExit) }
+                    $0.animation.choreography = line
+                }
+            }
             if let spec {
                 // Lines that come from above and below in turns have their sides.
                 let directions = choreography.staging == .alternateTopBottom ? [] : spec.directions

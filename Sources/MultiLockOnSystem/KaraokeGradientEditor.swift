@@ -17,21 +17,38 @@ struct KaraokeGradientEditor: View {
         }
         if let gradient {
             stops(gradient.stops, of: "Color", \.stops)
-            AdaptiveOptionPicker(
-                "Direction", options: GradientMode.allCases, selection: steps.binding({ $0.animation.gradient?.mode ?? .vertical }, { $0.animation.gradient?.mode = $1 }),
-                help: gradient.mode.help(isReversed: gradient.isReversed)
-            ) { $0.title(isReversed: gradient.isReversed) }
-            .fixedSize()
+            let direction = steps.binding({ $0.animation.gradient?.mode ?? .vertical }, { $0.animation.gradient?.mode = $1 })
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Direction", options: GradientMode.allCases, selection: direction, help: gradient.mode.help(isReversed: gradient.isReversed)) {
+                    $0.title(isReversed: gradient.isReversed)
+                }
+                .fixedSize()
+                KaraokePictureWell(
+                    title: "Direction", options: GradientMode.allCases, selection: direction, example: gradient.mode, name: { $0.title(isReversed: gradient.isReversed) },
+                    help: { $0.help(isReversed: gradient.isReversed) }
+                ) { mode in
+                    steps.look(mode.title) {
+                        $0.animation.gradient = gradient
+                        $0.animation.gradient?.mode = mode
+                    }
+                }
+            }
             Button("Flip Direction", systemImage: gradient.mode.flipSymbol) { steps.change { $0.animation.gradient?.flip() } }
                 .controlSize(.small)
                 .accessibilityValue(gradient.mode.title(isReversed: gradient.isReversed))
                 .help("Put the first color where the last one is")
             KaraokeSlotNote(gradient.mode.help(isReversed: gradient.isReversed) + ".")
-            AdaptiveOptionPicker(
-                "Applies To", options: GradientTarget.allCases, selection: steps.binding({ $0.animation.gradient?.target ?? .fill }, { $0.animation.gradient?.target = $1 }),
-                help: gradient.target.help
-            ) { $0.title }
-            .fixedSize()
+            let target = steps.binding({ $0.animation.gradient?.target ?? .fill }, { $0.animation.gradient?.target = $1 })
+            HStack(spacing: Space.sm) {
+                AdaptiveOptionPicker("Applies To", options: GradientTarget.allCases, selection: target, help: gradient.target.help) { $0.title }
+                    .fixedSize()
+                KaraokePictureWell(title: "Applies To", options: GradientTarget.allCases, selection: target, example: gradient.target, name: \.title, help: \.help) { target in
+                    steps.look(target.title) {
+                        $0.animation.gradient = gradient
+                        $0.animation.gradient?.target = target
+                    }
+                }
+            }
             motion(gradient)
             if gradient.mode == .vertical {
                 Toggle("Ultra", isOn: steps.binding({ $0.animation.gradient?.isUltra == true }, { $0.animation.gradient?.isUltra = $1 }))
@@ -55,12 +72,24 @@ struct KaraokeGradientEditor: View {
     @ViewBuilder
     private func motion(_ gradient: KaraokeGradientConfig) -> some View {
         WrappingRow(spacing: Space.md) {
-            Toggle("Flowing Colors", isOn: steps.binding({ $0.animation.gradient?.flowSeconds != nil }, { $0.animation.gradient?.flowSeconds = $1 ? KaraokeGradientConfig.usualFlow : nil }))
-                .help("The colors run through the letters, from the first one to the last one and back")
-            Toggle("Follow Movement", isOn: steps.binding({ $0.animation.gradient?.isMotionSynced == true }, { $0.animation.gradient?.isMotionSynced = $1 }))
-                .help("The colors move with letters that jump or slide. While letters turn, they have one color, so no edge cuts them")
+            KaraokePictureToggle(
+                title: "Flowing Colors", help: "The colors run through the letters, from the first one to the last one and back",
+                look: steps.look("Flowing Colors") {
+                    $0.animation.gradient = gradient
+                    $0.animation.gradient?.flowSeconds = gradient.flowSeconds ?? KaraokeGradientConfig.usualFlow
+                },
+                isOn: steps.binding({ $0.animation.gradient?.flowSeconds != nil }, { $0.animation.gradient?.flowSeconds = $1 ? KaraokeGradientConfig.usualFlow : nil })
+            )
+            KaraokePictureToggle(
+                title: "Follow Movement", help: "The colors move with letters that jump or slide. While letters turn, they have one color, so no edge cuts them",
+                look: steps.look("Follow Movement") {
+                    $0.animation.gradient = gradient
+                    $0.animation.gradient?.isMotionSynced = true
+                    $0.animation.beats[.pop] = KaraokeEffectAmount()
+                },
+                isOn: steps.binding({ $0.animation.gradient?.isMotionSynced == true }, { $0.animation.gradient?.isMotionSynced = $1 })
+            )
         }
-        .toggleStyle(.checkbox)
         if let flow = gradient.flowSeconds {
             Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
                 KaraokeSliderRow(

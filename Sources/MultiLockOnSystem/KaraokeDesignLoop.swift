@@ -1,0 +1,163 @@
+import MultiLockOnSystemKit
+import SwiftUI
+
+// MARK: - 20n-QA2 The design that someone works on, over and over
+
+/// Draws the design of the Karaoke page away from the main thread and keeps it moving. While a slider is dragged there is always one quick
+/// film under way and never two. Once the design rests, a sharp one with twice as many pictures takes its place. Until then the last film
+/// stays, so nothing flickers.
+@MainActor
+@Observable
+final class KaraokeDesignLoop {
+    typealias Renderer = @Sendable (KaraokeBackdropScene, KaraokeBackdropFilm.Quality) async throws -> KaraokeBackdropFilm?
+
+    private(set) var film: KaraokeBackdropFilm?
+    private(set) var problem: String?
+    /// What `film` shows. Another design is on its way while `wanted` is a different one.
+    private(set) var shown: KaraokeBackdropScene?
+    @ObservationIgnored private(set) var wanted: KaraokeBackdropScene?
+    /// Whether `film` is the sharp one.
+    @ObservationIgnored private(set) var isSharp = false
+    @ObservationIgnored private let renderer: Renderer
+    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var sharpening: Task<KaraokeBackdropFilm?, any Error>?
+    /// So work that was stopped never ends the one that came after it.
+    @ObservationIgnored private var round = 0
+
+    init(renderer: @escaping Renderer = { try await KaraokeBackdropFilm.film($0, quality: $1) }) { self.renderer = renderer }
+
+    /// Every change of the design comes here. The same one twice does nothing.
+    func show(_ scene: KaraokeBackdropScene) {
+        guard scene != wanted || work == nil && !isSharp else { return }
+        wanted = scene
+        sharpening?.cancel()
+        guard work == nil else { return }
+        round += 1
+        work = Task { [weak self, round] in
+            while await self?.step() == true {}
+            if self?.round == round { self?.work = nil }
+        }
+    }
+
+    /// For a page that is left. The film stays for the way back.
+    func stop() {
+        work?.cancel()
+        sharpening?.cancel()
+        work = nil
+        round += 1
+    }
+
+    /// Draws what is wanted now. False once the sharp film of it is there.
+    private func step() async -> Bool {
+        guard let scene = wanted, !Task.isCancelled, !(scene == shown && isSharp) else { return false }
+        if scene != shown {
+            // A few steps of a slider are one film.
+            if film != nil, await !rest(40) { return false }
+            guard let scene = wanted else { return false }
+            do {
+                let draft = try await renderer(scene, .draft)
+                guard !Task.isCancelled else { return false }
+                take(draft, of: scene)
+                if draft == nil { return wanted != scene }
+            } catch {
+                return fail(error, scene)
+            }
+            return true
+        }
+        guard let draft = film else { return false }
+        guard await rest(160) else { return false }
+        guard wanted == scene else { return true }
+        let quality = KaraokeBackdropFilm.Quality.sharp(after: draft), task = Task { [renderer] in try await renderer(scene, quality) }
+        sharpening = task
+        defer { sharpening = nil }
+        do {
+            let sharp = try await task.value
+            guard !Task.isCancelled else { return false }
+            if wanted == scene, let sharp { (film, isSharp) = (sharp, true) }
+            return wanted != scene
+        } catch {
+            // Another change came, or the quick film stays.
+            if wanted == scene { isSharp = true }
+            return wanted != scene && !Task.isCancelled
+        }
+    }
+
+    private func take(_ film: KaraokeBackdropFilm?, of scene: KaraokeBackdropScene) {
+        (self.film, shown, isSharp, problem) = (film, scene, film == nil, film == nil ? "This line has no text to show." : nil)
+    }
+
+    private func fail(_ error: any Error, _ scene: KaraokeBackdropScene) -> Bool {
+        guard !Task.isCancelled else { return false }
+        (film, shown, isSharp, problem) = (nil, scene, true, error.localizedDescription)
+        return wanted != scene
+    }
+
+    private func rest(_ ms: Int) async -> Bool {
+        do { try await Task.sleep(for: .milliseconds(ms)) } catch { return false }
+        return true
+    }
+}
+
+/// The loop on its dark backdrop. Only the picture follows the clock.
+struct KaraokeDesignLoopView: View {
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    let loop: KaraokeDesignLoop
+    @State private var isStopped: Bool?
+    @State private var stoppedAt: Date?
+
+    private var isPlaying: Bool { !(isStopped ?? reducesMotion) }
+
+    var body: some View {
+        ZStack {
+            Surface.videoCanvas
+            if let film = loop.film {
+                KaraokeFilmPicture(film: film, isPlaying: isPlaying, stoppedAt: stoppedAt)
+            } else if let problem = loop.problem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(KitInk.scrimText)
+                    .padding(Space.lg)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).strokeBorder(Surface.hairline) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Design Preview")
+        .accessibilityValue(isPlaying ? "Playing" : "Paused")
+        .overlay(alignment: .bottomTrailing) {
+            Button(isPlaying ? "Pause Preview" : "Play Preview", systemImage: isPlaying ? "pause.fill" : "play.fill") {
+                stoppedAt = isPlaying ? .now : nil
+                isStopped = isPlaying
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(KitInk.scrimText)
+            .padding(Space.sm)
+            .disabled(loop.film == nil)
+            .help(isPlaying ? "Stop the design preview" : "Play your design over and over")
+        }
+    }
+}
+
+private struct KaraokeFilmPicture: View {
+    let film: KaraokeBackdropFilm
+    let isPlaying: Bool
+    /// Nil shows the picture at rest while nothing plays.
+    let stoppedAt: Date?
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: Double(film.frameMs) / 1_000, paused: !isPlaying)) { context in
+            let place = isPlaying ? film.place(at: context.date) : stoppedAt.map(film.place) ?? film.restPlace
+            Canvas { context, size in
+                guard film.frames.indices.contains(place) else { return }
+                let frame = film.frames[place]
+                guard let image = frame.image else { return }
+                context.draw(Image(decorative: image, scale: 1).interpolation(.high), in: film.rect(of: frame.place, in: size))
+            }
+        }
+    }
+}
+
+extension KaraokeBackdropFilm {
+    nonisolated func place(at date: Date) -> Int { place(atMs: Int(date.timeIntervalSinceReferenceDate * 1_000)) }
+}

@@ -50,7 +50,7 @@ struct Milestone20nKitTests {
         #expect(Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString() == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
         #expect(Self.hash(presets.map { Song.script(Song.karaoke($0.animation, $0.fill ?? .kf)) }) == "CKQJvg15Gqt026ORn2MNKyfF8+gvbecgeYP5zp0uNw4=")
         #expect(Self.hash(presets.map { Self.page($0.animation, .verticalRight) }) == "X034T32ZLCtXmjagCR550RSFadfFXUkbtiM3azhqZc0=")
-        #expect(KaraokePreviewSample.version == 21, "Cards on disk show what was wrong")
+        #expect(KaraokePreviewSample.version == 22, "Cards on disk show what was wrong")
     }
 
     // MARK: C-01, C-02

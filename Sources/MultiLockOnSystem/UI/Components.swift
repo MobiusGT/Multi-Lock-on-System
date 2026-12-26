@@ -370,6 +370,8 @@ struct FullRowDisclosure<Content: View>: View {
     let collapsedTitle: String?
     let helpText: String
     @Binding var isExpanded: Bool
+    /// 20n-QA2: beside the title, such as a picture of what is inside.
+    private let accessory: AnyView?
     private let content: Content
 
     init(
@@ -377,12 +379,14 @@ struct FullRowDisclosure<Content: View>: View {
         collapsedTitle: String? = nil,
         help: String,
         isExpanded: Binding<Bool>,
+        accessory: AnyView? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.collapsedTitle = collapsedTitle
         self.helpText = help
         self._isExpanded = isExpanded
+        self.accessory = accessory
         self.content = content()
     }
 
@@ -402,6 +406,7 @@ struct FullRowDisclosure<Content: View>: View {
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .frame(width: Space.md, alignment: .center)
+                    if let accessory { accessory }
                     Text(activeLabel)
                         .font(.body)
                         .foregroundStyle(.primary)
