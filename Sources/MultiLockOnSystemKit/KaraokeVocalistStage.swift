@@ -22,6 +22,8 @@ extension KaraokeVocalistCast {
 extension ImportedKaraokeBlock {
     /// Whether somebody sings a line of the song.
     public var hasVocalists: Bool { cast.map { cast in lines.contains { cast.assignments[$0.id]?.isEmpty == false } } ?? false }
+    /// 20e: whether one of them brings a scene.
+    var hasScene: Bool { hasVocalists && cast?.profiles.contains { $0.style.animation.scene != nil } == true }
 
     /// Takes the vocalists out of the song. It then looks as it did before them.
     public mutating func removeVocalists() {
@@ -396,6 +398,9 @@ struct KaraokeSungLine {
         return Layout(letters: layout, ruby: pieces, box: box)
     }
 
+    /// 20e: a line has one scene, that of the first of its vocalists who has one.
+    var scene: KaraokeLineScene? { parts.lazy.compactMap(\.animation.scene).first }
+
     /// Everything that the line shows, with the style of each row. All parts together stay within the limit of a line.
     func events(
         at look: KaraokeStyledLine, choreography: KaraokeLineChoreography?, place: KaraokeLinePlace, leadCs: Int, durationCs: Int, isFixed: Bool,
@@ -426,6 +431,7 @@ struct KaraokeSungLine {
             animator.sound = sound
             // 19n: all parts of a line go around its middle, and one of them has its frame.
             (animator.wholeBox, animator.drawsFrame) = (layout.letters.box, isFirst)
+            (animator.drawsScene, animator.isOnStage) = (false, scene != nil)
             let anchor = isWhole ? look.room.point : CGPoint(x: own.box.midX, y: own.box.midY)
             // The whole line as the player lays it out itself, with every syllable of it.
             let sung = isWhole ? zip(entries, times(of: layout.letters, timeline)).map { KaraokeTimedText(text: $0.text, startCs: $1.lowerBound, endCs: $1.upperBound) } : texts
@@ -444,7 +450,13 @@ struct KaraokeSungLine {
             let room = max(1, left * own.count / max(1, pieces.count))
             rows += draw(parts[number], own, isWhole: isWhole, isFirst: number == 0, limits: (room, room))
         }
-        return rows
+        guard let scene, let style = parts.first?.styleName else { return rows }
+        // 20e: once for all parts and readings, from what they leave.
+        let stage = KaraokeSceneStage(
+            scene, pieces: pieces, box: layout.letters.box, texts: [layout.box], canvas: look.canvas, fontSize: parts[0].font.fontSize, durationMs: durationCs * 10, isVertical: false, plan: place.scene
+        )
+        let above = (parts + rubyParts).flatMap(\.looks).map(\.layer).max() ?? 0, drawn = stage.events(limit: KaraokeEventBudget.sceneRoom(scene.safe, beside: rows.count), top: above + 4)
+        return drawn.below.map { (style, $0) } + rows + drawn.above.map { (style, $0) }
     }
 
     /// The times of all entries, also of those that show no letters.

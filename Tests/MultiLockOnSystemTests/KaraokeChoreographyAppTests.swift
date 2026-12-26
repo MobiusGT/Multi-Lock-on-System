@@ -72,7 +72,7 @@ struct KaraokeBrowserTests {
         browser.set(.part(.exit), isOpen: false, for: choice)
         #expect(!browser.isOpen(.part(.exit)) && browser.isOpen(.part(.entrance)))
         browser.search = "hexagon"
-        #expect(browser.parts == [.backdrop] && browser.isOpen(.part(.backdrop)))
+        #expect(browser.parts == [.backdrop, .scene] && browser.isOpen(.part(.backdrop)), "And the scene with a wall of hexagons")
         browser.search = "nothing like this"
         #expect(browser.parts.isEmpty)
         browser.search = ""

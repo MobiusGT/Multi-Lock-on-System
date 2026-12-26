@@ -64,6 +64,7 @@ extension KaraokePresetCategory {
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
         case .lineHandoffs, .guideMovements: .action
+        case .lineScenes: .music
         }
     }
 
@@ -105,6 +106,7 @@ extension KaraokePresetCategory {
         case .spaceSkyWeather: "atmospheric celestial sky drift"
         case .gamingArcadeTabletop: "game arcade tabletop play"
         case .guideMovements: "bounce guide motion movement"
+        case .lineScenes: "scene stage backdrop background scenery setting"
         }
     }
 }
@@ -120,7 +122,7 @@ public enum KaraokeSearchCatalog {
         case track(KaraokeGuideTrackKind), impact(KaraokeBounceImpactKind)
         case transition(KaraokeWholeLineTransition), handoff(KaraokeLineHandoffMode)
         case beam(KaraokeBeamPalette), emitter(KaraokeBeamEmitter)
-        case movement(KaraokeGuideMovement)
+        case movement(KaraokeGuideMovement), scene(KaraokeLineSceneKind)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -147,6 +149,7 @@ public enum KaraokeSearchCatalog {
             if motion.impact.isActive { tags.append(motion.impact.kind.title) }
             if motion.flutterDrop != nil { tags.append("Butterfly Flutter-Drop") }
         }
+        if let scene = animation.scene { tags += ["Line Scene", scene.kind.title] + scene.kind.tags }
         if let line = animation.lineTransition {
             for cut in [line.entryTransition, line.exitTransition].compactMap({ $0 }) {
                 tags += [cut.title, cut.searchTheme.rawValue]
@@ -249,6 +252,9 @@ public enum KaraokeSearchCatalog {
         for movement in KaraokeGuideMovement.activeCases {
             add(.movement(movement), "movement." + movement.rawValue, movement.title, "Guide Movement", movement.info.theme,
                 ["Bounce Guide & Motion", movement.category.rawValue, movement.help, movement.info.tags])
+        }
+        for scene in KaraokeLineSceneKind.allCases {
+            add(.scene(scene), "scene." + scene.rawValue, scene.title, "Line Scene", scene.searchTheme, ["scene", "background", "stage", scene.family.title, scene.help] + scene.tags)
         }
         return items
     }()

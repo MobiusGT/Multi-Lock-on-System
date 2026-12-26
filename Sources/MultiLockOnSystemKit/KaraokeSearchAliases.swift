@@ -68,5 +68,15 @@ enum KaraokeSearchAliases {
         Family("m30|spinduel", "spinning clash"),
         Family("m31|waverun", "running on waves"),
         Family("m32|bullettime", "bullet dodge"),
+        // 20e: line scenes
+        Family("background|backdrop|scenery|stage", "line scene|stage backdrops|living scenes"),
+        Family("starry|starfield|constellation|galaxy", "starlit|night sky|stars"),
+        Family("city|cityscape|town|buildings", "skyline|windows|dusk"),
+        Family("lampion|chochin|paper lantern", "festival lantern|canopy|lantern"),
+        Family("concert lights|floodlight|limelight", "spotlight rig|center stage|beams"),
+        Family("sea|surf|tide|beach", "ocean|swell|waves"),
+        Family("synthwave|vaporwave|outrun", "cyber grid|horizon|neon"),
+        Family("dashboard|control panel|lightbulb", "indicator lamps|cockpit"),
+        Family("cogs|cogwheel|steampunk", "clockwork|brass gears"),
     ]
 }

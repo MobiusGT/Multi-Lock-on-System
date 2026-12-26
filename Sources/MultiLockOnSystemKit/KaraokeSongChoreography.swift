@@ -142,14 +142,35 @@ extension ImportedKaraokeBlockEngine {
             }
             return gaps
         }
-        let spans = staged.map(span), places = KaraokeLinePlace.places(of: spans)
+        let spans = staged.map(span)
+        var places = KaraokeLinePlace.places(of: spans)
+        /// The time around a line in a lane or on its own.
+        func leadTimes(_ index: Int, at place: KaraokeLinePlace) -> (inMs: Int, outMs: Int) {
+            let choreography = choreography(for: staged[index].line), isInLane = staged[index].lane.group >= 0, start = spans[index].startMs
+            if isInLane, choreography == nil, let cast {
+                // Each half of a gap belongs to one of the two lines of a row.
+                return (min(KaraokeLineChoreography.clamped(cast.leadInMs, gapMs: place.gapBeforeMs), start) / 10 * 10, KaraokeLineChoreography.clamped(cast.leadOutMs, gapMs: place.gapAfterMs) / 10 * 10)
+            }
+            return choreography?.leads(at: place, startMs: start, usesLanes: !isInLane) ?? (0, 0)
+        }
+        // 20e: the scenes of vocalists, and the lines that are on screen with one.
+        let isOnStage = staged.contains { !$0.isElsewhere && $0.sung?.scene != nil }
+        if isOnStage {
+            let plans = KaraokeScenePlan.plans(staged.indices.map { index in
+                var place = places[index]
+                if staged[index].lane.group >= 0 { (place.gapBeforeMs, place.gapAfterMs) = laneGaps(index) }
+                let sungMs = spans[index].startMs..<spans[index].endMs, leads: (inMs: Int, outMs: Int) = staged[index].sung == nil ? (0, 0) : leadTimes(index, at: place)
+                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, scene: staged[index].isElsewhere ? nil : staged[index].sung?.scene)
+            })
+            for index in staged.indices { places[index].scene = plans[index] }
+        }
         var extra: [String: String] = [:]
         let rows = staged.indices.flatMap { index -> [KaraokeScriptEvent] in
             guard !staged[index].isElsewhere else { return [] }
             let own = staged[index], event = own.line.event, startCs = spans[index].startMs / 10, endCs = max(startCs + 1, spans[index].endMs / 10)
             func row(_ from: Int, _ to: Int, _ layer: Int, _ text: String) -> KaraokeScriptEvent {
                 KaraokeScriptEvent(
-                    layer: event.layer + layer, startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
+                    layer: event.layer + layer + (isOnStage && staged[index].sung?.scene == nil ? 1 : 0), startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
                     effect: "fx", text: text
                 )
             }
@@ -158,11 +179,7 @@ extension ImportedKaraokeBlockEngine {
             if let sung = own.sung {
                 let choreography = choreography(for: own.line), isInLane = own.lane.group >= 0
                 if isInLane { (place.gapBeforeMs, place.gapAfterMs) = laneGaps(index) }
-                var leads: (inMs: Int, outMs: Int) = choreography?.leads(at: place, startMs: startCs * 10, usesLanes: !isInLane) ?? (0, 0)
-                if isInLane, choreography == nil, let cast {
-                    // Each half of a gap belongs to one of the two lines of a row.
-                    leads = (min(KaraokeLineChoreography.clamped(cast.leadInMs, gapMs: place.gapBeforeMs), startCs * 10) / 10 * 10, KaraokeLineChoreography.clamped(cast.leadOutMs, gapMs: place.gapAfterMs) / 10 * 10)
-                }
+                let leads = leadTimes(index, at: place)
                 let start = startCs - leads.inMs / 10, total = endCs + leads.outMs / 10 - start
                 if !isInLane, choreography?.lane(at: place) == 1 { look.away += step(look) }
                 for style in sung.styles { extra[style.name] = style.line }

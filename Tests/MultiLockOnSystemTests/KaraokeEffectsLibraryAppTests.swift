@@ -280,7 +280,7 @@ struct KaraokeLibraryUITests {
         let studio = try Studio(), shelf = studio.model.subReviewTools.animations, gallery = shelf.gallery
         defer { studio.close() }
         func names() -> [String] { gallery.shelves(of: shelf).flatMap(\.presets).map(\.name) }
-        #expect(names().count == 1 + 459 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
+        #expect(names().count == 1 + 483 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
         #expect(KaraokeGallery.Filter.allCases.map(\.title) == ["All", "Favorites", "Recently Used"] + KaraokePresetCategory.allCases.map(\.title) + ["Custom"])
         for category in KaraokePresetCategory.allCases {
             gallery.filter = .category(category)

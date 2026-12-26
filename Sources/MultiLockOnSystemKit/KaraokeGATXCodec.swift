@@ -297,6 +297,7 @@ public enum KaraokeGATXCodec {
             guide.impact.accentHex = color(guide.impact.accentHex)
             copy.guideMotion = guide
         }
+        copy.scene = copy.scene?.safe
         if !copy.foodAnimalFX.isEmpty {
             copy.foodAnimalFX = copy.foodAnimalFX.map { fx in
                 KaraokeFoodAnimalFX(fx.kind, intensity: fx.intensity, density: fx.density, primaryHex: color(fx.primaryHex), accentHex: color(fx.accentHex))

@@ -73,7 +73,7 @@ struct KaraokeGalleryFilters: View {
                 }
             }
             .fixedSize()
-            .help("Browse all 43 categories by theme")
+            .help("Browse all \(KaraokePresetCategory.allCases.count) categories by theme")
             AdaptiveOptionPicker("Mood", options: KaraokeGallery.Vibe.allCases, selection: $gallery.vibe, help: "Filter by mood or style") {
                 $0 == .all ? "All" : $0.rawValue
             }

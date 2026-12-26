@@ -79,12 +79,18 @@ extension KaraokeLineAnimator {
         if !animation.signatures.isEmpty { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
         if animator.usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
         // The shapes behind the syllables have the lowest layer for themselves.
-        if hasBackdrop { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
+        // 20e: and so does a scene, also for the texts that it is not drawn with.
+        if hasBackdrop || isOnStage ?? (animation.scene != nil) { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
         var events: [[KaraokeAnimatedEvent]] = []
         for detail in Detail.ladder {
             animator.detail = detail
             events = animator.everything(syllables, layout: layout, anchor: anchor, looks: looks, escape: escape)
             if events.reduce(0, { $0 + $1.count }) <= eventLimit { break }
+        }
+        // 20e: the scene only gets what the rest of the line leaves, so it is the first to have less.
+        if let place = looks.lastIndex(where: { $0.colors != nil }) {
+            let scene = sceneEvents(layout, above: looks[place].layer, beside: events.reduce(0) { $0 + $1.count })
+            events[place] = scene.below + events[place] + scene.above
         }
         return events
     }

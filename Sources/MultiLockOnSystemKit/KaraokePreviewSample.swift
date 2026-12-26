@@ -18,7 +18,7 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     public static let videoWidth = 1_280
     public static let videoHeight = 720
     /// Another number draws all pictures again, after a change of what an effect looks like.
-    static let version = 11
+    static let version = 12
 
     public let name: String
     public let fill: KaraokeTagStyle
@@ -44,8 +44,9 @@ public struct KaraokePreviewSample: Hashable, Sendable {
     }
 
     public var script: String {
+        // 20e: a scene is larger than the text, so a smaller text leaves more of it on the picture.
         // 19h: the animation has its colors already. The shapes around a syllable and behind it can have different ones.
-        let style = palette.color(KaraokeStyle(name: "Preview", fontSize: 60, isBold: true)).animated(animation)
+        let style = palette.color(KaraokeStyle(name: "Preview", fontSize: animation.scene == nil ? 60 : 38, isBold: true)).animated(animation)
         // The third syllable is in its middle when the picture at rest is taken.
         // 19r: it is held for an impact that waits for held ones.
         let lengths = animation.bounceImpact?.trigger == .heldSyllables ? [20, 20, 40, 20] : [25, 25, 25, 25]

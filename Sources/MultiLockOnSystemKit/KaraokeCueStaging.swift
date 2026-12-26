@@ -16,7 +16,7 @@ struct KaraokeCueStaging {
     /// By the place of the cue in the export.
     private(set) var entries: [Int: Entry] = [:]
 
-    /// Nil when nothing has a choreography, so everything stays as it is.
+    /// Nil when nothing has a choreography or a scene, so everything stays as it is.
     /// - Parameters:
     ///   - context: Cues that are not written, but whose time counts.
     ///   - songs: Their lines are drawn already, and a translation can come and go with them too.
@@ -31,7 +31,9 @@ struct KaraokeCueStaging {
         let sung = all.map(\.shownKaraoke), blocks = songs.filter { song in
             song.choreography != nil || song.hasVocalists && song.cast?.profiles.contains { $0.style.animation.choreography?.paired != nil } == true
         }
-        guard !blocks.isEmpty || sung.contains(where: { $0?.animation.choreography != nil }) else { return nil }
+        // 20e: a line with a scene has to know of the lines beside it too.
+        let isStaged = !blocks.isEmpty || sung.contains { $0?.animation.choreography != nil }, hasScenes = sung.contains { $0?.animation.scene != nil }
+        guard isStaged || hasScenes else { return nil }
         // 19n: two texts that are sung together have styles of their own, and each hands over to the next one of its style.
         let tracks = Dictionary(uniqueKeysWithValues: Set(sung.compactMap { $0?.style.name }).sorted().enumerated().map { ($0.element, $0.offset) })
         let spans = zip(all, sung).map { cue, karaoke in
@@ -42,7 +44,14 @@ struct KaraokeCueStaging {
                 choreography: choreography
             )
         }
-        let places = KaraokeLinePlace.places(of: spans)
+        var places = isStaged ? KaraokeLinePlace.places(of: spans) : spans.map { _ in .alone }
+        if hasScenes {
+            let plans = KaraokeScenePlan.plans(all.indices.map { line in
+                let sungMs = spans[line].startMs..<spans[line].endMs, leads: (inMs: Int, outMs: Int) = sung[line]?.animation.choreography?.leads(at: places[line], startMs: sungMs.lowerBound) ?? (0, 0)
+                return .init(sungMs: sungMs, shownMs: sungMs.lowerBound - leads.inMs..<sungMs.upperBound + leads.outMs, scene: sung[line]?.animation.scene)
+            })
+            for line in all.indices { places[line].scene = plans[line] }
+        }
         // Who a line without syllables can follow, and the turn that it takes.
         var leaders = all.indices.compactMap { line in sung[line]?.animation.choreography?.paired.map { (span: spans[line], choreography: $0, index: places[line].index) } }
         for block in blocks {

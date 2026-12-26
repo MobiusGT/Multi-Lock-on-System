@@ -4,7 +4,7 @@ import Testing
 @testable import MultiLockOnSystemKit
 
 /// A song of three lines with two of them at the same time. Its words were made up for these tests (CC0 1.0).
-private enum Duet {
+enum Duet {
     static func line(_ start: String, _ end: String, _ text: String, actor: String = "") -> String {
         #"Comment: 0,0:00:\#(start),0:00:\#(end),OP Romaji,\#(actor),0,0,0,karaoke,\#(text)"#
     }

@@ -86,6 +86,12 @@ struct KaraokeLineAnimator {
     var wholeBox: CGRect?
     /// Whether bars, sparks and light of the whole line are drawn with this text.
     var drawsFrame = true
+    // 20e
+    /// Whether the scene of the line is drawn with this text. False for the texts of a line that has several: whoever puts them
+    /// together draws it once.
+    var drawsScene = true
+    /// Whether the line has a scene, which every text of it is above. Nil when only the animation knows.
+    var isOnStage: Bool?
 
     /// Text that is typed over two rows needs a clip for each syllable, because one for the line would open both rows at once.
     static func splits(_ animation: KaraokeAnimation, _ layout: KaraokeLineLayout) -> Bool {

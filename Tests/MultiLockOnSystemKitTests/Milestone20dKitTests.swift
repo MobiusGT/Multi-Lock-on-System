@@ -27,7 +27,7 @@ extension Milestone20dKitTests {
     func storage() throws {
         #expect(Movement.Category.allCases.map { $0.movements.count } == [1, 16, 16])
         #expect(Movement.Category.allCases.flatMap(\.movements) == Movement.allCases)
-        #expect(KaraokePresetCategory.allCases.last == .guideMovements && KaraokePreviewSample.version == 11)
+        #expect(KaraokePresetCategory.allCases[43] == .guideMovements && KaraokePreviewSample.version == 12)
         let encoder = JSONEncoder(), decoder = JSONDecoder()
         for raw in ["{}", #"{"movement":"futurePath"}"#, #"{"movement":false}"#] {
             let guide = try decoder.decode(KaraokeGuideMotion.self, from: Data(raw.utf8))
@@ -81,7 +81,7 @@ extension Milestone20dKitTests {
     @Test("Sixteen original cards keep their artwork, palette and search metadata")
     func presets() throws {
         let all = KaraokeAnimationPreset.curated
-        #expect(all.count == 475 && Array(all.suffix(16)) == Self.showcases)
+        #expect(Array(all[459..<475]) == Self.showcases)
         #expect(Set(Self.showcases.compactMap { $0.animation.guideMotion?.movement }).count == 16)
         #expect(Self.showcases.count { $0.animation.guideIcon != nil } == 15)
         for preset in Self.showcases {

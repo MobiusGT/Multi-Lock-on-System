@@ -5,7 +5,7 @@ extension KaraokeEffectBrowser {
     enum Role: String, CaseIterable {
         case entry = "Entry & Exit", transition = "Transitions & Handoffs", sung = "Sung Syllable FX"
         case elements = "Elemental Suite", guide = "Bounce Guide & Motion", tracks = "Guide Tracks & Impacts"
-        case particles = "Particles & Backdrops"
+        case particles = "Particles, Backdrops & Scenes"
     }
 
     typealias Entry = KaraokeSearchEntry<Destination>
@@ -156,6 +156,7 @@ extension KaraokeEffectBrowser {
         case .movement: (role, part, group) = (.guide, .fill, .fill(.guides))
         case .track, .impact: (role, part, group) = (.tracks, .fill, .fill(.guides))
         case .handoff: (role, part, group) = (.transition, .transition, nil)
+        case .scene: (role, part, group) = (.particles, .scene, nil)
         case .transition, .beam, .emitter:
             (role, part, group, hasExit) = (.transition, .transition, nil, true)
             if case .transition(let cut) = item.value { keywords += [cut.help(isExit: false), cut.help(isExit: true)] }
@@ -187,6 +188,7 @@ extension KaraokeAnimationChoice {
             if animation[foodAnimal: kind] == nil { animation[foodAnimal: kind] = .init(kind) }
         case .thematic(let kind):
             if animation[thematic: kind] == nil { animation[thematic: kind] = .init(kind) }
+        case .scene(let kind): animation.setScene(kind)
         case .movement(let movement):
             selectFill(.bouncingBallGuide)
             animation.setGuide(\.movement, movement)

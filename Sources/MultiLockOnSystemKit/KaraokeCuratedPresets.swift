@@ -24,6 +24,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     // 19x
     case musicAndInstruments, festivalMatsuri, spaceSkyWeather, gamingArcadeTabletop
     case guideMovements
+    // 20e
+    case lineScenes
 
     public var title: String {
         switch self {
@@ -71,6 +73,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .spaceSkyWeather: "Space, Sky & Weather"
         case .gamingArcadeTabletop: "Gaming & Tabletop"
         case .guideMovements: "Guide Movements"
+        case .lineScenes: "Line Scenes"
         }
     }
 
@@ -103,6 +106,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         let own: [KaraokeAnimationPreset]
         if category == .guideMovements {
             own = KaraokeAnimationPreset.guideMovements
+        } else if category == .lineScenes {
+            own = KaraokeAnimationPreset.lineScenes
         } else {
             let early = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
             let guides = KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]
@@ -161,7 +166,7 @@ extension KaraokeAnimation {
     public func complexity(fill: KaraokeTagStyle) -> KaraokeComplexity {
         let cutsLetters = gradient?.mode == .vertical && popOff?.granularity == .singleCharacter
         return KaraokeComplexity(
-            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || (fillEffect == .bouncingBallGuide && (guideMotion?.trackKind.isActive == true || guideMotion?.impact.isActive == true || guideMotion?.flutterDrop != nil)), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
+            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || scene != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || (fillEffect == .bouncingBallGuide && (guideMotion?.trackKind.isActive == true || guideMotion?.impact.isActive == true || guideMotion?.flutterDrop != nil)), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
         )
     }
 }

@@ -192,16 +192,15 @@ struct Milestone19xKitTests {
 
     // MARK: - 3. 32 Curated Presets, Enum Append-Last Order, Backward Decode & Earlier Byte-Parity
 
-    @Test("32 curated 19x presets append LAST (459 curated in 43 categories, preview version 10), cover all 4 guide themes & 16 FX, opt out of audioReactive, and pass PlayerRules + bilingual cap + .gatx")
+    @Test("32 curated 19x presets keep their place (459 curated with those before them), cover all 4 guide themes & 16 FX, opt out of audioReactive, and pass PlayerRules + bilingual cap + .gatx")
     func curatedPresetsCoverageAndRules() throws {
         let categories = KaraokePresetCategory.themedPacks
         #expect(categories.count == 4)
-        #expect(KaraokePresetCategory.allCases.suffix(4) == categories[...])
+        #expect(KaraokePresetCategory.allCases[39..<43] == categories[...])
         let presets = categories.flatMap(\.presets)
         #expect(presets.count == 32)
-        #expect(KaraokeAnimationPreset.curated.count == 459)
-        #expect(KaraokeAnimationPreset.curated.suffix(32) == presets[...])
-        #expect(KaraokePreviewSample.version == 11)
+        #expect(KaraokeAnimationPreset.curated[427..<459] == presets[...])
+        #expect(KaraokePreviewSample.version == 12)
         #expect(Set(presets.map(\.name)).count == 32)
         #expect(Set(presets.map(\.animation)).count == 32)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

@@ -26,12 +26,12 @@ struct Milestone20cKitTests {
         #expect(Set(KaraokeSearchTheme.allCases.flatMap(\.categories)) == Set(KaraokePresetCategory.allCases))
         #expect(KaraokeSearchTheme.packs.categories == KaraokePresetCategory.themedPacks)
         for option in KaraokeSignatureOption.allCases { #expect(OwnedWords.found(in: option.title).isEmpty) }
-        #expect(Catalog.presets.count == 475)
+        #expect(Catalog.presets.count == 483)
         #expect(Catalog.icons.count == 146)
         #expect(Set(Catalog.icons.map(\.title)) == KaraokeIconStore.namesOfTheApp)
         let ids = Catalog.effects.map(\.id)
         #expect(Set(ids).count == ids.count)
-        for (prefix, count) in [("track", 15), ("impact", 25), ("element", 32), ("signature", 45), ("food", 13), ("pack", 16),
+        for (prefix, count) in [("track", 15), ("impact", 25), ("element", 32), ("signature", 45), ("food", 13), ("pack", 16), ("scene", 12),
                                 ("transition", KaraokeWholeLineTransition.allCases.count)] {
             #expect(ids.count { $0.hasPrefix(prefix + ".") } == count, "\(prefix)")
         }

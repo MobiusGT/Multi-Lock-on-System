@@ -1855,6 +1855,18 @@ Acceptance:
 - [UI] **Guide Movement** groups Classic, General Motion and Action & Stylized. Picker and search changes take one ⌘Z step and respect locked text. **Guide Movements** brings the gallery to 475 presets.
 Status: done
 
+### S-147: Line scenes (`20e`)
+As a karaoke typesetter, I want one picture behind a whole line that follows its syllables, so that a song has a stage and not only effects around each syllable.
+Checkpoint: `20e`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-120, S-124, S-126, S-130, S-144, S-145, S-146
+Acceptance:
+- [unit] `Milestone20eKitTests`: a line without a scene is byte for byte what it was, in all 475 earlier presets and the six Iconic VFX. Each of the 12 scenes keeps the rules of players, has at most 300 events, and leaves the text as it is. With less room a scene has fewer props, then fewer layers, and never takes an event from the line.
+- [unit] `Milestone20eKitTests`: Romaji, Japanese, ruby, a translation and several singers share one scene. In a handoff the first scene fades out while the next one fades in, and both together never have more shapes than one alone. Two lines with the same scene hand it over at one moment.
+- [unit] `Milestone20eRenderTests`: all 12 scenes and 8 cards draw and move in libass, and **Foreground Accents** never paint on the box of the text.
+- [UI] `Milestone20eAppTests`: **Line Scene** in the Customizer has a scene, **Foreground Accents**, **Intensity** and **Density**. The picker and the search each take one ⌘Z step and leave locked text alone. **Line Scenes** brings the gallery to 483 presets.
+Status: done
+
 ---
 
 ## Seed Data

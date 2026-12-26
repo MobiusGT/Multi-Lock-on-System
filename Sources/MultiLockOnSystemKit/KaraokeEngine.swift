@@ -366,6 +366,13 @@ public enum KaraokeEngine: Sendable {
         let romajiPlaces = places { touches && config.showRomaji ? min(available, advance(romajiBlocks(document.lines[$0], durations: prepared[$0].durations)) * Double(m.romajiSize) * m.latinRatio) : 0 }
         let japanesePlaces = places { !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }
 
+        // 20e: every line has the same scene, so it goes from one line to the next where they share the screen.
+        let scenes: [KaraokeScenePlan] = config.animation.scene == nil ? [] : KaraokeScenePlan.plans(document.lines.enumerated().map { number, line in
+            let sung = centiseconds(line.startMs) * 10..<max(centiseconds(line.startMs), centiseconds(eventEnd(line))) * 10
+            let leads: (inMs: Int, outMs: Int) = choreography?.leads(at: (drawsJapanese ? japanesePlaces : romajiPlaces)[number], startMs: sung.lowerBound, usesLanes: hasLanes) ?? (0, 0)
+            return .init(sungMs: sung, shownMs: sung.lowerBound - leads.inMs..<sung.upperBound + leads.outMs, scene: config.animation.scene)
+        })
+
         var events: [(order: Int, event: ASSNonDialogueEvent)] = []
         for (n, line) in document.lines.enumerated() {
             let start = line.startMs
@@ -394,6 +401,7 @@ public enum KaraokeEngine: Sendable {
                         ? choreography.pairedFX.flatMap { $0.isEmpty ? nil : KaraokeTrackPair(config: $0, isSecond: part.style != romajiStyle) } : nil
                     part.stage(choreography, at: place, startMs: centiseconds(start) * 10, hasLanes: hasLanes, metrics: m, hasRuby: rubyLane)
                 }
+                if !scenes.isEmpty { part.linePlace.scene = scenes[n] }
                 parts.append((part, margins))
             }
 
@@ -959,20 +967,47 @@ extension KaraokeEngine {
                          particleLimit: part.style == rubyStyle ? 0 : limit(part), eventLimit: limit(part))
             }
         }
-        let limit = KaraokeAnimation.maxEventsPerLine, all = events { _ in limit }
-        guard all.reduce(0, { $0 + $1.count }) > limit else { return all }
-        func weight(_ part: Part) -> Int { !part.isSung ? 1 : part.style == rubyStyle ? 2 : 6 }
-        let whole = parts.reduce(0) { $0 + weight($1.part) }
-        return events { limit * weight($0) / max(1, whole) }
+        let limit = KaraokeAnimation.maxEventsPerLine
+        var all = events { _ in limit }
+        if all.reduce(0, { $0 + $1.count }) > limit {
+            func weight(_ part: Part) -> Int { !part.isSung ? 1 : part.style == rubyStyle ? 2 : 6 }
+            let whole = parts.reduce(0) { $0 + weight($1.part) }
+            all = events { limit * weight($0) / max(1, whole) }
+        }
+        return onStage(all, parts, totalCs: totalCs, config: config, metrics: metrics)
     }
 
-    /// The events of one text with its glow. The translation is not sung, so it only comes in and goes out with the others.
-    /// - Parameters:
-    ///   - particleLimit: 19g: how many events the shapes of this text may have.
-    ///   - eventLimit: 19h: how many it may have in all.
-    static func animated(
-        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int, eventLimit: Int
-    ) -> [(style: String, event: KaraokeAnimatedEvent)] {
+    /// 20e: adds the scene of the line, once for all of its texts. It stands around the Japanese text with all of its columns, or around
+    /// Romaji without one, and only gets what the texts leave.
+    private static func onStage(
+        _ events: [[(style: String, event: KaraokeAnimatedEvent)]], _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics m: Metrics
+    ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
+        guard let scene = config.animation.scene?.safe, let style = [japaneseStyle, romajiStyle].first(where: { style in parts.contains { $0.part.style == style } }),
+              let first = parts.firstIndex(where: { $0.part.style == style }) else { return events }
+        let laid = parts.map { layout($0.part, totalCs: totalCs, margins: $0.margins, config: config, metrics: m) }, main = parts.indices.filter { parts[$0].part.style == style }, part = parts[first].part
+        let stage = KaraokeSceneStage(
+            scene, pieces: main.flatMap { laid[$0].layout.pieces }, box: main.reduce(.null) { $0.union(laid[$1].layout.box) }, texts: laid.map(\.layout.box), canvas: CGSize(width: m.width, height: m.height),
+            fontSize: Double(part.size), durationMs: (totalCs + part.leads.inCs + part.leads.outCs) * 10, isVertical: laid[first].isVertical, plan: part.linePlace.scene
+        )
+        let room = KaraokeEventBudget.sceneRoom(scene, beside: events.reduce(0) { $0 + $1.count }), drawn = stage.events(limit: room, top: (parts.map(\.part.layer).max() ?? 0) + 4)
+        var events = events
+        events[first] = drawn.below.map { (style, $0) } + events[first] + drawn.above.map { (style, $0) }
+        return events
+    }
+
+    /// A text of a line at its place.
+    struct LaidOut {
+        var syllables: [KaraokeTimedText]
+        var animation: KaraokeAnimation
+        var layout: KaraokeLineLayout
+        var point: CGPoint
+        var alignment: String
+        var isFixed: Bool
+        var isVertical: Bool
+    }
+
+    /// 20e: where a text of the line is, and when each of its syllables is sung.
+    private static func layout(_ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics) -> LaidOut {
         let totalCs = totalCs + part.leads.inCs + part.leads.outCs, lane = part.laneShift
         let syllables = part.companion == nil ? KaraokeTimedText.timeline(part.blocks.map { ($0.display, $0.cs) }, leadCs: part.leads.inCs + part.delayCs, totalCs: totalCs)
             : part.blocks.map { KaraokeTimedText(text: $0.display, startCs: totalCs / 2, endCs: totalCs / 2) }
@@ -1008,6 +1043,18 @@ extension KaraokeEngine {
             )
             alignment = "\\an5"
         }
+        return LaidOut(syllables: syllables, animation: animation, layout: layout, point: point, alignment: alignment, isFixed: isFixed, isVertical: isVertical)
+    }
+
+    /// The events of one text with its glow. The translation is not sung, so it only comes in and goes out with the others.
+    /// - Parameters:
+    ///   - particleLimit: 19g: how many events the shapes of this text may have.
+    ///   - eventLimit: 19h: how many it may have in all.
+    static func animated(
+        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int, eventLimit: Int
+    ) -> [(style: String, event: KaraokeAnimatedEvent)] {
+        let laid = layout(part, totalCs: totalCs, margins: margins, config: config, metrics: m), totalCs = totalCs + part.leads.inCs + part.leads.outCs, lane = part.laneShift
+        let (syllables, animation, layout) = (laid.syllables, laid.animation, laid.layout)
         let splits = (part.isSung || part.companion != nil) && KaraokeLineAnimator.splits(animation, layout), text = part.isSung ? "" : part.blocks.map(\.display).joined()
         var looks = [KaraokeLineAnimator.Look(
             colors: KaraokeLineAnimator.colors(
@@ -1018,17 +1065,18 @@ extension KaraokeEngine {
         let hasGlow = config.hasGlow && part.isSung
         if hasGlow { looks.insert(.init(outline: m.outline + m.glow / 2, shadow: 0, blur: m.glow, layer: 0), at: 0) }
         var animator = KaraokeLineAnimator(
-            animation: animation, fill: config.tagStyle, durationCs: totalCs, box: part.curtain.map { layout.box.union($0.offsetBy(dx: 0, dy: -lane)) } ?? layout.box, isVertical: isVertical,
+            animation: animation, fill: config.tagStyle, durationCs: totalCs, box: part.curtain.map { layout.box.union($0.offsetBy(dx: 0, dy: -lane)) } ?? layout.box, isVertical: laid.isVertical,
             canvas: CGSize(width: m.width, height: m.height), fontSize: Double(part.size),
-            tags: [part.tags].filter { !$0.isEmpty }, alignment: alignment, seed: KaraokeDice.seed(part.blocks.map(\.display).joined()),
+            tags: [part.tags].filter { !$0.isEmpty }, alignment: laid.alignment, seed: KaraokeDice.seed(part.blocks.map(\.display).joined()),
             particleLimit: particleLimit, eventLimit: eventLimit, splits: splits, place: part.linePlace
         )
         if part.companion != nil { (animator.isSung, animator.plainText) = (false, text) }
         // 19n: ruby goes around the middle of its letters.
         animator.wholeBox = part.curtain?.offsetBy(dx: 0, dy: -lane)
         animator.sound = part.sound?.from(-part.leads.inCs * 10)
+        (animator.drawsScene, animator.isOnStage) = (false, config.animation.scene != nil)
         let events = animator.events(
-            part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: point, isFixed: isFixed), looks: looks
+            part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: laid.point, isFixed: laid.isFixed), looks: looks
         )
         return zip(events, hasGlow ? [part.style + glowSuffix, part.style] : [part.style]).flatMap { events, style in
             events.map { event in

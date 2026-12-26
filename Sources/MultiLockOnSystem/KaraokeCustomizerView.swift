@@ -120,6 +120,7 @@ struct KaraokeAnimationEffects: View {
         case .entrance, .exit, .fill, .beat, .signature, .foodAnimal, .thematic: groups(browser.groups(of: part), of: part)
         case .particles: particles
         case .backdrop: backdrop
+        case .scene: KaraokeLineSceneRow(steps: steps)
         }
     }
 

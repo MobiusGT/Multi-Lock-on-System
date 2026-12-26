@@ -266,8 +266,8 @@ struct KaraokeSignatureFXTests {
 
     @Test("More than 260 presets, and every new one has a name of its own that belongs to nobody else") func names() {
         let categories = KaraokePresetCategory.signatures, presets = categories.flatMap(\.presets)
-        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 459)
-        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 459)
+        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 483)
+        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 483)
         for name in presets.map(\.name) + categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The original shelves still cover every 19n effect, transition and handoff.
         #expect(Set(presets.flatMap(\.animation.signatures).map(\.kind)) == Set(KaraokeSignatureFXKind.allCases.prefix(22)))

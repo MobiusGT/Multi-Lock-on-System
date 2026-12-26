@@ -12,6 +12,8 @@ extension KaraokeAnimationEffects {
         case popOff = "Pop-Off & Fall", particles = "Particles", backdrop = "Backdrop"
         // 19n: the last two belong to the choreography, but are chosen on their own.
         case signature = "Signature FX", foodAnimal = "Food & Animal FX", transition = "Transitions", paired = "Paired Tracks", thematic = "Themed Pack FX"
+        // 20e: one for the whole line, behind all of its texts.
+        case scene = "Line Scene"
 
         var help: String {
             switch self {
@@ -31,6 +33,7 @@ extension KaraokeAnimationEffects {
             case .thematic: "Music, festival, space, weather and gaming karaoke effects with deterministic variation"
             case .transition: KaraokeTransitionEditor.help
             case .paired: KaraokePairedTrackEditor.help
+            case .scene: KaraokeLineSceneRow.help
             }
         }
 
@@ -65,6 +68,7 @@ extension KaraokeAnimationEffects {
                 } ?? []
             case .paired:
                 animation.pairedTrackFX.map { paired in (paired.opposingColorInversion ? ["Swapped Colors"] : []) + (paired.counterPanDeltaPx > 0 ? ["Counter-Pan"] : []) } ?? []
+            case .scene: animation.scene.map { [$0.kind.title] } ?? []
             }
         }
 
@@ -85,7 +89,7 @@ final class KaraokeEffectBrowser {
     /// The five slots, with both ends of the first one, and the whole line before them. 19n: signature effects are between them.
     enum Part: String, CaseIterable {
         case choreography = "Whole Line", transition = "Line Entry, Exit & Handoff", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat"
-        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", paired = "Paired Track Counter-FX", thematic = "Themed Pack FX"
+        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", scene = "Line Scene", paired = "Paired Track Counter-FX", thematic = "Themed Pack FX"
 
         /// The ones that this part shows together.
         var slots: [KaraokeAnimationEffects.Slot] {
@@ -102,6 +106,7 @@ final class KaraokeEffectBrowser {
             case .beat: [.beat, .popReturn, .glowOutline, .popOff]
             case .particles: [.particles]
             case .backdrop: [.backdrop]
+            case .scene: [.scene]
             }
         }
 
@@ -109,7 +114,7 @@ final class KaraokeEffectBrowser {
 
         var groups: [Group] {
             switch self {
-            case .choreography, .transition, .paired: []
+            case .choreography, .transition, .paired, .scene: []
             case .signature: KaraokeSignatureCategory.allCases.map(Group.signature)
             case .foodAnimal: KaraokeFoodAnimalFXCategory.allCases.map(Group.foodAnimal)
             case .thematic: KaraokeThematicFXCategory.allCases.map(Group.thematic)

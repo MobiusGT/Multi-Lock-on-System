@@ -295,6 +295,8 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
     public var handoffAfter: KaraokeLineHandoff?
     /// Nil for a line that nobody sings another text to.
     public var pair: KaraokeTrackPair?
+    /// 20e: what its scene does while the scene of another line is on screen.
+    var scene = KaraokeScenePlan.alone
 
     public init(index: Int = 0, gapBeforeMs: Int? = nil, gapAfterMs: Int? = nil, laneGapBeforeMs: Int? = nil, laneGapAfterMs: Int? = nil) {
         (self.index, self.gapBeforeMs, self.gapAfterMs) = (index, gapBeforeMs, gapAfterMs)
