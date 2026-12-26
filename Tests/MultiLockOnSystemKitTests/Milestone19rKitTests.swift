@@ -176,7 +176,7 @@ struct KaraokeBounceImpactTests {
 
     // MARK: The budget
 
-    @Test("With a guide track, a full line and everything else it stays within 600 events and 400 shapes", arguments: Array(KaraokeBounceImpactKind.activeCases.enumerated()).map { ($0.offset, $0.element) })
+    @Test("With a guide track, a full line and everything else it stays within 5,000 events", arguments: Array(KaraokeBounceImpactKind.activeCases.enumerated()).map { ($0.offset, $0.element) })
     func budget(_ place: Int, _ kind: KaraokeBounceImpactKind) throws {
         let tracks = KaraokeGuideTrackKind.activeCases, icon = try #require(CompositeVectorIcon.animalBounceGuides.first { $0.name == "Black Cat" })
         for track in [tracks[place % tracks.count], tracks[(place + 7) % tracks.count]] {
@@ -188,7 +188,7 @@ struct KaraokeBounceImpactTests {
             for karaoke in [Song.karaoke(animation), Bounce.long(animation), Bounce.long(animation, count: 48)] {
                 let script = Song.script(karaoke), events = Song.events(karaoke)
                 #expect(PlayerRules.problems(script, width: 1_920, height: 1_080) == [], "\(kind) on \(track), \(karaoke.syllables.count) syllables")
-                #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(kind) on \(track): \(events.count)")
+                #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(kind) on \(track): \(events.count)")
                 #expect(Set(events.map(\.letters)).isDisjoint(with: ["nan"]) && events.allSatisfy { Song.problems($0, end: 400) == [] })
             }
             // On a usual line all three can be seen: the track, the guide and the impact.
@@ -290,7 +290,7 @@ struct KaraokeFlutterDropTests {
         let sizes = Set(swarm.compactMap { event in event.text.firstMatch(of: /\\fscy([\d.]+)/).flatMap { Double($0.output.1) } }).sorted(by: >), whole = try #require(sizes.first)
         #expect(Set(sizes.map { ($0 / whole * 100).rounded() }).isSuperset(of: [100, 72, 54]), "\(sizes)")
         #expect(Set(single.compactMap { event in event.text.firstMatch(of: /\\fscy([\d.]+)/)?.output.1 }).count == 1)
-        #expect(all.count <= KaraokeAnimation.maxEventsPerLine && all.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine)
+        #expect(all.count <= KaraokeAnimation.maxEventsPerLine && all.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine)
         #expect(all.allSatisfy { Song.problems($0, end: 400) == [] && PlayerRules.problems($0) == [] })
         // A very full line has fewer of them, or none.
         for count in [24, 48] { #expect(PlayerRules.problems(Song.script(Bounce.long(animation(KaraokeFlutterDrop(.trailingSwarm, scattersSyllables: true)), count: count)), width: 1_920, height: 1_080) == []) }
@@ -432,7 +432,7 @@ struct KaraokeImpactPresetTests {
         #expect(Set(presets.compactMap { $0.animation[signature: .rotateDown360]?.option }) == Set(KaraokeSignatureFXKind.rotateDown360.options))
         for name in names + Self.categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The pictures of before are not the ones of these effects.
-        #expect(KaraokePreviewSample.version == 10)
+        #expect(KaraokePreviewSample.version == 11)
         // The card of each one shows its impact, also when it waits for held syllables or for the beat.
         for preset in presets {
             var quiet = preset
@@ -453,7 +453,7 @@ struct KaraokeImpactPresetTests {
         }
         for count in [24, 48] {
             let events = Song.events(Bounce.long(preset.animation, count: count))
-            #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine && events.allSatisfy { PlayerRules.problems($0) == [] }, "\(preset.name)")
+            #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine && events.allSatisfy { PlayerRules.problems($0) == [] }, "\(preset.name)")
         }
         let loaded = try KaraokeGATXCodec.decode(KaraokeGATXCodec.encode(KaraokeGATXCodec.Document(preset)))
         #expect(loaded.changes.isEmpty && loaded.presets == [preset], "\(preset.name): \(loaded.changes)")

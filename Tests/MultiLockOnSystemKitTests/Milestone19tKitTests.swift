@@ -9,7 +9,7 @@ struct Milestone19tKitTests {
         let presets = KaraokePresetCategory.iconic.flatMap(\.presets)
         let signatures = presets.flatMap(\.animation.signatures)
         let stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 41 && KaraokePreviewSample.version == 10)
+        #expect(presets.count == 41 && KaraokePreviewSample.version == 11)
         #expect(KaraokeSignatureFXKind.allCases[22] == .rotateDown360 && KaraokeWholeLineTransition.allCases[6] == .crossWipeCurtain)
         #expect(Set(signatures.map(\.kind)) == Set(KaraokeSignatureFXKind.allCases[23..<36]))
         #expect(Set(stages.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases[7..<21]))
@@ -37,12 +37,12 @@ struct Milestone19tKitTests {
                 let script = Song.script(karaoke, width: x, height: y)
                 #expect(PlayerRules.problems(script, width: x, height: y) == [], "\(preset.name)")
                 #expect(script == Song.script(karaoke, width: x, height: y), "\(preset.name)")
-                #expect(script.contains("\\p1}") && script.count(of: "\\p1}") <= 400, "\(preset.name)")
+                #expect(script.contains("\\p1}") && script.count(of: "\\p1}") <= KaraokeAnimation.maxEventsPerLine, "\(preset.name)")
             }
         }
     }
 
-    @Test("Long bilingual rows share the 400 shapes across a beam, a full aura and extra particles")
+    @Test("Long bilingual rows share the events across a beam, a full aura and extra particles")
     func sharedBudget() {
         var animation = KaraokeAnimation(particles: .init(density: 1), signatures: [.init(.powerAura, [125, 100], option: .crimsonFury)])
         animation.lineTransition = .init(entry: .hyperBeamSweep, exit: .hyperBeamSweep, emitter: .cannon, sweep: .twinClash)
@@ -56,7 +56,7 @@ struct Milestone19tKitTests {
             let script = KaraokeEngine.script(KaraokeDocument(lines: [line]), config: config)
             let events = script.split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
             let count = events.count(where: \.isShape)
-            #expect((1...400).contains(count) && events.count <= 600, "\(layout) \(count) / \(events.count)")
+            #expect((1...KaraokeAnimation.maxEventsPerLine).contains(count) && events.count <= KaraokeAnimation.maxEventsPerLine, "\(layout) \(count) / \(events.count)")
             #expect(events.contains { !$0.isShape } && events.allSatisfy { PlayerRules.problems($0).isEmpty })
         }
     }

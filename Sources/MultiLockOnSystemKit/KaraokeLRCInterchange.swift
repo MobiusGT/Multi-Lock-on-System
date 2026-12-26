@@ -71,7 +71,7 @@ public enum KaraokeLRCInterchange {
             for start in starts { found.append((start, order, words.map { Word(ms: $0.ms - first + start, text: $0.text) }, plain)) }
         }
         // `[offset:+500]` shows all lines half a second earlier.
-        let offset = tags.removeValue(forKey: "offset").flatMap { Int($0.trimmingPrefix("+")) } ?? 0, length = tags["length"].flatMap { time(Substring($0)) } ?? 0
+        let offset = tags.removeValue(forKey: "offset").flatMap { Int($0.trimmingPrefix("+")) }.map(SubtitleTime.clamp) ?? 0, length = tags["length"].flatMap { time(Substring($0)) } ?? 0
         let end = [durationMs, length].filter { $0 > 0 }.min() ?? .max
         found.sort { ($0.ms, $0.order) < ($1.ms, $1.order) }
         var lines: [Line] = []
@@ -82,10 +82,12 @@ public enum KaraokeLRCInterchange {
             var stop = isClosed ? last : min(next, line.words.isEmpty ? line.ms + longestMs : last + max(lastWordMs, min(longestMs, next == .max ? lastWordMs : next - last)))
             // An empty line after it ends it too, and it can stay a little longer than its last word.
             if isClosed, let blank = found[place...].first(where: { $0.ms > line.ms }), blank.text.isEmpty, blank.ms > stop { stop = blank.ms }
-            let start = max(0, line.ms - offset), shownEnd = min(max(start + 10, stop - offset), max(end, start + 10))
+            // 20b: a time or an offset of a broken file stays within what a script can hold.
+            func moved(_ ms: Int) -> Int { min(SubtitleTime.limit, max(0, ms - offset)) }
+            let start = min(SubtitleTime.limit - 10, moved(line.ms)), shownEnd = min(max(start + 10, moved(stop)), max(end, start + 10))
             var shown = Line(startMs: start, endMs: shownEnd, text: line.text)
             if !line.words.isEmpty {
-                shown.karaoke = karaoke(line.words.map { Word(ms: max(start, $0.ms - offset), text: $0.text) }, start: start, end: isClosed ? max(start, last - offset) : shownEnd, tagStyle, style)
+                shown.karaoke = karaoke(line.words.map { Word(ms: max(start, moved($0.ms)), text: $0.text) }, start: start, end: isClosed ? max(start, moved(last)) : shownEnd, tagStyle, style)
             } else if timesPlainLines {
                 shown.karaoke = CueKaraoke(evenly: line.text, durationMs: shownEnd - start, tagStyle: tagStyle, style: style)
             }
@@ -160,7 +162,7 @@ public enum KaraokeLRCInterchange {
         for (place, line) in lines.enumerated() {
             var end = line.startMs
             if format == .enhanced, let karaoke = line.karaoke, !karaoke.syllables.isEmpty {
-                let times = karaoke.boundaries.map { line.startMs + $0 * 10 }
+                let times = karaoke.boundaries.map { SubtitleTime.clamp(line.startMs) + $0 * 10 }
                 let words = zip(karaoke.syllables, times).map { "<\(stamp($1))>" + $0.text.map { $0.isNewline ? " " : String($0) }.joined() }
                 output.append("[\(stamp(line.startMs))]\(words.joined())<\(stamp(times[times.count - 1]))>")
                 end = times[times.count - 1]
@@ -174,7 +176,7 @@ public enum KaraokeLRCInterchange {
         return output.joined(separator: "\n") + "\n"
     }
 
-    private static func cs(_ ms: Int) -> Int { ms == .max ? .max : (max(0, ms) + 5) / 10 }
+    private static func cs(_ ms: Int) -> Int { ms >= .max - 5 ? .max : (max(0, ms) + 5) / 10 }
 
     /// `01:23.45`
     private static func stamp(_ ms: Int) -> String {

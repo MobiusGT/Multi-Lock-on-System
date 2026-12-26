@@ -117,7 +117,7 @@ struct KaraokeLineTransitionTests {
                 let karaoke = Song.karaoke(animation, fill), window = Song.window(animation), events = Song.events(karaoke)
                 #expect(PlayerRules.problems(Song.script(karaoke), width: 1_920, height: 1_080) == [], "\(kind)")
                 #expect(events.allSatisfy { Song.problems($0, start: window.lowerBound, end: window.upperBound) == [] }, "\(kind): \(events.flatMap { Song.problems($0, start: window.lowerBound, end: window.upperBound) })")
-                #expect(events.map(\.start).min() == 50 && events.map(\.end).max() == 450 && events.count <= 600)
+                #expect(events.map(\.start).min() == 50 && events.map(\.end).max() == 450 && events.count <= KaraokeAnimation.maxEventsPerLine)
                 return events
             }
             let both = events(.init(entry: kind, exit: kind)), enters = events(.init(entry: kind)), leaves = events(.init(exit: kind)), usual = events(.init())

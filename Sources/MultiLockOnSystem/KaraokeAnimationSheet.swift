@@ -27,7 +27,7 @@ struct KaraokeAnimationSheet: View {
                 Text(cues.count == 1 ? "1 line" : "\(cues.count) lines")
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if locked > 0, template == nil {
+                if locked > 0 {
                     Label(CueToolResult(skippedLocked: locked).message("", nothing: ""), systemImage: "lock.fill")
                         .foregroundStyle(.secondary)
                         .help("Lines with locked text stay as they are")
@@ -72,7 +72,7 @@ struct KaraokeAnimationSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(cues.isEmpty || model.subReviewTools.songs.working != nil)
+                    .disabled(cues.isEmpty || locked == cues.count || model.subReviewTools.songs.working != nil)
                     .help("Make a song of these lines with this template. The lines stay in Sub Review (undo with ⌘Z)")
                 } else {
                     Button("Apply") {

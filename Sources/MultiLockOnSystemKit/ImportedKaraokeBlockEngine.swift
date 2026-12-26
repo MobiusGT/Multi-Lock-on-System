@@ -299,25 +299,54 @@ struct ImportedKaraokeExport {
     /// The lines of an export that no song shows already.
     static func uncovered(_ cues: [ExportableSubtitleCue], by blocks: [ImportedKaraokeBlock]) -> [ExportableSubtitleCue] {
         let shown = SongLineIndex(blocks.filter { !$0.shownEffects.isEmpty })
-        return cues.filter { shown.lines(text: $0.text, startMs: $0.startMs, endMs: $0.endMs).isEmpty }
+        return cues.filter { shown.lines(like: .init($0)).isEmpty }
     }
 }
 
 /// Finds the lines of songs that are the same as a line of the app.
 private struct SongLineIndex {
-    private var known: [String: [(id: UUID, start: Int, end: Int)]] = [:]
+    /// A line of the app or of a song.
+    struct Line {
+        var text: String
+        var startMs: Int
+        var endMs: Int
+        /// When its first letter is sung. A lead-in moves the start of a line and never this.
+        var sungMs: Int
+        var cueID: UUID?
+
+        init(text: String, startMs: Int, endMs: Int, pauseBeforeMs: Int, cueID: UUID?) {
+            (self.text, self.startMs, self.endMs, sungMs, self.cueID) = (text, startMs, max(startMs, endMs), startMs + pauseBeforeMs, cueID)
+        }
+
+        init(_ cue: ExportableSubtitleCue) {
+            self.init(text: cue.text, startMs: cue.startMs, endMs: cue.endMs, pauseBeforeMs: cue.karaoke?.pauseBeforeMs ?? 0, cueID: cue.cueID)
+        }
+    }
+
+    private var known: [String: [(id: UUID, line: Line)]] = [:]
 
     private static func key(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
     init(_ blocks: [ImportedKaraokeBlock]) {
         for block in blocks {
-            for line in block.lines { known[Self.key(line.text), default: []].append((line.id, line.startMs, max(line.startMs, line.endMs))) }
+            for line in block.lines {
+                let karaoke = line.karaoke
+                known[Self.key(karaoke.text), default: []].append(
+                    (line.id, Line(text: "", startMs: line.startMs, endMs: line.endMs, pauseBeforeMs: karaoke.pauseBeforeMs, cueID: line.sourceCueID))
+                )
+            }
         }
     }
 
     /// Up to a frame apart, because a line of the app can be on frames and one of a script in hundredths of a second.
-    func lines(text: String, startMs: Int, endMs: Int) -> [UUID] {
-        (known[Self.key(text)] ?? []).filter { abs($0.start - startMs) <= 42 && abs($0.end - endMs) <= 42 }.map(\.id)
+    ///
+    /// 20b: a line that a song was made of is that one wherever it is. The others start together, or are sung together.
+    func lines(like wanted: Line) -> [UUID] {
+        func isNear(_ a: Int, _ b: Int) -> Bool { abs(a - b) <= 42 }
+        return (known[Self.key(wanted.text)] ?? []).filter { _, line in
+            if let id = wanted.cueID, id == line.cueID { return true }
+            return isNear(line.endMs, wanted.endMs) && (isNear(line.startMs, wanted.startMs) || isNear(line.sungMs, wanted.sungMs))
+        }.map(\.id)
     }
 }
 
@@ -330,9 +359,12 @@ extension ImportedKaraokeBlock {
         public var startMs: Int
         public var endMs: Int
         public var locks: CueLockFlags
+        /// 20b: until its first syllable is sung.
+        public var pauseBeforeMs: Int
+        public var cueID: UUID?
 
-        public init(text: String, startMs: Int, endMs: Int, locks: CueLockFlags) {
-            (self.text, self.startMs, self.endMs, self.locks) = (text, startMs, endMs, locks)
+        public init(text: String, startMs: Int, endMs: Int, locks: CueLockFlags, pauseBeforeMs: Int = 0, cueID: UUID? = nil) {
+            (self.text, self.startMs, self.endMs, self.locks, self.pauseBeforeMs, self.cueID) = (text, startMs, endMs, locks, pauseBeforeMs, cueID)
         }
     }
 
@@ -342,7 +374,10 @@ extension ImportedKaraokeBlock {
         guard !locked.isEmpty else { return [:] }
         let index = SongLineIndex([self])
         var locks: [UUID: CueLockFlags] = [:]
-        for cue in locked { for id in index.lines(text: cue.text, startMs: cue.startMs, endMs: cue.endMs) { locks[id, default: []].formUnion(cue.locks) } }
+        for cue in locked {
+            let line = SongLineIndex.Line(text: cue.text, startMs: cue.startMs, endMs: cue.endMs, pauseBeforeMs: cue.pauseBeforeMs, cueID: cue.cueID)
+            for id in index.lines(like: line) { locks[id, default: []].formUnion(cue.locks) }
+        }
         return locks
     }
 
@@ -370,8 +405,14 @@ extension ImportedKaraokeBlock {
     }
 
     /// Whether the song has this line, so an export shows its rows in place of the line.
-    public func shows(text: String, startMs: Int, endMs: Int) -> Bool {
-        !shownEffects.isEmpty && !SongLineIndex([self]).lines(text: text, startMs: startMs, endMs: endMs).isEmpty
+    public func shows(text: String, startMs: Int, endMs: Int, pauseBeforeMs: Int = 0, cueID: UUID? = nil) -> Bool {
+        !shownEffects.isEmpty && !SongLineIndex([self]).lines(like: .init(text: text, startMs: startMs, endMs: endMs, pauseBeforeMs: pauseBeforeMs, cueID: cueID)).isEmpty
+    }
+
+    /// 20b: whether every line of the song is one of these, so a song of them is this one again.
+    public func consists(of cues: [ExportableSubtitleCue]) -> Bool {
+        let index = SongLineIndex([self]), found = Set(cues.flatMap { index.lines(like: .init($0)) })
+        return !lines.isEmpty && lines.allSatisfy { found.contains($0.id) }
     }
 }
 

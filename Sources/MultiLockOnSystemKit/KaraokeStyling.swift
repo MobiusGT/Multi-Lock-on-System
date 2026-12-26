@@ -332,7 +332,7 @@ struct CueKaraokeStyles {
         func block(_ tags: [String]) -> String { tags.isEmpty ? "" : "{\(tags.joined())}" }
         let line = "\(start),\(end),\(name),\(actor),0,0,0,,\(block(tags))\(text)"
         guard karaoke.style.hasGlow else { return ["Dialogue: 0,\(line)"] }
-        let blur = String(format: "\\blur%.1f", min(karaoke.style.glowSize, 24) * Double(playResY) / 1080)
+        let blur = String(format: "\\blur%.1f", min(KaraokeAnimation.maxBlur, min(karaoke.style.glowSize, 24) * Double(playResY) / 1080))
         return ["Dialogue: 0,\(start),\(end),\(name)\(Self.glowSuffix),\(actor),0,0,0,,\(block(tags + [blur]))\(text)", "Dialogue: 1,\(line)"]
     }
     /// 19d-2: the same line with its effects, for the times that the event has in the file.

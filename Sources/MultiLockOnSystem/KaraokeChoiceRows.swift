@@ -161,13 +161,10 @@ struct KaraokeSliderRow: View {
                 set(rounded)
                 if beforeDrag == nil { steps.settle(before) }
             }), in: range) { isDragging in
-                if isDragging {
-                    beforeDrag = steps.now
-                } else if let before = beforeDrag {
-                    beforeDrag = nil
-                    steps.settle(before)
-                }
+                if isDragging { beforeDrag = steps.now } else { settle() }
             }
+            // 20b: a drag can be the last thing before the slider is gone.
+            .onDisappear(perform: settle)
             .accessibilityLabel("\(title) \(name)")
             .accessibilityValue(format.text(value))
             .help(help)
@@ -178,6 +175,12 @@ struct KaraokeSliderRow: View {
                 .frame(minWidth: LayoutMetric.classicNumberWidth, alignment: .trailing)
                 .accessibilityHidden(true)
         }
+    }
+
+    private func settle() {
+        guard let before = beforeDrag else { return }
+        beforeDrag = nil
+        steps.settle(before)
     }
 }
 

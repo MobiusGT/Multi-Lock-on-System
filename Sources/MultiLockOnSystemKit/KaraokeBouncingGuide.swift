@@ -234,8 +234,7 @@ extension KaraokeLineAnimator {
         if let guide = animation.guideMotion, !guide.isEmpty { return bounces(sung, guide, look: look, sungColor: colors.sung) }
         let size = Self.pixels(60 * unit)
         // 19j: an icon is a little larger, so its colors can be seen. With less room for the line it has fewer of them.
-        let guideCap = !animation.thematicFX.isEmpty && particleLimit > 0 ? min(eventLimit, particleLimit * 3 / 4) : eventLimit
-        let icon = animation.guideIcon, inks = icon?.inks(limit: min(detail.bands, max(1, guideCap / max(1, 4 * sung.count)))) ?? [], radius = (icon == nil ? 6 : 10) * unit
+        let icon = animation.guideIcon, inks = icon.map { $0.inks(limit: guideLayers(of: $0, hops: sung.count, eventsEach: 4)) } ?? [], radius = (icon == nil ? 6 : 10) * unit
         let iconSize = Self.pixels(100 * unit / CompositeVectorIcon.sizeFactor)
         let balls: [(head: String, drawing: String)] = icon == nil
             ? [("\\fscx\(size)\\fscy\(size)\\1c\(colors.sung)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0\\p1", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
@@ -259,6 +258,13 @@ extension KaraokeLineAnimator {
             events += hop(from, top, piece.startCs, middle) + hop(top, to, middle, next.startCs)
         }
         return events + hop(spot(last), spot(last, height), last.startCs, min(durationCs, last.startCs + 30), "\\fad(0,150)")
+    }
+
+    /// 20b: how many layers of its icon the guide is drawn with: all of them while half of the line has room for that, whatever else the
+    /// line goes without. Without its upper layers an icon has no face.
+    private func guideLayers(of icon: CompositeVectorIcon, hops: Int, eventsEach: Int) -> Int {
+        let all = icon.layers.count, room = eventLimit / 2 / max(1, hops * eventsEach)
+        return all <= room ? all : min(all, detail.bands, max(1, room))
     }
 
     /// Over the middle of a syllable, or to the right of it in a column.
@@ -304,19 +310,15 @@ extension KaraokeLineAnimator {
         guard !sung.isEmpty else { return [] }
         // One that only hops is as large and as high as without any of this.
         let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
-        // Half of the line is for the guide (and its optional 19w track), and the rest for everything else.
-        // 19r/19x: with butterflies, impacts, iconic art or thematic FX it leaves some of the shapes for what happens as it lands, also when two texts share them.
-        let shares = (guide.impact.isActive || guide.flutterDrop != nil || animation.usesIconicArt || !animation.thematicFX.isEmpty) && particleLimit > 0
-        // A bilingual steam trail needs room for the wisps and sizzle before the guide chooses its flight segments.
-        let steam = animation.foodAnimalFX.contains { $0.kind == .aromaticSteamSizzle }
-        let allowance = steam ? min(eventLimit / 2, particleLimit - 4 * sung.count) : eventLimit / 2
-        let totalRoom = max(1, shares ? min(allowance, particleLimit * 3 / 4) : allowance)
-        let wholeRoom = guide.trackKind == .none ? totalRoom : max(1, totalRoom * 2 / 3)
+        // Half of the line is for the guide with its track, and the rest for everything else.
+        let totalRoom = max(1, eventLimit / 2)
+        // 20b: a landing and two parts of a hop with every layer of its icon come first. The track gets what is left of that.
+        let colors = icon.map { guideLayers(of: $0, hops: sung.count, eventsEach: 3) } ?? 1, least = min(totalRoom, 3 * sung.count * colors)
+        let wholeRoom = guide.trackKind == .none ? totalRoom : max(least, totalRoom * 2 / 3)
         // 19r: the two butterflies that follow get what the first one leaves.
-        let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(1, wholeRoom * 3 / 5) : wholeRoom
-        let colors = min(icon?.layers.count ?? 1, detail.bands, isSwarm ? 4 : .max)
+        let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(least, wholeRoom * 3 / 5) : wholeRoom
         let parts = (detail.bands > 4 && guide.moves ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
-        let inks = icon?.inks(limit: min(colors, max(1, room / (3 * sung.count)))) ?? [], rim = icon == nil ? 1.5 * unit : 0
+        let inks = icon?.inks(limit: colors) ?? [], rim = icon == nil ? 1.5 * unit : 0
         typealias Paint = (paint: String, drawing: String, hasWings: Bool)
         let layers: [Paint] = icon == nil
             ? [("\\1c\(sungColor)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0", Self.fromCorner(KaraokeParticleShape.bokeh.drawing), true)]

@@ -213,6 +213,10 @@ final class KaraokeEffectBrowser {
     }
 
     var search = "" { didSet { if search != oldValue { folded = [] } } }
+    /// 20b: the events of a usual line with what is chosen, and whether someone closed the warning about them. It stays closed until the
+    /// app quits.
+    fileprivate(set) var events = 0
+    var hidesPlaybackWarning = false
     private var open: Set<Row> = []
     /// Everything that a search finds is open until someone closes it.
     private var folded: Set<Row> = []
@@ -301,5 +305,35 @@ extension KaraokeBeatCategory {
         case .popOff: [.init(.popOff)] + PopOffStructure.allCases.map { .init($0.title, $0.help) } + PopOffPhysics.allCases.map { .init($0.title, $0.help) }
         case .kinetic, .color: []
         }
+    }
+}
+
+// MARK: - 20b What a player has to draw
+
+extension KaraokeEffectBrowser {
+    /// What the number of events depends on.
+    struct Styling: Equatable, Sendable {
+        let fill: KaraokeTagStyle
+        let animation: KaraokeAnimation
+
+        init(_ choice: KaraokeAnimationChoice) { (fill, animation) = (choice.fill, choice.animation) }
+    }
+
+    /// Whether the banner is there. It only informs: every effect stays free to choose.
+    var warnsAboutPlayback: Bool { !hidesPlaybackWarning && KaraokeEventBudget.isHeavy(events) }
+
+    /// Counts the events of a usual line away from the main thread, and only the last time while someone drags a slider.
+    func count(_ styling: Styling) async {
+        guard !hidesPlaybackWarning else { return }
+        try? await Task.sleep(for: .milliseconds(120))
+        guard !Task.isCancelled else { return }
+        let found = await Self.eventCount(of: styling)
+        if !Task.isCancelled, found != events { events = found }
+    }
+
+    @concurrent nonisolated private static func eventCount(of styling: Styling) async -> Int { styling.animation.usualEventCount(fill: styling.fill) }
+
+    static func playbackWarning(events: Int) -> String {
+        "About \(((events + 50) / 100 * 100).formatted()) events on a usual line. Players such as mpv, IINA or VLC may drop frames or stutter, especially at 4K. Fewer effects, or a lower density, make it lighter."
     }
 }

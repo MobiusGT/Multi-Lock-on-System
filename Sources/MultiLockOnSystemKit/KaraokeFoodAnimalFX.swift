@@ -324,7 +324,7 @@ private enum FoodAnimalFXDecks {
     }
 }
 
-// MARK: - KaraokeLineAnimator emission (100% libass-safe, <= 600 cap)
+// MARK: - KaraokeLineAnimator emission (100% libass-safe, up to `KaraokeEventBudget.hardEventCeiling` events a line)
 
 extension KaraokeLineAnimator {
     private struct ThemedSpark {
@@ -350,10 +350,9 @@ extension KaraokeLineAnimator {
 
         let groups: [[ThemedSpark]] = sung.enumerated().map { number, piece in
             let ownFX = reacting(to: piece).animation.foodAnimalFX
-            let perSyl = ownFX.flatMap { fx in
+            return KaraokeEventBudget.fairly(ownFX.map { fx in
                 emitFoodAnimalSparks(fx, piece: piece, number: number, isLast: number == lastIndex, engine: engine)
-            }
-            return Array(perSyl.prefix(KaraokeParticleLayer.maxPerSyllable))
+            })
         }
 
         var below: [KaraokeAnimatedEvent] = [], above: [KaraokeAnimatedEvent] = []

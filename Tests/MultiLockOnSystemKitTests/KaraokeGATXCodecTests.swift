@@ -101,9 +101,9 @@ private func json(_ change: (inout [String: Any]) -> Void) throws -> Data {
         #expect(preset.animation.entrances == [.fade: KaraokeEffectAmount(intensity: 2)] && preset.animation.gradient?.stops.count == 5)
         #expect(look.fontName == "Arial99b1" && look.fontSize == 300 && look.outlineWidth == 0)
         #expect(document.changes.count == 1 && document.changes[0].contains("Aurora"))
-        // A line with it stays below 600 events.
+        // A line with it stays below 5,000 events.
         let events = Song.events(Song.karaoke(preset.animation))
-        #expect(events.count <= 600 && events.allSatisfy { Song.problems($0, start: 0, end: 500) == [] }, "\(events.count)")
+        #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.allSatisfy { Song.problems($0, start: 0, end: 500) == [] }, "\(events.count)")
     }
 
     @Test("Of a script only code and templates come in, without names and times") func scripts() throws {

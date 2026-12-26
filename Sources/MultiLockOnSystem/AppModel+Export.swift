@@ -36,7 +36,7 @@ extension ExportableSubtitleCue {
             userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
             userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, frameTiming: cue.frameTiming,
-            karaoke: cue.karaoke
+            karaoke: cue.karaoke, cueID: cue.uid
         )
     }
 }

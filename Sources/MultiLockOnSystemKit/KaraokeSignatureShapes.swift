@@ -52,10 +52,12 @@ extension KaraokeLineAnimator {
         let sung = pieces.filter { $0.endCs > $0.startCs }
         let sparks = effects.isEmpty ? [] : sung.enumerated().map { number, piece -> [Spark] in
             let own = reacting(to: piece).animation
-            return Array(effects.flatMap { self.sparks(own[signature: $0.kind] ?? $0, of: piece, number: number, colors) }.prefix(KaraokeParticleLayer.maxPerSyllable))
+            return KaraokeEventBudget.fairly(effects.map { self.sparks(own[signature: $0.kind] ?? $0, of: piece, number: number, colors) })
         }
         var below: [KaraokeAnimatedEvent] = [], above: [KaraokeAnimatedEvent] = []
-        for spark in frame + Self.fitting(sparks, limit: max(0, limit - frame.count)) {
+        // 20b: the scenes that are drawn after them keep their half when there is not enough for both.
+        let room = max(0, limit - frame.count)
+        for spark in frame + Self.fitting(sparks, limit: iconic.isEmpty || !detail.isThin ? room : room / 2) {
             let start = max(0, spark.window.lowerBound) / 10, end = min(durationMs, spark.window.upperBound) / 10
             // What is left of it would only flash up.
             guard end - start >= 6 else { continue }

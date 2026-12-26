@@ -26,6 +26,8 @@ public enum KaraokeSVGImporter {
         public var icon: CompositeVectorIcon
         /// What the picture had and the icon does not.
         public var notes: [String]
+
+        public init(icon: CompositeVectorIcon, notes: [String]) { (self.icon, self.notes) = (icon, notes) }
     }
 
     /// - Parameter name: The name of the file, for an icon without one of its own.

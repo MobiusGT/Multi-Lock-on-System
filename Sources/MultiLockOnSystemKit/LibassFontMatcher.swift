@@ -103,9 +103,11 @@ struct LibassFontMatcher {
     mutating func font(for letter: Character) -> CTFont {
         if let named, named.has(letter) { return named }
         if let known = others[letter] { return known }
-        let face = face, text = String(letter)
+        let face = face, text = String(letter), named = named
         let font = SystemFonts.ask {
-            let base = CTFontCreateWithName(face.name as CFString, 100, nil)
+            // 20b (A-11): the search starts at the very font of the line. Its weight still has to be matched after that, as libass does:
+            // Core Text gives W3 for a kana in Arial, where libass draws W4.
+            let base = named ?? CTFontCreateWithName(face.name as CFString, 100, nil)
             let found = CTFontCreateForString(base, text as CFString, CFRange(location: 0, length: text.utf16.count))
             return Self.font(Face(name: CTFontCopyFamilyName(found) as String, weight: face.weight, isItalic: face.isItalic, isStandIn: true)) ?? found
         }

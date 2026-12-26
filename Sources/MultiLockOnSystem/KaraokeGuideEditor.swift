@@ -97,7 +97,7 @@ struct KaraokeGuideTrackRow: View {
                 .fixedSize()
                 InfoPopoverButton(
                     title: "Bounce Guide Tracks",
-                    message: "15 optional libass-safe vector tracks that follow the bouncing guide’s parabolic arc and syllable contact points, strictly throttled within the 600-event line budget."
+                    message: "15 optional libass-safe vector tracks that follow the bouncing guide’s parabolic arc and syllable contact points, always within the event limit of a line."
                 )
             }
             if active {

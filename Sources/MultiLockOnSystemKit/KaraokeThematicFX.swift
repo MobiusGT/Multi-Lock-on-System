@@ -490,7 +490,7 @@ private enum ThematicFXDecks {
     }
 }
 
-// MARK: - KaraokeLineAnimator syllable motion + libass-safe vector emission (<= 600 cap)
+// MARK: - KaraokeLineAnimator syllable motion + libass-safe vector emission (up to `KaraokeEventBudget.hardEventCeiling` events a line)
 
 extension KaraokeLineAnimator {
     /// Applies authentic syllable motion for thematic FX that animate the letters directly
@@ -501,6 +501,12 @@ extension KaraokeLineAnimator {
         let end = (syllable.upperBound / 10) * 10
         let span = max(40, end - start)
         func quant(_ ms: Int) -> Int { (ms / 10) * 10 }
+        // 20b: an event moves only once, and a sweep must not be cut in two. So the letters stay where they were struck until the syllable
+        // was sung, as they do below a guide, and everything else that moves them comes after that.
+        let isSwept = fill == .kf, struck = min(end, start + max(20, min(50, quant(span / 5))))
+        func swept(_ height: Double, _ after: [(ms: Int, height: Double)]) -> KaraokeTrack {
+            KaraokeTrack([(start, 0), (struck, height), (end, height)] + (durationMs - end >= 40 ? after.map { (min(durationMs, end + $0.ms), $0.height) } : []))
+        }
 
         for fx in animation.thematicFX {
             let intensity = fx.safeIntensity
@@ -511,7 +517,7 @@ extension KaraokeLineAnimator {
                 let strike = start + max(20, min(50, quant(span / 5)))
                 let holdEnd = max(strike + 10, end - max(10, min(30, quant(span / 6))))
                 let release = min(durationMs, end + max(30, min(90, quant(span / 3))))
-                motion.add(\.hop, KaraokeTrack([(start, 0), (strike, -depth), (holdEnd, -depth * 0.85), (release, 0)]))
+                motion.add(\.hop, isSwept ? swept(-depth, [(max(40, release - end), 0)]) : KaraokeTrack([(start, 0), (strike, -depth), (holdEnd, -depth * 0.85), (release, 0)]))
                 let pressWide = KaraokeTrack([(start, 1), (strike, 1 + 0.04 * intensity), (holdEnd, 1 + 0.02 * intensity), (release, 1)])
                 let pressTall = KaraokeTrack([(start, 1), (strike, max(0.76, 1 - 0.08 * intensity)), (holdEnd, max(0.82, 1 - 0.05 * intensity)), (release, 1)])
                 motion.stretch(pressWide, pressTall)
@@ -520,7 +526,7 @@ extension KaraokeLineAnimator {
                 // Fast damped string-pluck micro-vibration on attack (whole 10 ms steps for ASS \move parity).
                 let amp = 5.0 * unit * intensity
                 let step = max(20, min(40, quant(span / 5)))
-                motion.add(\.hop, KaraokeTrack([
+                motion.add(\.hop, isSwept ? swept(amp, [(step, -amp * 0.72), (step * 2, amp * 0.42), (step * 3, -amp * 0.18), (step * 4, 0)]) : KaraokeTrack([
                     (start, 0),
                     (min(durationMs, start + step), amp),
                     (min(durationMs, start + step * 2), -amp * 0.72),
@@ -549,7 +555,7 @@ extension KaraokeLineAnimator {
                 let lift = 12.0 * unit * intensity
                 let peak = start + max(30, min(80, quant(span / 3)))
                 let land = min(durationMs, start + max(80, min(220, span)))
-                motion.add(\.hop, KaraokeTrack([(start, 0), (peak, lift), (land, 0)]))
+                motion.add(\.hop, isSwept ? swept(lift, [(max(40, land - peak), 0)]) : KaraokeTrack([(start, 0), (peak, lift), (land, 0)]))
 
             default:
                 break
@@ -582,10 +588,9 @@ extension KaraokeLineAnimator {
         let groups: [[ThematicSpark]] = sung.enumerated().map { number, piece in
             let ownFX = reacting(to: piece).animation.thematicFX
             let isClimax = number == lastIndex || (maxLengthCs >= 35 && (piece.endCs - piece.startCs) == maxLengthCs)
-            let perSyl = ownFX.flatMap { fx in
+            return KaraokeEventBudget.fairly(ownFX.map { fx in
                 emitThematicSparks(fx, piece: piece, number: number, isClimax: isClimax, engine: engine)
-            }
-            return Array(perSyl.prefix(KaraokeParticleLayer.maxPerSyllable))
+            })
         }
 
         var below: [KaraokeAnimatedEvent] = [], above: [KaraokeAnimatedEvent] = []
@@ -630,6 +635,8 @@ extension KaraokeLineAnimator {
         func stretchTag(_ widthPx: Double, _ heightPx: Double) -> String {
             "\\fscx\(Self.pixels(widthPx * 0.5 * px))\\fscy\(Self.pixels(heightPx * 0.5 * px))"
         }
+        /// 20b: what is as long as its syllable, or stands on it, turns with a column.
+        let lying = isVertical ? "\\frz-90" : ""
         func beside(_ along: Double, _ away: Double) -> CGPoint {
             isVertical ? CGPoint(x: center.x + away, y: center.y + along) : CGPoint(x: center.x + along, y: center.y - away)
         }
@@ -678,7 +685,7 @@ extension KaraokeLineAnimator {
             let pressedPos = beside(0, -fontSize * 0.24 - 5 * intensity * px)
             out.append(ThematicSpark(
                 window: start..<(start + life), from: restPos, to: pressedPos, isAbove: false,
-                tags: "\\bord0\\1c\(primary)\\1a&H58&\(Self.blurTag(0.6 * px))\(stretchTag(keyW, keyH))\\fad(15,\(min(180, life / 2)))\\t(0,\(life),\\1a&HFF&)",
+                tags: "\\bord0\\1c\(primary)\\1a&H58&\(Self.blurTag(0.6 * px))\(lying)\(stretchTag(keyW, keyH))\\fad(15,\(min(180, life / 2)))\\t(0,\(life),\\1a&HFF&)",
                 drawing: key.drawing
             ))
             let n = count(2)
@@ -731,7 +738,7 @@ extension KaraokeLineAnimator {
             let waveH = (16 + 8 * intensity) * wave.scale
             out.append(ThematicSpark(
                 window: start..<(start + life), from: center, to: center, isAbove: false,
-                tags: "\\bord0\\1c\(primary)\\1a&H24&\(Self.blurTag(0.8 * px))\(stretchTag(waveW, waveH * 1.35))\\fad(20,\(min(200, life / 2)))\\t(0,\(life / 2),\(stretchTag(waveW * 1.12, waveH * 0.55)))\\t(\(life / 2),\(life),\(stretchTag(waveW * 1.18, waveH * 0.25))\\1a&HFF&)",
+                tags: "\\bord0\\1c\(primary)\\1a&H24&\(Self.blurTag(0.8 * px))\(lying)\(stretchTag(waveW, waveH * 1.35))\\fad(20,\(min(200, life / 2)))\\t(0,\(life / 2),\(stretchTag(waveW * 1.12, waveH * 0.55)))\\t(\(life / 2),\(life),\(stretchTag(waveW * 1.18, waveH * 0.25))\\1a&HFF&)",
                 drawing: wave.drawing
             ))
             let n = count(2)
@@ -758,7 +765,7 @@ extension KaraokeLineAnimator {
             let outer = dealt(0)
             let outerLife = Int(540 / outer.speed)
             let burstSize = max(fontSize * 0.72, piece.length * 0.75) / px * intensity * boost
-            let bloomCenter = beside(0, fontSize * (isClimax ? 0.24 : 0.12))
+            let height = fontSize * (isClimax ? 0.24 : 0.12), bloomCenter = beside(0, height)
             // Outer chrysanthemum petal ring
             out.append(ThematicSpark(
                 window: start..<(start + outerLife), from: bloomCenter, to: bloomCenter, isAbove: false,
@@ -779,7 +786,7 @@ extension KaraokeLineAnimator {
                 let d = dealt(idx + 2)
                 let angle = (Double(idx) / Double(max(1, n)) * 2 - 1) * 1.45
                 let reach = (24 + 18 * intensity * boost) * d.spread * px
-                let to = CGPoint(x: bloomCenter.x + sin(angle) * reach, y: bloomCenter.y - cos(angle) * reach * 0.7 + 12 * px)
+                let to = beside(sin(angle) * reach, height + cos(angle) * reach * 0.7 - 12 * px)
                 let life = Int(480 / d.speed)
                 let w = (10 + 5 * intensity) * d.scale
                 let tint = idx.isMultiple(of: 2) ? accent : primary
@@ -919,7 +926,7 @@ extension KaraokeLineAnimator {
                 let tint = idx.isMultiple(of: 2) ? primary : accent
                 return ThematicSpark(
                     window: (start + idx * 45)..<(start + idx * 45 + life), from: from, to: to, isAbove: false,
-                    tags: "\\bord0\\1c\(tint)\\1a&H64&\(Self.blurTag(5.0 * px))\(stretchTag(curtainW * 0.85, curtainH * 0.85))\\fad(65,\(min(260, life / 2)))\\t(0,\(life / 2),\(stretchTag(curtainW * 1.15, curtainH * 1.2))\\1a&H3E&)\\t(\(life / 2),\(life),\(stretchTag(curtainW, curtainH * 0.95))\\1a&HFF&)",
+                    tags: "\\bord0\\1c\(tint)\\1a&H64&\(Self.blurTag(5.0 * px))\(lying)\(stretchTag(curtainW * 0.85, curtainH * 0.85))\\fad(65,\(min(260, life / 2)))\\t(0,\(life / 2),\(stretchTag(curtainW * 1.15, curtainH * 1.2))\\1a&H3E&)\\t(\(life / 2),\(life),\(stretchTag(curtainW, curtainH * 0.95))\\1a&HFF&)",
                     drawing: d.drawing
                 )
             }
@@ -962,7 +969,7 @@ extension KaraokeLineAnimator {
                 let d = dealt(idx)
                 let angle = (Double(idx) / Double(n + 1) * 2 - 1) * 1.5
                 let reach = (24 + 18 * intensity) * d.spread * px
-                let to = CGPoint(x: center.x + sin(angle) * reach, y: center.y - cos(angle) * reach * 0.75)
+                let to = beside(sin(angle) * reach, cos(angle) * reach * 0.75)
                 let life = Int(300 / d.speed)
                 let w = (12 + 5 * intensity) * d.scale
                 out.append(ThematicSpark(
@@ -983,7 +990,7 @@ extension KaraokeLineAnimator {
             let to = beside(0, fontSize * 0.34 + 14 * intensity * px)
             out.append(ThematicSpark(
                 window: start..<(start + life), from: from, to: to, isAbove: false,
-                tags: "\\bord0\\1c\(primary)\\1a&H4A&\(Self.blurTag(3.2 * px))\(stretchTag(beamW * 0.7, beamH * 0.65))\\fad(30,\(min(220, life / 2)))\\t(0,\(life / 2),\(stretchTag(beamW * 1.1, beamH * 1.25))\\1a&H26&)\\t(\(life / 2),\(life),\(stretchTag(beamW * 0.9, beamH * 1.35))\\1a&HFF&)",
+                tags: "\\bord0\\1c\(primary)\\1a&H4A&\(Self.blurTag(3.2 * px))\(lying)\(stretchTag(beamW * 0.7, beamH * 0.65))\\fad(30,\(min(220, life / 2)))\\t(0,\(life / 2),\(stretchTag(beamW * 1.1, beamH * 1.25))\\1a&H26&)\\t(\(life / 2),\(life),\(stretchTag(beamW * 0.9, beamH * 1.35))\\1a&HFF&)",
                 drawing: pillar.drawing
             ))
             let n = count(2)

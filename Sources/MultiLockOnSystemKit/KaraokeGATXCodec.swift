@@ -10,6 +10,9 @@ public enum KaraokeGATXError: Error, Equatable, LocalizedError, Sendable {
     case notGATX
     case newerVersion(Int)
     case noPresets
+    /// 20b: what would be written is more than what is read again.
+    case tooLargeToSave(Int)
+    case tooManyPresets(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +21,8 @@ public enum KaraokeGATXError: Error, Equatable, LocalizedError, Sendable {
         case .notGATX: "This file has no karaoke presets that Multi Lock-on System can read."
         case .newerVersion(let version): "This file was made with a newer version of Multi Lock-on System (format \(version))."
         case .noPresets: "None of the presets in this file could be read."
+        case .tooLargeToSave(let bytes): "They are larger than \(bytes / 1_048_576) MB together, the most that one file can hold. Delete a few that you no longer need."
+        case .tooManyPresets(let limit): "One file can hold \(limit) presets at most. Share them in several packs."
         }
     }
 }
@@ -128,13 +133,16 @@ public enum KaraokeGATXCodec {
     /// The same presets are always the same file.
     public static func encode(_ document: Document) throws -> Data { try encode(document, isStore: false) }
 
+    /// 20b: writes only what `decode` reads again as it is: safe presets, each with a name of its own, and not more or larger than it takes.
     static func encode(_ document: Document, isStore: Bool) throws -> Data {
+        guard isStore || document.presets.count <= maxPresets else { throw KaraokeGATXError.tooManyPresets(maxPresets) }
         var document = document
-        document.presets = document.presets.map { shared($0, isStore: isStore) }
+        document.presets = named(document.presets.map { shared(safe($0), isStore: isStore) }, usual: document.name)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(Body(document))
-        guard isStore || data.count <= maxBytes else { throw KaraokeGATXError.tooLarge }
+        let limit = isStore ? maxStoreBytes : maxBytes
+        guard data.count <= limit else { throw KaraokeGATXError.tooLargeToSave(limit) }
         return data
     }
 
@@ -152,18 +160,23 @@ public enum KaraokeGATXCodec {
 
         let limit = isStore ? Int.max : maxPresets
         var document = Document(name: cleaned(reader.name, 80), author: cleaned(reader.author, 80), notes: cleaned(reader.notes, 2_000, lines: true), isPack: reader.kind == "pack" || reader.items.count > 1, presets: [])
-        var names: Set<String> = []
-        for item in reader.items.prefix(limit) {
-            guard var preset = item.preset.map(safe) else { continue }
-            if preset.name.isEmpty { preset.name = document.name.isEmpty ? "Imported" : document.name }
-            if names.contains(preset.name) { preset.name = KaraokeAnimationPreset.copyName(of: preset.name, taken: names) }
-            names.insert(preset.name)
-            document.presets.append(preset)
-        }
+        document.presets = named(reader.items.prefix(limit).compactMap { $0.preset.map(safe) }, usual: document.name)
         guard isStore || !document.presets.isEmpty else { throw KaraokeGATXError.noPresets }
         if document.name.isEmpty { document.name = document.presets.first?.name ?? "" }
         if !isStore { document.changes = changes(data, reader, document) }
         return document
+    }
+
+    /// Each with a name that no other one has.
+    private static func named(_ presets: [KaraokeAnimationPreset], usual: String) -> [KaraokeAnimationPreset] {
+        var names: Set<String> = []
+        return presets.map { preset in
+            var preset = preset
+            if preset.name.isEmpty { preset.name = usual.isEmpty ? "Imported" : usual }
+            if names.contains(preset.name) { preset.name = KaraokeAnimationPreset.copyName(of: preset.name, taken: names) }
+            names.insert(preset.name)
+            return preset
+        }
     }
 
     // MARK: Changes

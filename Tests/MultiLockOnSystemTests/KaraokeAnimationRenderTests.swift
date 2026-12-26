@@ -121,6 +121,8 @@ struct KaraokeAnimationRenderTests {
         (line.particles, line.fillEffect, line.gradient, line.backdrop, line.popOff) = (nil, nil, nil, nil, nil)
         // 19n: a seesaw, the camera and a wake move all of the line while it is sung.
         for kind in KaraokeSignatureFXKind.allCases { line[signature: kind] = nil }
+        for kind in KaraokeFoodAnimalFXKind.allCases { line[foodAnimal: kind] = nil }
+        for kind in KaraokeThematicFXKind.allCases { line[thematic: kind] = nil }
         // A reflection stays below the line for as long as it is there.
         (line.entrances[.mirrorReflection], line.exits[.mirrorReflection]) = (nil, nil)
         let middle = line == preset.animation ? moving[17] : try await Self.pictures(Self.script(text, line, fill: fill), at: times)[17]

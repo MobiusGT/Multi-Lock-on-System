@@ -11,6 +11,8 @@ enum OwnedWords {
         "sakura card", "madoka", "sword art", "aincrad", "re:zero", "konosuba", "love live", "idolmaster", "bang dream", "hatsune", "miku", "vocaloid", "attack on titan", "titan", "one punch", "my hero",
         "hunter x", "nen", "stand", "jojo", "death note", "fullmetal", "ghibli", "totoro", "digimon", "yu-gi-oh", "beyblade", "macross", "valkyrie", "akira", "cowboy bebop", "zelda", "triforce", "mario",
         "final fantasy", "materia", "dragon quest", "nintendo", "sega", "playstation", "crunchyroll", "funimation", "aniplex", "toei", "shueisha", "bandai", "shonen jump", "star wars", "marvel",
+        // 20b
+        "plasma wings of light", "orbital funnel", "mega-particle", "mega particle", "beam rifle", "positron cannon", "silver instinct", "ultra instinct",
     ]
 
     /// Whole words only, so `Standby` is no `stand`.

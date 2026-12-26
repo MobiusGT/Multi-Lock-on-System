@@ -9,9 +9,11 @@ public struct ImportedKaraokeLine: Identifiable, Codable, Equatable, Sendable {
     public var event: KaraokeScriptEvent
     /// 19s: preserved original MOSS `[Sxx]` actor metadata so mapped Song Block lines can be re-mapped.
     public var rawActorTag: String?
+    /// 20b: the line of Sub Review that it was made of. Nil for one that was imported, and for every song of before.
+    public var sourceCueID: UUID?
 
-    public init(id: UUID = UUID(), event: KaraokeScriptEvent, rawActorTag: String? = nil) {
-        (self.id, self.event, self.rawActorTag) = (id, event, rawActorTag)
+    public init(id: UUID = UUID(), event: KaraokeScriptEvent, rawActorTag: String? = nil, sourceCueID: UUID? = nil) {
+        (self.id, self.event, self.rawActorTag, self.sourceCueID) = (id, event, rawActorTag, sourceCueID)
     }
 
     /// A field that nobody touched is written as it was read, so only a changed line gets another text.

@@ -230,7 +230,7 @@ nonisolated struct PreExportQCGateTip: Tip {
     }
 
     var message: Text? {
-        Text("Checks the 600-event karaoke budget, \\blur ≤ 10, strict font attachments, and unresolved [Sxx] speaker tags before writing files. Warnings never block export.")
+        Text("Checks how many events each karaoke line has, \\blur ≤ 10, strict font attachments, and unresolved [Sxx] speaker tags before writing files. Warnings never block export.")
     }
 
     var image: Image? {

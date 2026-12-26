@@ -75,6 +75,7 @@ struct MultiLockOnSystemApp: App {
                     }
                     delegate.onTerminateAsync = { [weak activeModel] in
                         await activeModel?.teardownAllPlaybackControllers()
+                        await activeModel?.subReviewTools.animations.finishSaving()
                     }
                 }
         }

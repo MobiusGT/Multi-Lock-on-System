@@ -86,10 +86,10 @@ struct KaraokeSignatureFXTests {
         }
     }
 
-    @Test("A long line with a 3D effect or a copy, a gradient, particles and a transition stays below 600 events", arguments: KaraokeSignatureFXKind.allCases.prefix(11))
+    @Test("A long line with a 3D effect or a copy, a gradient, particles and a transition stays below 5,000 events", arguments: KaraokeSignatureFXKind.allCases.prefix(11))
     func budgetOfFirst(_ kind: KaraokeSignatureFXKind) { budget(kind) }
 
-    @Test("A long line with an impact or shapes, a gradient, particles and a transition stays below 600 events", arguments: KaraokeSignatureFXKind.allCases.dropFirst(11))
+    @Test("A long line with an impact or shapes, a gradient, particles and a transition stays below 5,000 events", arguments: KaraokeSignatureFXKind.allCases.dropFirst(11))
     func budgetOfLast(_ kind: KaraokeSignatureFXKind) { budget(kind) }
 
     private func budget(_ kind: KaraokeSignatureFXKind) {
@@ -108,7 +108,7 @@ struct KaraokeSignatureFXTests {
         let animation = KaraokeAnimation(signatures: KaraokeSignatureFXKind.allCases.map { KaraokeSignatureFX($0) })
         for fill in Self.fills {
             let karaoke = Song.karaoke(animation, fill), events = Song.events(karaoke)
-            #expect(events.count <= 600 && events.allSatisfy { Song.problems($0, end: 400) == [] } && events.count { !$0.isShape } >= 21)
+            #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.allSatisfy { Song.problems($0, end: 400) == [] } && events.count { !$0.isShape } >= 21)
         }
     }
 

@@ -49,7 +49,7 @@ public enum PreExportQCCategory: String, CaseIterable, Identifiable, Codable, Se
 
     public var title: String {
         switch self {
-        case .karaokeEventBudget: "Karaoke Event Budget (> 600 / line)"
+        case .karaokeEventBudget: "Karaoke Events per Line"
         case .karaokeLibassParity: "Karaoke libass Parity"
         case .fontAttachments: "Font Attachments"
         case .karaokeOverlap: "Single-Row Karaoke Overlap"
@@ -239,12 +239,14 @@ public struct PreExportQCInput: Sendable {
 }
 
 /// Pure-Swift unified Pre-Export & Karaoke QC Gate.
-/// Audits Karaoke & `libass` parity (`<= 600` events/line, `\blur <= 10`, zero vector `\clip(m ...)`
+/// Audits Karaoke & `libass` parity (`KaraokeEventBudget`, `\blur <= 10`, zero vector `\clip(m ...)`
 /// inside `\t(...)`, missing font attachments via `allowSystemFontFallback: false`, and single-row
 /// non-handoff karaoke overlaps) alongside Subtitle & Metadata hygiene (empty/zero-duration cues,
 /// unresolved `[Sxx]` speaker tags, and out-of-order timestamps).
 public enum PreExportQCEngine: Sendable {
     public static let maxEventsPerKaraokeLine = KaraokeAnimation.maxEventsPerLine
+    /// 20b: from here on a line is a warning, because a player may drop frames. Only the limit above is an error.
+    public static let heavyEventsPerKaraokeLine = KaraokeEventBudget.playbackWarningThreshold
     public static let maxBlurPixels = KaraokeAnimation.maxBlur
 
     /// Stops between two checks, and inside the long ones, when its task is cancelled. The report then has `wasCancelled`.
@@ -573,18 +575,11 @@ public enum PreExportQCEngine: Sendable {
                 let totals = ledger.totals
                 for (index, line) in block.lines.enumerated() {
                     let count = totals[index]
-                    if count > maxEventsPerKaraokeLine {
+                    if count > heavyEventsPerKaraokeLine {
                         issues.append(
-                            PreExportQCIssue(
-                                id: "gate-budget-block-\(block.id.uuidString)-\(line.id.uuidString)",
-                                severity: .error,
-                                category: .karaokeEventBudget,
-                                title: "Song Block line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                                detail: "Song Block “\(block.name)” emits \(count) fx events for “\(line.text.prefix(40))” (limit is \(maxEventsPerKaraokeLine) events/line).",
-                                fixHint: "Reduce particle density, gradient bands, or echo layers and re-apply the Song Block.",
-                                timecodeLabel: "\(formatShortTimecode(line.startMs)) → \(formatShortTimecode(line.endMs))",
-                                measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
-                                action: .openKaraokeWorkspace
+                            budgetIssue(
+                                count, id: "block-\(block.id.uuidString)-\(line.id.uuidString)", what: "“\(line.text.prefix(40))” of the Song Block “\(block.name)”",
+                                hint: "Reduce particle density, gradient bands, or echo layers and re-apply the Song Block.", startMs: line.startMs, endMs: line.endMs
                             )
                         )
                     }
@@ -629,8 +624,8 @@ public enum PreExportQCEngine: Sendable {
         // 1. \blur <= 10 and zero vector \clip(m ...) inside \t(...). Dialogue and imported signs may do as they like.
         auditEventsForLibassParity(karaokeEvents, sourceLabel: "ASS export", issues: &issues)
 
-        // 2. <= 600 events/line for karaoke/fx events in the rendered ASS script
-        guard karaokeEvents.count > maxEventsPerKaraokeLine, !Task.isCancelled else { return }
+        // 2. The events of each line of karaoke in the rendered ASS script
+        guard karaokeEvents.count > heavyEventsPerKaraokeLine, !Task.isCancelled else { return }
 
         // `checkSongBlockBudgetsAndParity` counted the rows of the Song Blocks already.
         let offset = SubtitleTime.clamp(input.globalTimingOffsetMs)
@@ -640,7 +635,7 @@ public enum PreExportQCEngine: Sendable {
         let events = blockRows.isEmpty ? karaokeEvents : karaokeEvents.filter {
             !blockRows.contains(ScriptRow(layer: $0.layer, startCs: centiseconds($0.startMs), endCs: centiseconds($0.endMs), text: $0.text))
         }
-        guard events.count > maxEventsPerKaraokeLine else { return }
+        guard events.count > heavyEventsPerKaraokeLine else { return }
 
         let cues = karaokeCues(of: input)
         let ledger = KaraokeBudgetLedger(
@@ -658,37 +653,21 @@ public enum PreExportQCEngine: Sendable {
         guard !Task.isCancelled else { return }
 
         for (entry, count) in ledger.counts.sorted(by: { ($0.key.line, $0.key.style) < ($1.key.line, $1.key.style) })
-        where count > maxEventsPerKaraokeLine {
+        where count > heavyEventsPerKaraokeLine {
             if cues.indices.contains(entry.line) {
                 let cue = cues[entry.line].cue
                 issues.append(
-                    PreExportQCIssue(
-                        id: "gate-budget-ass-cue-\(cue.index)-\(entry.style)",
-                        severity: .error,
-                        category: .karaokeEventBudget,
-                        title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                        detail: "Cue #\(cue.index) emits \(count) rendered ASS events (limit is \(maxEventsPerKaraokeLine) events/line for smooth libass playback).",
-                        fixHint: "Simplify stacked karaoke slots, particle counts, or gradient bands on cue #\(cue.index).",
-                        cueID: cue.id,
-                        cueIndex: cue.index,
-                        timecodeLabel: "\(formatShortTimecode(cue.startMs)) → \(formatShortTimecode(cue.endMs))",
-                        measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
-                        action: .jumpToCue(cueID: cue.id, cueIndex: cue.index)
+                    budgetIssue(
+                        count, id: "ass-cue-\(cue.index)-\(entry.style)", what: "Cue #\(cue.index)",
+                        hint: "Simplify stacked karaoke slots, particle counts, or gradient bands on cue #\(cue.index).", startMs: cue.startMs, endMs: cue.endMs, cue: cue
                     )
                 )
             } else {
                 let line = sources[entry.line - cues.count]
                 issues.append(
-                    PreExportQCIssue(
-                        id: "gate-budget-ass-line-\(entry.style)-\(line.startMs)-\(entry.line)",
-                        severity: .error,
-                        category: .karaokeEventBudget,
-                        title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                        detail: "“\(CueKaraoke(sourceText: line.text).text.prefix(40))” emits \(count) rendered ASS events (limit is \(maxEventsPerKaraokeLine) events/line for smooth libass playback).",
-                        fixHint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.",
-                        timecodeLabel: "\(formatShortTimecode(line.startMs)) → \(formatShortTimecode(line.endMs))",
-                        measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
-                        action: .openKaraokeWorkspace
+                    budgetIssue(
+                        count, id: "ass-line-\(entry.style)-\(line.startMs)-\(entry.line)", what: "“\(CueKaraoke(sourceText: line.text).text.prefix(40))”",
+                        hint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.", startMs: line.startMs, endMs: line.endMs
                     )
                 )
             }
@@ -696,23 +675,36 @@ public enum PreExportQCEngine: Sendable {
 
         // 3. Rows of imported `.ass` lines that nobody in the app knows: only how close they are says what one line is.
         let strays = Dictionary(grouping: ledger.strays) { KaraokeBudgetLedger.styleKey($0.style) }
-        for (styleKey, events) in strays.sorted(by: { $0.key < $1.key }) where events.count > maxEventsPerKaraokeLine {
+        for (styleKey, events) in strays.sorted(by: { $0.key < $1.key }) where events.count > heavyEventsPerKaraokeLine {
             let peak = peakClusterCount(in: events)
-            guard peak.count > maxEventsPerKaraokeLine else { continue }
+            guard peak.count > heavyEventsPerKaraokeLine else { continue }
             issues.append(
-                PreExportQCIssue(
-                    id: "gate-budget-ass-cluster-\(styleKey)-\(peak.startMs)",
-                    severity: .error,
-                    category: .karaokeEventBudget,
-                    title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                    detail: "Style “\(events.first?.style ?? styleKey)” peaks at \(peak.count) karaoke events in one line window around \(formatShortTimecode(peak.startMs)) (limit is \(maxEventsPerKaraokeLine)).",
-                    fixHint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.",
-                    timecodeLabel: "\(formatShortTimecode(peak.startMs)) → \(formatShortTimecode(peak.endMs))",
-                    measuredValue: "\(peak.count) / \(maxEventsPerKaraokeLine)",
-                    action: .openKaraokeWorkspace
+                budgetIssue(
+                    peak.count, id: "ass-cluster-\(styleKey)-\(peak.startMs)", what: "One line of the style “\(events.first?.style ?? styleKey)”",
+                    hint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.", startMs: peak.startMs, endMs: peak.endMs
                 )
             )
         }
+    }
+
+    /// 20b: an error above what a line may have at all, and otherwise a warning that never keeps anybody from exporting.
+    private static func budgetIssue(
+        _ count: Int, id: String, what: String, hint: String, startMs: Int, endMs: Int, cue: PreExportQCCueInput? = nil
+    ) -> PreExportQCIssue {
+        let isOver = count > maxEventsPerKaraokeLine
+        return PreExportQCIssue(
+            id: "gate-budget-\(id)",
+            severity: isOver ? .error : .warning,
+            category: .karaokeEventBudget,
+            title: isOver ? "Karaoke line exceeds the \(maxEventsPerKaraokeLine.formatted(.number.locale(Locale(identifier: "en_US")))) event limit" : "Heavy karaoke styling may affect playback in video players, especially at 4K",
+            detail: "\(what) has \(count) events. " + (isOver ? "The limit is \(maxEventsPerKaraokeLine) for one line." : "Above \(heavyEventsPerKaraokeLine), mpv, IINA or VLC may drop frames or stutter."),
+            fixHint: hint,
+            cueID: cue?.id,
+            cueIndex: cue?.index,
+            timecodeLabel: "\(formatShortTimecode(startMs)) → \(formatShortTimecode(endMs))",
+            measuredValue: "\(count) / \(isOver ? maxEventsPerKaraokeLine : heavyEventsPerKaraokeLine)",
+            action: cue.map { .jumpToCue(cueID: $0.id, cueIndex: $0.index) } ?? .openKaraokeWorkspace
+        )
     }
 
     /// The karaoke cues that the script draws, in its order, with the name of their style there. Nil for a cue that is only
@@ -723,7 +715,7 @@ public enum PreExportQCEngine: Sendable {
         var exported = cues.enumerated().map { offset, cue in
             ExportableSubtitleCue(
                 index: offset, startMs: cue.startMs, endMs: cue.endMs, zone: cue.zone, text: cue.text, isTypeset: cue.isTypeset,
-                isSign: cue.isSign, song: cue.song, karaoke: cue.karaoke
+                isSign: cue.isSign, song: cue.song, karaoke: cue.karaoke, cueID: cue.id
             )
         }
         // A Song Block draws these lines instead.

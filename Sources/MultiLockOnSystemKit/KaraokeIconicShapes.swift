@@ -50,12 +50,58 @@ enum IconicShape {
     }.joined(separator: " ")
 }
 
+/// 20b: a column is a line that turned once to the right: what was along it goes down, and what was above it is on its right. A scene
+/// is drawn for the line, and each of its shapes takes the same turn.
+struct KaraokeQuarterTurn {
+    let middle: CGPoint
+
+    /// From the line to the column.
+    func column(_ p: CGPoint) -> CGPoint { CGPoint(x: middle.x - (p.y - middle.y), y: middle.y + (p.x - middle.x)) }
+
+    /// From the column to the line.
+    func line(_ p: CGPoint) -> CGPoint { CGPoint(x: middle.x + (p.y - middle.y), y: middle.y - (p.x - middle.x)) }
+
+    func line(_ box: CGRect) -> CGRect {
+        let corner = line(CGPoint(x: box.maxX, y: box.minY))
+        return CGRect(x: corner.x, y: corner.y, width: box.height, height: box.width)
+    }
+
+    /// The same turns of a shape, seen from the column. A player turns a shape in the plane first and leans it then, so a lean over
+    /// one axis is one over the other axis.
+    static func tags(_ tags: String) -> String {
+        let parts = tags.components(separatedBy: "\\fr")
+        return parts.dropFirst().reduce(into: parts[0]) { text, part in
+            let number = part.dropFirst().prefix { $0.isNumber || $0 == "." || $0 == "-" }, rest = part.dropFirst(1 + number.count)
+            guard let axis = part.first, let angle = Double(number) else { return text += "\\fr" + part }
+            let turned = switch axis {
+            case "x": ("y", angle)
+            case "y": ("x", angle == 0 ? 0 : -angle)
+            default: ("z", angle - 90)
+            }
+            text += "\\fr\(turned.0)\(KaraokeLineAnimator.pixels(turned.1))\(rest)"
+        }
+    }
+
+    /// The tags of an event from its start on. A shape that did not turn has its quarter turn now.
+    static func first(_ tags: String) -> String {
+        let isTurned = tags.components(separatedBy: "\\t(")[0].contains("\\frz")
+        return (isTurned ? "" : "\\frz-90") + self.tags(tags)
+    }
+}
+
+extension KaraokeLineAnimator {
+    /// Nil for a line that is read from side to side.
+    var columnTurn: KaraokeQuarterTurn? { isVertical ? KaraokeQuarterTurn(middle: CGPoint(x: frameBox.midX, y: frameBox.midY)) : nil }
+}
+
 /// A short-lived drawing surface for one stage or one beat. Positions and dimensions are in script pixels.
 struct KaraokeShapePass {
     let durationMs: Int
     let unit: Double
     let top: Int
     var events: [KaraokeAnimatedEvent] = []
+    /// 20b: positions, sizes and turns are the ones of a line, and the shapes are for a column.
+    var turn: KaraokeQuarterTurn?
 
     static func point(_ p: CGPoint) -> String { "\(KaraokeLineAnimator.pixels(p.x)),\(KaraokeLineAnimator.pixels(p.y))" }
 
@@ -66,7 +112,8 @@ struct KaraokeShapePass {
     ) {
         let first = max(0, time.lowerBound / 10), last = min(durationMs, time.upperBound) / 10
         guard last > first, width > 0, height > 0 else { return }
-        let length = (last - first) * 10
+        let length = (last - first) * 10, point = turn?.column(point) ?? point, end = turn.map { turn in end.map(turn.column) } ?? end
+        let tags = turn == nil ? tags : KaraokeQuarterTurn.first(tags), change = turn == nil ? change : KaraokeQuarterTurn.tags(change)
         // 19u: a way that takes only a part of the time. It never ends after its event.
         let times = within.map { ",\(min($0.lowerBound, length)),\(min($0.upperBound, length))" } ?? ""
         let pos = end.map { "\\move(\(Self.point(point)),\(Self.point($0))\(times))" } ?? "\\pos(\(Self.point(point)))"

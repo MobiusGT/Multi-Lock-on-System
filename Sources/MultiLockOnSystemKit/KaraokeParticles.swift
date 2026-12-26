@@ -81,9 +81,8 @@ public enum KaraokeParticlePath: String, CaseIterable, Codable, Sendable {
 public struct KaraokeParticleLayer: Codable, Equatable, Hashable, Sendable {
     public static let densityRange = 0.25...1.0
     public static let scaleRange = 0.5...2.0
-    /// What libass still draws at 120 Hz.
+    /// What libass still draws at 120 Hz. Effects that are drawn on the same syllable share it.
     public static let maxPerSyllable = 12
-    public static let maxEventsPerLine = 400
 
     public var shape: KaraokeParticleShape
     public var path: KaraokeParticlePath

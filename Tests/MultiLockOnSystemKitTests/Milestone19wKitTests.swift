@@ -21,7 +21,7 @@ struct Milestone19wKitTests {
         #expect(KaraokeGuideTrackKind.none.isActive == false && KaraokeGuideTrackKind.none.category == nil)
     }
 
-    @Test("All 15 bounce guide tracks emit libass-safe events within 600-event budget across resolutions & orientations", arguments: KaraokeGuideTrackKind.activeCases)
+    @Test("All 15 bounce guide tracks emit libass-safe events within the event budget across resolutions & orientations", arguments: KaraokeGuideTrackKind.activeCases)
     func allGuideTracksLibassAndBudget(_ track: KaraokeGuideTrackKind) throws {
         let baseMotion = KaraokeGuideMotion(squashes: true, flashes: false, opticalHitboxEnabled: true, trackKind: .none)
         let trackMotion = KaraokeGuideMotion(
@@ -60,7 +60,7 @@ struct Milestone19wKitTests {
             }
         }
 
-        // Stress test: 24-syllable line stays <= 600 events
+        // Stress test: 24-syllable line stays <= 5,000 events
         let longSyllables = (0..<24).map { CueKaraoke.Syllable(text: "la\($0) ", durationCs: 12) }
         let longKaraoke = CueKaraoke(leadCs: 30, syllables: longSyllables, tagStyle: .kf, style: KaraokeStyle().animated(trackAnim))
         let longScript = Song.script(longKaraoke, end: 4_500, width: 1_920, height: 1_080)

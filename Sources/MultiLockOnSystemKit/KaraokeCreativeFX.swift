@@ -13,7 +13,8 @@ enum CreativeShape {
     /// A window that is mirrored in the rubber.
     static let gloss = "m 8 100 b -8 58 22 8 80 0 b 104 6 96 26 74 34 b 44 44 30 66 26 94 b 22 104 12 106 8 100"
     static let knot = "m 38 0 l 62 0 58 30 100 100 50 82 0 100 42 30"
-    static let string = "m 46 0 b 82 22 14 40 50 58 b 80 74 30 84 46 100 l 54 100 b 40 86 92 74 58 56 b 24 38 92 20 54 0"
+    /// 20b: it hangs from its upper edge, so it starts at its corner, like the veins below.
+    static let string = KaraokeLineAnimator.fromCorner("m 46 0 b 82 22 14 40 50 58 b 80 74 30 84 46 100 l 54 100 b 40 86 92 74 58 56 b 24 38 92 20 54 0")
     static let shreds = [
         "m 0 34 b 22 -8 72 0 100 26 b 82 34 74 58 86 88 b 58 62 34 70 18 100 b 22 76 14 50 0 34", "m 6 0 b 44 10 84 -2 100 40 b 76 40 66 62 70 100 b 44 78 26 60 0 66 b 20 46 18 20 6 0",
         "m 0 60 b 14 20 46 0 96 6 b 74 24 78 46 100 62 b 66 62 40 72 32 100 b 26 76 16 64 0 60", "m 20 0 b 40 26 74 22 100 10 b 84 40 88 70 70 100 b 56 74 30 74 0 84 b 18 60 26 30 20 0",
@@ -23,7 +24,7 @@ enum CreativeShape {
         ElementalShape.jagged([(0, 66), (18, 46), (38, 62), (58, 36), (78, 50), (100, 30)], 7, upright: false) + " " + ElementalShape.jagged([(38, 62), (44, 84), (56, 100)], 5),
         ElementalShape.jagged([(0, 24), (24, 40), (46, 58), (64, 48), (84, 72), (100, 78)], 7, upright: false) + " " + ElementalShape.jagged([(64, 48), (72, 22), (68, 0)], 5),
         ElementalShape.jagged([(0, 52), (26, 30), (44, 44), (66, 24), (86, 40), (100, 20)], 7, upright: false) + " " + ElementalShape.jagged([(44, 44), (38, 72), (48, 100)], 5),
-    ]
+    ].map(KaraokeLineAnimator.fromCorner)
     static let stars = [
         IconicShape.glint, "m 50 0 l 56 44 100 50 56 56 50 100 44 56 0 50 44 44", "m 50 0 l 55 32 72 28 62 44 100 50 62 56 72 72 55 68 50 100 45 68 28 72 38 56 0 50 38 44 28 28 45 32",
     ]

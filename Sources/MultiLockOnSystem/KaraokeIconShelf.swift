@@ -20,22 +20,55 @@ final class KaraokeIconShelf {
 
     /// Nil keeps them until the app quits, in tests.
     @ObservationIgnored private var store: KaraokeIconStore?
+    @ObservationIgnored private var files: KaraokeFileQueue<[CompositeVectorIcon]>?
     @ObservationIgnored private var isRead = false
+    /// 20b: whether the file is still being read. What someone adds until then comes on top of it.
+    @ObservationIgnored private var isReading = false
+    @ObservationIgnored private var arrived: [CompositeVectorIcon] = []
 
     /// The file is read when someone first looks at icons, not as the app starts.
-    func keep(in store: KaraokeIconStore) { (self.store, isRead) = (store, false) }
+    func keep(in store: KaraokeIconStore) {
+        (self.store, isRead) = (store, false)
+        files = KaraokeFileQueue { try store.save($0) } report: { [weak self] error in
+            if let error { self?.message = .init(text: "Couldn’t save your icons. \(error.localizedDescription)", isError: true) }
+        }
+    }
 
+    /// 20b: away from the main thread. The icons are there a moment later.
     func read() {
         guard !isRead else { return }
         isRead = true
-        guard let store else { return }
-        do {
-            saved = try store.load()
-        } catch {
-            let folder = store.url.deletingLastPathComponent().path(percentEncoded: false)
-            message = .init(text: "Couldn’t read your icons, so their file was put aside in \(folder). \(error.localizedDescription)", isError: true)
+        guard let store, let files else { return }
+        isReading = true
+        files.read({ try store.load() }) { [weak self] found in
+            guard let self else { return }
+            isReading = false
+            switch found {
+            case .success(let icons): arrived = icons
+            case .failure(let error):
+                let folder = store.url.deletingLastPathComponent().path(percentEncoded: false)
+                message = .init(text: "Couldn’t read your icons, so their file was put aside in \(folder). \(error.localizedDescription)", isError: true)
+            }
+            let own = saved
+            if !arrived.isEmpty { saved = Self.joined(own, arrived) }
+            if own.count + arrived.count > saved.count, saved.count == KaraokeIconStore.maxIcons { message = Self.isFull }
+            if files.isWaiting { files.save(saved) }
         }
     }
+
+    /// The icons of the file with new ones before them. None of the file gets lost, however many are new.
+    private static func joined(_ new: [CompositeVectorIcon], _ kept: [CompositeVectorIcon]) -> [CompositeVectorIcon] {
+        let new = new.filter { icon in !kept.contains { $0.layers == icon.layers } }
+        return KaraokeIconStore.unique(new.prefix(max(0, KaraokeIconStore.maxIcons - kept.count)) + kept)
+    }
+
+    private static var isFull: KaraokeSongShelf.Message {
+        .init(text: "My Icons has \(KaraokeIconStore.maxIcons) icons, the most it can keep. Delete one to add another.", isError: true)
+    }
+
+    /// 20b: waits for what is not in the file yet, and tries again what failed.
+    func flushPendingSaves() async throws { try await files?.flush() }
+    func finishSaving() async { await files?.finish() }
 
     // MARK: Changes
 
@@ -46,7 +79,7 @@ final class KaraokeIconShelf {
         read()
         if let same = saved.first(where: { $0.layers == icon.layers }) { return same }
         guard saved.count < KaraokeIconStore.maxIcons else {
-            message = .init(text: "My Icons has \(KaraokeIconStore.maxIcons) icons, the most it can keep. Delete one to add another.", isError: true)
+            message = Self.isFull
             return icon
         }
         var icon = icon
@@ -65,12 +98,12 @@ final class KaraokeIconShelf {
         make(&new)
         guard new != old else { return }
         (saved, message) = (new, nil)
-        do {
-            try store?.save(new)
-        } catch {
-            message = .init(text: "Couldn’t save your icons. \(error.localizedDescription)", isError: true)
+        files?.save(new)
+        let isEarly = isReading
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in
+            // What came out of the file since then stays.
+            shelf.change(name, undoManager: undoManager) { $0 = isEarly ? Self.joined(old, shelf.arrived) : old }
         }
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in shelf.change(name, undoManager: undoManager) { $0 = old } }
         undoManager?.setActionName(name)
     }
 
@@ -91,10 +124,20 @@ final class KaraokeIconShelf {
     ///   - use: What the icon is there for, such as `the ball`. Nil only keeps it.
     ///   - take: Gets the icon, and what had to change for it.
     func open(_ url: URL, for use: String?, undoManager: UndoManager?, take: @escaping (CompositeVectorIcon, [String]) -> Void) async throws {
+        read()
+        // The icons that are there already say which name is free.
+        await files?.finish()
         switch try await BackgroundIO.run({ try KaraokeIconFile.open(url) }) {
-        case .drawing(let imported): take(add(imported.icon, undoManager: undoManager), imported.notes)
-        case .picture(let picture): importing = KaraokeIconImport(picture, use: use) { [weak self] in take(self?.add($0, undoManager: undoManager) ?? $0, $1) }
+        case .drawing(let imported): add(imported, undoManager: undoManager, take: take)
+        case .picture(let picture): importing = KaraokeIconImport(picture, use: use) { [weak self, weak undoManager] in self?.add(.init(icon: $0, notes: $1), undoManager: undoManager, take: take) }
         }
+    }
+
+    /// 20b: keeping an icon and using it are one `⌘Z` step.
+    private func add(_ imported: KaraokeSVGImporter.Imported, undoManager: UndoManager?, take: (CompositeVectorIcon, [String]) -> Void) {
+        undoManager?.beginUndoGrouping()
+        take(add(imported.icon, undoManager: undoManager), imported.notes)
+        undoManager?.endUndoGrouping()
     }
 
     /// Only keeps the icon of a file, and says what went wrong above the library.

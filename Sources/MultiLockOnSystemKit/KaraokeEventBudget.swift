@@ -3,9 +3,38 @@ import Foundation
 
 // MARK: - 19h How much one line may draw
 
+/// 20b: What one line of karaoke may draw, with all of its slots, texts and shapes together.
+public enum KaraokeEventBudget {
+    /// No line ever has more than this, so nothing can stop a player or this app. Shapes have no smaller limit of their own.
+    public static let hardEventCeiling = 5_000
+    /// Above this, mpv, IINA and VLC may drop frames, most of all in 4K. It is only a warning.
+    public static let playbackWarningThreshold = 1_500
+
+    public static func isHeavy(_ events: Int) -> Bool { events > playbackWarningThreshold }
+
+    /// Divides `limit` so that nobody gets less than it wants while somebody else has more than that. What is left over goes to the first ones.
+    static func shares(_ wanted: [Int], of limit: Int) -> [Int] {
+        var shares = wanted.map { _ in 0 }, left = max(0, limit)
+        let order = wanted.indices.sorted { (wanted[$0], $1) < (wanted[$1], $0) }
+        for (place, number) in order.enumerated() {
+            shares[number] = min(max(0, wanted[number]), left / (order.count - place))
+            left -= shares[number]
+        }
+        return shares
+    }
+
+    /// The shapes of several effects on one syllable, in their order. Each effect keeps its first ones, which are the most important.
+    static func fairly<Item>(_ effects: [[Item]], limit: Int = KaraokeParticleLayer.maxPerSyllable) -> [Item] {
+        guard effects.reduce(0, { $0 + $1.count }) > limit else { return effects.flatMap(\.self) }
+        // With more effects than shapes, each still has one.
+        let effects = effects.filter { !$0.isEmpty }
+        return zip(effects, shares(effects.map(\.count), of: max(limit, effects.count))).flatMap { $0.prefix($1) }
+    }
+}
+
 extension KaraokeAnimation {
-    /// For all five slots together. More than this is more than libass draws in time.
-    public static let maxEventsPerLine = 600
+    /// For all five slots together.
+    public static let maxEventsPerLine = KaraokeEventBudget.hardEventCeiling
     /// 19l: for `\blur`, in pixels of the script. mpv and IINA keep every blurred picture, and a wider one no longer fits into that.
     public static let maxBlur = 10.0
 }
@@ -78,36 +107,37 @@ extension KaraokeLineAnimator {
         }
         // Without room for the text alone, there is no need for the shapes.
         guard let place = looks.lastIndex(where: { $0.colors != nil }), detail.isLast || events.reduce(0, { $0 + $1.count }) <= eventLimit else { return events }
-        var left = detail.isThin ? max(0, eventLimit - events.reduce(0) { $0 + $1.count }) : .max
-        // 19t/19x: a stage, the scene behind it, thematic FX and the particles selected alongside them share one track allowance.
-        let sharesShapes = animation.usesIconicArt || !animation.thematicFX.isEmpty
-        let room = max(0, particleLimit - guides)
+        // 20b: every shape of the line comes out of this one account, whichever effect draws it.
+        var left = max(0, particleLimit - guides)
+        if detail.isThin { left = min(left, max(0, eventLimit - events.reduce(0) { $0 + $1.count })) }
         // 19n: copies of the text come before every shape, because some effects are nothing without them.
-        let frame = stageShapes(syllables, layout: layout, look: looks[place], limit: sharesShapes ? min(left, room) : left, escape: escape)
-        left = detail.isThin ? left - frame.below.count - frame.above.count : left
+        let frame = stageShapes(syllables, layout: layout, look: looks[place], limit: left, escape: escape)
+        left = max(0, left - frame.below.count - frame.above.count)
         let ghosts = ghosts(pieces, rows: layout.rows, look: looks[place], limit: left, escape: escape)
-        left = detail.isThin ? left - ghosts.below.count - ghosts.above.count : left
-        if sharesShapes { left = min(left, max(0, room - frame.below.count - frame.above.count)) }
-        let bounded = detail.isThin || sharesShapes
-        let shared = bounded && (animation.particles != nil || hasBackdrop || !animation.foodAnimalFX.isEmpty || !animation.thematicFX.isEmpty)
-        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: shared ? left / 2 : left)
-        if bounded { left = max(0, left - drawn.below.count - drawn.above.count) }
-        // 19w: Food & Animal impact FX share the shape budget fairly.
-        let themedRoom = bounded && (animation.particles != nil || hasBackdrop || !animation.thematicFX.isEmpty) ? left / 2 : left
-        let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: min(themedRoom, room))
-        if bounded { left = max(0, left - themed.below.count - themed.above.count) }
-        // 19x: Thematic Pack FX share the shape budget fairly within <= 400 bilingual shapes & <= 600 events/line.
-        let thematicRoom = bounded && (animation.particles != nil || hasBackdrop) ? left / 2 : left
-        let thematic = thematicFXEvents(pieces, rows: layout.rows, look: looks[place], limit: min(thematicRoom, room))
-        if bounded { left = max(0, left - thematic.below.count - thematic.above.count) }
-        // 19r: what the guide sets off as it lands. Together with the guide and its track it stays below the limit for shapes.
-        let struck = landingEvents(pieces, look: looks[place], limit: min(room, bounded && (animation.particles != nil || hasBackdrop) ? left / 2 : left))
-        if bounded { left = max(0, left - struck.below.count - struck.above.count) }
-        // Both kinds of shapes get their part.
-        let behind = backdropEvents(pieces, look: looks[place], limit: bounded && animation.particles != nil ? left / 2 : left)
-        if bounded { left = max(0, left - behind.count) }
+        left = max(0, left - ghosts.below.count - ghosts.above.count)
+        var waiting = [
+            animation.signatures.contains(where: \.kind.hasShapes), !animation.foodAnimalFX.isEmpty, !animation.thematicFX.isEmpty, landsWithShapes,
+            hasBackdrop, animation.particles != nil,
+        ].count(where: \.self)
+        /// What the next kind of shapes may have. When there is not enough for all of them, each gets the same, and what it leaves goes to the others.
+        func share(of isUsed: Bool) -> Int {
+            guard isUsed else { return 0 }
+            defer { waiting -= 1 }
+            return detail.isThin ? left / max(1, waiting) : left
+        }
+        let drawn = signatureShapes(pieces, rows: layout.rows, look: looks[place], limit: share(of: animation.signatures.contains(where: \.kind.hasShapes)))
+        left -= drawn.below.count + drawn.above.count
+        let themed = foodAnimalFXEvents(pieces, rows: layout.rows, look: looks[place], limit: share(of: !animation.foodAnimalFX.isEmpty))
+        left -= themed.below.count + themed.above.count
+        let thematic = thematicFXEvents(pieces, rows: layout.rows, look: looks[place], limit: share(of: !animation.thematicFX.isEmpty))
+        left -= thematic.below.count + thematic.above.count
+        // 19r: what the guide sets off as it lands.
+        let struck = landingEvents(pieces, look: looks[place], limit: share(of: landsWithShapes))
+        left -= struck.below.count + struck.above.count
+        let behind = backdropEvents(pieces, look: looks[place], limit: share(of: hasBackdrop))
+        left -= behind.count
         events[place] = behind + frame.below + drawn.below + themed.below + thematic.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + thematic.above + frame.above
-            + particleEvents(pieces, look: looks[place], limit: min(particleLimit, left))
+            + particleEvents(pieces, look: looks[place], limit: share(of: animation.particles != nil))
         return events
     }
 }

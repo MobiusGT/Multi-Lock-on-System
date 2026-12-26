@@ -5,55 +5,36 @@ extension KaraokeSignatureFXKind {
     var hasIconicArt: Bool { category == .iconic || category == .creative }
 }
 
-extension KaraokeAnimation {
-    var usesIconicArt: Bool {
-        if signatures.contains(where: \.kind.hasIconicArt) { return true }
-        guard let transition = lineTransition else { return false }
-        return [transition.entryTransition, transition.exitTransition].contains { kind in
-            switch kind {
-            case nil, .conveyorRibbon, .gravitySlamBounce, .shatterReassembly, .cinematicLetterbox, .magneticVacuum, .pageFlipRevolving, .crossWipeCurtain: false
-            default: true
-            }
-        }
-    }
-}
-
 extension KaraokeLineAnimator {
     /// Scene elements are drawn once per line. Beat elements share the remaining allowance across syllables.
     func iconicShapes(_ effects: [KaraokeSignatureFX], _ sung: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> [KaraokeAnimatedEvent] {
         guard limit > 0, !effects.isEmpty, !sung.isEmpty else { return [] }
         let engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0)
         let pass = KaraokeShapePass(durationMs: durationMs, unit: unit, top: look.layer + 2)
-        var scene = pass
-        if drawsFrame {
-            for fx in effects { scenery(fx, sung, &scene) }
+        func drawn(_ draw: (inout KaraokeShapePass) -> Void) -> [KaraokeAnimatedEvent] {
+            var pass = pass
+            draw(&pass)
+            return pass.events
         }
-        let fixed = Array(scene.events.prefix(limit))
-        guard fixed.count < limit else { return fixed }
-        // 19u: with both kinds, each of them gets half of what a syllable may have.
+        // 20b: what one effect leaves of a syllable goes to the others, whichever kind it is.
         let scenes = effects.filter { $0.kind.category == .iconic }, creative = effects.filter { $0.kind.category == .creative }
-        let share = scenes.isEmpty || creative.isEmpty ? KaraokeParticleLayer.maxPerSyllable : KaraokeParticleLayer.maxPerSyllable / 2
         let groups = sung.enumerated().map { index, piece in
-            var beat = pass
-            for fx in scenes {
-                iconicBeat(fx, piece, index, engine, &beat)
-                if beat.events.count >= share { break }
-            }
-            var events = Array(beat.events.prefix(share))
-            guard !creative.isEmpty else { return events }
-            let own = reacting(to: piece).animation
-            for (place, fx) in creative.enumerated() {
-                var beat = pass
-                creativeBeat(own[signature: fx.kind] ?? fx, sung, index, engine, &beat)
-                events += beat.events.prefix((KaraokeParticleLayer.maxPerSyllable - events.count) / (creative.count - place))
-            }
-            return events
+            let own = creative.isEmpty ? animation : reacting(to: piece).animation
+            return KaraokeEventBudget.fairly(
+                scenes.map { fx in drawn { iconicBeat(fx, piece, index, engine, &$0) } } + creative.map { fx in drawn { creativeBeat(own[signature: fx.kind] ?? fx, sung, index, engine, &$0) } }
+            )
         }
+        // The scenes around the line leave half of the shapes for its syllables, if those need it.
+        let fixed = KaraokeEventBudget.fairly(
+            drawsFrame ? effects.map { fx in drawn { scenery(fx, sung, &$0) } } : [], limit: max(limit / 2, limit - groups.reduce(0) { $0 + $1.count })
+        )
         return fixed + Self.fitting(groups, limit: limit - fixed.count)
     }
 
     private func scenery(_ fx: KaraokeSignatureFX, _ sung: [KaraokeLineLayout.Piece], _ paint: inout KaraokeShapePass) {
-        let u = unit * fx.value(.size) / 100, life = 0..<durationMs
+        let u = unit * fx.value(.size) / 100, life = 0..<durationMs, turn = columnTurn, frameBox = turn?.line(frameBox) ?? frameBox
+        let screen = CGRect(origin: .zero, size: canvas), edges = turn?.line(screen) ?? screen
+        paint.turn = turn
         let w = max(frameBox.width + 36 * u, 120 * u), h = max(frameBox.height + 26 * u, 64 * u)
         func at(_ x: Double = 0, _ y: Double = 0) -> CGPoint { CGPoint(x: frameBox.midX + x, y: frameBox.midY + y) }
         let span = min(400, durationMs / 3), exit = durationMs - span
@@ -77,7 +58,7 @@ extension KaraokeLineAnimator {
         case .orbitalPyramidShield:
             let corners = [at(0, -h), at(-w * 0.6, h * 0.45), at(0, h * 0.7), at(w * 0.6, h * 0.45)]
             for (i, pos) in corners.enumerated() {
-                let far = CGPoint(x: i % 2 == 0 ? pos.x : (i == 1 ? -w : canvas.width + w), y: i < 2 ? -h : canvas.height + h)
+                let far = CGPoint(x: i % 2 == 0 ? pos.x : (i == 1 ? edges.minX - w : edges.maxX + w), y: i < 2 ? edges.minY - h : edges.maxY + h)
                 let angle = "\\frz\(i * 90)"
                 for inner in [false, true] {
                     let path = inner ? IconicShape.inlay : IconicShape.pylon, color = inner ? "#162944" : "#FAFCFF"
@@ -114,7 +95,9 @@ extension KaraokeLineAnimator {
             let stop = (held?.startCs ?? 0) * 10, restart = min(durationMs, stop + min(320, ((held?.endCs ?? 0) * 10 - stop)))
             for i in 0..<3 {
                 let sign = i == 1 ? -1 : 1, d = (i == 1 ? 112.0 : 78.0) * u
-                let spin = "\\t(0,\(stop),\\frz\(sign * 120))\\t(\(restart),\(durationMs),\\frz\(sign * 300))"
+                // 20b: a change that takes no time is one over the whole line for a player, so a line that starts with its longest
+                // syllable stands still at once.
+                let spin = (stop > 0 ? "\\t(0,\(stop),\\frz\(sign * 120))" : "\\frz\(sign * 120)") + (restart < durationMs ? "\\t(\(restart),\(durationMs),\\frz\(sign * 300))" : "")
                 paint.draw(IconicShape.gear, i == 1 ? "#C78531" : "#FFDA72", life, at(Double(i - 1) * w * 0.34), d, d, alpha: "64", tags: spin)
             }
             paint.draw(IconicShape.ring, "#FFFBE2", stop..<restart, at(), 38 * u, 38 * u, above: true, zoom: 4)
@@ -146,7 +129,10 @@ extension KaraokeLineAnimator {
         _ fx: KaraokeSignatureFX, _ piece: KaraokeLineLayout.Piece, _ index: Int, _ engine: KaraokeEffectVariationEngine, _ paint: inout KaraokeShapePass
     ) {
         let u = unit * fx.value(.size) / 100, start = piece.startCs * 10, end = piece.endCs * 10
-        let beat = start..<end, trail = start..<(end + 200), center = piece.center
+        // Feathers fall in a column too, and the lines of a manga are around the picture.
+        let turn = fx.kind == .seraphPlume || fx.kind == .mangaImpact ? nil : columnTurn, frameBox = turn?.line(frameBox) ?? frameBox
+        paint.turn = turn
+        let beat = start..<end, trail = start..<(end + 200), center = turn?.line(piece.center) ?? piece.center
         func at(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: center.x + x * u, y: center.y + y * u) }
         let middle = CGPoint(x: frameBox.midX, y: frameBox.midY)
         switch fx.kind {

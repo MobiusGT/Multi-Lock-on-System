@@ -153,7 +153,7 @@ struct KaraokeGuideHopArc {
 }
 
 extension KaraokeLineAnimator {
-    /// Emits 100% libass-safe `\p1` track/trail events strictly inside `budget` events (never exceeds `KaraokeAnimation.maxEventsPerLine`).
+    /// Emits 100% libass-safe `\p1` track/trail events strictly inside `budget` events (never more than `KaraokeAnimation.maxEventsPerLine`).
     func guideTrackEvents(
         hops: [KaraokeGuideHopArc], guide: KaraokeGuideMotion, look: Look, sungColor: String, budget: Int
     ) -> [KaraokeAnimatedEvent] {

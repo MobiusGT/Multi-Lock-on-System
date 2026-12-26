@@ -62,7 +62,8 @@ struct KaraokeLineAnimator {
     var alignment = ""
     /// 19g: for the shapes, so each line has its own and always the same ones.
     var seed: UInt64 = 0
-    var particleLimit = KaraokeParticleLayer.maxEventsPerLine
+    /// How many shapes the line may have. Zero for a text without any, such as ruby. 20b: otherwise it is `eventLimit`.
+    var particleLimit = KaraokeAnimation.maxEventsPerLine
     /// 19h: for everything together.
     var eventLimit = KaraokeAnimation.maxEventsPerLine
     /// 19g: whether every syllable has events of its own. Nil decides by the animation alone.
@@ -529,31 +530,55 @@ struct KaraokeLineAnimator {
             guard canVanish, let presence = motion.presence else { return false }
             return presence.changes(in: window).isEmpty && presence.value(at: window.lowerBound) == 0 && presence.value(at: window.upperBound) == 0
         }
-        var events: [KaraokeAnimatedEvent] = []
-        for (cell, phases) in cells {
-            // Nobody will see any of it, because the line is made again with less in it.
-            if events.count > eventLimit, !detail.isLast { break }
+        func each(_ cell: Cell, _ phases: [[Range<Int>]], _ body: (Int, Bool, Range<Int>, Stroke) -> Void) {
             for (phase, windows) in phases.enumerated() {
                 for (place, window) in windows.enumerated() where !isGone(cell.motion, in: window) {
                     let veils = phase == 1 ? [] : cell.motion.veils.filter { $0.window.overlaps(window) }
-                    for stroke in veils.isEmpty ? strokes(of: cell, phase: phase, look: look) : copies(veils, look: look) {
-                        events += cellEvents(cell, phase: phase, isFirst: place == 0, in: window, stroke: stroke, look: look, usesAlpha: usesAlpha, escape: escape)
+                    for stroke in veils.isEmpty ? strokes(of: cell, phase: phase, look: look) : copies(veils, look: look) { body(phase, place == 0, window, stroke) }
+                }
+            }
+        }
+        var events: [KaraokeAnimatedEvent] = [], isCounted = detail.isLast
+        for (place, (cell, phases)) in cells.enumerated() {
+            // 20b: a line that will be made again with less in it is only counted from here on, because nobody will see any of it.
+            if !isCounted, events.count > Self.countsAhead {
+                isCounted = true
+                var count = events.count
+                for (cell, phases) in cells[place...] where count <= eventLimit {
+                    each(cell, phases) { phase, _, window, stroke in
+                        count += cellBands(cell, phase: phase, in: window, stroke: stroke, look: look, usesAlpha: usesAlpha).bands.count
                     }
                 }
+                if count > eventLimit { return events + Array(repeating: KaraokeAnimatedEvent(startCs: 0, endCs: 0, layer: 0, text: ""), count: max(0, eventLimit + 1 - events.count)) }
+            }
+            each(cell, phases) { phase, isFirst, window, stroke in
+                events += cellEvents(cell, phase: phase, isFirst: isFirst, in: window, stroke: stroke, look: look, usesAlpha: usesAlpha, escape: escape)
             }
         }
         return events
     }
 
-    private func cellEvents(
-        _ cell: Cell, phase: Int, isFirst: Bool, in window: Range<Int>, stroke: Stroke, look: Look, usesAlpha: Bool, escape: (String) -> String
-    ) -> [KaraokeAnimatedEvent] {
+    /// 20b: a line with more events than this is counted before the rest of it is written.
+    private static let countsAhead = 600
+
+    /// The bands that a part of a syllable is drawn in, with one event for each, and what they are made from.
+    private func cellBands(
+        _ cell: Cell, phase: Int, in window: Range<Int>, stroke: Stroke, look: Look, usesAlpha: Bool
+    ) -> (shot: Shot, inks: [Ink]?, bands: [Band?]) {
         let isSung = phase == 1, isNext = phase == 0 || stroke.paint == .next
         var shot = Shot(window: window, isLead: phase == 0, isNext: isNext, usesAlpha: usesAlpha, reach: cell.reach, stroke: stroke, isFree: cell.motion.isFree)
         shot.showsNext = isNext || isSung && fill == .kf && !stroke.isInstant
-        let inks = letterInks(of: cell, shot, look: look), sweep = stroke.isInstant ? nil : cell.sweep
+        let inks = letterInks(of: cell, shot, look: look)
         shot.hasInks = inks != nil
         shot.veils = cell.motion.veils.filter { $0.window.overlaps(window) }
+        return (shot, inks, bands(look, shot, cell: isSung ? cell : nil, slices: slices(cell, shot, look: look), motion: cell.motion))
+    }
+
+    private func cellEvents(
+        _ cell: Cell, phase: Int, isFirst: Bool, in window: Range<Int>, stroke: Stroke, look: Look, usesAlpha: Bool, escape: (String) -> String
+    ) -> [KaraokeAnimatedEvent] {
+        let isSung = phase == 1, isNext = phase == 0 || stroke.paint == .next, sweep = stroke.isInstant ? nil : cell.sweep
+        var (shot, inks, bands) = cellBands(cell, phase: phase, in: window, stroke: stroke, look: look, usesAlpha: usesAlpha)
         let isTimed = isSung && isFirst && look.colors != nil && stroke.hasTime, time = sweep?.lengthCs ?? window.count / 10, name = stroke.isInstant ? "\\k" : fill.tag
         func written(_ inks: [Ink]?) -> String {
             let text = inks.map { inks in
@@ -564,7 +589,7 @@ struct KaraokeLineAnimator {
             return (sweep.startCs > 0 ? "{\\k\(sweep.startCs)}" : "") + (inks == nil ? "{\(name)\(time)}" : "") + text
         }
         // 19n: letters with colors in both directions have others in each band.
-        let usualText = written(inks), bands = bands(look, shot, cell: isSung ? cell : nil, slices: slices(cell, shot, look: look), motion: cell.motion)
+        let usualText = written(inks)
         let hasBoth = inks != nil && animation.gradient?.mode.isAcross == true && bands.count > 1
         return bands.enumerated().map { number, band in
             let text = hasBoth ? written(letterInks(of: cell, shot, look: look, across: Double(number) / Double(bands.count - 1))) : usualText

@@ -206,6 +206,7 @@ struct KaraokeIconImportTests {
         #expect(item.use == "the ball" && shelf.saved.isEmpty)
         await item.convert()
         studio.step { item.finish() }
+        await shelf.finishSaving()
         #expect(shelf.saved.map(\.name) == ["Dot"] && (try? store.load())?.map(\.name) == ["Dot"] && undo.undoActionName == "Add Icon")
         let dot = try #require(item.result?.icon)
         #expect(shelf.add(dot).name == "Dot" && shelf.saved.count == 1, "The same one is there already")
@@ -213,6 +214,7 @@ struct KaraokeIconImportTests {
         paw.setColor("#112233", ofLayer: 0)
         #expect(shelf.add(paw).name == "Cat Paw Stamp 2", "The names of the app stay with its own icons")
         undo.undo()
+        await shelf.finishSaving()
         #expect(shelf.saved.isEmpty && (try? store.load())?.isEmpty == true)
         undo.redo()
         #expect(shelf.saved.map(\.name) == ["Cat Paw Stamp 2", "Dot"])
@@ -224,12 +226,15 @@ struct KaraokeIconImportTests {
         let next = KaraokeIconShelf()
         next.keep(in: store)
         #expect(next.saved.isEmpty, "Nothing is read before someone looks")
+        await shelf.finishSaving()
         next.read()
+        await next.finishSaving()
         #expect(next.saved == shelf.saved)
         try Data("{}".utf8).write(to: store.url)
         let damaged = KaraokeIconShelf()
         damaged.keep(in: store)
         damaged.read()
+        await damaged.finishSaving()
         #expect(damaged.saved.isEmpty && damaged.message?.isError == true)
 
         // An SVG file is an icon at once.

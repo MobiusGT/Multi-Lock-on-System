@@ -188,14 +188,14 @@ struct KaraokeEffectSlotTests {
         #expect(Song.events(other).filter(\.isShape) != shapes)
     }
 
-    @Test("A very long line has at most 400 events of shapes, on all of its syllables", arguments: KaraokeParticlePath.allCases)
+    @Test("A very long line has shapes on all of its syllables, within the events of a line", arguments: KaraokeParticlePath.allCases)
     func limit(_ path: KaraokeParticlePath) {
         let line = CueKaraoke(
             leadCs: 10, syllables: (0..<120).map { _ in .init(text: "la", durationCs: 10) },
             style: KaraokeStyle(fontSize: 12).animated(KaraokeAnimation(particles: .init(path: path, density: 1)))
         )
         let shapes = Song.events(line, end: 15_000).filter(\.isShape)
-        #expect(shapes.count <= KaraokeParticleLayer.maxEventsPerLine && shapes.count >= 300)
+        #expect(shapes.count <= KaraokeAnimation.maxEventsPerLine && shapes.count >= 300)
         #expect(shapes.contains { $0.start > 1_250 })
         for density in [0.25, 0.5, 1, 9, .nan] { #expect((1...12).contains(KaraokeParticleLayer(path: path, density: density).count(syllables: 7, limit: 400))) }
     }
@@ -250,7 +250,7 @@ struct KaraokeEffectSlotTests {
             var config = KaraokeRenderConfig()
             (config.layout, config.tagStyle, config.animation) = (layout, preset.fill ?? .kf, preset.animation)
             let events = KaraokeEngine.script(KaraokeDocument(lines: [line]), config: config).split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
-            #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name)")
+            #expect(events.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(preset.name)")
             let window = Song.window(preset.animation, end: 4_000)
             for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(preset.name): \(event)") }
             let translation = events.filter { $0.letters.contains("Blooming") }
@@ -283,7 +283,7 @@ struct KaraokeGalleryTests {
                     let karaoke = Song.karaoke(preset.animation, preset.fill ?? .kf, lead: lead, style: style), events = Song.events(karaoke, end: end, width: width, height: height)
                     let window = Song.window(preset.animation, end: end)
                     for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(event)") }
-                    #expect(events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name)")
+                    #expect(events.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(preset.name)")
                     #expect(events.count <= KaraokeAnimation.maxEventsPerLine)
                     // The line is there from its start to its end, unless its letters fall away.
                     let text = events.filter { !$0.isShape }

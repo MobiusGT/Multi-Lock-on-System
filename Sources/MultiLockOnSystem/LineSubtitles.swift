@@ -25,7 +25,9 @@ nonisolated struct LineSubtitle: Equatable, Sendable {
         ), let made = try? await ImportedKaraokeBlockEngine.reapply(block, video: video) {
             (options.importedKaraoke, isShown) = ([made.block], false)
         } else if !options.importedKaraoke.isEmpty {
-            isShown = isShown && !options.importedKaraoke.contains { $0.shows(text: cue.text, startMs: times.lowerBound, endMs: times.upperBound) }
+            isShown = isShown && !options.importedKaraoke.contains {
+                $0.shows(text: cue.text, startMs: times.lowerBound, endMs: times.upperBound, pauseBeforeMs: cue.karaoke?.pauseBeforeMs ?? 0, cueID: cue.cueID)
+            }
             // The effect of a whole song can have tens of thousands of rows, and the video of a line shows a few seconds.
             let around = max(0, times.lowerBound - 2_000)...times.upperBound + 2_000
             options.importedKaraoke = options.importedKaraoke.map { song in

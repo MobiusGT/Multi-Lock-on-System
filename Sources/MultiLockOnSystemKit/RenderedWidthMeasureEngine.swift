@@ -263,10 +263,11 @@ public enum RenderedWidthMeasureEngine: Sendable {
         return syllables.map { syllable in
             let start = syllable.prefix { $0.isWhitespace }, rest = syllable.dropFirst(start.count)
             let end = rest.reversed().prefix { $0.isWhitespace }.count, glyphs = String(rest.dropLast(end))
-            let line = libassExtent(syllable, fonts: &fonts, config: config)
+            // 20b: the height is the one of the letters. A space of another font would move the line of the letters.
+            let ink = libassExtent(glyphs, fonts: &fonts, config: config), line = glyphs.isEmpty ? libassExtent(syllable, fonts: &fonts, config: config) : ink
             return RenderedSyllableMeasurement(
                 text: glyphs, prespaceWidth: libassExtent(String(start), fonts: &fonts, config: config).width,
-                glyphWidth: libassExtent(glyphs, fonts: &fonts, config: config).width,
+                glyphWidth: ink.width,
                 postspaceWidth: libassExtent(String(rest.suffix(end)), fonts: &fonts, config: config).width, ascent: line.ascent, descent: line.descent
             )
         }

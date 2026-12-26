@@ -20,7 +20,9 @@ final class KaraokePins {
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
-        let favorites = defaults?.stringArray(forKey: Self.favoritesKey) ?? [], recent = defaults?.stringArray(forKey: Self.recentKey) ?? []
+        // 20b: a star stays on a preset of the app that has another name now.
+        func names(_ key: String) -> [String] { (defaults?.stringArray(forKey: key) ?? []).map { KaraokeAnimationPreset.renamed[$0] ?? $0 } }
+        let favorites = names(Self.favoritesKey), recent = names(Self.recentKey)
         (self.favorites, self.recent, listed) = (favorites, recent, (favorites, recent))
     }
 

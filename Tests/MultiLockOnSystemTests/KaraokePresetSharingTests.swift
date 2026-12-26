@@ -26,7 +26,7 @@ struct KaraokePresetSharingTests {
 
     // MARK: Where they are
 
-    @Test("Presets of before move from the settings into a file beside the projects, and nothing is lost when that fails") func migration() throws {
+    @Test("Presets of before move from the settings into a file beside the projects, and nothing is lost when that fails") func migration() async throws {
         let name = "mls-19j-\(UUID().uuidString)", defaults = try #require(UserDefaults(suiteName: name)), folder = try folder()
         defer { defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: folder) }
         let old = KaraokeAnimationShelf(defaults: defaults), store = KaraokePresetStore(layout: ProjectStorageLayout(baseURL: folder))
@@ -38,38 +38,48 @@ struct KaraokePresetSharingTests {
         try Data().write(to: folder.appending(path: "file"))
         let failed = KaraokeAnimationShelf(defaults: defaults)
         failed.keep(in: broken)
+        await failed.finishSaving()
         #expect(failed.saved.map(\.name) == ["Mine"] && defaults.data(forKey: KaraokeAnimationShelf.key) != nil)
 
         let shelf = KaraokeAnimationShelf(defaults: defaults)
         shelf.keep(in: store)
+        #expect(shelf.isReading && shelf.saved.map(\.name) == ["Mine"], "20b: the file is read away from the main thread")
+        await shelf.finishSaving()
         #expect(shelf.saved.map(\.name) == ["Mine"] && defaults.data(forKey: KaraokeAnimationShelf.key) == nil && shelf.message == nil)
         shelf.put(preset("Other"))
+        await shelf.finishSaving()
         let next = KaraokeAnimationShelf(defaults: defaults)
         next.keep(in: store)
+        await next.finishSaving()
         #expect(next.saved == shelf.saved && next.saved.count == 2)
 
         // A damaged file is put aside, and the next change does not write over it.
         try Data("{}".utf8).write(to: store.url)
         let damaged = KaraokeAnimationShelf(defaults: defaults)
         damaged.keep(in: store)
+        await damaged.finishSaving()
         #expect(damaged.saved.isEmpty && damaged.message?.isError == true)
         damaged.put(preset("New"))
+        await damaged.finishSaving()
         let files = try FileManager.default.contentsOfDirectory(atPath: store.url.deletingLastPathComponent().path), kept = try store.load()
         #expect(files.count == 2 && files.contains { $0.contains("damaged") } && kept?.map(\.name) == ["New"])
     }
 
-    @Test("Make, change, copy and delete are one undo step each, and each one is in the file at once") func workflow() throws {
+    @Test("Make, change, copy and delete are one undo step each, and each one is on its way to the file at once") func workflow() async throws {
         let studio = try Studio(), shelf = studio.model.subReviewTools.animations, undo = studio.undo, store = KaraokePresetStore(layout: studio.model.projectStorage)
         defer { studio.close() }
-        func names() throws -> [String] { try store.load()?.map(\.name) ?? [] }
+        func names() async throws -> [String] {
+            await shelf.finishSaving()
+            return try store.load()?.map(\.name) ?? []
+        }
         shelf.pins.toggleFavorite("Mine")
         studio.step { shelf.save(.init(fill: .ko, animation: preset("").animation), named: " Mine ", undoManager: undo) }
-        #expect(try names() == ["Mine"] && shelf.isSaved("Mine") && shelf.freeName("Mine") == "Mine Copy")
+        #expect(try await names() == ["Mine"] && shelf.isSaved("Mine") && shelf.freeName("Mine") == "Mine Copy")
         studio.step { _ = shelf.duplicate(shelf.saved[0], undoManager: undo) }
         var changed = shelf.saved[1]
         (changed.name, changed.extras) = ("Neon", KaraokePresetExtras(pack: "City", author: "Mika", tags: ["bright"]))
         studio.step { shelf.put(changed, for: "Mine Copy", undoManager: undo) }
-        #expect(try names() == ["Mine", "Neon"] && shelf.packs == ["City"] && undo.undoActionName == "Save Preset")
+        #expect(try await names() == ["Mine", "Neon"] && shelf.packs == ["City"] && undo.undoActionName == "Save Preset")
         // The effects change, and the pack and the notes stay.
         studio.step { shelf.save(.init(animation: KaraokeAnimation(beats: [.hop: .init()])), named: "Neon", undoManager: undo) }
         #expect(shelf.savedPreset(named: "Neon")?.extras?.pack == "City" && shelf.savedPreset(named: "Neon")?.animation.beats[.hop] != nil)
@@ -78,13 +88,13 @@ struct KaraokePresetSharingTests {
         (shelf.gallery.filter, shelf.gallery.search) = (.all, "bright")
         #expect(shelf.gallery.shelves(of: shelf).flatMap(\.presets).map(\.name) == ["Neon"], "Tags are found too")
         studio.step { shelf.delete(named: "Mine", undoManager: undo) }
-        #expect(try names() == ["Neon"] && undo.undoActionName == "Delete Preset")
+        #expect(try await names() == ["Neon"] && undo.undoActionName == "Delete Preset")
         for expected in [["Mine", "Neon"], ["Mine", "Neon"], ["Mine", "Mine Copy"], ["Mine"], []] {
             undo.undo()
-            #expect(try names() == expected && shelf.saved.map(\.name) == expected)
+            #expect(try await names() == expected && shelf.saved.map(\.name) == expected)
         }
         undo.redo()
-        #expect(try names() == ["Mine"])
+        #expect(try await names() == ["Mine"])
         // One of the app can be copied but never changed or deleted.
         shelf.delete(named: "Falling Sakura", undoManager: undo)
         let sakura = try #require(shelf.preset(named: "Falling Sakura"))

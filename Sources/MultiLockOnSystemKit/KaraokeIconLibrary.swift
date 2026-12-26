@@ -46,11 +46,15 @@ public struct KaraokeIconStore: Sendable, Equatable {
         }
     }
 
+    /// 20b: writes nothing that `load` would cut down or put aside. The file of before stays as it is then.
     public func save(_ icons: [CompositeVectorIcon]) throws {
+        guard icons.count <= Self.maxIcons else { throw KaraokeIconStoreError.tooMany }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(File(icons: Self.unique(icons))).write(to: url, options: .atomic)
+        let data = try encoder.encode(File(icons: Self.unique(icons)))
+        guard data.count <= Self.maxBytes else { throw KaraokeIconStoreError.tooLarge }
+        try data.write(to: url, options: .atomic)
     }
 
     /// With a name of its own for each, because a list knows them by name. The names of the app's icons stay with those.
@@ -93,5 +97,17 @@ extension CompositeVectorIcon {
             "Style: Icon,Helvetica,20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,200,200,0,0,1,0,0,5,0,0,0,1", "", "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         ] + events).joined(separator: "\n") + "\n"
+    }
+}
+
+public enum KaraokeIconStoreError: Error, Equatable, LocalizedError, Sendable {
+    case tooMany
+    case tooLarge
+
+    public var errorDescription: String? {
+        switch self {
+        case .tooMany: "My Icons can keep \(KaraokeIconStore.maxIcons) icons at most. Delete one that you no longer need."
+        case .tooLarge: "They are larger than \(KaraokeIconStore.maxBytes / 1_048_576) MB together, the most that My Icons can keep. Delete one that you no longer need."
+        }
     }
 }

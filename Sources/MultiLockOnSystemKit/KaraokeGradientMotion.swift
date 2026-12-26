@@ -11,6 +11,8 @@ extension KaraokeLineAnimator {
         guard let gradient = animation.gradient, let seconds = gradient.flowSeconds, detail.bands > 1 else { return .constant(0) }
         // As many steps as it has colors to reach, but no more than a player reads easily.
         let stops = Double(max(gradient.stops.count, gradient.outlineStops.count)), cycle = seconds * 1_000
+        // 20b: one color has nowhere to run to, and a file can say any number of seconds.
+        guard stops >= 2, seconds.isFinite, seconds > 0 else { return .constant(0) }
         let step = max(20, Int(max(cycle / (4 * (stops - 1)), Double(durationMs) / 40) / 10) * 10)
         return KaraokeTrack((0...max(1, (durationMs + step - 1) / step)).map { ($0 * step, 2 * Double($0 * step) / cycle) })
     }

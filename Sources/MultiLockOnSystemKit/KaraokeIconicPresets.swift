@@ -18,6 +18,9 @@ extension KaraokeAnimationPreset {
         return Self(name: title, fill: .kf, animation: KaraokeAnimation(choreography: choreography))
     }
 
+    /// 20b: presets of the app that have another name now, by the one that they had. Stars and the last used ones are kept by name.
+    public static let renamed = ["Silver Instinct": "Silver Surge", "Positron Cannon Sweep": "Emerald Charge Cannon Sweep"]
+
     static let iconicPresets: [KaraokePresetCategory: [Self]] = [
         .mechaFields: [
             iconic("Amber Ripple Pulse", .octagonalBarrier, .ripplePulse),
@@ -36,7 +39,7 @@ extension KaraokeAnimationPreset {
             iconic("Crimson Fury", .powerAura, .crimsonFury, size: 120, toggle: true),
             iconic("Azure Ascension", .powerAura, .azureGod, width: 100),
             iconic("Rosefire Pulse", .powerAura, .rose, size: 90),
-            iconic("Silver Instinct", .powerAura, .silverInstinct, width: 100, toggle: true),
+            iconic("Silver Surge", .powerAura, .silverInstinct, width: 100, toggle: true),
             iconic("Pearl Feather Drift", .seraphPlume),
             iconic("The Hour Stands Still", .timeStopGears),
             iconic("Monolith Horizon", .domainHorizon),
@@ -45,7 +48,7 @@ extension KaraokeAnimationPreset {
             iconic("Manga Speed Burst", .mangaImpact),
         ],
         .epicSweeps: [
-            scene("Positron Cannon Sweep", .hyperBeamSweep, palette: .positronCannon, emitter: .cannon, sweep: .leftToRight),
+            scene("Emerald Charge Cannon Sweep", .hyperBeamSweep, palette: .positronCannon, emitter: .cannon, sweep: .leftToRight),
             scene("Azure Wave Reversal", .hyperBeamSweep, palette: .azureWave, emitter: .chargeOrb, sweep: .rightToLeft),
             scene("Crimson Gold Clash", .hyperBeamSweep, palette: .crimsonGold, emitter: .cannon, sweep: .twinClash),
             scene("Magenta Orbital Strike", .hyperBeamSweep, palette: .magentaParticle, emitter: .chargeOrb, sweep: .orbitalDrop),

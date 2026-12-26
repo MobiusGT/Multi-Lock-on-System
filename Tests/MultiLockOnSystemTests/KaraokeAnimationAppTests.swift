@@ -185,7 +185,8 @@ struct KaraokeAnimationVideoTests {
                 #expect(size.width <= 832 && size.height <= 528, "It fits the smallest window: \(size)")
             }
             // Each syllable has events of its own, and the line plays as soon as they are on the video.
-            model.subReviewTools.animations.gallery.search = "Pop & Hop"
+            // Many presets have a pop and a hop, so the search names the shelf too.
+            model.subReviewTools.animations.gallery.search = "Pop & Hop More Combinations"
             try await page.press("Pop & Hop") { player.isPlaying }
             #expect(model.subReviewTools.animations.draft?.choice.animation == KaraokeAnimationPreset.combos[2].animation)
             try await page.wait("Its syllables") { rects().count >= 3 }

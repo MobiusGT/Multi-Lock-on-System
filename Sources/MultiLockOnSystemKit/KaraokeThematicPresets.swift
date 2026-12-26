@@ -4,7 +4,7 @@ import Foundation
 
 extension KaraokeAnimationPreset {
     /// 32 curated presets showcasing all 4 `19x` thematic bounce guide categories and all 16 thematic karaoke / impact FX.
-    /// Zero presets enable `audioReactive` by default; all stay within `<= 400` bilingual shapes and `<= 600` events/line.
+    /// Zero presets enable `audioReactive` by default; all stay below `KaraokeEventBudget.playbackWarningThreshold` on a usual line.
     static let themedPacks: [KaraokePresetCategory: [KaraokeAnimationPreset]] = [
         .musicAndInstruments: musicPresets,
         .festivalMatsuri: matsuriPresets,

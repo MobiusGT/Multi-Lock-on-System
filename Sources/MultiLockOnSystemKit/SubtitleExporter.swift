@@ -35,6 +35,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var frameTiming: FrameTiming?
     /// 19d: timed syllables with their look. `.ass` writes them while they belong to `text`; other formats have only the text.
     public var karaoke: CueKaraoke?
+    /// 20b: the line of Sub Review that it is, so a Song Block still knows it when its times change. Nothing of it goes into a file.
+    public var cueID: UUID?
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -71,7 +73,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         signComment: String = "",
         song: SongTag = SongTag(),
         frameTiming: FrameTiming? = nil,
-        karaoke: CueKaraoke? = nil
+        karaoke: CueKaraoke? = nil,
+        cueID: UUID? = nil
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -101,6 +104,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.song = song
         self.frameTiming = frameTiming
         self.karaoke = karaoke
+        self.cueID = cueID
     }
 }
 

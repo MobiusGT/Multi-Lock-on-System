@@ -17,6 +17,13 @@ struct KaraokeAnimationEffects: View {
     var body: some View {
         let parts = browser.parts
         VStack(alignment: .leading, spacing: Space.sm) {
+            // 20b
+            if browser.warnsAboutPlayback {
+                InlineBanner(
+                    symbol: "exclamationmark.triangle.fill", title: "Heavy styling may stutter in video players", detail: Browser.playbackWarning(events: browser.events), tone: .warning,
+                    actionTitle: "Dismiss", actionHelp: "Hide this warning until the app quits"
+                ) { browser.hidesPlaybackWarning = true }
+            }
             ForEach(parts, id: \.self) { part in
                 row(.part(part), title: part.rawValue, used: part.used(in: choice), help: part.help, none: "None") { rows(of: part) }
             }
@@ -33,6 +40,7 @@ struct KaraokeAnimationEffects: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .task(id: Browser.Styling(choice)) { await browser.count(Browser.Styling(choice)) }
     }
 
     /// Closed, it says what is chosen in it.
@@ -186,7 +194,7 @@ struct KaraokeAnimationEffects: View {
             .font(.caption)
             .controlSize(.small)
             KaraokeSlotNote(
-                "A line has at most \(KaraokeParticleLayer.maxEventsPerLine) shapes and \(KaraokeAnimation.maxEventsPerLine) events in all, so a long one gets fewer on each syllable."
+                "A line has at most \(KaraokeAnimation.maxEventsPerLine.formatted()) events in all, and its effects share them, so a long one gets fewer on each syllable."
             )
         }
     }

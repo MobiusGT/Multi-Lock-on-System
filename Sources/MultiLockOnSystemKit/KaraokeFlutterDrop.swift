@@ -196,6 +196,8 @@ extension KaraokeLineAnimator {
     }
 
     /// Everything that a landing leaves behind: what it sets off, and the pollen of the letters.
+    var landsWithShapes: Bool { animation.bounceImpact != nil || animation.guideMotion?.flutterDrop != nil }
+
     func landingEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         let pollen = pollenEvents(pieces, look: look, limit: animation.bounceImpact == nil ? limit : limit / 2)
         var struck = bounceImpactEvents(pieces, look: look, limit: limit - pollen.count)

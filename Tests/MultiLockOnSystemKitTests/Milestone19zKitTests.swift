@@ -238,33 +238,33 @@ struct Milestone19zKitTests {
         )
     }
 
-    @Test("B-02: Lines of 250 events one after the other are within the limit, and events of no line are still counted together")
+    @Test("B-02: Lines of 700 events one after the other are within the limit, and events of no line are still counted together")
     func consecutiveLinesAreNotOneCluster() {
         let cues = (0..<4).map { Self.line($0 + 1, 1_000 + $0 * 2_000, 3_000 + $0 * 2_000) }
-        let script = cues.flatMap { Self.rows(250, from: $0.startMs, to: $0.endMs, style: "OP") }
+        let script = cues.flatMap { Self.rows(700, from: $0.startMs, to: $0.endMs, style: "OP") }
         #expect(Self.budgetIssues(script, cues).isEmpty)
 
         // The same rows without a line in the app: nothing but their times says what one line is.
-        let imported = Self.rows(650, from: 60_000, to: 62_000, style: "Imported")
+        let imported = Self.rows(1_650, from: 60_000, to: 62_000, style: "Imported")
         let issues = Self.budgetIssues(script + imported, cues)
         #expect(issues.count == 1)
         #expect(issues.first?.id.hasPrefix("gate-budget-ass-cluster-imported") == true)
     }
 
-    @Test("B-02: One line with 650 events is an error of its own cue")
+    @Test("B-02: One line with 5,050 events is an error of its own cue")
     func oneLineOverTheLimit() {
         let cues = [Self.line(1, 1_000, 3_000), Self.line(2, 4_000, 6_000)]
-        let issues = Self.budgetIssues(Self.rows(200, from: 1_000, to: 3_000, style: "OP") + Self.rows(650, from: 4_000, to: 6_000, style: "OP"), cues)
+        let issues = Self.budgetIssues(Self.rows(200, from: 1_000, to: 3_000, style: "OP") + Self.rows(5_050, from: 4_000, to: 6_000, style: "OP"), cues)
         #expect(issues.map(\.cueID) == [cues[1].id])
         #expect(issues.first?.severity == .error)
-        #expect(issues.first?.measuredValue == "650 / 600")
+        #expect(issues.first?.measuredValue == "5050 / 5000")
     }
 
     @Test("B-02: Rows of a Song Block are counted there and not again as a cluster of the script")
     func songBlockRowsAreNotCountedTwice() {
         let lines = (0..<3).map { ImportedKaraokeLine(event: KaraokeScriptEvent(startMs: 1_000 + $0 * 2_000, endMs: 3_000 + $0 * 2_000, style: "OP", text: "{\\k200}ka")) }
         let effects = lines.flatMap { line in
-            (0..<300).map { KaraokeScriptEvent(startMs: line.event.startMs + $0 * 5, endMs: line.event.startMs + $0 * 5 + 200, style: "OP", effect: "fx", text: "{\\an5\\pos(\($0),100)}ka") }
+            (0..<600).map { KaraokeScriptEvent(startMs: line.event.startMs + $0 * 5, endMs: line.event.startMs + $0 * 5 + 200, style: "OP", effect: "fx", text: "{\\an5\\pos(\($0),100)}ka") }
         }
         let block = ImportedKaraokeBlock(name: "OP", section: .op, scriptInfo: [], styles: [], lines: lines, effects: effects)
         let script = Self.header + effects.map { Self.row($0.startMs, $0.endMs, style: "OP", $0.text) }.joined(separator: "\n")
@@ -272,25 +272,25 @@ struct Milestone19zKitTests {
         #expect(report.issues(in: .karaokeEventBudget).isEmpty)
     }
 
-    @Test("B-03: Two lines on screen together with 350 events each stay apart by actor, by row, and when nothing tells them apart")
+    @Test("B-03: Two lines on screen together with 900 events each stay apart by actor, by row, and when nothing tells them apart")
     func pairedLinesAreNotAddedUp() {
         let actors = [Self.line(1, 1_000, 4_000, actor: "Rin"), Self.line(2, 1_000, 4_000, actor: "Len")]
         #expect(Self.budgetIssues(
-            Self.rows(350, from: 1_000, to: 4_000, style: "OP", actor: "Rin") + Self.rows(350, from: 1_000, to: 4_000, style: "OP", actor: "Len"), actors
+            Self.rows(900, from: 1_000, to: 4_000, style: "OP", actor: "Rin") + Self.rows(900, from: 1_000, to: 4_000, style: "OP", actor: "Len"), actors
         ).isEmpty)
 
         let plain = [Self.line(1, 1_000, 4_000), Self.line(2, 1_100, 4_000)]
         #expect(Self.budgetIssues(
-            Self.rows(350, from: 1_000, to: 4_000, style: "OP", y: 100) + Self.rows(350, from: 1_000, to: 4_000, style: "OP", y: 900), plain
+            Self.rows(900, from: 1_000, to: 4_000, style: "OP", y: 100) + Self.rows(900, from: 1_000, to: 4_000, style: "OP", y: 900), plain
         ).isEmpty)
-        #expect(Self.budgetIssues(Self.rows(700, from: 1_100, to: 4_000, style: "OP"), plain).isEmpty)
+        #expect(Self.budgetIssues(Self.rows(1_800, from: 1_100, to: 4_000, style: "OP"), plain).isEmpty)
 
         // One of them surely has too many.
         let heavy = Self.budgetIssues(
-            Self.rows(650, from: 1_000, to: 4_000, style: "OP", actor: "Rin") + Self.rows(50, from: 1_000, to: 4_000, style: "OP", actor: "Len"), actors
+            Self.rows(1_650, from: 1_000, to: 4_000, style: "OP", actor: "Rin") + Self.rows(50, from: 1_000, to: 4_000, style: "OP", actor: "Len"), actors
         )
         #expect(heavy.map(\.cueID) == [actors[0].id])
-        #expect(!Self.budgetIssues(Self.rows(1_300, from: 1_100, to: 4_000, style: "OP"), plain).isEmpty)
+        #expect(!Self.budgetIssues(Self.rows(3_900, from: 1_100, to: 4_000, style: "OP"), plain).isEmpty)
     }
 
     @Test("B-03: A song and its translation in different styles keep their own events")

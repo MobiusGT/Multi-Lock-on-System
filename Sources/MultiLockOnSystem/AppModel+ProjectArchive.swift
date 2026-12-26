@@ -148,7 +148,7 @@ extension AppModel {
         if let activeKaraokeJob = karaokeJobUID, jobUID == nil || activeKaraokeJob == jobUID {
             persistKaraokeState()
         }
-        try subReviewTools.animations.flushPendingSaves()
+        try await subReviewTools.animations.flushPendingSaves()
 
         let sessions = sessionFiles
         await withCheckedContinuation { continuation in

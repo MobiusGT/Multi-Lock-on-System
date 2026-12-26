@@ -1820,6 +1820,19 @@ Acceptance:
 - [unit] `M20aAudioPipelineAndCacheAuditTests`, `M20aAppQueueAndShootoutAuditTests`, `StageCacheManagerTests` (`B-26`, `B-27`): `VocalShootoutController` guards every state mutation with a monotonic run token so cancelled prior runs never clobber freshly started runs and prunes old shootout run folders on start/cleanup; `StageCacheManager.purgeHeavyCache` reclaims both `stage15/vocal_isolated` and `shootout` folders while preserving manifests and JSON cues.
 Status: done
 
+### S-144: 5,000-Event Ceiling, Playback Warning & Audit Fixes for Karaoke, `.gatx`, LRC, Hitbox and Song Blocks (`20b`)
+As a karaoke typesetter who stacks many effects on long bilingual lines, I want a line to have room for 5,000 events and a warning that I can close when players may stutter, and I want presets, lyrics files, Song Blocks, locks and vertical columns to keep what I made, so that a heavy song looks as I designed it and nothing is lost on the way to the file.
+Checkpoint: `20b`
+Screens: **Karaoke**, **Sub Review**, **Export**
+Depends: S-057, S-120, S-124, S-126, S-133, S-136, S-137, S-140, S-142
+Acceptance:
+- [unit] `Milestone20bBudgetTests`, `KaraokeEventBudgetTests`, `Milestone20bCustomizerTests` (`A-05`, `B-31` to `B-33`): a line has at most 5,000 events and shapes have no lower limit of their own. This replaces the 600 events and 400 shapes of S-120 to S-140. The Customizer shows **Heavy styling may stutter in video players** above 1,500 events, **Dismiss** hides it for the session, and nothing is blocked. The QC Gate warns above 1,500 and stops only above 5,000. Every effect takes its shapes from one account and gets a fair part of it, and a guide always keeps all layers of its icon.
+- [unit] `Milestone20bStorageTests`, `Milestone20bQueueTests` (`A-01` to `A-04`): any `[offset:]` and any time of a lyrics file stay on the clock, presets and icons are made safe before they are written and never written beyond what can be read, the glow of a line without an animation has a `\blur` of 10 at most, and files are read and written one after the other away from the main thread. An archive waits for them.
+- [unit] `Milestone20bStorageTests`, `Milestone20bSongTests`, `Milestone20bEffectTests` (`A-06`, `A-08`, `B-16`): lead-ins never part a Song Block from its lines, so nothing is exported twice and no second song appears. Lines with locked text stay out of a new song, **Make Song Block** is off when all of them are locked, and the `\kf` sweep of **Piano Key Press**, **Acoustic String Pluck** and **8-Bit Coin Collect Bounce** is never cut.
+- [unit] `Milestone20bRenderTests`, `Milestone20bEffectTests`, `Milestone20bCustomizerTests`, `Milestone20bPreviewCacheTests` (`A-11` to `A-15`, `B-29`, `B-30`): a space beside a letter of another font no longer lifts the guide off it, drawings without `\an5` start at `0 0`, a gradient without a flow stands still, every preset card keeps its picture, keeping and using an icon is one `⌘Z` step, a color picked just before its row goes is kept, scenes of a line turn with a vertical column, and Time Stop writes no change without time.
+- [unit] `Milestone20bEffectTests`, `Milestone20bCustomizerTests`, `KaraokeBouncingGuideTests` (`B-34`): six titles are new and every raw value is as before. A star or a recent use of a renamed preset stays.
+Status: done
+
 ---
 
 ## Seed Data

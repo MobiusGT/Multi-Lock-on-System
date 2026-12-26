@@ -15,6 +15,8 @@ actor KaraokePreviewThumbnailCache {
     static let maxRenders = 2
     /// Folders that stay when there are more: every preset in about eight sets of colors. 19l: there are more presets.
     static let maxFolders = 2_000
+    /// 20b: pictures at rest that stay in memory. Some 100 KB each. Every preset stays at hand, in one set of colors and more.
+    static let maxStills = 800
 
     /// One preset that is being drawn, for everybody who asked for it.
     private struct Render {
@@ -29,7 +31,9 @@ actor KaraokePreviewThumbnailCache {
     private var renders: [String: Render] = [:]
     private var running = 0
     private var queue: [CheckedContinuation<Void, Never>] = []
-    private var stills: [String: CGImage] = [:]
+    /// 20b: with when each was asked for last, so a full cache loses the oldest one and never all of them.
+    private var stills: [String: (image: CGImage, use: Int)] = [:]
+    private var uses = 0
     /// The last one was used last. Only the card under the pointer and the chosen one move.
     private var strips: [(name: String, frames: [CGImage])] = []
     private var written = 0
@@ -43,7 +47,10 @@ actor KaraokePreviewThumbnailCache {
     /// The picture at rest.
     func still(of sample: KaraokePreviewSample) async throws -> CGImage {
         let name = sample.folderName
-        if let image = stills[name] { return image }
+        if let known = stills[name] {
+            keep(known.image, name)
+            return known.image
+        }
         if let image = picture(KaraokePreviewSample.restFrame, of: name) {
             keep(image, name)
             return image
@@ -76,9 +83,9 @@ actor KaraokePreviewThumbnailCache {
     }
 
     private func keep(_ image: CGImage, _ name: String) {
-        // Some 100 KB each. Every preset stays at hand, in one set of colors.
-        if stills.count >= 400 { stills = [:] }
-        stills[name] = image
+        uses += 1
+        stills[name] = (image, uses)
+        if stills.count > Self.maxStills, let oldest = stills.min(by: { $0.value.use < $1.value.use }) { stills[oldest.key] = nil }
     }
 
     private func keep(_ frames: [CGImage], _ name: String) {

@@ -259,7 +259,7 @@ struct KaraokeChoreographyTests {
 
     // MARK: Budget and files
 
-    @Test("A line of every kind of effect at once keeps to 600 events", arguments: KaraokeLineEffect.allCases.enumerated().map(\.self))
+    @Test("A line of every kind of effect at once keeps to 5,000 events", arguments: KaraokeLineEffect.allCases.enumerated().map(\.self))
     func budget(_ number: Int, _ effect: KaraokeLineEffect) {
         let unit = CascadeUnit.allCases[number % CascadeUnit.allCases.count]
         let animation = KaraokeAnimation(

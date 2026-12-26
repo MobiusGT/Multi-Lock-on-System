@@ -89,7 +89,7 @@ import Testing
 
     // MARK: Limits
 
-    @Test("Every preset stays a script that a player can read, with at most 600 events, however loud the line is", arguments: [KaraokeStyle(), KaraokeStyle.presets[1]])
+    @Test("Every preset stays a script that a player can read, with at most 5,000 events, however loud the line is", arguments: [KaraokeStyle(), KaraokeStyle.presets[1]])
     func presets(_ style: KaraokeStyle) {
         let config = KaraokeAudioReactiveConfig(driver: .both, sensitivity: 2, floor: 0.25, ceiling: 2)
         for (number, preset) in KaraokeAnimationPreset.curated.enumerated() {
@@ -98,12 +98,12 @@ import Testing
             var karaoke = Song.karaoke(animation, preset.fill ?? .kf, style: style)
             karaoke.sound = [Self.sound([1]), Self.sound([0]), Self.sound([1, 0, 0.6, 0.2, 1, 0, 0.9])][number % 3]
             let events = Song.events(karaoke), window = Song.window(animation)
-            #expect(!events.isEmpty && events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name)")
+            #expect(!events.isEmpty && events.count <= KaraokeAnimation.maxEventsPerLine && events.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(preset.name)")
             for event in events { #expect(Song.problems(event, start: window.lowerBound, end: window.upperBound) == [], "\(preset.name): \(event)") }
         }
     }
 
-    @Test("A long and loud line with every slot has no more than 600 events", arguments: [14, 40, 100]) func most(_ count: Int) {
+    @Test("A long and loud line with every slot has no more than 5,000 events", arguments: [14, 40, 100]) func most(_ count: Int) {
         let animation = KaraokeAnimation(
             beats: [.pop: .init(intensity: 1.5), .glow: .init(intensity: 1.5)], fillEffect: .dualLayerGlow, particles: .init(path: .radialBurst, density: 1, scale: 2), gradient: .init(.gold),
             popReturn: .init(PopReturnVariant.allCases[0]), glowOutline: .init(GlowOutlineVariant.allCases[0]), backdrop: .init(),
@@ -112,7 +112,7 @@ import Testing
         var karaoke = CueKaraoke(leadCs: 20, syllables: (0..<count).map { _ in .init(text: "la", durationCs: 20) }, style: KaraokeStyle(fontSize: 20).animated(animation))
         karaoke.sound = KaraokeSoundEnvelope(startMs: 0, loudness: [Double](repeating: 1, count: 2_000), accents: [Double](repeating: 1, count: 2_000))
         let events = Song.events(karaoke, end: 2_000 + 200 * count)
-        #expect(events.count <= 600 && events.contains(where: \.isShape), "\(events.count)")
+        #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.contains(where: \.isShape), "\(events.count)")
     }
 
     // MARK: The Karaoke page and songs

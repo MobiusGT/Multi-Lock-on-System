@@ -441,7 +441,8 @@ struct KaraokeSungLine {
         let left = limit - rows.count, pieces = layout.letters.pieces, isWhole = parts.count == 1 && !hasRuby
         for number in parts.indices {
             let own = isWhole ? pieces : pieces.filter { entries[$0.syllable].part == number }
-            rows += draw(parts[number], own, isWhole: isWhole, isFirst: number == 0, limits: (max(1, left * own.count / max(1, pieces.count)), KaraokeParticleLayer.maxEventsPerLine * own.count / max(1, pieces.count)))
+            let room = max(1, left * own.count / max(1, pieces.count))
+            rows += draw(parts[number], own, isWhole: isWhole, isFirst: number == 0, limits: (room, room))
         }
         return rows
     }

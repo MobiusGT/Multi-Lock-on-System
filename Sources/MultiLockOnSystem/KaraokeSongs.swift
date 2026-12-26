@@ -222,7 +222,7 @@ extension AppModel {
     func songLocks(_ song: ImportedKaraokeBlock, of episode: UUID) -> [UUID: CueLockFlags] {
         guard episode != KaraokeSongShelf.looseEpisode else { return [:] }
         return song.locks(from: fetchCues(for: episode).filter { !$0.cueLocks.isEmpty }.map {
-            .init(text: $0.editedText, startMs: $0.startMs, endMs: $0.endMs, locks: $0.cueLocks)
+            .init(text: $0.editedText, startMs: $0.startMs, endMs: $0.endMs, locks: $0.cueLocks, pauseBeforeMs: $0.karaoke?.pauseBeforeMs ?? 0, cueID: $0.uid)
         })
     }
 
@@ -543,12 +543,13 @@ extension AppModel {
     }
 
     /// Makes a song of lines that were timed in Sub Review. The lines stay there; an export shows the song in their place. A line without
-    /// syllable times gets even ones.
+    /// syllable times gets even ones. 20b: lines with locked text are left out and stay as they are.
     func makeKaraokeSong(from lines: Set<UUID>, with choice: KaraokeTemplateChoice, undoManager: UndoManager?) {
         let cues = lines.compactMap { fetchCue(uid: $0) }.sorted { ($0.startMs, $0.index) < ($1.startMs, $1.index) }
         guard flushPendingCueEdits(), let episode = cues.first?.jobUID, let options = lineSubtitleOptions(of: episode) else { return }
         let (fill, style) = (subReviewTools.tagStyle, subReviewTools.style.animated(.none))
-        let sung = cues.filter { !$0.isNoise && !$0.isDualSpeaker }.map { cue in
+        let locked = cues.count { $0.cueLocks.isTextLocked }
+        let sung = cues.filter { !$0.isNoise && !$0.isDualSpeaker && !$0.cueLocks.isTextLocked }.map { cue in
             var line = ExportableSubtitleCue(record: cue)
             if line.karaoke?.fits(cue.editedText) != true {
                 line.karaoke = CueKaraoke(evenly: cue.editedText, durationMs: cue.endMs - cue.startMs, tagStyle: fill, style: style)
@@ -559,14 +560,14 @@ extension AppModel {
         guard var song = ImportedKaraokeBlock(
             cues: sung, preset: choice.preset, primaryHex: choice.primaryHex, accentHex: choice.accentHex,
             name: section == .none ? "Song" : section.shortTitle, section: section, options: options
-        ) else { return reportTool("No line to make a song of", on: lines) }
+        ) else { return reportTool(CueToolResult(skippedLocked: locked).message("", nothing: "No line to make a song of"), on: lines) }
+        let all = cues.map { ExportableSubtitleCue(record: $0) }
         Task { [weak self, weak undoManager] in
             guard let self else { return }
             await loadKaraokeSongs(of: episode)
             let known = karaokeSongs(of: episode)
             // The same lines once more are the same song with another template.
-            let own = Set(song.lines.map { "\($0.startMs) \($0.text)" })
-            if let same = known.first(where: { !$0.lines.isEmpty && $0.lines.allSatisfy { own.contains("\($0.startMs) \($0.text)") } }) {
+            if let same = known.first(where: { $0.consists(of: all) }) {
                 (song.id, song.name) = (same.id, same.name)
             } else {
                 let names = Set(known.map(\.name)), base = song.name
@@ -576,8 +577,8 @@ extension AppModel {
                     number += 1
                 }
             }
-            makeEffect(of: song, for: episode, name: "Make Song Block", undoManager: undoManager) { [weak self] text, _ in
-                self?.reportTool(text, on: lines)
+            makeEffect(of: song, for: episode, name: "Make Song Block", undoManager: undoManager) { [weak self] text, isError in
+                self?.reportTool(locked > 0 && !isError ? "\(text) \(CueToolResult(skippedLocked: locked).message("", nothing: ""))." : text, on: lines)
             }
         }
     }

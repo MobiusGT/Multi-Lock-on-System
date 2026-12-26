@@ -26,7 +26,7 @@ struct Milestone19uKitTests {
     @Test("Everything new comes after everything old, and the shelves show all of it")
     func catalog() {
         let presets = KaraokePresetCategory.elementsAndStage.flatMap(\.presets), signatures = presets.flatMap(\.animation.signatures), stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 37 && KaraokeAnimationPreset.curated[390..<427] == presets[...] && KaraokePreviewSample.version == 10)
+        #expect(presets.count == 37 && KaraokeAnimationPreset.curated[390..<427] == presets[...] && KaraokePreviewSample.version == 11)
         #expect(KaraokeSignatureFXKind.allCases[35] == .mangaImpact && Self.kinds.count == 9 && Self.kinds.allSatisfy { $0.category == .creative })
         #expect(KaraokeWholeLineTransition.allCases[20] == .battleShutter && Self.cuts == [.balloonFloatPop, .splitFlapBoard, .paperPlaneFold, .cardFlip, .velvetCurtain])
         #expect(KaraokeSignatureOption.allCases.suffix(2) == [.popAndVanish, .colorReveal] && KaraokePresetCategory.allCases[36..<39] == KaraokePresetCategory.elementsAndStage[...])
@@ -55,7 +55,7 @@ struct Milestone19uKitTests {
     @Test("Every style is drawn the same way each time, in its limits, and never twice in a row with the same drawing", arguments: KaraokeElementStyle.all)
     func style(_ style: KaraokeElementStyle) {
         let animation = KaraokeAnimation(signatures: [.init(.elementalForce, element: style)]).varied
-        #expect(animation.variation != nil && animation.usesIconicArt)
+        #expect(animation.variation != nil && animation.signatures.contains(where: \.kind.hasIconicArt))
         for fill in [KaraokeTagStyle.k, .kf, .ko] {
             let karaoke = Song.karaoke(animation, fill), script = Song.script(karaoke), window = Song.window(animation), events = Song.events(karaoke)
             #expect(PlayerRules.problems(script, width: 1_920, height: 1_080) == [] && script == Song.script(karaoke), "\(style)")
@@ -154,7 +154,7 @@ struct Milestone19uKitTests {
             let karaoke = Song.karaoke(animation, fill), script = Song.script(karaoke), window = Song.window(animation), shapes = Song.events(karaoke).filter(\.isShape)
             #expect(PlayerRules.problems(script, width: 1_920, height: 1_080) == [] && !script.contains("clip(m") && script == Song.script(karaoke), "\(kind)")
             #expect(Song.events(karaoke).allSatisfy { Song.problems($0, start: window.lowerBound, end: window.upperBound) == [] }, "\(kind)")
-            #expect(shapes.contains { $0.end <= 170 } && shapes.contains { $0.start >= 330 } && shapes.count <= 400, "\(kind) \(shapes.count)")
+            #expect(shapes.contains { $0.end <= 170 } && shapes.contains { $0.start >= 330 } && shapes.count <= KaraokeAnimation.maxEventsPerLine, "\(kind) \(shapes.count)")
         }
     }
 
@@ -195,23 +195,23 @@ struct Milestone19uKitTests {
             for (x, y) in [(1_280, 720), (1_920, 1_080), (3_840, 2_160)] {
                 let script = Song.script(karaoke, width: x, height: y)
                 #expect(PlayerRules.problems(script, width: x, height: y) == [] && script == Song.script(karaoke, width: x, height: y), "\(preset.name)")
-                #expect(script.contains("\\p1}") && script.count(of: "\\p1}") <= 400, "\(preset.name)")
+                #expect(script.contains("\\p1}") && script.count(of: "\\p1}") <= KaraokeAnimation.maxEventsPerLine, "\(preset.name)")
             }
             for layout in KaraokeLayoutMode.allCases {
                 let events = Self.page(preset.animation, layout), shapes = events.count(where: \.isShape)
-                #expect((1...400).contains(shapes) && events.count <= 600 && events.contains { !$0.isShape }, "\(preset.name) \(layout): \(shapes) / \(events.count)")
+                #expect((1...KaraokeAnimation.maxEventsPerLine).contains(shapes) && events.count <= KaraokeAnimation.maxEventsPerLine && events.contains { !$0.isShape }, "\(preset.name) \(layout): \(shapes) / \(events.count)")
                 #expect(events.allSatisfy { PlayerRules.problems($0).isEmpty }, "\(preset.name) \(layout)")
             }
         }
     }
 
-    @Test("All new effects at once, with particles and confetti, share the 400 shapes of a long bilingual line")
+    @Test("All new effects at once, with particles and confetti, share the events of a long bilingual line")
     func sharedBudget() {
         var animation = KaraokeAnimation(particles: .init(density: 1), signatures: Self.kinds.map { KaraokeSignatureFX($0) } + [.init(.powerAura)])
         animation.lineTransition = .init(entry: .balloonFloatPop, exit: .cardFlip, encoreConfetti: true)
         for layout in KaraokeLayoutMode.allCases {
             let events = Self.page(animation, layout), shapes = events.count(where: \.isShape)
-            #expect((1...400).contains(shapes) && events.count <= 600 && events.contains { !$0.isShape }, "\(layout) \(shapes) / \(events.count)")
+            #expect((1...KaraokeAnimation.maxEventsPerLine).contains(shapes) && events.count <= KaraokeAnimation.maxEventsPerLine && events.contains { !$0.isShape }, "\(layout) \(shapes) / \(events.count)")
         }
         // Next to an effect of before, both of them are there.
         let pair = Self.shapes(.init(signatures: [.init(.powerAura), .init(.elementalForce, element: .hexShardFreeze)])).map(\.text).joined()

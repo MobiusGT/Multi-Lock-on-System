@@ -76,7 +76,7 @@ struct KaraokeBrowserTests {
         browser.search = "nothing like this"
         #expect(browser.parts.isEmpty)
         browser.search = ""
-        #expect(browser.parts.count == 11 && browser.isOpen(.part(.beat)) && !browser.isOpen(.part(.exit)), "As it was before the search")
+        #expect(browser.parts == KaraokeEffectBrowser.Part.allCases && browser.isOpen(.part(.beat)) && !browser.isOpen(.part(.exit)), "As it was before the search")
 
         browser.open(for: plain)
         #expect(browser.isOpen(.part(.entrance)) && browser.isOpen(.group(.entrance(.fades))) && !browser.isOpen(.part(.beat)))

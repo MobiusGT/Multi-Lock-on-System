@@ -109,7 +109,7 @@ struct Milestone19xKitTests {
     }
 
     @Test(
-        "All 16 thematic FX have 4 distinct CC0 silhouettes, zero adjacent repeats, deterministic variation, PlayerRules compliance, bilingual <= 400 shapes & <= 600 events, and .gatx parity",
+        "All 16 thematic FX have 4 distinct CC0 silhouettes, zero adjacent repeats, deterministic variation, PlayerRules compliance, bilingual <= 5,000 events, and .gatx parity",
         arguments: KaraokeThematicFXKind.activeCases
     )
     func allThematicFXDeterminismBudgetAndRules(_ kind: KaraokeThematicFXKind) throws {
@@ -147,10 +147,10 @@ struct Milestone19xKitTests {
             }
         }
 
-        // Bilingual 38-syllable stress cap: <= 400 shapes & <= 600 total events
+        // Bilingual 38-syllable stress cap: <= 5,000 events
         let bilingual = Self.bilingualEvents(animA, syllables: 38)
         #expect(bilingual.count <= KaraokeAnimation.maxEventsPerLine, "\(kind.rawValue) bilingual events: \(bilingual.count)")
-        #expect(bilingual.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(kind.rawValue) bilingual shapes: \(bilingual.count(where: \.isShape))")
+        #expect(bilingual.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(kind.rawValue) bilingual shapes: \(bilingual.count(where: \.isShape))")
 
         // .gatx round-trip
         let preset = KaraokeAnimationPreset(name: "Thematic \(kind.title)", fill: .kf, animation: animA)
@@ -201,7 +201,7 @@ struct Milestone19xKitTests {
         #expect(presets.count == 32)
         #expect(KaraokeAnimationPreset.curated.count == 459)
         #expect(KaraokeAnimationPreset.curated.suffix(32) == presets[...])
-        #expect(KaraokePreviewSample.version == 10)
+        #expect(KaraokePreviewSample.version == 11)
         #expect(Set(presets.map(\.name)).count == 32)
         #expect(Set(presets.map(\.animation)).count == 32)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
@@ -225,10 +225,10 @@ struct Milestone19xKitTests {
             }
             #expect(PlayerRules.problems(KaraokePreviewSample(preset).script, width: 1_280, height: 720) == [], "\(preset.name) preview")
 
-            // Bilingual 38-syllable line stays <= 400 shapes and <= 600 events
+            // Bilingual 38-syllable line stays <= 5,000 events
             let bilingual = Self.bilingualEvents(preset.animation, syllables: 38)
             #expect(bilingual.count <= KaraokeAnimation.maxEventsPerLine, "\(preset.name) bilingual events: \(bilingual.count)")
-            #expect(bilingual.count(where: \.isShape) <= KaraokeParticleLayer.maxEventsPerLine, "\(preset.name) bilingual shapes: \(bilingual.count(where: \.isShape))")
+            #expect(bilingual.count(where: \.isShape) <= KaraokeAnimation.maxEventsPerLine, "\(preset.name) bilingual shapes: \(bilingual.count(where: \.isShape))")
 
             let gatx = try KaraokeGATXCodec.encode(KaraokeGATXCodec.Document(preset))
             let readBack = try KaraokeGATXCodec.decode(gatx)

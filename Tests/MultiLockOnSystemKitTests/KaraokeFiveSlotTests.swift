@@ -362,15 +362,15 @@ struct KaraokeEventBudgetTests {
     private static func check(_ count: Int, _ animation: KaraokeAnimation, _ style: KaraokeStyle, _ name: String) {
         let line = CueKaraoke(leadCs: 60, syllables: (0..<count).map { _ in .init(text: "tsuru", durationCs: 20) }, tagStyle: .kf, style: style.animated(animation))
         let end = 2_000 + count * 200, events = Song.events(line, end: end)
-        #expect(events.count <= 600 && !events.isEmpty, "\(name): \(events.count)")
+        #expect(events.count <= KaraokeAnimation.maxEventsPerLine && !events.isEmpty, "\(name): \(events.count)")
         for event in events { #expect(Song.problems(event, end: end / 10) == [], "\(name): \(event)") }
         // Its text always stays.
         #expect(events.filter { !$0.isShape }.map(\.letters).joined().count { $0 == "t" } >= count, "\(name)")
     }
 
-    @Test("All slots together never make more than 600 events for a line, and its text stays", arguments: BackdropPopVariant.allCases.indices)
+    @Test("All slots together never make more than 5,000 events for a line, and its text stays", arguments: BackdropPopVariant.allCases.indices)
     func cap(_ number: Int) {
-        #expect(KaraokeAnimation.maxEventsPerLine == 600)
+        #expect(KaraokeAnimation.maxEventsPerLine == 5_000 && KaraokeEventBudget.hardEventCeiling == 5_000 && KaraokeEventBudget.playbackWarningThreshold == 1_500)
         let physics = PopOffPhysics.allCases[number % 6], variant = BackdropPopVariant.allCases[number], path = KaraokeParticlePath.allCases[number % 11]
         // A glow is a second text below the first one.
         let style = number.isMultiple(of: 2) ? KaraokeStyle(fontSize: 24) : KaraokeStyle.presets[1]
@@ -387,16 +387,16 @@ struct KaraokeEventBudgetTests {
         }
         let animation = KaraokeAnimation(beats: [.pop: usual], particles: .init(path: .radialBurst, density: 0.5), gradient: .init(.gold))
         func bands(_ events: [ScriptEvent]) -> Int { events.filter { !$0.isShape && $0.start == 100 + 20 + 20 }.count { $0.text.contains("\\kf20") } }
-        let few = line(7, animation), many = line(32, animation)
+        let few = line(7, animation), many = line(266, animation)
         #expect(bands(few) == 8 && few.count(where: \.isShape) == 7 * 6)
-        #expect(bands(many) == 4 && many.count(where: \.isShape) == 32 * 6 && many.count <= 600)
+        #expect(bands(many) == 4 && many.count(where: \.isShape) == 266 * 6 && many.count <= KaraokeAnimation.maxEventsPerLine)
         // With more syllables than that, each still has some.
-        let crowd = line(100, animation), last = crowd.filter(\.isShape).map(\.start).max() ?? 0
-        #expect(crowd.count <= 600 && last > 100 + 90 * 20)
+        let crowd = line(700, animation), last = crowd.filter(\.isShape).map(\.start).max() ?? 0
+        #expect(crowd.count <= KaraokeAnimation.maxEventsPerLine && last > 100 + 680 * 20)
         #expect(KaraokeLineAnimator.Detail.ladder.map(\.bands) == [.max, 8, 4, 4, 4, 1, 1])
     }
 
-    @Test("On the Karaoke page, lyrics, ruby and translation share the 600 events of a line", arguments: KaraokeLayoutMode.allCases)
+    @Test("On the Karaoke page, lyrics, ruby and translation share the 5,000 events of a line", arguments: KaraokeLayoutMode.allCases)
     func page(_ layout: KaraokeLayoutMode) {
         for (count, animation) in [(5, Self.heavy(.windScatter, .equalizerBars, .radialBurst)), (14, Self.heavy(.gravityArcDrop, .hollowExpandingRipple, .sineRibbon))] {
             let syllables = (0..<count).map { KaraokeSyllable(text: "花", romaji: "hana", durationCs: 20, spaceBefore: $0.isMultiple(of: 2)) }
@@ -406,7 +406,7 @@ struct KaraokeEventBudgetTests {
             var config = KaraokeRenderConfig()
             (config.layout, config.animation, config.glowColorHex, config.glowSize) = (layout, animation, "#FF00FF", 6)
             let events = KaraokeEngine.script(KaraokeDocument(lines: [line]), config: config).split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }.map(ScriptEvent.init)
-            #expect(events.count <= 600 && events.contains { !$0.isShape && !$0.letters.isEmpty }, "\(count): \(events.count)")
+            #expect(events.count <= KaraokeAnimation.maxEventsPerLine && events.contains { !$0.isShape && !$0.letters.isEmpty }, "\(count): \(events.count)")
             for event in events { #expect(Song.problems(event, end: 200 + count * 20) == [], "\(event)") }
         }
     }
@@ -418,7 +418,7 @@ struct KaraokeEventBudgetTests {
         #expect(KaraokeAnimation(beats: [.glitchSlice: usual]).complexity(fill: .k) == .heavy)
         #expect(KaraokeAnimation(gradient: .init(.fire), popOff: .init()).complexity(fill: .kf) == .heavy)
         #expect(KaraokeAnimation(gradient: .init(.fire)).complexity(fill: .kf) == .medium && KaraokeAnimation(backdrop: .init(variant: .popAndHold)).complexity(fill: .kf) == .medium)
-        #expect(Self.heavy(.gravityArcDrop, .hollowExpandingRipple, .sineRibbon).usualEventCount(fill: .kf) <= 600)
+        #expect(Self.heavy(.gravityArcDrop, .hollowExpandingRipple, .sineRibbon).usualEventCount(fill: .kf) <= KaraokeAnimation.maxEventsPerLine)
     }
 }
 

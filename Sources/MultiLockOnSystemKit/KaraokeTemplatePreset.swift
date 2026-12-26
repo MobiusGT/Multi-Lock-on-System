@@ -146,7 +146,7 @@ extension ImportedKaraokeBlock {
             let actor = cue.speakerLabel.components(separatedBy: CharacterSet(charactersIn: ",").union(.newlines)).joined(separator: " ")
             return ImportedKaraokeLine(event: KaraokeScriptEvent(
                 isComment: true, startMs: start, endMs: end, style: style, actor: actor, effect: "karaoke", text: karaoke.sourceText
-            ))
+            ), sourceCueID: cue.cueID)
         }
         self.init(
             name: name.isEmpty ? preset.title : name, section: section,

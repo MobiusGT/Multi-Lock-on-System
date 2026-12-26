@@ -100,7 +100,7 @@ struct Milestone19sKitTests {
 
     @Test("PreExportQCEngine catches over-budget karaoke lines, >10 blur, animated vector clip, missing fonts, overlaps, empty/zero cues, unresolved [Sxx], and out-of-order timestamps")
     func preExportQCDetectsAllViolations() {
-        // Build an ASS script with >600 karaoke events on one line, \blur14, and \t(\clip(m ...))
+        // Build an ASS script with >5,000 karaoke events on one line, \blur14, and \t(\clip(m ...))
         var assLines = [
             "[Script Info]",
             "ScriptType: v4.00+",
@@ -112,7 +112,7 @@ struct Milestone19sKitTests {
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         ]
-        for i in 0..<605 {
+        for i in 0..<5_005 {
             let tag = i == 0 ? "{\\blur14\\t(0,200,\\clip(m 0 0 l 100 0 100 100 0 100))}" : "{\\p1\\an5\\pos(100,100)}"
             assLines.append("Dialogue: 0,0:00:01.00,0:00:04.00,Karaoke-Romaji,,0,0,0,fx,\(tag)m 0 0 l 4 4")
         }

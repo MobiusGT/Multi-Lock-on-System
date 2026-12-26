@@ -164,7 +164,7 @@ private func heights(_ rows: [KaraokeScriptEvent]) -> [Double] {
         #expect(block.lines.allSatisfy { !$0.text.contains("♦") && !$0.text.contains("♥") }, "The lyrics stay as they are")
     }
 
-    @Test("A line with everything keeps to 600 events") func budget() async throws {
+    @Test("A line with everything keeps to 5,000 events") func budget() async throws {
         var block = try Duet.song()
         block.lines[0].event.text = (0..<40).map { #"{\k7}\#(["ka", "mi", "to "][$0 % 3])"# }.joined()
         let heavy = KaraokeAnimation(

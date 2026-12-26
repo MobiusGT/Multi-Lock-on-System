@@ -91,7 +91,10 @@ final class KaraokeAnimationShelf {
     @ObservationIgnored var previews = KaraokePreviewThumbnailCache(layout: nil)
     @ObservationIgnored private let defaults: UserDefaults?
     /// 19j: the file of the saved presets. Without one they are in the settings, as they were before.
-    @ObservationIgnored private var store: KaraokePresetStore?
+    @ObservationIgnored private var files: KaraokeFileQueue<[KaraokeAnimationPreset]>?
+    /// 20b: whether the file is still being read. What someone saves until then comes on top of it.
+    @ObservationIgnored private(set) var isReading = false
+    @ObservationIgnored private var arrived: [KaraokeAnimationPreset] = []
     @ObservationIgnored private var hasPendingPresetSave = false
 
     init(defaults: UserDefaults?) {
@@ -102,22 +105,30 @@ final class KaraokeAnimationShelf {
 
     // MARK: 19j Where they are kept
 
-    /// Reads the saved presets from their file, and moves those that are still in the settings into it.
+    /// Reads the saved presets from their file, and moves those that are still in the settings into it. 20b: away from the main thread.
     func keep(in store: KaraokePresetStore) {
-        self.store = store
-        let older = saved
-        do {
-            saved = KaraokePresetLibrary.merge(older, into: try store.load() ?? []).presets
-        } catch {
-            let folder = store.url.deletingLastPathComponent().path(percentEncoded: false)
-            message = .init(text: "Couldn’t read your saved karaoke presets, so their file was put aside in \(folder). \(error.localizedDescription)", isError: true)
+        let queue = KaraokeFileQueue<[KaraokeAnimationPreset]> { try store.save($0) } report: { [weak self, defaults] error in
+            // They stay in the settings until they are in the file.
+            if error == nil { defaults?.removeObject(forKey: Self.key) }
+            if let error { self?.message = .init(text: "Couldn’t save your karaoke presets. \(error.localizedDescription)", isError: true) }
         }
-        // They stay in the settings until they are in the file.
-        guard !older.isEmpty, (try? store.save(saved)) != nil else { return }
-        defaults?.removeObject(forKey: Self.key)
+        (files, isReading) = (queue, true)
+        queue.read({ try store.load() ?? [] }) { [weak self] found in
+            guard let self else { return }
+            isReading = false
+            switch found {
+            case .success(let presets): arrived = presets
+            case .failure(let error):
+                let folder = store.url.deletingLastPathComponent().path(percentEncoded: false)
+                message = .init(text: "Couldn’t read your saved karaoke presets, so their file was put aside in \(folder). \(error.localizedDescription)", isError: true)
+            }
+            let own = saved
+            if !arrived.isEmpty { saved = KaraokePresetLibrary.merge(own, into: arrived).presets }
+            if !own.isEmpty || queue.isWaiting { queue.save(saved) }
+        }
     }
 
-    /// Every change of the saved presets goes through here: one `⌘Z` step, kept at once.
+    /// Every change of the saved presets goes through here: one `⌘Z` step, on its way to the file at once.
     func change(_ name: String, undoManager: UndoManager? = nil, _ make: (inout [KaraokeAnimationPreset]) -> Void) {
         let old = saved
         var new = old
@@ -125,26 +136,35 @@ final class KaraokeAnimationShelf {
         guard new != old else { return }
         // What it said about the last change is over.
         (saved, message) = (new, nil)
+        if let files { files.save(new) } else { saveInSettings() }
+        let isEarly = isReading
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in
+            // What came out of the file since then stays.
+            shelf.change(name, undoManager: undoManager) { $0 = isEarly ? KaraokePresetLibrary.merge(old, into: shelf.arrived).presets : old }
+        }
+        undoManager?.setActionName(name)
+    }
+
+    private func saveInSettings() {
         do {
-            if let store { try store.save(new) } else { defaults?.set(try JSONEncoder().encode(new), forKey: Self.key) }
+            defaults?.set(try JSONEncoder().encode(saved), forKey: Self.key)
             hasPendingPresetSave = false
         } catch {
             hasPendingPresetSave = true
             message = .init(text: "Couldn’t save your karaoke presets. \(error.localizedDescription)", isError: true)
         }
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] shelf in shelf.change(name, undoManager: undoManager) { $0 = old } }
-        undoManager?.setActionName(name)
     }
 
-    /// 19s: flushes any pending or retried karaoke preset save before building a project archive.
-    func flushPendingSaves() throws {
-        guard hasPendingPresetSave else { return }
-        if let store {
-            try store.save(saved)
-        } else {
-            defaults?.set(try JSONEncoder().encode(saved), forKey: Self.key)
-        }
-        hasPendingPresetSave = false
+    /// 19s: waits for the presets and icons that are not in their files yet, and tries again what failed, before a project archive is made.
+    func flushPendingSaves() async throws {
+        if let files { try await files.flush() } else if hasPendingPresetSave { saveInSettings() }
+        try await icons.flushPendingSaves()
+    }
+
+    /// 20b: the same without another try, for the end of the app.
+    func finishSaving() async {
+        await files?.finish()
+        await icons.finishSaving()
     }
 
     /// The packs that a saved preset belongs to, by their names.

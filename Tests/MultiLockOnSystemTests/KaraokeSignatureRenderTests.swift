@@ -33,7 +33,7 @@ struct KaraokeSignatureRenderTests {
     func presets(_ category: KaraokePresetCategory) async throws {
         for preset in category.presets {
             let script = try Libass.script("kimi no koe ga", preset), times = [1.6, 1.9, 2.2, 2.5, 2.8, 3.1, 3.4], events = Self.events(script)
-            #expect(Self.problems(script) == [] && events.count <= 600)
+            #expect(Self.problems(script) == [] && events.count <= KaraokeAnimation.maxEventsPerLine)
             // What was sung is gone with some of them, so less is left at the end.
             let isGone = preset.animation.signatures.contains(where: \.changesSungText)
             for (time, frame) in zip(times, try await Libass.frames(script, at: times)) { #expect(Libass.ink(frame) > (isGone ? 500 : 1_500), "\(preset.name) at \(time): \(Libass.ink(frame))") }

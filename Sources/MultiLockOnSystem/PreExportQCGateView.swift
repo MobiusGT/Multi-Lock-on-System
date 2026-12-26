@@ -272,7 +272,7 @@ struct PreExportQCGateCard: View {
     private var infoPopover: some View {
         InfoPopoverButton(
             title: "Pre-Export & Karaoke QC Gate",
-            message: "Audits the active export payload before writing:\n\n• Karaoke & libass parity: <= 600 events/line, \\blur <= 10, zero animated vector \\clip(m …) inside \\t(…), strict font attachment check (allowSystemFontFallback: false), and non-handoff single-row karaoke overlaps.\n• Subtitle & metadata hygiene: empty or zero-duration cues, unresolved [Sxx] MOSS speaker tags, and out-of-order timestamps.\n\nWarnings never block export. Errors explain what to fix and provide a safe override toggle."
+            message: "Audits the active export payload before writing:\n\n• Karaoke & libass parity: a warning above 1,500 events for one line and an error above 5,000, \\blur <= 10, zero animated vector \\clip(m …) inside \\t(…), strict font attachment check (allowSystemFontFallback: false), and non-handoff single-row karaoke overlaps.\n• Subtitle & metadata hygiene: empty or zero-duration cues, unresolved [Sxx] MOSS speaker tags, and out-of-order timestamps.\n\nWarnings never block export. Errors explain what to fix and provide a safe override toggle."
         )
     }
 

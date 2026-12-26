@@ -348,9 +348,17 @@ struct KaraokeShadePicker: View {
         .task(id: draft) {
             guard let draft, draft != hex else { return }
             try? await Task.sleep(for: .milliseconds(400))
-            if !Task.isCancelled { commit(draft) }
+            if !Task.isCancelled { settle() }
         }
         .onChange(of: hex) { draft = nil }
+        // 20b: a color that was picked just before it closes counts too.
+        .onDisappear(perform: settle)
+    }
+
+    private func settle() {
+        guard let shade = draft, shade != hex else { return }
+        draft = nil
+        commit(shade)
     }
 }
 

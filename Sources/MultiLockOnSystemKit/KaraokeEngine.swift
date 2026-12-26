@@ -381,8 +381,6 @@ public enum KaraokeEngine: Sendable {
                 )
                 events.append((events.count, event))
             }
-            // 19g: the texts of a line share what one line may draw. Ruby is too small for shapes.
-            let texts = (config.showRomaji ? 1 : 0) + (!drawsJapanese || blocks.isEmpty ? 0 : frame == nil ? 1 : columnCount(blocks, metrics: m))
             var parts: [(part: Part, margins: (left: Int, right: Int)?)] = []
             /// 19d-2: a part of the line that stands still, or its events with the effects of the page.
             func emit(_ part: Part, _ margins: (left: Int, right: Int)? = nil) {
@@ -427,7 +425,7 @@ public enum KaraokeEngine: Sendable {
             }
             // 19h: together they stay within what one line may draw.
             let from = centiseconds(start)
-            for (part, animated) in zip(parts, animated(parts, totalCs: max(1, centiseconds(end) - from), config: config, metrics: m, texts: texts)) {
+            for (part, animated) in zip(parts, animated(parts, totalCs: max(1, centiseconds(end) - from), config: config, metrics: m)) {
                 for (style, event) in animated {
                     let from = from - part.part.leads.inCs
                     events.append((events.count, ASSNonDialogueEvent(
@@ -585,6 +583,7 @@ extension KaraokeEngine {
         let outline: Double
         let shadow: Double
         let glow: Double
+        let glowBlur: Double
 
         init(_ config: KaraokeRenderConfig) {
             width = max(320, config.videoWidth)
@@ -609,12 +608,14 @@ extension KaraokeEngine {
             outline = clamped(config.outlineWidth, 0...24, 2.5) * scale
             shadow = clamped(config.shadowDepth, 0...24, 1) * scale
             glow = clamped(config.glowSize, 0...24, 0) * scale
+            // 20b: as wide as a player still draws it. 4K doubles what the settings say.
+            glowBlur = min(KaraokeAnimation.maxBlur, glow)
         }
 
         /// Pixels per em of Japanese text at an ASS font size.
         func unit(_ size: Int) -> Double { Double(size) * japaneseRatio }
         var columnLength: Double { Double(height - 2 * marginY) }
-        var glowTag: String { String(format: "{\\blur%.1f}", glow) }
+        var glowTag: String { String(format: "{\\blur%.1f}", glowBlur) }
     }
 
     /// Document-wide vertical column block: columns read right to left, each with a ruby lane on its right.
@@ -949,14 +950,13 @@ extension KaraokeEngine {
     // MARK: 19d-2 Animation
 
     /// 19h: the events of all texts of one line. When they are too many together, ruby and the translation get less than the lyrics.
-    /// - Parameter texts: How many of them share the shapes.
     private static func animated(
-        _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics: Metrics, texts: Int
+        _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics: Metrics
     ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
         func events(_ limit: (Part) -> Int) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
             parts.map { part, margins in
                 animated(part, totalCs: totalCs, margins: margins, config: config, metrics: metrics,
-                         particleLimit: part.style == rubyStyle ? 0 : KaraokeParticleLayer.maxEventsPerLine / max(1, texts), eventLimit: limit(part))
+                         particleLimit: part.style == rubyStyle ? 0 : limit(part), eventLimit: limit(part))
             }
         }
         let limit = KaraokeAnimation.maxEventsPerLine, all = events { _ in limit }

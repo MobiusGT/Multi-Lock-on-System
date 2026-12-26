@@ -18,8 +18,10 @@ extension KaraokeLineAnimator {
         _ kind: KaraokeWholeLineTransition, window: Range<Int>, frame: CGRect, arrival: Bool,
         pieces: [KaraokeLineLayout.Piece], top: Int, limit: Int, ghost: String
     ) -> [KaraokeAnimatedEvent] {
-        let c = animation.lineTransition ?? .init(), u = unit, w = frame.width, h = frame.height
-        var paint = KaraokeShapePass(durationMs: durationMs, unit: u, top: top)
+        // 20b: a beam knows its way down a column, and water falls along it, like the edge that it follows.
+        let turn = isVertical && kind != .hyperBeamSweep && kind != .cascadeCurtain ? KaraokeQuarterTurn(middle: CGPoint(x: frame.midX, y: frame.midY)) : nil
+        let frame = turn?.line(frame) ?? frame, c = animation.lineTransition ?? .init(), u = unit, w = frame.width, h = frame.height
+        var paint = KaraokeShapePass(durationMs: durationMs, unit: u, top: top, turn: turn)
         func at(_ x: Double, _ y: Double = 0) -> CGPoint { CGPoint(x: frame.midX + x * w, y: frame.midY + y * h) }
         func time(_ fraction: Double) -> Int { window.lowerBound + Int(Double(window.count) * fraction / 10) * 10 }
         let mid = at(0), left = at(-0.5), right = at(0.5)
@@ -69,7 +71,7 @@ extension KaraokeLineAnimator {
         case .mirrorShatter:
             paint.draw(IconicShape.ring, "#B7F9FF", window, mid, w * 0.4, h * 0.5, above: true, blur: 1.3, zoom: 3)
             if !ghost.isEmpty, time(1) > time(0) {
-                let tilt = c.mirrorSeamFlip == true ? "\\fry90" : "\\frx180\\fry180"
+                let flat = c.mirrorSeamFlip == true ? "\\fry90" : "\\frx180\\fry180", tilt = turn == nil ? flat : KaraokeQuarterTurn.first(flat)
                 paint.events.append(.init(startCs: time(0) / 10, endCs: time(1) / 10, layer: 0,
                     text: "{\\an5\\pos(\(KaraokeShapePass.point(mid)))\(tags.joined())\(tilt)\\1c&HFFE9C2&\\alpha&H80&\\t(\\alpha&HFF&)}\(ghost)"))
             }
@@ -96,10 +98,11 @@ extension KaraokeLineAnimator {
                 let target = targets[i * targets.count / count]
                 let start = time(0.68 * Double(i) / Double(count)), lock = time(0.9) - start
                 let d = max(fontSize, target.length) + 8 * u
+                let spot = turn?.line(target.center) ?? target.center
                 let snap = "\\t(0,\(lock / 2),\\fscx\(Self.pixels(d))\\fscy\(Self.pixels(d)))\\t(\(lock / 2),\(lock),\\1c&H4034FF&)"
-                paint.draw(IconicShape.bracket, "#49FF75", start..<time(0.96), target.center, d * 1.55, d * 1.55, above: true, tags: snap, fade: 20)
+                paint.draw(IconicShape.bracket, "#49FF75", start..<time(0.96), spot, d * 1.55, d * 1.55, above: true, tags: snap, fade: 20)
                 let ticks = "m 0 48 l 14 48 14 52 0 52 m 86 48 l 100 48 100 52 86 52 m 48 0 l 52 0 52 12 48 12 m 48 88 l 52 88 52 100 48 100"
-                paint.draw(ticks, "#E8FFEF", start..<time(0.96), target.center, d, d, above: true)
+                paint.draw(ticks, "#E8FFEF", start..<time(0.96), spot, d, d, above: true)
             }
             paint.draw(IconicShape.tile, "#FFFAE8", time(0.88)..<time(1), mid, w, h, above: true, alpha: "60", change: "\\1a&HFF&")
         case .starfieldJump, .dimensionalPortal:

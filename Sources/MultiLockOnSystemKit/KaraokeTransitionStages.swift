@@ -158,6 +158,9 @@ extension KaraokeLineAnimator {
                 let side: LineDirection = down ? (forward ? .up : .down) : (forward ? .left : .right)
                 veil(.edge(side), isArrival ? path : path.map { ($0.share, 1 - $0.value) })
             }
+            /// 20b: along the line and down, for a column too: down the column and to its left.
+            typealias Step = (share: Double, right: Double, down: Double)
+            func placed(_ step: Step) -> Step { isVertical ? (step.share, -step.down, step.right) : step }
             switch kind {
             case .hyperBeamSweep:
                 let sweep: Path = [(0, 0), (0.25, 0), (0.8, 1), (1, 1)]
@@ -172,17 +175,17 @@ extension KaraokeLineAnimator {
                 veil(.split(isAcross: false), isArrival ? opening : turned(opening))
             case .saberCrossCut:
                 wipe([(0, 0), (0.12, 0), (0.78, 1), (1, 1)])
-                go(isArrival ? [(0, 0, -12 * px), (1, 0, 0)] : [(0, 0, 0), (1, 0, 12 * px)])
+                go(isArrival ? [(0, 0, -12 * px), (1, 0, 0)].map(placed) : [(0, 0, 0), (1, 0, 12 * px)].map(placed))
             case .cycloneFunnel:
-                let lift = min(95 * px, max(36 * px, frame.height * 1.4))
-                let dx = (frame.midX - unitBox.midX) * 0.65
-                go(isArrival ? [(0, dx, -lift), (1, 0, 0)] : [(0, 0, 0), (1, dx, -lift)])
+                let lift = min(95 * px, max(36 * px, (isVertical ? frame.width : frame.height) * 1.4))
+                let dx = (isVertical ? frame.midY - unitBox.midY : frame.midX - unitBox.midX) * 0.65
+                go(isArrival ? [(0, dx, -lift), (1, 0, 0)].map(placed) : [(0, 0, 0), (1, dx, -lift)].map(placed))
                 motion.grow(track(isArrival ? [(0, 0.16), (1, 1)] : [(0, 1), (1, 0.12)]))
                 motion.add(\.angle, track(isArrival ? [(0, -135), (1, 0)] : [(0, 0), (1, 200)]))
                 show(isArrival ? [(0, 0), (0.4, 1)] : [(0.6, 1), (1, 0)])
             case .cascadeCurtain:
                 wipe(down: true)
-                if !isArrival { go([(0, 0, 0), (1, 0, frame.height * 0.65)]) }
+                if !isArrival { go([(0, 0, 0), (1, 0, (isVertical ? frame.width : frame.height) * 0.65)]) }
             case .mirrorShatter:
                 if config.mirrorSeamFlip == true {
                     motion.add(isVertical ? \.lean : \.spin, track(isArrival ? [(0, -90), (1, 0)] : [(0, 0), (1, 90)]))

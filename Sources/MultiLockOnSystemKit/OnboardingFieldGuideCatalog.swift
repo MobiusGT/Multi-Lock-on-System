@@ -316,7 +316,7 @@ public enum OnboardingFieldGuideCatalog: Sendable {
                     summary: "Convert artwork into multi-color ASS vector icons and share complete karaoke presets safely.",
                     bullets: [
                         "Import PNG, WebP, JPEG, or SVG files as Smooth Shapes or Pixel Sprite icons (up to 12 color layers and 400 vertices) saved locally under My Icons.",
-                        "Use icons for bouncing syllable guides, particles, or behind-syllable backdrops while staying inside the 600-event/line mpv & IINA budget.",
+                        "Use icons for bouncing syllable guides, particles, or behind-syllable backdrops while a line stays within 5,000 events. Above 1,500, a warning says that players may stutter.",
                         "Export and import .gatx preset packs stored beside Projects/ (never in disposable Cache/), with automatic validation and preview before saving."
                     ],
                     keywords: ["icon", "custom icon", "svg", "png", "webp", "pixel sprite", "gatx", "preset", "bouncing", "my icons"],
@@ -340,7 +340,7 @@ public enum OnboardingFieldGuideCatalog: Sendable {
                     title: "Pre-Export & Karaoke QC Gate + Font Portability",
                     summary: "Catch player-breaking ASS issues and missing font attachments before writing final files.",
                     bullets: [
-                        "The Pre-Export QC Gate checks the 600 events/line budget, \\blur ≤ 10, zero animated vector \\clip(m …) inside \\t(…), single-row karaoke overlaps, empty cues, and out-of-order timestamps.",
+                        "The Pre-Export QC Gate warns above 1,500 events for one karaoke line and stops above 5,000. It also checks \\blur ≤ 10, zero animated vector \\clip(m …) inside \\t(…), single-row karaoke overlaps, empty cues, and out-of-order timestamps.",
                         "Strict font portability runs libass without system font fallback so missing MKV attachments surface before release.",
                         "Unresolved [Sxx] MOSS speaker tags appear as non-blocking warnings with a one-click jump to Speaker Mapping; errors include a safe explicit override checkbox."
                     ],
