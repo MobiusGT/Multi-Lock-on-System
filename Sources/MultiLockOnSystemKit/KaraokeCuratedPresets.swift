@@ -21,6 +21,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case mechaFields, auraAndInk, epicSweeps, cinematicCuts
     // 19u
     case elementalForces, creativeSignatures, stageTransitions
+    // 19x
+    case musicAndInstruments, festivalMatsuri, spaceSkyWeather, gamingArcadeTabletop
 
     public var title: String {
         switch self {
@@ -63,6 +65,10 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .elementalForces: "Elemental Suite"
         case .creativeSignatures: "Balloons & Creative FX"
         case .stageTransitions: "Stagecraft Transitions"
+        case .musicAndInstruments: "Music & Instruments"
+        case .festivalMatsuri: "Festival & Matsuri"
+        case .spaceSkyWeather: "Space, Sky & Weather"
+        case .gamingArcadeTabletop: "Gaming & Tabletop"
         }
     }
 
@@ -85,13 +91,16 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     /// 19u: elements, balloons, seven creative effects, and what a stage can do with a line.
     public static let elementsAndStage: [KaraokePresetCategory] = [.elementalForces, .creativeSignatures, .stageTransitions]
 
+    /// 19x: Music, Japanese Festival/Matsuri, Space/Sky/Weather, and Gaming/Tabletop bounce guides & FX.
+    public static let themedPacks: [KaraokePresetCategory] = [.musicAndInstruments, .festivalMatsuri, .spaceSkyWeather, .gamingArcadeTabletop]
+
     public var presets: [KaraokeAnimationPreset] { Self.shelves[self] ?? [] }
 
     /// 19q: their shapes take turns.
     private static let shelves = Dictionary(uniqueKeysWithValues: allCases.map { category in
         let own = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
             ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]
-            ?? KaraokeAnimationPreset.iconicPresets[category] ?? KaraokeAnimationPreset.elementalCreative[category] ?? []
+            ?? KaraokeAnimationPreset.iconicPresets[category] ?? KaraokeAnimationPreset.elementalCreative[category] ?? KaraokeAnimationPreset.themedPacks[category] ?? []
         return (category, own.map { preset in
             var preset = preset
             preset.animation = preset.animation.varied
@@ -145,7 +154,7 @@ extension KaraokeAnimation {
     public func complexity(fill: KaraokeTagStyle) -> KaraokeComplexity {
         let cutsLetters = gradient?.mode == .vertical && popOff?.granularity == .singleCharacter
         return KaraokeComplexity(
-            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || (fillEffect == .bouncingBallGuide && (guideMotion?.trackKind.isActive == true || guideMotion?.impact.isActive == true || guideMotion?.flutterDrop != nil)), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
+            events: usualEventCount(fill: fill), hasShapes: particles != nil || backdrop != nil || signatures.contains(where: \.kind.hasShapes) || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || (fillEffect == .bouncingBallGuide && (guideMotion?.trackKind.isActive == true || guideMotion?.impact.isActive == true || guideMotion?.flutterDrop != nil)), hasManyClips: cutsLetters || beats[.glitchSlice] != nil
         )
     }
 }

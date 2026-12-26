@@ -200,6 +200,11 @@ struct KaraokeIconChooser: View {
         case food = "Food & Treats"
         case animals = "Animals & Creatures"
         case frames = "Frames & Bursts"
+        // 19x
+        case music = "Music & Instruments"
+        case matsuri = "Festival & Matsuri"
+        case spaceWeather = "Space, Sky & Weather"
+        case gaming = "Gaming & Tabletop"
 
         var id: String { rawValue }
     }
@@ -239,6 +244,11 @@ struct KaraokeIconChooser: View {
                     // 19w
                     if selectedGroup == .all || selectedGroup == .food { section(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons) }
                     if selectedGroup == .all || selectedGroup == .animals { section(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons) }
+                    // 19x
+                    if selectedGroup == .all || selectedGroup == .music { section(KaraokeThematicGuideTheme.music.title, KaraokeThematicGuideTheme.music.icons) }
+                    if selectedGroup == .all || selectedGroup == .matsuri { section(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
+                    if selectedGroup == .all || selectedGroup == .spaceWeather { section(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
+                    if selectedGroup == .all || selectedGroup == .gaming { section(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons) }
                     if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
                 }
                 .padding(.horizontal, Space.lg)

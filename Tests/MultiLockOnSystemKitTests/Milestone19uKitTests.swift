@@ -26,10 +26,10 @@ struct Milestone19uKitTests {
     @Test("Everything new comes after everything old, and the shelves show all of it")
     func catalog() {
         let presets = KaraokePresetCategory.elementsAndStage.flatMap(\.presets), signatures = presets.flatMap(\.animation.signatures), stages = presets.compactMap(\.animation.lineTransition)
-        #expect(presets.count == 37 && KaraokeAnimationPreset.curated.suffix(37) == presets[...] && KaraokePreviewSample.version == 9)
+        #expect(presets.count == 37 && KaraokeAnimationPreset.curated[390..<427] == presets[...] && KaraokePreviewSample.version == 10)
         #expect(KaraokeSignatureFXKind.allCases[35] == .mangaImpact && Self.kinds.count == 9 && Self.kinds.allSatisfy { $0.category == .creative })
         #expect(KaraokeWholeLineTransition.allCases[20] == .battleShutter && Self.cuts == [.balloonFloatPop, .splitFlapBoard, .paperPlaneFold, .cardFlip, .velvetCurtain])
-        #expect(KaraokeSignatureOption.allCases.suffix(2) == [.popAndVanish, .colorReveal] && KaraokePresetCategory.allCases.suffix(3) == KaraokePresetCategory.elementsAndStage[...])
+        #expect(KaraokeSignatureOption.allCases.suffix(2) == [.popAndVanish, .colorReveal] && KaraokePresetCategory.allCases[36..<39] == KaraokePresetCategory.elementsAndStage[...])
         #expect(Set(signatures.map(\.kind)) == Set(Self.kinds) && Set(signatures.compactMap(\.option)) == [.popAndVanish, .colorReveal])
         #expect(Set(signatures.filter { $0.kind == .elementalForce }.map(\.element.family)) == Set(KaraokeElementFamily.all))
         #expect(Set(stages.compactMap(\.entryTransition)) == Set(Self.cuts) && Set(stages.compactMap(\.exitTransition)) == Set(Self.cuts))

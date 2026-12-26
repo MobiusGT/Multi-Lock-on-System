@@ -175,7 +175,7 @@ extension KaraokeAnimation {
         var targets: Set<KaraokeAudioReactiveConfig.Target> = []
         if !Self.glowBeats.isDisjoint(with: beats.keys) || glowOutline != nil || fillEffect == .dualLayerGlow || fillEffect == .dualBorderNeonTube { targets.insert(.glow) }
         if !Self.popBeats.isDisjoint(with: beats.keys) || popReturn != nil { targets.insert(.pop) }
-        if particles != nil || !foodAnimalFX.isEmpty || (fillEffect == .bouncingBallGuide && guideMotion?.trackKind.isAudioReactive == true) || bounceImpact != nil { targets.insert(.particles) }
+        if particles != nil || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || (fillEffect == .bouncingBallGuide && guideMotion?.trackKind.isAudioReactive == true) || bounceImpact != nil { targets.insert(.particles) }
         if backdrop != nil { targets.insert(.backdrop) }
         targets.formUnion(signatures.compactMap(\.kind.reactiveTarget))
         return targets
@@ -197,8 +197,11 @@ extension KaraokeAnimation {
         if targets.contains(.pop) { copy.popReturn = popReturn.map { KaraokeVariant($0.kind, scaled($0.amount)) } }
         // 19n
         copy.signatures = signatures.map { effect in effect.kind.reactiveTarget.map(targets.contains) == true ? effect.scaled(by: gain) : effect }
-        // 19w
-        if targets.contains(.particles) { copy.foodAnimalFX = foodAnimalFX.map { $0.scaled(by: gain) } }
+        // 19w / 19x
+        if targets.contains(.particles) {
+            copy.foodAnimalFX = foodAnimalFX.map { $0.scaled(by: gain) }
+            copy.thematicFX = thematicFX.map { $0.scaled(by: gain) }
+        }
         return copy
     }
 }

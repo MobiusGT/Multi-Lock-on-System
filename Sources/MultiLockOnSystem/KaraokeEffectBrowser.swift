@@ -11,7 +11,7 @@ extension KaraokeAnimationEffects {
         case entrance = "Entrance", exit = "Exit", fill = "Fill", gradient = "Gradient", beat = "Beat", popReturn = "Pop & Return", glowOutline = "Glow Outline"
         case popOff = "Pop-Off & Fall", particles = "Particles", backdrop = "Backdrop"
         // 19n: the last two belong to the choreography, but are chosen on their own.
-        case signature = "Signature FX", foodAnimal = "Food & Animal FX", transition = "Transitions", paired = "Paired Tracks"
+        case signature = "Signature FX", foodAnimal = "Food & Animal FX", transition = "Transitions", paired = "Paired Tracks", thematic = "Themed Pack FX"
 
         var help: String {
             switch self {
@@ -28,6 +28,7 @@ extension KaraokeAnimationEffects {
             case .backdrop: "A shape behind each sung syllable"
             case .signature: "Effects of well-known fansubs, such as ghosts, flips and mist"
             case .foodAnimal: "Playful food and animal impact effects with deterministic silhouette variation"
+            case .thematic: "Music, festival, space, weather and gaming karaoke effects with deterministic variation"
             case .transition: KaraokeTransitionEditor.help
             case .paired: KaraokePairedTrackEditor.help
             }
@@ -55,6 +56,7 @@ extension KaraokeAnimationEffects {
             case .backdrop: animation.backdrop.map { [$0.variant.usesShape ? "\($0.shape.title), \($0.variant.title)" : $0.variant.title] } ?? []
             case .signature: animation.signatures.map(\.kind.title)
             case .foodAnimal: animation.foodAnimalFX.map(\.kind.title)
+            case .thematic: animation.thematicFX.map(\.kind.title)
             case .transition:
                 animation.lineTransition.map { transition in
                     let ways = [transition.entryTransition, transition.exitTransition].map { $0?.title ?? "None" }
@@ -83,7 +85,7 @@ final class KaraokeEffectBrowser {
     /// The five slots, with both ends of the first one, and the whole line before them. 19n: signature effects are between them.
     enum Part: String, CaseIterable {
         case choreography = "Whole Line", transition = "Line Entry, Exit & Handoff", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat"
-        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", paired = "Paired Track Counter-FX"
+        case signature = "Signature Kinetics", foodAnimal = "Food & Animal FX", particles = "Particles", backdrop = "Backdrop", paired = "Paired Track Counter-FX", thematic = "Themed Pack FX"
 
         /// The ones that this part shows together.
         var slots: [KaraokeAnimationEffects.Slot] {
@@ -92,6 +94,7 @@ final class KaraokeEffectBrowser {
             case .transition: [.transition]
             case .signature: [.signature]
             case .foodAnimal: [.foodAnimal]
+            case .thematic: [.thematic]
             case .paired: [.paired]
             case .entrance: [.entrance]
             case .exit: [.exit]
@@ -109,6 +112,7 @@ final class KaraokeEffectBrowser {
             case .choreography, .transition, .paired: []
             case .signature: KaraokeSignatureCategory.allCases.map(Group.signature)
             case .foodAnimal: KaraokeFoodAnimalFXCategory.allCases.map(Group.foodAnimal)
+            case .thematic: KaraokeThematicFXCategory.allCases.map(Group.thematic)
             case .entrance: KaraokeLineEffectCategory.allCases.map(Group.entrance)
             case .exit: KaraokeLineEffectCategory.allCases.map(Group.exit)
             case .fill: KaraokeFillCategory.allCases.map(Group.fill)
@@ -130,6 +134,7 @@ final class KaraokeEffectBrowser {
         case shape(KaraokeParticleShapeCategory), path(KaraokeParticlePathCategory), backdrop(KaraokeBackdropCategory)
         case signature(KaraokeSignatureCategory)
         case foodAnimal(KaraokeFoodAnimalFXCategory)
+        case thematic(KaraokeThematicFXCategory)
 
         var title: String {
             switch self {
@@ -141,6 +146,7 @@ final class KaraokeEffectBrowser {
             case .backdrop(let category): category.title
             case .signature(let category): category.title
             case .foodAnimal(let category): category.title
+            case .thematic(let category): category.title
             }
         }
 
@@ -159,6 +165,7 @@ final class KaraokeEffectBrowser {
             case .backdrop(let category): category.variants.map { Option($0.title, $0.help) }
             case .signature(let category): category.kinds.map(\.searchOption)
             case .foodAnimal(let category): category.kinds.map { Option($0.title, $0.help) }
+            case .thematic(let category): category.kinds.map { Option($0.title, $0.help) }
             }
         }
 
@@ -183,6 +190,7 @@ final class KaraokeEffectBrowser {
             case .backdrop(let category): return animation.backdrop.map { $0.variant.category == category ? [$0.variant.title] : [] } ?? []
             case .signature(let category): return animation.signatures.filter { $0.kind.category == category }.map(\.kind.title)
             case .foodAnimal(let category): return animation.foodAnimalFX.filter { $0.kind.category == category }.map(\.kind.title)
+            case .thematic(let category): return animation.thematicFX.filter { $0.kind.category == category }.map(\.kind.title)
             }
         }
     }
@@ -236,7 +244,7 @@ final class KaraokeEffectBrowser {
             case .transition: finds(KaraokeTransitionEditor.options, in: part)
             case .paired: finds(KaraokePairedTrackEditor.options, in: part)
             case .backdrop: !groups(of: part).isEmpty || findsBackdropShape
-            case .entrance, .exit, .fill, .beat, .signature, .foodAnimal, .particles: !groups(of: part).isEmpty
+            case .entrance, .exit, .fill, .beat, .signature, .foodAnimal, .thematic, .particles: !groups(of: part).isEmpty
             }
         }
     }

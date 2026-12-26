@@ -132,26 +132,33 @@ private struct KaraokeSearchField: View {
     }
 }
 
-private struct KaraokeFilterPills: View {
+struct KaraokeFilterPills: View {
     @Binding var filter: KaraokeGallery.Filter
 
-    private static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
+    static let genres = KaraokePresetCategory.genres.map(KaraokeGallery.Filter.category)
     /// 19n
-    private static let signatures = KaraokePresetCategory.signatures.map(KaraokeGallery.Filter.category)
+    static let signatures = KaraokePresetCategory.signatures.map(KaraokeGallery.Filter.category)
     /// 19w
-    private static let foodAndAnimals = KaraokePresetCategory.foodAndAnimals.map(KaraokeGallery.Filter.category)
+    static let foodAndAnimals = KaraokePresetCategory.foodAndAnimals.map(KaraokeGallery.Filter.category)
     /// 19r
-    private static let impactsAndDrops = KaraokePresetCategory.impactsAndDrops.map(KaraokeGallery.Filter.category)
+    static let impactsAndDrops = KaraokePresetCategory.impactsAndDrops.map(KaraokeGallery.Filter.category)
+    /// 19t
+    static let iconic = KaraokePresetCategory.iconic.map(KaraokeGallery.Filter.category)
     /// 19u
-    private static let elementsAndStage = KaraokePresetCategory.elementsAndStage.map(KaraokeGallery.Filter.category)
-    /// 19l: the genres are in one menu, so the cards keep their room. 19n: so are the signature effects. 19w: so are food & animal packs.
-    private static let pills = KaraokeGallery.Filter.allCases.filter { !genres.contains($0) && !signatures.contains($0) && !foodAndAnimals.contains($0) && !impactsAndDrops.contains($0) && !elementsAndStage.contains($0) }
+    static let elementsAndStage = KaraokePresetCategory.elementsAndStage.map(KaraokeGallery.Filter.category)
+    /// 19x
+    static let themedPacks = KaraokePresetCategory.themedPacks.map(KaraokeGallery.Filter.category)
+    /// Grouped categories stay in compact dropdown menus so the gallery cards keep their room.
+    private static let grouped = Set(genres + signatures + foodAndAnimals + impactsAndDrops + iconic + elementsAndStage + themedPacks)
+    static let pills = KaraokeGallery.Filter.allCases.filter { !grouped.contains($0) }
 
     var body: some View {
         WrappingRow(spacing: Space.xs) {
             ForEach(Self.pills, id: \.self) { pill in
                 if pill == .custom {
+                    menu("Themed Packs", Self.themedPacks, help: "Show the presets with music, festival, space, weather or gaming guides and FX")
                     menu("Elements & Stage", Self.elementsAndStage, help: "Show the presets with elements, balloons, creative effects or stage transitions")
+                    menu("Iconic VFX", Self.iconic, help: "Show the presets with mecha fields, power auras, energy sweeps or cinematic cuts")
                     menu("Impacts & Drops", Self.impactsAndDrops, help: "Show the presets with bounce impacts, butterflies or full turns that fall")
                     menu("Food & Animals", Self.foodAndAnimals, help: "Show the presets with food & animal bounce guides, line tracks and impact FX")
                     menu("Signature FX", Self.signatures, help: "Show the presets with ghosts, mist, emblems, handoffs or flowing colors")

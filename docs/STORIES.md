@@ -1782,6 +1782,18 @@ Acceptance:
 - [unit] `Milestone19wAppTests`, `KaraokeGuideEditorTests`: `KaraokeGuideTrackRow`, `KaraokeFoodAnimalFXRow`, and `KaraokeIconChooser` category filter expose all controls inside `KaraokeGuideEditor` / `KaraokeCustomizerView` with atomic `⌘Z` undo, `CueLockFlags` respect, lazy `KaraokePreviewThumbnailCache` thumbnails, and zero UI state in `Models.swift`.
 Status: done
 
+### S-140: 42 Thematic Bounce Guides, 16 Thematic Karaoke / Impact FX, 32 Curated Presets & Filter-Bar Grouping (`19x`)
+As a karaoke typesetter, I want 42 additional original CC0 multi-layer bounce guides across Music & Instruments (10), Japanese Festival / *Matsuri* (12), Space, Sky & Weather (10), and Gaming, Arcade & Tabletop (10) (all with named parts for per-part color pickers while leaving all `19l`, `19q`, and `19w` icons untouched), 16 deterministic matching thematic karaoke / impact FX driven by `KaraokeEffectVariationEngine`, 32 curated presets bringing MLS to 459 curated presets in 43 categories, and compact **Iconic VFX** and **Themed Packs** filter menus in the Library — all 100% mpv / IINA `libass`-safe.
+Checkpoint: `19x`
+Screens: Karaoke, Sub Review (**Karaoke Animation**), **Choose Icon…**
+Depends: S-127, S-129, S-130, S-133, S-136, S-137, S-139
+Acceptance:
+- [unit] `Milestone19xKitTests`, `KaraokeBuiltInIconTests`: earlier `19l` (23), `19q` (31), and `19w` (39) guides stay untouched; 42 new thematic guides (`KaraokeThematicGuideTheme`: 10 Music, 12 Matsuri, 10 Space/Sky/Weather, 10 Gaming/Tabletop) register in `KaraokeIconStore.namesOfTheApp`, have unique trademark-free names, `3...12` layers, `<= 400` vertices, centered within `±1.5`, distinct `partLabel`s, valid `KaraokeOpticalHitbox` hulls, per-part color override + reset, and `.gatx` round-trip parity.
+- [unit] `Milestone19xKitTests`, `KaraokeAudioReactiveTests`: all 16 `KaraokeThematicFXKind.activeCases` across 4 `KaraokeThematicFXCategory` groups (4×4) deal 4 distinct CC0 `\p1` silhouettes via `KaraokeEffectVariationEngine` with zero adjacent repeats, deterministic seed variation, whole-centisecond syllable motion (*Piano Key Press*, *Acoustic String Pluck Vibration*, *Lantern Warm Sway*, *RPG Critical-Hit / Combo Pop*, *8-Bit Coin Collect Bounce*), optional `19k` sound scaling, backward-compatible decode defaulting unknown kinds to `.none`, `<= 400` bilingual shapes, `<= 600` events/line, `\blur <= 10`, zero animated vector `\clip`, and `.gatx` round-trip parity.
+- [unit] `Milestone19xKitTests`, `Milestone19xRenderTests`, `KaraokeGalleryTests`, `KaraokeEffectSlotTests`, `SubtitleExporterTests`: 32 curated presets appended LAST in `KaraokePresetCategory.themedPacks` (459 curated in 43 categories, 531 built-in, `KaraokePreviewSample.version == 10`, zero `audioReactive` enabled by default) cover all 4 guide categories and all 16 thematic FX, pass `PlayerRules`, `inspectASS`, and `rasterizeASSBitmaps`, preserve bilingual `<= 400` shape / `<= 600` event caps, and preserve byte-parity of earlier presets and golden `ASSExporter` output.
+- [unit] `Milestone19xAppTests`, `KaraokeAnimeGenreAppTests`, `KaraokeLibraryUITests`: `KaraokeFilterPills` groups the four `19t` categories into **Iconic VFX** and the four `19x` categories into **Themed Packs**; `KaraokeIconChooser` exposes all 4 thematic guide categories while preserving `LayoutMetric.karaokeCardsHeight == 320`; `KaraokeThematicFXRow` and `KaraokeEffectBrowser` support collapsible controls, keyword search, atomic `⌘Z` undo, `CueLockFlags.text` protection, and zero UI state in `Models.swift`.
+Status: done
+
 ---
 
 ## Seed Data

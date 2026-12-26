@@ -54,7 +54,7 @@ struct KaraokeAnimationEffects: View {
         case .choreography: KaraokeChoreographyEditor(steps: steps)
         case .transition: KaraokeTransitionEditor(steps: steps)
         case .paired: KaraokePairedTrackEditor(steps: steps)
-        case .entrance, .exit, .fill, .beat, .signature, .foodAnimal: groups(browser.groups(of: part), of: part)
+        case .entrance, .exit, .fill, .beat, .signature, .foodAnimal, .thematic: groups(browser.groups(of: part), of: part)
         case .particles: particles
         case .backdrop: backdrop
         }
@@ -126,6 +126,9 @@ struct KaraokeAnimationEffects: View {
         // 19w
         case .foodAnimal(let category):
             ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeFoodAnimalFXRow(kind: $0, steps: steps) }
+        // 19x
+        case .thematic(let category):
+            ForEach(category.kinds.filter { browser.finds(.init($0.title, $0.help), in: group, of: part) }, id: \.self) { KaraokeThematicFXRow(kind: $0, steps: steps) }
         }
     }
 

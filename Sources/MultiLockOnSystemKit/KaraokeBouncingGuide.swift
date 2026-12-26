@@ -234,7 +234,8 @@ extension KaraokeLineAnimator {
         if let guide = animation.guideMotion, !guide.isEmpty { return bounces(sung, guide, look: look, sungColor: colors.sung) }
         let size = Self.pixels(60 * unit)
         // 19j: an icon is a little larger, so its colors can be seen. With less room for the line it has fewer of them.
-        let icon = animation.guideIcon, inks = icon?.inks(limit: min(detail.bands, max(1, eventLimit / max(1, 4 * sung.count)))) ?? [], radius = (icon == nil ? 6 : 10) * unit
+        let guideCap = !animation.thematicFX.isEmpty && particleLimit > 0 ? min(eventLimit, particleLimit * 3 / 4) : eventLimit
+        let icon = animation.guideIcon, inks = icon?.inks(limit: min(detail.bands, max(1, guideCap / max(1, 4 * sung.count)))) ?? [], radius = (icon == nil ? 6 : 10) * unit
         let iconSize = Self.pixels(100 * unit / CompositeVectorIcon.sizeFactor)
         let balls: [(head: String, drawing: String)] = icon == nil
             ? [("\\fscx\(size)\\fscy\(size)\\1c\(colors.sung)\\3c&HFFFFFF&\\bord\(Self.pixels(1.5 * unit))\\shad0\\p1", Self.fromCorner(KaraokeParticleShape.bokeh.drawing))]
@@ -304,8 +305,8 @@ extension KaraokeLineAnimator {
         // One that only hops is as large and as high as without any of this.
         let icon = animation.paintedGuide, radius = (icon == nil ? (guide.moves ? 7 : 6) : (guide.moves ? 13 : 10)) * unit, usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
         // Half of the line is for the guide (and its optional 19w track), and the rest for everything else.
-        // 19r: with butterflies or impacts it leaves some of the shapes for what happens as it lands, also when two texts share them.
-        let shares = (guide.impact.isActive || guide.flutterDrop != nil || animation.usesIconicArt) && particleLimit > 0
+        // 19r/19x: with butterflies, impacts, iconic art or thematic FX it leaves some of the shapes for what happens as it lands, also when two texts share them.
+        let shares = (guide.impact.isActive || guide.flutterDrop != nil || animation.usesIconicArt || !animation.thematicFX.isEmpty) && particleLimit > 0
         // A bilingual steam trail needs room for the wisps and sizzle before the guide chooses its flight segments.
         let steam = animation.foodAnimalFX.contains { $0.kind == .aromaticSteamSizzle }
         let allowance = steam ? min(eventLimit / 2, particleLimit - 4 * sung.count) : eventLimit / 2

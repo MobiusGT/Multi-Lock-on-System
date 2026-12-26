@@ -289,6 +289,12 @@ public enum KaraokeGATXCodec {
                 KaraokeFoodAnimalFX(fx.kind, intensity: fx.intensity, density: fx.density, primaryHex: color(fx.primaryHex), accentHex: color(fx.accentHex))
             }
         }
+        if !copy.thematicFX.isEmpty {
+            copy.thematicFX = copy.thematicFX.compactMap { fx in
+                guard fx.kind.isActive else { return nil }
+                return KaraokeThematicFX(fx.kind, intensity: fx.intensity, density: fx.density, primaryHex: color(fx.primaryHex), accentHex: color(fx.accentHex))
+            }
+        }
         return copy
     }
 

@@ -202,3 +202,67 @@ struct KaraokeFoodAnimalFXRow: View {
         }
     }
 }
+
+// MARK: - 19x Thematic Pack Karaoke / Impact FX row
+
+/// Toggle and intensity/density/color controls for one of the 16 thematic pack impact FX. Each change is one `⌘Z` step.
+struct KaraokeThematicFXRow: View {
+    let kind: KaraokeThematicFXKind
+    let steps: KaraokeChoiceSteps
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Toggle(
+                kind.title,
+                isOn: steps.binding({ $0.animation[thematic: kind] != nil }, { $0.animation[thematic: kind] = $1 ? KaraokeThematicFX(kind) : nil })
+            )
+            .toggleStyle(.checkbox)
+            .help(kind.help)
+            if let effect = steps.now.animation[thematic: kind] {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    KaraokeSlotNote(kind.help + ".")
+                    Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                        KaraokeSliderRow(
+                            name: "Intensity", title: kind.title, value: effect.intensity, range: KaraokeThematicFX.intensityRange,
+                            help: "How prominent \(kind.title) appears on each syllable", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[thematic: kind]?.intensity = $0 }
+                        KaraokeSliderRow(
+                            name: "Density", title: kind.title, value: effect.density, range: KaraokeThematicFX.densityRange,
+                            help: "How many shapes \(kind.title) spawns per syllable", format: .percent, steps: steps
+                        ) { steps.choice.wrappedValue.animation[thematic: kind]?.density = $0 }
+                    }
+                    .font(.caption)
+                    WrappingRow(spacing: Space.sm) {
+                        colorControl("Primary", hex: effect.primaryHex.isEmpty ? kind.defaultHexes.primary : effect.primaryHex) { hex in
+                            steps.choice.wrappedValue.animation[thematic: kind]?.primaryHex = hex
+                        }
+                        colorControl("Accent", hex: effect.accentHex.isEmpty ? kind.defaultHexes.accent : effect.accentHex) { hex in
+                            steps.choice.wrappedValue.animation[thematic: kind]?.accentHex = hex
+                        }
+                        if !effect.primaryHex.isEmpty || !effect.accentHex.isEmpty {
+                            Button("Usual Colors", systemImage: "arrow.counterclockwise") {
+                                steps.change { choice in
+                                    choice.animation[thematic: kind]?.primaryHex = ""
+                                    choice.animation[thematic: kind]?.accentHex = ""
+                                }
+                            }
+                            .help("Restore the default palette of \(kind.title) (undo with ⌘Z)")
+                        }
+                    }
+                    .font(.caption)
+                }
+                .controlSize(.small)
+                .padding(.leading, Space.xl)
+            }
+        }
+    }
+
+    private func colorControl(_ label: String, hex: String, set: @escaping @MainActor (String) -> Void) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            KaraokeShadeWell(title: "\(kind.title) \(label)", help: "\(label) color for \(kind.title)", hex: hex, steps: steps, set: set)
+        }
+    }
+}

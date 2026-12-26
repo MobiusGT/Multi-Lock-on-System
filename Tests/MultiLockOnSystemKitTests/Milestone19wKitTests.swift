@@ -163,7 +163,7 @@ struct Milestone19wKitTests {
 
         let allAppIcons = CompositeVectorIcon.builtIn + CompositeVectorIcon.settings + CompositeVectorIcon.bounceGuides + CompositeVectorIcon.foodAnimalBounceGuides
         #expect(Set(allAppIcons.map(\.name)).count == allAppIcons.count, "Every icon across 19l, 19q, and 19w must have a unique name")
-        #expect(KaraokeIconStore.namesOfTheApp == Set(allAppIcons.map(\.name)))
+        #expect(KaraokeIconStore.namesOfTheApp.isSuperset(of: Set(allAppIcons.map(\.name))))
 
         for icon in CompositeVectorIcon.foodAnimalBounceGuides {
             #expect(!icon.name.isEmpty && OwnedWords.found(in: icon.name) == [], "\(icon.name)")

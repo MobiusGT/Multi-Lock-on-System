@@ -289,6 +289,7 @@ struct KaraokeLineAnimator {
         addSungEffects(syllable, piece, on: line, &motion)
         addSignature(syllable, piece, on: line, &motion)
         press(syllable, piece, &motion)
+        addThematicMotion(syllable, piece, on: line, &motion)
         return motion
     }
 

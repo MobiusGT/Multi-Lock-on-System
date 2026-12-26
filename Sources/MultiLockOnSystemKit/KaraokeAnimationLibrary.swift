@@ -322,6 +322,8 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public internal(set) var signatures: [KaraokeSignatureFX]
     /// 19w: each Food & Animal FX kind once. Empty in everything that was saved before.
     public internal(set) var foodAnimalFX: [KaraokeFoodAnimalFX]
+    /// 19x: each Thematic Pack FX kind once. Empty in everything that was saved before.
+    public internal(set) var thematicFX: [KaraokeThematicFX]
     /// 19q: lets the shapes of an effect take turns, in the order of its seed. Nil gives every syllable the same one, as in everything
     /// that was saved before.
     public var variation: KaraokeEffectVariation?
@@ -332,13 +334,14 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
         popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
         guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil,
-        signatures: [KaraokeSignatureFX] = [], foodAnimalFX: [KaraokeFoodAnimalFX] = [], variation: KaraokeEffectVariation? = nil
+        signatures: [KaraokeSignatureFX] = [], foodAnimalFX: [KaraokeFoodAnimalFX] = [], thematicFX: [KaraokeThematicFX] = [], variation: KaraokeEffectVariation? = nil
     ) {
         (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
         (self.choreography, self.guideIcon, self.audioReactive, self.guideMotion) = (choreography, guideIcon, audioReactive, guideMotion)
         self.signatures = Self.ordered(signatures)
         self.foodAnimalFX = Self.orderedFoodAnimal(foodAnimalFX)
+        self.thematicFX = Self.orderedThematic(thematicFX)
         self.variation = variation
     }
 
@@ -356,11 +359,12 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         !beats.isEmpty || pushesDown || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || detachesSyllables
             || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) || choreography?.splitsLine == true
             || signatures.contains(where: \.kind.splitsSyllables)
+            || thematicFX.contains(where: \.kind.splitsSyllables)
     }
 
     public var effectCount: Int {
         let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil]
-        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count + foodAnimalFX.count
+        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count + foodAnimalFX.count + thematicFX.count
     }
 
     /// Whether the places of single letters count.
@@ -387,7 +391,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation, thematicFX
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -405,6 +409,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             choreography: one(.choreography), guideIcon: one(.guideIcon), audioReactive: one(.audioReactive), guideMotion: one(.guideMotion),
             signatures: one(.signatures).map { (stored: StoredSignatures) in stored.effects } ?? [],
             foodAnimalFX: one(.foodAnimalFX).map { (stored: StoredFoodAnimalFX) in stored.effects } ?? [],
+            thematicFX: one(.thematicFX).map { (stored: StoredThematicFX) in stored.effects } ?? [],
             variation: one(.variation)
         )
     }
@@ -430,6 +435,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(guideMotion, forKey: .guideMotion)
         if !signatures.isEmpty { try c.encode(signatures, forKey: .signatures) }
         if !foodAnimalFX.isEmpty { try c.encode(foodAnimalFX, forKey: .foodAnimalFX) }
+        if !thematicFX.isEmpty { try c.encode(thematicFX, forKey: .thematicFX) }
         try c.encodeIfPresent(variation, forKey: .variation)
     }
 }
