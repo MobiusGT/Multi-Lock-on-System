@@ -8,7 +8,7 @@ struct Milestone20cKitTests {
     @Test("All 459 scripts match the unmodified 493ae4d exporter and preset set")
     func presetBytes() {
         var digest = SHA256()
-        for preset in KaraokeAnimationPreset.curated {
+        for preset in KaraokeAnimationPreset.curated.prefix(459) {
             let script = Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf))
             digest.update(data: Data(script.utf8))
         }
@@ -26,7 +26,7 @@ struct Milestone20cKitTests {
         #expect(Set(KaraokeSearchTheme.allCases.flatMap(\.categories)) == Set(KaraokePresetCategory.allCases))
         #expect(KaraokeSearchTheme.packs.categories == KaraokePresetCategory.themedPacks)
         for option in KaraokeSignatureOption.allCases { #expect(OwnedWords.found(in: option.title).isEmpty) }
-        #expect(Catalog.presets.count == 459)
+        #expect(Catalog.presets.count == 475)
         #expect(Catalog.icons.count == 146)
         #expect(Set(Catalog.icons.map(\.title)) == KaraokeIconStore.namesOfTheApp)
         let ids = Catalog.effects.map(\.id)

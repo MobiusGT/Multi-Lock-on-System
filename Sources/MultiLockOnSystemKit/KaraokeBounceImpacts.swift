@@ -302,8 +302,10 @@ extension KaraokeAnimation {
         return impact
     }
 
-    /// Whether it needs the sound of its line: for effects that follow it, or for a guide that waits for the hits.
-    public var needsSound: Bool { audioReactive != nil || bounceImpact?.trigger == .beatPeaks }
+    public var needsPitch: Bool { fillEffect == .bouncingBallGuide && guideMotion?.movement == .staircase }
+
+    /// Staircase uses the stored pitch independently of Follow the Sound.
+    public var needsSound: Bool { audioReactive != nil || bounceImpact?.trigger == .beatPeaks || needsPitch }
 
     /// Without an impact nothing of its settings stays, so the guide is the one of before again.
     public mutating func setBounceImpact(_ kind: KaraokeBounceImpactKind) {

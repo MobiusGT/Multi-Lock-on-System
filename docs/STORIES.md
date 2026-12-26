@@ -1844,6 +1844,17 @@ Acceptance:
 - [UI] ⌘F focuses the active search. The chooser searches all 146 built-in icons and imported icons in its 320-point grid. Clearing search restores the selected category. The Customizer keeps its playback warning and all slot disclosures.
 Status: done
 
+### S-146: Bounce guide movements (`20d`)
+As a karaoke typesetter, I want to choose how my guide moves between syllables and keep its icon, colors, track and impacts.
+Checkpoint: `20d`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-129, S-133, S-134, S-144, S-145
+Acceptance:
+- [unit] Classic Hop preserves earlier files. All 32 movements work with built-in and custom icons, round-trip through `.gatx` and share the 5,000-event limit. Staircase follows saved pitch when available. Never Quite Lands stays above the ink.
+- [unit] `Milestone20dRenderTests` checks the drawings of all 32 movements and all 16 new presets with libass inspection and bitmap rendering. The 459 earlier presets retain their encoded bytes and ASS output.
+- [UI] **Guide Movement** groups Classic, General Motion and Action & Stylized. Picker and search changes take one ⌘Z step and respect locked text. **Guide Movements** brings the gallery to 475 presets.
+Status: done
+
 ---
 
 ## Seed Data

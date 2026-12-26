@@ -144,6 +144,7 @@ struct KaraokeAnimationEffects: View {
             // 19j / 19q / 19w
             if choice.fillMode == .bouncingBallGuide, choice.fillMode.category == category {
                 KaraokeIconRow(use: "the ball", icon: choice.animation.guideIcon, steps: steps, hasPartColors: true) { $0.animation.setGuideIcon($1) }
+                KaraokeGuideMovementRow(steps: steps)
                 KaraokeGuideMotionRow(steps: steps)
                 KaraokeGuideContactRow(steps: steps)
                 KaraokeGuideTrackRow(steps: steps)

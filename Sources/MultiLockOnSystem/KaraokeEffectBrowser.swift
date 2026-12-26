@@ -158,7 +158,8 @@ final class KaraokeEffectBrowser {
             case .fill(let category):
                 category.modes.map { Option($0.title, $0.help) }
                     + (category == .gradients ? [Option(KaraokeAnimationEffects.Slot.gradient)] + GradientMode.allCases.map { Option($0.title, $0.help) } : [])
-                    + (category.modes.contains(.bouncingBallGuide) ? KaraokeGuideTrackKind.activeCases.map { Option($0.title, $0.help) } + KaraokeBounceImpactEditor.options + KaraokeFlutterDropEditor.options : [])
+                    + (category.modes.contains(.bouncingBallGuide) ? KaraokeGuideMovement.allCases.map { Option($0.title, $0.help) }
+                        + KaraokeGuideTrackKind.activeCases.map { Option($0.title, $0.help) } + KaraokeBounceImpactEditor.options + KaraokeFlutterDropEditor.options : [])
             case .beat(let category): category.beats.map { Option($0.title, $0.help) } + category.variants
             case .shape(let category): category.shapes.map { Option($0.title) }
             case .path(let category): category.paths.map { Option($0.title, $0.help) }

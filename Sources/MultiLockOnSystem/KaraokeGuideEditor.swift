@@ -1,6 +1,30 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
+/// A native menu keeps the section headings and keyboard navigation together.
+struct KaraokeGuideMovementRow: View {
+    let steps: KaraokeChoiceSteps
+
+    var selection: Binding<KaraokeGuideMovement> {
+        steps.binding({ $0.animation.guideMotion?.movement ?? .classicHop }, { $0.animation.setGuide(\.movement, $1) })
+    }
+
+    var body: some View {
+        Picker("Guide Movement", selection: selection) {
+            ForEach(KaraokeGuideMovement.Category.allCases, id: \.self) { category in
+                Section(category.rawValue) {
+                    ForEach(category.movements, id: \.self) { movement in
+                        Text(movement.title).tag(movement)
+                    }
+                }
+            }
+        }
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .help(selection.wrappedValue.help)
+    }
+}
+
 // MARK: - 19q Where the guide lands
 
 /// Whether the ball or the icon touches the letters themselves, and how close it comes. The switch is one `⌘Z` step, and so is a drag of
@@ -90,14 +114,14 @@ struct KaraokeGuideTrackRow: View {
                     "Guide Track",
                     options: KaraokeGuideTrackKind.allCases,
                     selection: steps.binding({ $0.animation.guideMotion?.trackKind ?? .none }, { $0.animation.setGuideTrack($1) }),
-                    help: "Optional line track or trail following the bouncing guide’s parabolic arc"
+                    help: "Optional line track or trail following the guide’s movement"
                 ) { kind in
                     if let category = kind.category { "\(category.title) · \(kind.title)" } else { kind.title }
                 }
                 .fixedSize()
                 InfoPopoverButton(
                     title: "Bounce Guide Tracks",
-                    message: "15 optional libass-safe vector tracks that follow the bouncing guide’s parabolic arc and syllable contact points, always within the event limit of a line."
+                    message: "15 optional libass-safe vector tracks that follow the guide’s movement and syllable contact points, always within the event limit of a line."
                 )
             }
             if active {

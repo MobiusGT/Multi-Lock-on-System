@@ -3,7 +3,7 @@ import Foundation
 
 // MARK: - 19w Optional bounce guide line tracks & trails
 
-/// Three families for the 15 optional bounce guide tracks that follow the guide's parabolic hops.
+/// Three families for the 15 optional bounce guide tracks that follow the guide's path.
 public enum KaraokeGuideTrackCategory: String, CaseIterable, Codable, Sendable {
     case motionLight
     case elementalAction
@@ -22,7 +22,7 @@ public enum KaraokeGuideTrackCategory: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Optional libass-safe `\p1` trail or guide line following the bouncing guide's parabolic arc and syllable contact points.
+/// Optional libass-safe `\p1` trail or guide line following the bouncing guide's path and syllable contact points.
 public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
     case none
     // Motion & Light (5)
@@ -119,7 +119,7 @@ public enum KaraokeGuideTrackKind: String, CaseIterable, Codable, Sendable {
 
 // MARK: - Hop geometry & libass-safe track emission
 
-/// One parabolic hop of the bouncing guide, shared with `KaraokeLineAnimator.bounces`.
+/// The guide and all its tracks share the same path. Classic hops use the original parabola.
 struct KaraokeGuideHopArc {
     var hopIndex: Int
     var startCs: Int
@@ -130,8 +130,21 @@ struct KaraokeGuideHopArc {
     var contactTo: CGPoint
     var apexHeight: Double
     var isVertical: Bool
+    var path: [KaraokeGuideFrame] = []
 
     func point(at share: Double) -> CGPoint {
+        if let first = path.first {
+            let cs = Double(startCs) + Double(length) * share
+            var a = first
+            for b in path.dropFirst() {
+                if cs <= Double(b.cs) {
+                    let t = max(0, (cs - Double(a.cs)) / Double(b.cs - a.cs))
+                    return CGPoint(x: a.point.x + (b.point.x - a.point.x) * t, y: a.point.y + (b.point.y - a.point.y) * t)
+                }
+                a = b
+            }
+            return a.point
+        }
         let up = 4 * apexHeight * share * (1 - share)
         let x = from.x + (to.x - from.x) * share
         let y = from.y + (to.y - from.y) * share

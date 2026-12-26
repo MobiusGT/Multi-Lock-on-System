@@ -23,6 +23,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case elementalForces, creativeSignatures, stageTransitions
     // 19x
     case musicAndInstruments, festivalMatsuri, spaceSkyWeather, gamingArcadeTabletop
+    case guideMovements
 
     public var title: String {
         switch self {
@@ -69,6 +70,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .festivalMatsuri: "Festival & Matsuri"
         case .spaceSkyWeather: "Space, Sky & Weather"
         case .gamingArcadeTabletop: "Gaming & Tabletop"
+        case .guideMovements: "Guide Movements"
         }
     }
 
@@ -98,9 +100,14 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
 
     /// 19q: their shapes take turns.
     private static let shelves = Dictionary(uniqueKeysWithValues: allCases.map { category in
-        let own = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
-            ?? KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]
-            ?? KaraokeAnimationPreset.iconicPresets[category] ?? KaraokeAnimationPreset.elementalCreative[category] ?? KaraokeAnimationPreset.themedPacks[category] ?? []
+        let own: [KaraokeAnimationPreset]
+        if category == .guideMovements {
+            own = KaraokeAnimationPreset.guideMovements
+        } else {
+            let early = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
+            let guides = KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]
+            own = early ?? guides ?? KaraokeAnimationPreset.iconicPresets[category] ?? KaraokeAnimationPreset.elementalCreative[category] ?? KaraokeAnimationPreset.themedPacks[category] ?? []
+        }
         return (category, own.map { preset in
             var preset = preset
             preset.animation = preset.animation.varied

@@ -63,7 +63,7 @@ extension KaraokePresetCategory {
         case .retroPop, .retroOVA, .gamingArcadeTabletop: .gaming
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
-        case .lineHandoffs: .action
+        case .lineHandoffs, .guideMovements: .action
         }
     }
 
@@ -104,6 +104,7 @@ extension KaraokePresetCategory {
         case .festivalMatsuri: "summer traditional festival Japan"
         case .spaceSkyWeather: "atmospheric celestial sky drift"
         case .gamingArcadeTabletop: "game arcade tabletop play"
+        case .guideMovements: "bounce guide motion movement"
         }
     }
 }
@@ -119,6 +120,7 @@ public enum KaraokeSearchCatalog {
         case track(KaraokeGuideTrackKind), impact(KaraokeBounceImpactKind)
         case transition(KaraokeWholeLineTransition), handoff(KaraokeLineHandoffMode)
         case beam(KaraokeBeamPalette), emitter(KaraokeBeamEmitter)
+        case movement(KaraokeGuideMovement)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -140,6 +142,7 @@ public enum KaraokeSearchCatalog {
         tags += animation.foodAnimalFX.map(\.kind.title) + animation.thematicFX.map(\.kind.title)
         tags += [animation.guideIcon, animation.particles?.icon, animation.backdrop?.icon].compactMap { $0?.name }
         if let motion = animation.guideMotion {
+            if motion.movement != .classicHop { tags += [motion.movement.title, motion.movement.info.tags, motion.movement.help] }
             if motion.trackKind.isActive { tags.append(motion.trackKind.title) }
             if motion.impact.isActive { tags.append(motion.impact.kind.title) }
             if motion.flutterDrop != nil { tags.append("Butterfly Flutter-Drop") }
@@ -242,6 +245,10 @@ public enum KaraokeSearchCatalog {
         }
         for emitter in KaraokeBeamEmitter.allCases {
             add(.emitter(emitter), "emitter." + emitter.rawValue, emitter.title, "Hyper Energy Beam Sweep", .mecha, ["cannon", "pulse"])
+        }
+        for movement in KaraokeGuideMovement.activeCases {
+            add(.movement(movement), "movement." + movement.rawValue, movement.title, "Guide Movement", movement.info.theme,
+                ["Bounce Guide & Motion", movement.category.rawValue, movement.help, movement.info.tags])
         }
         return items
     }()

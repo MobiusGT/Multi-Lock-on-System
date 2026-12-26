@@ -153,6 +153,7 @@ extension KaraokeEffectBrowser {
         case .style: (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
+        case .movement: (role, part, group) = (.guide, .fill, .fill(.guides))
         case .track, .impact: (role, part, group) = (.tracks, .fill, .fill(.guides))
         case .handoff: (role, part, group) = (.transition, .transition, nil)
         case .transition, .beam, .emitter:
@@ -186,6 +187,9 @@ extension KaraokeAnimationChoice {
             if animation[foodAnimal: kind] == nil { animation[foodAnimal: kind] = .init(kind) }
         case .thematic(let kind):
             if animation[thematic: kind] == nil { animation[thematic: kind] = .init(kind) }
+        case .movement(let movement):
+            selectFill(.bouncingBallGuide)
+            animation.setGuide(\.movement, movement)
         case .track(let track):
             selectFill(.bouncingBallGuide)
             animation.setGuideTrack(track)

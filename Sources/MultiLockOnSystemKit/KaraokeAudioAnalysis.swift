@@ -174,11 +174,13 @@ public enum KaraokeAudioAnalysis {
     /// - Parameters:
     ///   - voice: The dry vocals, or the whole sound when nobody separated them.
     ///   - music: The whole sound. Empty for the same as `voice`.
-    public static func envelope(voice: [Float], music: [Float] = [], startMs: Int) throws -> KaraokeSoundEnvelope {
+    public static func envelope(voice: [Float], music: [Float] = [], startMs: Int, includePitch: Bool = false) throws -> KaraokeSoundEnvelope {
         let loud = try loudness(rms(voice)), onsets = try onsetStrength(music.isEmpty ? voice : music), sorted = onsets.filter { $0 > 0 }.sorted()
         let strong = Double(sorted.isEmpty ? 0 : sorted[sorted.count * 98 / 100]), each = KaraokeSoundEnvelope.stepMs / 10, count = (loud.count + each - 1) / each
         func steps(_ values: [Double]) -> [Double] { (0..<count).map { step in values[min(values.count, step * each)..<min(values.count, (step + 1) * each)].max() ?? 0 } }
-        return KaraokeSoundEnvelope(startMs: startMs, loudness: steps(loud), accents: steps(strong > 0 ? onsets.map { Double($0) / strong } : onsets.map { _ in 0 }))
+        var result = KaraokeSoundEnvelope(startMs: startMs, loudness: steps(loud), accents: steps(strong > 0 ? onsets.map { Double($0) / strong } : onsets.map { _ in 0 }))
+        if includePitch { result.keepPitch(try pitch(voice, startMs: startMs)) }
+        return result
     }
 
     // MARK: Tempo
@@ -396,18 +398,18 @@ public actor KaraokeAudioAnalyzer {
 
     /// - Parameter music: Nil for a sound whose voice nobody separated.
     public func envelope(
-        ofVoice voice: String, music: String?, revision: Int = 0, fromMs start: Int, toMs end: Int, readVoice: Reader, readMusic: Reader?
+        ofVoice voice: String, music: String?, revision: Int = 0, fromMs start: Int, toMs end: Int, includePitch: Bool = false, readVoice: Reader, readMusic: Reader?
     ) async throws -> KaraokeSoundEnvelope {
         let end = min(end, start + KaraokeAudioAnalysis.maxSpanMs), key = Key(sources: [voice, music ?? ""], revision: revision, startMs: start, endMs: end)
-        if let known = envelopes.first(where: { $0.key == key }) { return known.value }
-        let found = try await Self.envelope(try await readVoice(start, end), music: try await readMusic?(start, end) ?? [], startMs: start)
+        if let known = envelopes.first(where: { $0.key == key && ($0.value.notes != nil) == includePitch }) { return known.value }
+        let found = try await Self.envelope(try await readVoice(start, end), music: try await readMusic?(start, end) ?? [], startMs: start, includePitch: includePitch)
         envelopes = Array((envelopes + [(key, found)]).suffix(capacity))
         return found
     }
 
     @concurrent private nonisolated static func pitch(_ samples: [Float], startMs: Int) async throws -> KaraokePitchContour { try KaraokeAudioAnalysis.pitch(samples, startMs: startMs) }
     @concurrent private nonisolated static func beatGrid(_ samples: [Float], startMs: Int) async throws -> KaraokeBeatGrid? { try KaraokeAudioAnalysis.beatGrid(samples, startMs: startMs) }
-    @concurrent private nonisolated static func envelope(_ voice: [Float], music: [Float], startMs: Int) async throws -> KaraokeSoundEnvelope {
-        try KaraokeAudioAnalysis.envelope(voice: voice, music: music, startMs: startMs)
+    @concurrent private nonisolated static func envelope(_ voice: [Float], music: [Float], startMs: Int, includePitch: Bool) async throws -> KaraokeSoundEnvelope {
+        try KaraokeAudioAnalysis.envelope(voice: voice, music: music, startMs: startMs, includePitch: includePitch)
     }
 }

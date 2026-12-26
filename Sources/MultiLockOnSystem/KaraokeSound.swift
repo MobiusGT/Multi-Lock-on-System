@@ -50,6 +50,7 @@ final class KaraokeSoundShelf {
         let episode: UUID
         let revision: Int
         let isDry: Bool
+        let includePitch: Bool
         let span: ClosedRange<Int>
     }
 
@@ -101,12 +102,12 @@ extension AppModel {
     }
 
     /// How loud a part of an episode is and where its hits are. Nil without a sound.
-    func karaokeEnvelope(of episode: UUID, fromMs start: Int, toMs end: Int) async -> KaraokeSoundEnvelope? {
+    func karaokeEnvelope(of episode: UUID, fromMs start: Int, toMs end: Int, includePitch: Bool = false) async -> KaraokeSoundEnvelope? {
         guard let sources = await karaokeSoundSources(of: episode) else { return nil }
         let span = Self.karaokeSoundSpan(start, end)
         return try? await karaokeSound.analyzer.envelope(
             ofVoice: sources.identity, music: sources.hasStem ? sources.music.identity : nil, revision: cacheRevision, fromMs: span.lowerBound, toMs: span.upperBound,
-            readVoice: sources.reader(sources.voice), readMusic: sources.hasStem ? sources.reader(sources.music) : nil
+            includePitch: includePitch, readVoice: sources.reader(sources.voice), readMusic: sources.hasStem ? sources.reader(sources.music) : nil
         )
     }
 
@@ -119,35 +120,41 @@ extension AppModel {
     // MARK: Lines of Sub Review
 
     /// Listens to the songs that the lines are in, unless that happened already.
-    func readKaraokeSound(for lines: Set<UUID>) async {
+    func readKaraokeSound(for lines: Set<UUID>, includePitch: Bool = false) async {
         let cues = lines.compactMap { fetchCue(uid: $0) }.sorted { $0.startMs < $1.startMs }, shelf = karaokeSound
         guard let episode = cues.first?.jobUID, let sources = await karaokeSoundSources(of: episode) else { return }
         let origin = "\(sources.identity)@\(cacheRevision)"
         if shelf.origins[episode] != origin { (shelf.origins[episode], shelf.songs[episode]) = (origin, nil) }
-        for cue in cues where knownKaraokeSound(of: cue) == nil {
+        for cue in cues where knownKaraokeSound(of: cue, includePitch: includePitch) == nil {
             guard !Task.isCancelled else { return }
             // The whole song, so a line is as loud on its own as among the others.
             let song = sungLines(around: cue.uid).compactMap { fetchCue(uid: $0) }
             var start = min(cue.startMs, song.map(\.startMs).min() ?? cue.startMs), end = max(cue.endMs, song.map(\.endMs).max() ?? cue.endMs)
             if end - start > KaraokeAudioAnalysis.maxSpanMs - 30_000 { (start, end) = (cue.startMs - 60_000, cue.endMs + 60_000) }
-            guard let found = await karaokeEnvelope(of: episode, fromMs: start, toMs: end) else { return }
+            guard let found = await karaokeEnvelope(of: episode, fromMs: start, toMs: end, includePitch: includePitch) else { return }
             shelf.songs[episode, default: []].append(found)
         }
     }
 
     /// The sound of one line, from its start. Nil until its song was read.
     func knownKaraokeSound(of cue: SubtitleCue) -> KaraokeSoundEnvelope? {
-        karaokeSound.songs[cue.jobUID]?.first { $0.startMs <= cue.startMs && cue.endMs <= $0.endMs }?.line(fromMs: cue.startMs, toMs: cue.endMs)
+        knownKaraokeSound(of: cue, includePitch: false)
+    }
+
+    func knownKaraokeSound(of cue: SubtitleCue, includePitch: Bool) -> KaraokeSoundEnvelope? {
+        karaokeSound.songs[cue.jobUID]?.first {
+            ($0.notes != nil) == includePitch && $0.startMs <= cue.startMs && cue.endMs <= $0.endMs
+        }?.line(fromMs: cue.startMs, toMs: cue.endMs)
     }
 
     /// Does something with lines once their sound is there. Without a sound to wait for, that is at once.
-    func withKaraokeSound(of lines: Set<UUID>, isNeeded: Bool, _ change: @escaping @MainActor () -> Void) {
+    func withKaraokeSound(of lines: Set<UUID>, isNeeded: Bool, includePitch: Bool = false, _ change: @escaping @MainActor () -> Void) {
         let shelf = karaokeSound, before = shelf.waiting
         guard isNeeded || before != nil else { return change() }
         shelf.waitingCount += 1
         shelf.waiting = Task { [weak self, count = shelf.waitingCount] in
             await before?.value
-            if isNeeded { await self?.readKaraokeSound(for: lines) }
+            if isNeeded { await self?.readKaraokeSound(for: lines, includePitch: includePitch) }
             guard let self else { return }
             change()
             if karaokeSound.waitingCount == count { karaokeSound.waiting = nil }
@@ -163,12 +170,13 @@ extension AppModel {
         else { return }
         let shelf = karaokeSound, episode = karaokeSongEpisode
         let request = KaraokeSoundShelf.PageRequest(
-            video: karaokeVideoURL, episode: episode, revision: cacheRevision, isDry: karaokePipeline.showsDryStem, span: Self.karaokeSoundSpan(start, end)
+            video: karaokeVideoURL, episode: episode, revision: cacheRevision, isDry: karaokePipeline.showsDryStem,
+            includePitch: karaokeRenderConfig.animation.needsPitch, span: Self.karaokeSoundSpan(start, end)
         )
         if let page = shelf.page, page.request == request, page.task != nil || document.sound != nil { return }
         shelf.page?.task?.cancel()
         shelf.page = (request, Task { [weak self] in
-            let found = await self?.karaokeEnvelope(of: episode, fromMs: start, toMs: end)
+            let found = await self?.karaokeEnvelope(of: episode, fromMs: start, toMs: end, includePitch: request.includePitch)
             guard !Task.isCancelled, let self, shelf.page?.request == request else { return }
             shelf.page?.task = nil
             if let found, karaokeDocument != nil, karaokeDocument?.sound != found { karaokeDocument?.sound = found }
@@ -180,7 +188,8 @@ extension AppModel {
     /// The sound of a song whose vocalists have effects that follow it.
     func karaokeSound(for song: ImportedKaraokeBlock, of episode: UUID) async -> KaraokeSoundEnvelope? {
         guard song.cast?.profiles.contains(where: { $0.style.animation.needsSound }) == true else { return nil }
-        return await karaokeEnvelope(of: episode, fromMs: song.startMs, toMs: song.endMs)
+        let pitch = song.cast?.profiles.contains { $0.style.animation.needsPitch } == true
+        return await karaokeEnvelope(of: episode, fromMs: song.startMs, toMs: song.endMs, includePitch: pitch)
     }
 }
 

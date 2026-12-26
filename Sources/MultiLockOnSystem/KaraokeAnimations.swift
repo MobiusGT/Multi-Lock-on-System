@@ -279,11 +279,11 @@ extension AppModel {
         subReviewTools.animations.noteUse(of: choice)
         // 19k: effects that follow the sound wait for it, so all of it is still one step.
         let follows = animation.needsSound && lines.contains { fetchCue(uid: $0)?.karaokeRaw.isEmpty == false }
-        withKaraokeSound(of: lines, isNeeded: follows) { [weak self, weak undoManager] in
+        withKaraokeSound(of: lines, isNeeded: follows, includePitch: animation.needsPitch) { [weak self, weak undoManager] in
             self?.restyle(lines, name: "Karaoke Animation", undoManager) { karaoke, cue in
                 karaoke.style = choice.dressing(karaoke.style)
                 karaoke.animation = animation
-                karaoke.sound = follows ? self?.knownKaraokeSound(of: cue) : nil
+                karaoke.sound = follows ? self?.knownKaraokeSound(of: cue, includePitch: animation.needsPitch) : nil
                 if let fill { karaoke.tagStyle = fill }
             }
         }
@@ -336,7 +336,7 @@ extension AppModel {
         karaoke?.tagStyle = draft.choice.fill
         karaoke?.animation = draft.choice.animation
         // 19k
-        if draft.choice.animation.needsSound, let sound = fetchCue(uid: line).flatMap(knownKaraokeSound) { karaoke?.sound = sound }
+        if draft.choice.animation.needsSound, let sound = fetchCue(uid: line).flatMap({ knownKaraokeSound(of: $0, includePitch: draft.choice.animation.needsPitch) }) { karaoke?.sound = sound }
         return karaoke
     }
 }

@@ -30,13 +30,33 @@ public struct KaraokeSoundEnvelope: Codable, Equatable, Hashable, Sendable {
     /// From 0 to 100.
     public private(set) var loudness: Data
     public private(set) var accents: Data
+    /// Staircase alone requests F0. One rounded MIDI note per step, zero for silence.
+    public private(set) var notes: Data?
 
     public init(startMs: Int, loudness: [Double], accents: [Double]) {
         func bytes(_ values: [Double]) -> Data { Data(values.map { UInt8((100 * min(1, max(0, $0.isFinite ? $0 : 0))).rounded()) }) }
         (self.startMs, self.loudness, self.accents) = (startMs, bytes(loudness), bytes(accents))
     }
 
-    private init(startMs: Int, loudness: Data, accents: Data) { (self.startMs, self.loudness, self.accents) = (startMs, Data(loudness), Data(accents)) }
+    private init(startMs: Int, loudness: Data, accents: Data, notes: Data?) {
+        (self.startMs, self.loudness, self.accents) = (startMs, Data(loudness), Data(accents))
+        self.notes = notes.map { Data($0) }
+    }
+
+    mutating func keepPitch(_ pitch: KaraokePitchContour) {
+        notes = Data((0..<loudness.count).map { i in
+            let ms = startMs + i * Self.stepMs
+            guard let hz = pitch.hertz(atMs: ms) ?? pitch.hertz(atMs: ms + KaraokePitchContour.stepMs), hz.isFinite else { return 0 }
+            return UInt8(clamping: Int(KaraokePitchContour.note(hz).rounded()))
+        })
+    }
+
+    func stairHeight(atMs ms: Int) -> Double? {
+        guard let notes, ms >= startMs else { return nil }
+        let index = (ms - startMs) / Self.stepMs
+        guard notes.indices.contains(index), notes[index] > 0 else { return nil }
+        return 5 * min(8, max(1, ((Double(notes[index]) - 36) / 6).rounded()))
+    }
 
     public var endMs: Int { startMs + loudness.count * Self.stepMs }
 
@@ -53,21 +73,23 @@ public struct KaraokeSoundEnvelope: Codable, Equatable, Hashable, Sendable {
         let first = max(0, (ms - marginMs - startMs) / Self.stepMs), last = min(loudness.count, (end + marginMs - startMs) / Self.stepMs + 1)
         guard first < last else { return nil }
         func part(_ data: Data) -> Data { first < data.count ? data[(data.startIndex + first)..<(data.startIndex + min(last, data.count))] : Data() }
-        return Self(startMs: startMs + first * Self.stepMs - ms, loudness: part(loudness), accents: part(accents))
+        return Self(startMs: startMs + first * Self.stepMs - ms, loudness: part(loudness), accents: part(accents), notes: notes.map(part))
     }
 
     /// Both sounds in the same times. Where they overlap, this one counts.
     func joined(with other: Self) -> Self {
         let start = min(startMs, other.startMs), count = (max(endMs, other.endMs) - start + Self.stepMs - 1) / Self.stepMs
-        func bytes(_ path: KeyPath<Self, Data>) -> Data {
+        func bytes(_ read: (Self) -> Data?) -> Data {
             var all = Data(count: count)
             for part in [other, self] {
                 let first = (part.startMs - start) / Self.stepMs
-                for (place, value) in part[keyPath: path].enumerated() where first + place < count { all[first + place] = value }
+                guard let data = read(part) else { continue }
+                for (place, value) in data.enumerated() where first + place < count { all[first + place] = value }
             }
             return all
         }
-        return Self(startMs: start, loudness: bytes(\.loudness), accents: bytes(\.accents))
+        let joinedNotes = notes == nil && other.notes == nil ? nil : bytes(\.notes)
+        return Self(startMs: start, loudness: bytes { $0.loudness }, accents: bytes { $0.accents }, notes: joinedNotes)
     }
 
     /// Nil where nobody listened, or listened to less than half.
