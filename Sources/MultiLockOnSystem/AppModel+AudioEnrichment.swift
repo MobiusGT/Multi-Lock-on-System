@@ -130,6 +130,15 @@ extension AppModel {
             return
         }
 
+        let jobCues = fetchCues(for: job.uid).filter { !$0.isNoise && $0.endMs > $0.startMs }
+        let subtitleCues: [WorkerSubtitleCueSpan] = if !jobCues.isEmpty {
+            jobCues.map { WorkerSubtitleCueSpan(cueID: $0.uid.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
+        } else if let stage1 = prepared.stage1, !stage1.isEmpty {
+            stage1.filter { $0.endMs > $0.startMs }.map { WorkerSubtitleCueSpan(cueID: $0.id.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
+        } else {
+            []
+        }
+
         let request = Stage15RunRequest(
             jobUID: job.uid,
             videoPath: effectiveAudioPath,
@@ -150,6 +159,7 @@ extension AppModel {
             launchConfiguration: launch,
             cacheRootDirectory: presetAssetsRootDirectory,
             stage15Fingerprint: fingerprints.stage15,
+            subtitleCues: subtitleCues,
             mockChunkResponses: mockChunkResponses
         )
 
@@ -280,13 +290,19 @@ extension AppModel {
     }
 
     func attachStage15(_ segments: [CachedSTTSegment], to job: ExtractionJob, preservingEnrichment: Bool = false) {
-        let transcript = segments.map {
-            CachedEnrichedSTTSegment(id: $0.id, startMs: $0.startMs, endMs: $0.endMs,
-                                     language: $0.language, text: $0.text, romanized: $0.romanized ?? "")
-        }
-        for cue in fetchCues(for: job.uid) {
-            let match = STTTimestampAligner.align(cueStartMs: cue.startMs, cueEndMs: cue.endMs,
-                                                  segments: transcript, toleranceMs: 0)
+        let cues = fetchCues(for: job.uid)
+        guard !cues.isEmpty else { return }
+        let activeSpans = cues
+            .filter { !$0.isNoise && $0.endMs > $0.startMs }
+            .map { WorkerSubtitleCueSpan(cueID: $0.uid.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
+        let durationMs = job.durationSeconds > 0 ? Int((job.durationSeconds * 1_000.0).rounded()) : nil
+        let alignedByID = Stage15SubtitleWindowAligner.align(
+            cues: activeSpans,
+            segments: segments,
+            mediaDurationMs: durationMs
+        )
+        for cue in cues {
+            let match = alignedByID[cue.uid.uuidString] ?? AlignedSTTContext()
             if !preservingEnrichment || cue.sttOriginal != match.original || cue.sttRomanized.isEmpty {
                 cue.sttRomanized = match.romanized
             }

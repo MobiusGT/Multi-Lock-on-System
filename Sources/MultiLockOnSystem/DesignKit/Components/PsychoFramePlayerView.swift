@@ -23,11 +23,25 @@ struct PsychoFramePlayerView: View {
     var externalOnionSkinImage: CGImage? = nil
     /// 19j: handles of a page on top of the video. It gets the rectangle that the picture has in the view.
     var stageOverlay: ((CGRect) -> AnyView)? = nil
+    /// 20n-QA3: Classic-style aspect-coupled drag resize handlers for a `stage` player.
+    struct StageResize {
+        let drag: @MainActor (KaraokeStageSolver.Divider, CGFloat, CGFloat) -> Void
+        let settle: @MainActor () -> Void
+        let reset: @MainActor () -> Void
+    }
+
     /// 20n-QA2: gives the video exactly the shape of its picture, and `companion` the rest of the row. The controls are below both.
     var stage: KaraokeStageSolver? = nil
+    var stageResize: StageResize? = nil
     var companion: AnyView? = nil
+    /// 20n-QA3: enables 1x–8x pinch/scroll zoom, drag pan, and conditional Reset button on the video viewport.
+    var allowsZoom: Bool = false
+    /// Changing this resets the video zoom cleanly (e.g., on song or cue switch).
+    var zoomResetID: AnyHashable? = nil
 
     @State private var videoContentRect: CGRect = .zero
+    @State private var videoZoom = VideoZoom()
+    @State private var stageWidth: CGFloat = 0
     @State private var showCollisionBoxOverlay: Bool = false
     @State private var isColorPickingActive: Bool = false
     @State private var eyedropperRadius: SubtitleColorSampleRadius = .average3x3
@@ -60,6 +74,22 @@ struct PsychoFramePlayerView: View {
                         PsychoFrameViewport(controller: controller.engine) { rect in
                             videoContentRect = rect
                         }
+                        .accessibilityZoomAction { action in
+                            guard allowsZoom else { return }
+                            videoZoom.magnify(by: action.direction == .zoomIn ? VideoZoom.step : 1 / VideoZoom.step)
+                        }
+                        .onAppear {
+                            if allowsZoom { videoZoom.attach(to: controller.engine) }
+                        }
+                        .onChange(of: controller.loadedVideoURL) {
+                            if allowsZoom { videoZoom.attach(to: controller.engine) }
+                        }
+                        .onChange(of: zoomResetID) {
+                            if allowsZoom { videoZoom.reset() }
+                        }
+                        .onDisappear {
+                            if allowsZoom { videoZoom.reset() }
+                        }
                         .overlay {
                             TitleSafeGuideOverlay(videoContentRect: videoContentRect)
                         }
@@ -79,6 +109,11 @@ struct PsychoFramePlayerView: View {
                                     referenceImage: pinnedOnionSkinImage ?? externalOnionSkinImage,
                                     videoContentRect: videoContentRect
                                 )
+                            }
+                        }
+                        .overlay {
+                            if allowsZoom, !isColorPickingActive {
+                                VideoZoomSurface(zoom: videoZoom)
                             }
                         }
                         .overlay {
@@ -116,6 +151,11 @@ struct PsychoFramePlayerView: View {
                     noVideoOverlay
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if allowsZoom, controller.loadedVideoURL != nil, !controller.isPreviewMode, !isColorPickingActive {
+                    VideoZoomReset(zoom: videoZoom)
+                }
+            }
             .frame(minWidth: compactVideoWidth, maxWidth: compactVideoWidth ?? .infinity)
             .frame(minHeight: stage == nil ? viewportHeight ?? 240 : 0, maxHeight: stage == nil ? viewportHeight ?? .infinity : .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
@@ -125,7 +165,35 @@ struct PsychoFramePlayerView: View {
             }
             .layoutValue(key: PlayerStageLayout.Key.self, value: .video)
 
+            if let stage, let stageResize {
+                let effectiveWidth = max(1, stageWidth)
+                let sideBySide = stage.layout(width: effectiveWidth).isSideBySide
+                SplitDivider(
+                    movement: .leftRight,
+                    label: "Width of the karaoke video",
+                    drag: { distance in stageResize.drag(.side, distance, effectiveWidth) },
+                    settle: stageResize.settle,
+                    reset: stageResize.reset
+                )
+                .opacity(sideBySide ? 1 : 0)
+                .allowsHitTesting(sideBySide)
+                .accessibilityHidden(!sideBySide)
+                .layoutValue(key: PlayerStageLayout.Key.self, value: .sideDivider)
+            }
+
             if let companion { companion.layoutValue(key: PlayerStageLayout.Key.self, value: .tools) }
+
+            if stage != nil, let stageResize {
+                let effectiveWidth = max(1, stageWidth)
+                SplitDivider(
+                    movement: .upDown,
+                    label: "Height of the karaoke video",
+                    drag: { distance in stageResize.drag(.height, distance, effectiveWidth) },
+                    settle: stageResize.settle,
+                    reset: stageResize.reset
+                )
+                .layoutValue(key: PlayerStageLayout.Key.self, value: .bottomDivider)
+            }
 
             VStack(alignment: .leading, spacing: Space.sm) {
                 // Floating Onion-Skin and eyedropper glass pills share one sampling region. The
@@ -232,6 +300,11 @@ struct PsychoFramePlayerView: View {
             }
         }
         .padding(isCompact ? Space.sm : Space.md)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            max(0, proxy.size.width - 2 * (isCompact ? Space.sm : Space.md))
+        } action: { newWidth in
+            if stageResize != nil, newWidth != stageWidth { stageWidth = newWidth }
+        }
         .background(Surface.card, in: shape)
         .overlay {
             shape.strokeBorder(Surface.hairline, lineWidth: 1)

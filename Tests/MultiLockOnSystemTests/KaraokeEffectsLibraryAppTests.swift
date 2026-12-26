@@ -395,14 +395,14 @@ struct KaraokeLibraryUITests {
         page.window.undoManager?.undo()
         #expect(model.karaokeRenderConfig.animation.isEmpty)
 
-        // The slots.
+        // The horizontal Customize tabs and Current Settings fine-tuning sliders.
         model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Fill · Instant") { page.describes("Each syllable changes its color at once (\\k).") }
-        try await page.press("Particles · None") { !page.buttons("Particles").isEmpty }
+        try await page.wait("Customize tabs") { !page.buttons("Fill & Gradients").isEmpty && !page.buttons("Current Settings").isEmpty }
+        try await page.press("Particles") { !page.buttons("Heart").isEmpty }
         #expect(!page.describes("Particles Density"))
         model.karaokeAnimationChoice.fillMode = .verticalGradient
         model.karaokeAnimationChoice.animation.particles = KaraokeParticleLayer(shape: .heart, path: .risingFloat)
-        try await page.wait("Its sliders") { page.describes("Particles Density") && page.describes("Particles Size") }
+        try await page.press("Current Settings") { page.describes("Particles Density") && page.describes("Particles Size") }
         try page.adjust("Particles Size", up: true)
         try await page.wait("Larger") { (model.karaokeRenderConfig.animation.particles?.scale ?? 0) > 1 }
         #expect(model.karaokeRenderConfig.tagStyle == .kf && page.window.undoManager?.canUndo == true)

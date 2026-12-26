@@ -53,17 +53,15 @@ struct KaraokeAnimationLibraryView: View {
                 scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
                     .frame(height: cardsHeight)
             case .customize:
-                let effects = KaraokeAnimationEffects(choice: $choice, browser: gallery.effects, settle: settle)
-                ScrollViewReader { proxy in
-                    Group {
-                        if cardsHeight == nil { scrolling { effects } } else { effects }
-                    }
-                    .onChange(of: gallery.effects.jump) { _, row in
-                        if let row {
-                            proxy.scrollTo(KaraokeJumpAnchor.ID(row), anchor: .top)
-                            gallery.effects.jump = nil
-                        }
-                    }
+                let maxGallery = cardsHeight.map { $0 + LayoutMetric.iconPreviewHeight }
+                let effects = KaraokeAnimationEffects(
+                    choice: $choice,
+                    browser: gallery.effects,
+                    maxGalleryHeight: maxGallery,
+                    settle: settle
+                )
+                Group {
+                    if cardsHeight == nil { scrolling { effects } } else { effects }
                 }
             }
         }

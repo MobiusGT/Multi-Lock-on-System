@@ -242,6 +242,20 @@ public struct WorkerStage1Payload: Equatable, Codable, Sendable {
     }
 }
 
+/// Subtitle cue span passed to Stage 1.5 STT so audio is transcribed in independent
+/// buffered subtitle windows (`<= 26 s`) instead of continuously across the full episode.
+public struct WorkerSubtitleCueSpan: Equatable, Codable, Hashable, Sendable {
+    public var cueID: String?
+    public var startMs: Int
+    public var endMs: Int
+
+    public init(cueID: String? = nil, startMs: Int, endMs: Int) {
+        self.cueID = cueID
+        self.startMs = startMs
+        self.endMs = endMs
+    }
+}
+
 public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var includeRomaji: Bool?
     public var jobID: String
@@ -287,6 +301,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var tieBreakerBaseURL: String?
     /// Optional 12-22 local vocal isolation mode (`off` | `spectral_vocal_focus` | `neural_if_installed`).
     public var vocalIsolationMode: String?
+    /// 20n-QA3: Optional subtitle cue spans for subtitle-windowed Stage 1.5 transcription (`<= 26 s` windows).
+    public var subtitleCues: [WorkerSubtitleCueSpan]?
     /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
     public var mockChunkResponses: [String]?
     public var mockMossChunkResponses: [String]?
@@ -332,6 +348,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerModel: String? = nil,
         tieBreakerBaseURL: String? = nil,
         vocalIsolationMode: String? = nil,
+        subtitleCues: [WorkerSubtitleCueSpan]? = nil,
         mockChunkResponses: [String]? = nil,
         mockMossChunkResponses: [String]? = nil,
         mockTieBreakerResponse: String? = nil
@@ -375,6 +392,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.tieBreakerModel = tieBreakerModel
         self.tieBreakerBaseURL = tieBreakerBaseURL
         self.vocalIsolationMode = vocalIsolationMode
+        self.subtitleCues = subtitleCues
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
@@ -410,6 +428,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerModel = try c.decodeIfPresent(String.self, forKey: .tieBreakerModel)
         tieBreakerBaseURL = try c.decodeIfPresent(String.self, forKey: .tieBreakerBaseURL)
         vocalIsolationMode = try c.decodeIfPresent(String.self, forKey: .vocalIsolationMode)
+        subtitleCues = try c.decodeIfPresent([WorkerSubtitleCueSpan].self, forKey: .subtitleCues)
         mockChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockChunkResponses)
         mockMossChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockMossChunkResponses)
         mockTieBreakerResponse = try c.decodeIfPresent(String.self, forKey: .mockTieBreakerResponse)
@@ -2413,6 +2432,8 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
     public var mossDialogueText: String?
     public var reconciliationSource: String?
     public var reconciliationNote: String?
+    /// 20n-QA3: Subtitle window index when produced by subtitle-windowed Stage 1.5 STT.
+    public var windowIndex: Int?
 
     public init(
         id: String = UUID().uuidString,
@@ -2425,7 +2446,8 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         primaryDialogueText: String? = nil,
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
-        reconciliationNote: String? = nil
+        reconciliationNote: String? = nil,
+        windowIndex: Int? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -2438,6 +2460,7 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.windowIndex = windowIndex
     }
 }
 

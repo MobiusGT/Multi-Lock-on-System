@@ -29,7 +29,26 @@ struct KaraokePage: View {
     @State private var loop = KaraokeDesignLoop()
     @State private var pin = KaraokeStagePin()
     @State private var animationJumps = 0
+    /// 20n-QA3: Classic-style aspect-coupled resize state (persisted in AppStorage, never Models.swift).
+    @AppStorage(KaraokeStageSolver.videoHeightStorageKey) private var stageVideoHeight = Double(KaraokeStageSolver.defaultVideoHeight)
+    @State private var stageDragStart: KaraokeStageSolver?
     @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
+
+    private struct StageZoomResetKey: Hashable {
+        let jobUID: UUID?
+        let videoURL: URL?
+        let lineIndex: Int?
+        let songID: String?
+    }
+
+    private var stageZoomResetKey: StageZoomResetKey {
+        StageZoomResetKey(
+            jobUID: model.karaokeJobUID,
+            videoURL: model.karaokeVideoURL,
+            lineIndex: selectedLine?.index,
+            songID: model.karaokeCues.imported?.id
+        )
+    }
 
     private static let animationsID = "karaoke-animations-section"
 
@@ -515,7 +534,7 @@ struct KaraokePage: View {
             KaraokeAnimationLibraryView(choice: $model.karaokeAnimationChoice, name: $animationName, cardsHeight: LayoutMetric.karaokeCardsHeight, settle: keep)
             // In a low window the stage scrolls away, so its loop is here too. Both show the same film.
             if !pin.isPinned {
-                KaraokeDesignLoopView(loop: loop)
+                KaraokeDesignLoopView(loop: loop, resetID: stageZoomResetKey)
                     .frame(maxWidth: LayoutMetric.sheetWide)
                     .frame(height: LayoutMetric.iconPreviewHeight)
             }
@@ -586,6 +605,16 @@ struct KaraokePage: View {
                 .rowTrailing()
             }
 
+            let clampedHeight = KaraokeStageSolver.clampedVideoHeight(CGFloat(stageVideoHeight))
+            let isDefaultHeight = abs(clampedHeight - KaraokeStageSolver.defaultVideoHeight) < 1
+            let stageSolver = KaraokeStageSolver(
+                aspectRatio: stageAspectRatio,
+                maxVideoHeight: clampedHeight,
+                emptyHeight: isDefaultHeight ? LayoutMetric.karaokeEmptyStageHeight : clampedHeight,
+                minToolsWidth: LayoutMetric.karaokeStageToolsWidth,
+                spacing: Space.md
+            )
+
             PsychoFramePlayerView(
                 controller: model.karaokePreviewPlayer,
                 activeCueStartMs: selectedLine?.startMs,
@@ -594,11 +623,25 @@ struct KaraokePage: View {
                 viewportHeight: nil,
                 // 19j
                 stageOverlay: { AnyView(KaraokePlacementHandles(picture: $0)) },
-                stage: KaraokeStageSolver(
-                    aspectRatio: stageAspectRatio, maxVideoHeight: LayoutMetric.karaokeLiveVideoHeight, emptyHeight: LayoutMetric.karaokeEmptyStageHeight,
-                    minToolsWidth: LayoutMetric.karaokeStageToolsWidth, spacing: Space.md
+                stage: stageSolver,
+                stageResize: .init(
+                    drag: { divider, distance, containerWidth in
+                        let start = stageDragStart ?? stageSolver
+                        stageDragStart = start
+                        let updated = start.resizedHeight(moving: divider, by: distance, in: containerWidth)
+                        stageVideoHeight = Double(updated)
+                    },
+                    settle: {
+                        stageDragStart = nil
+                    },
+                    reset: {
+                        stageDragStart = nil
+                        stageVideoHeight = Double(KaraokeStageSolver.defaultVideoHeight)
+                    }
                 ),
-                companion: AnyView(KaraokeStageTools(loop: loop, animationName: $animationName, customize: customizeAnimation))
+                companion: AnyView(KaraokeStageTools(loop: loop, animationName: $animationName, zoomResetID: stageZoomResetKey, customize: customizeAnimation)),
+                allowsZoom: true,
+                zoomResetID: stageZoomResetKey
             )
 
             if model.karaokeDocument == nil, !hasSongs {

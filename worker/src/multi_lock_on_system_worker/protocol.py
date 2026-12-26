@@ -127,6 +127,18 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
                 "invalid_stt",
                 "Vocal isolation mode must be off, spectral_vocal_focus, or neural_if_installed.",
             )
+        # 20n-QA3 optional subtitle cue spans for buffered <= 26 s windowed STT.
+        raw_sub_cues = payload.get("subtitleCues")
+        if raw_sub_cues is not None:
+            if not isinstance(raw_sub_cues, list):
+                raise ProtocolError("invalid_stt", "subtitleCues must be a list of cue span objects.")
+            for span in raw_sub_cues:
+                if not isinstance(span, dict):
+                    raise ProtocolError("invalid_stt", "Each subtitleCues entry must be an object.")
+                s_val = span.get("startMs", span.get("start_ms"))
+                e_val = span.get("endMs", span.get("end_ms"))
+                if not isinstance(s_val, (int, float)) or isinstance(s_val, bool) or not isinstance(e_val, (int, float)) or isinstance(e_val, bool):
+                    raise ProtocolError("invalid_stt", "Each subtitleCues entry requires numeric startMs and endMs.")
 
     if command == "generate_chapters":
         payload = obj.get("generateChapters")

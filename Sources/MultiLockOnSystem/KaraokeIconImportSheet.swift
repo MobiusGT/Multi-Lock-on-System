@@ -325,57 +325,64 @@ struct KaraokeIconChooser: View {
 
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: Self.side, maximum: Self.side), spacing: Space.sm)] }
 
-    @ViewBuilder
-    private var sections: some View {
-        if selectedGroup == .all || selectedGroup == .mine { section("My Icons", shelf.saved, isMine: true) }
-        if selectedGroup == .all || selectedGroup == .icons { section("Icons", CompositeVectorIcon.builtIn) }
-        // 19q
-        if selectedGroup == .all || selectedGroup == .anime {
-            ForEach(KaraokeGuideTheme.allCases, id: \.self) { theme in section(theme.title, theme.icons) }
+    /// Pure section breakdown shared by both the icon popover and the Customize Guide Icon gallery tab.
+    static func iconSections(for selectedGroup: Group, saved: [CompositeVectorIcon]) -> [(title: String, icons: [CompositeVectorIcon], isMine: Bool)] {
+        var result: [(title: String, icons: [CompositeVectorIcon], isMine: Bool)] = []
+        func add(_ title: String, _ icons: [CompositeVectorIcon], isMine: Bool = false) {
+            result.append((title, icons, isMine))
         }
-        // 19w + 20i Food Treats / Stylized Food & Snacks / Aquatic & Wildlife
+        if selectedGroup == .all || selectedGroup == .mine { add("My Icons", saved, isMine: true) }
+        if selectedGroup == .all || selectedGroup == .icons { add("Icons", CompositeVectorIcon.builtIn) }
+        if selectedGroup == .all || selectedGroup == .anime {
+            for theme in KaraokeGuideTheme.allCases { add(theme.title, theme.icons) }
+        }
         if selectedGroup == .all || selectedGroup == .food {
-            section(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons)
-            section(KaraokeGuidePackBatch2Theme.foodTreats.title, KaraokeGuidePackBatch2Theme.foodTreats.icons)
-            section(KaraokeGuidePackBatch2Theme.stylizedSnacks.title, KaraokeGuidePackBatch2Theme.stylizedSnacks.icons)
+            add(KaraokeFoodAnimalGuideTheme.food.title, KaraokeFoodAnimalGuideTheme.food.icons)
+            add(KaraokeGuidePackBatch2Theme.foodTreats.title, KaraokeGuidePackBatch2Theme.foodTreats.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedSnacks.title, KaraokeGuidePackBatch2Theme.stylizedSnacks.icons)
         }
         if selectedGroup == .all || selectedGroup == .animals {
-            section(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons)
-            section(KaraokeGuidePackBatch2Theme.aquaticWildlife.title, KaraokeGuidePackBatch2Theme.aquaticWildlife.icons)
+            add(KaraokeFoodAnimalGuideTheme.animals.title, KaraokeFoodAnimalGuideTheme.animals.icons)
+            add(KaraokeGuidePackBatch2Theme.aquaticWildlife.title, KaraokeGuidePackBatch2Theme.aquaticWildlife.icons)
         }
-        // 19x + 20i Music & Tabletop
         if selectedGroup == .all || selectedGroup == .music {
-            section(KaraokeThematicGuideTheme.music.title, KaraokeThematicGuideTheme.music.icons)
-            section("Music & Stage", Array(KaraokeGuidePackBatch2Theme.musicTabletop.icons.prefix(9)))
+            add(KaraokeThematicGuideTheme.music.title, KaraokeThematicGuideTheme.music.icons)
+            add("Music & Stage", Array(KaraokeGuidePackBatch2Theme.musicTabletop.icons.prefix(9)))
         }
-        if selectedGroup == .all || selectedGroup == .matsuri { section(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
-        if selectedGroup == .all || selectedGroup == .spaceWeather { section(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
+        if selectedGroup == .all || selectedGroup == .matsuri { add(KaraokeThematicGuideTheme.matsuri.title, KaraokeThematicGuideTheme.matsuri.icons) }
+        if selectedGroup == .all || selectedGroup == .spaceWeather { add(KaraokeThematicGuideTheme.spaceWeather.title, KaraokeThematicGuideTheme.spaceWeather.icons) }
         if selectedGroup == .all || selectedGroup == .gaming {
-            section(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons)
-            section("Tabletop Games", Array(KaraokeGuidePackBatch2Theme.musicTabletop.icons.dropFirst(9)))
+            add(KaraokeThematicGuideTheme.gaming.title, KaraokeThematicGuideTheme.gaming.icons)
+            add("Tabletop Games", Array(KaraokeGuidePackBatch2Theme.musicTabletop.icons.dropFirst(9)))
         }
-        // 20h
-        if selectedGroup == .all || selectedGroup == .warriors { section(KaraokeGuidePackBatch1Theme.warriors.title, KaraokeGuidePackBatch1Theme.warriors.icons) }
-        if selectedGroup == .all || selectedGroup == .mecha { section(KaraokeGuidePackBatch1Theme.mecha.title, KaraokeGuidePackBatch1Theme.mecha.icons) }
-        if selectedGroup == .all || selectedGroup == .magical { section(KaraokeGuidePackBatch1Theme.magicalGirl.title, KaraokeGuidePackBatch1Theme.magicalGirl.icons) }
-        if selectedGroup == .all || selectedGroup == .yokaiGothic { section(KaraokeGuidePackBatch1Theme.yokaiGothic.title, KaraokeGuidePackBatch1Theme.yokaiGothic.icons) }
-        if selectedGroup == .all || selectedGroup == .schoolSummer { section(KaraokeGuidePackBatch1Theme.schoolSummer.title, KaraokeGuidePackBatch1Theme.schoolSummer.icons) }
-        if selectedGroup == .all || selectedGroup == .sportsTravel { section(KaraokeGuidePackBatch1Theme.sportsTravel.title, KaraokeGuidePackBatch1Theme.sportsTravel.icons) }
-        // 20i Stylized Guides
+        if selectedGroup == .all || selectedGroup == .warriors { add(KaraokeGuidePackBatch1Theme.warriors.title, KaraokeGuidePackBatch1Theme.warriors.icons) }
+        if selectedGroup == .all || selectedGroup == .mecha { add(KaraokeGuidePackBatch1Theme.mecha.title, KaraokeGuidePackBatch1Theme.mecha.icons) }
+        if selectedGroup == .all || selectedGroup == .magical { add(KaraokeGuidePackBatch1Theme.magicalGirl.title, KaraokeGuidePackBatch1Theme.magicalGirl.icons) }
+        if selectedGroup == .all || selectedGroup == .yokaiGothic { add(KaraokeGuidePackBatch1Theme.yokaiGothic.title, KaraokeGuidePackBatch1Theme.yokaiGothic.icons) }
+        if selectedGroup == .all || selectedGroup == .schoolSummer { add(KaraokeGuidePackBatch1Theme.schoolSummer.title, KaraokeGuidePackBatch1Theme.schoolSummer.icons) }
+        if selectedGroup == .all || selectedGroup == .sportsTravel { add(KaraokeGuidePackBatch1Theme.sportsTravel.title, KaraokeGuidePackBatch1Theme.sportsTravel.icons) }
         if selectedGroup == .all || selectedGroup == .stylizedGearMasks {
-            section(KaraokeGuidePackBatch2Theme.stylizedBlades.title, KaraokeGuidePackBatch2Theme.stylizedBlades.icons)
-            section(KaraokeGuidePackBatch2Theme.stylizedMasks.title, KaraokeGuidePackBatch2Theme.stylizedMasks.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedBlades.title, KaraokeGuidePackBatch2Theme.stylizedBlades.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedMasks.title, KaraokeGuidePackBatch2Theme.stylizedMasks.icons)
         }
         if selectedGroup == .all || selectedGroup == .stylizedKeepsakesGadgets {
-            section(KaraokeGuidePackBatch2Theme.stylizedKeepsakes.title, KaraokeGuidePackBatch2Theme.stylizedKeepsakes.icons)
-            section(KaraokeGuidePackBatch2Theme.stylizedGadgets.title, KaraokeGuidePackBatch2Theme.stylizedGadgets.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedKeepsakes.title, KaraokeGuidePackBatch2Theme.stylizedKeepsakes.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedGadgets.title, KaraokeGuidePackBatch2Theme.stylizedGadgets.icons)
         }
         if selectedGroup == .all || selectedGroup == .stylizedVehiclesCurios {
-            section(KaraokeGuidePackBatch2Theme.stylizedMagicCards.title, KaraokeGuidePackBatch2Theme.stylizedMagicCards.icons)
-            section(KaraokeGuidePackBatch2Theme.stylizedVehicles.title, KaraokeGuidePackBatch2Theme.stylizedVehicles.icons)
-            section(KaraokeGuidePackBatch2Theme.stylizedOddities.title, KaraokeGuidePackBatch2Theme.stylizedOddities.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedMagicCards.title, KaraokeGuidePackBatch2Theme.stylizedMagicCards.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedVehicles.title, KaraokeGuidePackBatch2Theme.stylizedVehicles.icons)
+            add(KaraokeGuidePackBatch2Theme.stylizedOddities.title, KaraokeGuidePackBatch2Theme.stylizedOddities.icons)
         }
-        if selectedGroup == .all || selectedGroup == .frames { section("Frames & Bursts", CompositeVectorIcon.settings) }
+        if selectedGroup == .all || selectedGroup == .frames { add("Frames & Bursts", CompositeVectorIcon.settings) }
+        return result
+    }
+
+    @ViewBuilder
+    private var sections: some View {
+        ForEach(Self.iconSections(for: selectedGroup, saved: shelf.saved), id: \.title) { group in
+            section(group.title, group.icons, isMine: group.isMine)
+        }
     }
 
     @ViewBuilder

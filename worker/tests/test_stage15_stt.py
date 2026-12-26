@@ -11,10 +11,13 @@ from multi_lock_on_system_worker.rate_limit import RateLimitError
 from multi_lock_on_system_worker.stage15_stt import (
     JAPANESE_DEFAULT_MLX_MODEL,
     MULTILINGUAL_FALLBACK_MLX_MODEL,
+    SUBTITLE_WINDOW_MAX_MS,
+    build_subtitle_windows,
     merge_chunk_segments,
     normalize_stt_segments,
     resolve_stt_model,
     run_stage15_stt,
+    slice_subtitle_windows,
     split_wav_chunks,
 )
 
@@ -212,3 +215,201 @@ def test_hardsub_japanese_and_romaji_are_available_before_stage2(tmp_path):
     segment = result["segments"][0]
     assert segment["text"] == "あおい" and segment["romanized"].lower() == "aoi"
     assert (segment["startMs"], segment["endMs"]) == (200, 1400)
+
+
+def test_subtitle_window_padding_merging_and_26s_cap() -> None:
+    cues = [
+        # Near start: pads to 0 (clamped) .. 2300
+        {"cueID": "c1", "startMs": 100, "endMs": 2_000},
+        # Padded start 2400 <= 2300 + 800 -> merges into window 0 (0..5300)
+        {"cueID": "c2", "startMs": 2_700, "endMs": 5_000},
+        # 90-second non-dialogue OP/BGM gap skipped cleanly
+        # Dense chain of dialogue cues that exceeds 26 s -> must split strictly <= 26_000 ms
+        {"cueID": "c3", "startMs": 95_000, "endMs": 105_000},
+        {"cueID": "c4", "startMs": 105_400, "endMs": 115_000},
+        {"cueID": "c5", "startMs": 115_400, "endMs": 124_000},
+        # Single long cue > 26 s near end of media (200_000 ms) -> splits & clamps end to media_duration_ms
+        {"cueID": "c6", "startMs": 165_000, "endMs": 199_900},
+    ]
+
+    windows = build_subtitle_windows(cues, media_duration_ms=200_000)
+    assert len(windows) == 5
+    # Every window strictly <= 26 s and within [0, 200_000]
+    for idx, win in enumerate(windows):
+        assert win.window_index == idx
+        assert 0 <= win.start_ms < win.end_ms <= 200_000
+        assert win.duration_ms <= SUBTITLE_WINDOW_MAX_MS
+
+    # Window 0 merged c1 + c2, clamped at 0
+    assert (windows[0].start_ms, windows[0].end_ms) == (0, 5_300)
+    assert windows[0].cue_ids == ("c1", "c2")
+
+    # 90 s OP/BGM gap skipped: window 1 starts at 94_700, holds c3 + c4 (20.6 s <= 26 s)
+    assert (windows[1].start_ms, windows[1].end_ms) == (94_700, 115_300)
+    assert windows[1].cue_ids == ("c3", "c4")
+    # c5 pushed into independent window 2 so window 1 never exceeds 26 s
+    assert (windows[2].start_ms, windows[2].end_ms) == (115_100, 124_300)
+    assert windows[2].cue_ids == ("c5",)
+    # Long cue c6 split into <= 26 s sub-windows clamped at 200_000 ms
+    assert windows[3].start_ms == 164_700 and windows[3].duration_ms == 26_000
+    assert windows[4].end_ms == 200_000 and windows[4].duration_ms <= 26_000
+    assert windows[3].cue_ids == ("c6",) and windows[4].cue_ids == ("c6",)
+
+
+def test_subtitle_windowed_stt_remaps_window_start_ms_without_drift(tmp_path: Path) -> None:
+    # 180 s WAV; two dialogue islands at 5..9.5 s and 150..152 s, with 140 s silence/BGM skipped.
+    wav_path = _write_pcm_wav(tmp_path / "episode.wav", duration_seconds=180)
+    cues = [
+        {"cueID": "c1", "startMs": 5_000, "endMs": 7_000},
+        {"cueID": "c2", "startMs": 7_500, "endMs": 9_500},
+        {"cueID": "c3", "startMs": 150_000, "endMs": 152_000},
+    ]
+
+    seen_specs = []
+
+    def provider(spec, _engine, _model):
+        seen_specs.append(spec)
+        # Verify the sliced WAV matches the window duration (never the 180 s full file)
+        with wave.open(spec.path, "rb") as wf:
+            dur_ms = int(round((wf.getnframes() * 1000.0) / wf.getframerate()))
+        assert abs(dur_ms - (spec.end_offset_ms - spec.start_offset_ms)) <= 2
+        if spec.window_index == 0:
+            return [
+                {"start": 0.3, "end": 2.3, "text": "一行目"},
+                {"start": 2.8, "end": 4.8, "text": "二行目"},
+            ]
+        # Window 1 starts at 149_700; include word timestamps and an overrun end timestamp to verify clamping
+        return [
+            {
+                "start": 0.3,
+                "end": 5.0,
+                "text": "後半のセリフ",
+                "words": [
+                    {"word": "後半の", "start": 0.3, "end": 1.2},
+                    {"word": "セリフ", "start": 1.2, "end": 2.2},
+                ],
+            }
+        ]
+
+    res = run_stage15_stt(
+        {
+            "jobID": "job-win",
+            "audioWavPath": str(wav_path),
+            "sourceLanguage": "jpn",
+            "engine": "mlxWhisper",
+            "model": "",
+            "outputDir": str(tmp_path / "stage15"),
+            "subtitleCues": cues,
+        },
+        provider_call=provider,
+    )
+
+    assert len(seen_specs) == 2
+    assert (seen_specs[0].start_offset_ms, seen_specs[0].end_offset_ms) == (4_700, 9_800)
+    assert (seen_specs[1].start_offset_ms, seen_specs[1].end_offset_ms) == (149_700, 152_300)
+
+    segs = res["segments"]
+    assert len(segs) == 3
+    assert (segs[0]["startMs"], segs[0]["endMs"], segs[0]["windowIndex"]) == (5_000, 7_000, 0)
+    assert (segs[1]["startMs"], segs[1]["endMs"], segs[1]["windowIndex"]) == (7_500, 9_500, 0)
+    # Zero drift at 2.5 min: 149_700 + 300 = 150_000, overrun end clamped to window end 152_300
+    assert (segs[2]["startMs"], segs[2]["endMs"], segs[2]["windowIndex"]) == (150_000, 152_300, 1)
+    assert [(w["startMs"], w["endMs"]) for w in segs[2]["words"]] == [
+        (150_000, 150_900),
+        (150_900, 151_900),
+    ]
+
+
+def test_subtitle_windowed_stt_falls_back_to_full_audio_with_zero_cues(tmp_path: Path) -> None:
+    wav_path = _write_pcm_wav(tmp_path / "full.wav", duration_seconds=12)
+    seen = []
+
+    def provider(spec, _engine, _model):
+        seen.append(spec)
+        return [{"start": 1.0, "end": 3.0, "text": "全編音声"}]
+
+    res = run_stage15_stt(
+        {
+            "jobID": "job-full",
+            "audioWavPath": str(wav_path),
+            "sourceLanguage": "jpn",
+            "engine": "mlxWhisper",
+            "model": "",
+            "outputDir": str(tmp_path / "stage15"),
+            "subtitleCues": [],
+        },
+        provider_call=provider,
+    )
+
+    assert len(seen) == 1
+    assert seen[0].window_index is None
+    assert (seen[0].start_offset_ms, seen[0].end_offset_ms) == (0, 12_000)
+    assert len(res["segments"]) == 1
+    assert "windowIndex" not in res["segments"][0]
+
+
+def test_subtitle_windowed_stt_pause_resume_and_monotonic_progress(tmp_path: Path) -> None:
+    wav_path = _write_pcm_wav(tmp_path / "episode.wav", duration_seconds=90)
+    cues = [
+        {"cueID": "c1", "startMs": 1_000, "endMs": 3_000},
+        {"cueID": "c2", "startMs": 30_000, "endMs": 32_000},
+        {"cueID": "c3", "startMs": 60_000, "endMs": 62_000},
+    ]
+    out_dir = tmp_path / "stage15"
+    run1_calls: list[int] = []
+    run1_progress: list[float] = []
+
+    def cancel_after_first() -> bool:
+        return len(run1_calls) >= 1
+
+    try:
+        run_stage15_stt(
+            {
+                "jobID": "job-pr",
+                "audioWavPath": str(wav_path),
+                "sourceLanguage": "jpn",
+                "engine": "mlxWhisper",
+                "model": "",
+                "outputDir": str(out_dir),
+                "subtitleCues": cues,
+            },
+            provider_call=lambda spec, _e, _m: (
+                run1_calls.append(spec.window_index)
+                or [{"start": 0.3, "end": 1.8, "text": f"Win {spec.window_index}"}]
+            ),
+            cancelled=cancel_after_first,
+            on_progress=lambda frac, _cur, _tot, _msg: run1_progress.append(frac),
+        )
+        raise AssertionError("Expected cancellation after window 0")
+    except stage15_stt.Stage15ProviderError as exc:
+        assert "cancelled" in str(exc).lower()
+
+    assert run1_calls == [0]
+    assert run1_progress == sorted(run1_progress)
+
+    # Resume: window 0 reloads from checkpoint with zero re-transcription; windows 1 & 2 finish monotonically
+    run2_calls: list[int] = []
+    run2_progress: list[float] = []
+    res = run_stage15_stt(
+        {
+            "jobID": "job-pr",
+            "audioWavPath": str(wav_path),
+            "sourceLanguage": "jpn",
+            "engine": "mlxWhisper",
+            "model": "",
+            "outputDir": str(out_dir),
+            "subtitleCues": cues,
+        },
+        provider_call=lambda spec, _e, _m: (
+            run2_calls.append(spec.window_index)
+            or [{"start": 0.3, "end": 1.8, "text": f"Win {spec.window_index}"}]
+        ),
+        on_progress=lambda frac, _cur, _tot, _msg: run2_progress.append(frac),
+    )
+
+    assert run2_calls == [1, 2]
+    assert run2_progress == sorted(run2_progress)
+    assert run2_progress[-1] == 1.0
+    assert [s["text"] for s in res["segments"]] == ["Win 0", "Win 1", "Win 2"]
+    assert [s["windowIndex"] for s in res["segments"]] == [0, 1, 2]
+    assert [s["startMs"] for s in res["segments"]] == [1_000, 30_000, 60_000]

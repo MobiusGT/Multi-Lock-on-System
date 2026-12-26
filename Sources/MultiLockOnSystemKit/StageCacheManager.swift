@@ -144,6 +144,8 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var mossDialogueText: String?
     public var reconciliationSource: String?
     public var reconciliationNote: String?
+    /// 20n-QA3: Subtitle window index when produced by subtitle-windowed Stage 1.5 STT.
+    public var windowIndex: Int?
 
     public init(
         id: UUID = UUID(),
@@ -157,7 +159,8 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         primaryDialogueText: String? = nil,
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
-        reconciliationNote: String? = nil
+        reconciliationNote: String? = nil,
+        windowIndex: Int? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -171,6 +174,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.windowIndex = windowIndex
     }
 
     public init(from decoder: Decoder) throws {
@@ -187,6 +191,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         mossDialogueText = try c.decodeIfPresent(String.self, forKey: .mossDialogueText)
         reconciliationSource = try c.decodeIfPresent(String.self, forKey: .reconciliationSource)
         reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
+        windowIndex = try c.decodeIfPresent(Int.self, forKey: .windowIndex)
     }
 }
 

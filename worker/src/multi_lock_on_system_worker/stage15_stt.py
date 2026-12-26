@@ -130,6 +130,9 @@ _MOSS_TURN_RE = re.compile(r"\[([0-9:.]{1,24})\]\s{0,32}\[(S\d{1,8})\]")
 _MOSS_END_RE = re.compile(r"\[([0-9:.]{1,24})\]$")
 _REPEATED_RUN_RE = re.compile(r"(.{1,30}?)\1{3,}", re.DOTALL)
 WHISPER_COMPRESSION_LIMIT = 2.4
+SUBTITLE_WINDOW_PAD_MS = 300
+SUBTITLE_WINDOW_MERGE_GAP_MS = 800
+SUBTITLE_WINDOW_MAX_MS = 26_000
 
 
 class Stage15ProviderError(RuntimeError):
@@ -143,6 +146,20 @@ class AudioChunkSpec:
     end_offset_ms: int
     path: str
     pad_ms: int = 0
+    window_index: int | None = None
+    cue_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SubtitleWindowSpec:
+    window_index: int
+    start_ms: int
+    end_ms: int
+    cue_ids: tuple[str, ...] = ()
+
+    @property
+    def duration_ms(self) -> int:
+        return max(0, self.end_ms - self.start_ms)
 
 
 def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: str | None = None) -> dict[str, Any]:
@@ -547,6 +564,9 @@ def normalize_stt_segments(
             opt_val = item.get(opt_key)
             if isinstance(opt_val, str) and opt_val.strip():
                 record[opt_key] = opt_val.strip()
+        win_idx = item.get("windowIndex")
+        if isinstance(win_idx, int) and not isinstance(win_idx, bool) and win_idx >= 0:
+            record["windowIndex"] = win_idx
         normalized.append(record)
 
     normalized.sort(key=lambda s: (s["startMs"], s["endMs"]))
@@ -556,6 +576,187 @@ def normalize_stt_segments(
 def _check_wav(path: Path) -> None:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024**3:
         raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB.")
+
+
+def build_subtitle_windows(
+    subtitle_cues: list[dict[str, Any]],
+    *,
+    media_duration_ms: int | None = None,
+    pad_ms: int = SUBTITLE_WINDOW_PAD_MS,
+    merge_gap_ms: int = SUBTITLE_WINDOW_MERGE_GAP_MS,
+    max_window_ms: int = SUBTITLE_WINDOW_MAX_MS,
+) -> list[SubtitleWindowSpec]:
+    """Pads subtitle cue spans (`±pad_ms`, clamped to `[0, media_duration_ms]`), merges
+    overlapping or closely spaced padded spans (`gap <= merge_gap_ms`), and caps every
+    window strictly at `<= max_window_ms` (26 s) so every window fits inside a single
+    30-second ASR encoder frame with zero cumulative drift."""
+    safe_pad = max(0, int(pad_ms))
+    safe_gap = max(0, int(merge_gap_ms))
+    safe_max = max(1000, int(max_window_ms))
+    dur_cap = int(media_duration_ms) if isinstance(media_duration_ms, (int, float)) and media_duration_ms > 0 else None
+
+    normalized: list[tuple[int, int, str]] = []
+    for cue in subtitle_cues:
+        if not isinstance(cue, dict):
+            continue
+        raw_start = cue.get("startMs", cue.get("start_ms"))
+        raw_end = cue.get("endMs", cue.get("end_ms"))
+        if raw_start is None or raw_end is None:
+            continue
+        start = max(0, int(round(float(raw_start))))
+        end = max(start, int(round(float(raw_end))))
+        if dur_cap is not None:
+            start = min(start, dur_cap)
+            end = min(end, dur_cap)
+        if end <= start:
+            continue
+        cue_id = str(cue.get("cueID") or cue.get("cue_id") or "").strip()
+        normalized.append((start, end, cue_id))
+
+    if not normalized:
+        return []
+
+    normalized.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    atoms: list[tuple[int, int, str]] = []
+    for start, end, cue_id in normalized:
+        pad_start = max(0, start - safe_pad)
+        pad_end = end + safe_pad
+        if dur_cap is not None:
+            pad_end = min(dur_cap, pad_end)
+        if pad_end <= pad_start:
+            continue
+        if pad_end - pad_start <= safe_max:
+            atoms.append((pad_start, pad_end, cue_id))
+        else:
+            cursor = pad_start
+            while cursor < pad_end:
+                piece_end = min(pad_end, cursor + safe_max)
+                atoms.append((cursor, piece_end, cue_id))
+                cursor = piece_end
+
+    if not atoms:
+        return []
+
+    windows: list[SubtitleWindowSpec] = []
+    cur_start, cur_end, first_id = atoms[0]
+    cur_ids: list[str] = [first_id] if first_id else []
+
+    for atom_start, atom_end, cue_id in atoms[1:]:
+        merged_end = max(cur_end, atom_end)
+        if atom_start <= cur_end + safe_gap and (merged_end - cur_start) <= safe_max:
+            cur_end = merged_end
+            if cue_id and cue_id not in cur_ids:
+                cur_ids.append(cue_id)
+        else:
+            windows.append(
+                SubtitleWindowSpec(
+                    window_index=len(windows),
+                    start_ms=cur_start,
+                    end_ms=cur_end,
+                    cue_ids=tuple(cur_ids),
+                )
+            )
+            cur_start, cur_end = atom_start, atom_end
+            cur_ids = [cue_id] if cue_id else []
+
+    windows.append(
+        SubtitleWindowSpec(
+            window_index=len(windows),
+            start_ms=cur_start,
+            end_ms=cur_end,
+            cue_ids=tuple(cur_ids),
+        )
+    )
+    return windows
+
+
+def slice_subtitle_windows(
+    wav_path: Path,
+    windows_dir: Path,
+    windows: list[SubtitleWindowSpec],
+) -> list[AudioChunkSpec]:
+    """Sample-accurately slices each subtitle window from a PTS-anchored PCM WAV file."""
+    _check_wav(wav_path)
+    if not windows:
+        return []
+
+    with wave.open(str(wav_path), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        framerate = wf.getframerate()
+        total_frames = wf.getnframes()
+
+        if framerate <= 0 or total_frames <= 0:
+            return []
+
+        windows_dir.mkdir(parents=True, exist_ok=True)
+        specs: list[AudioChunkSpec] = []
+
+        for window in windows:
+            start_frame = max(0, min(total_frames, int(round((window.start_ms * framerate) / 1000.0))))
+            end_frame = max(start_frame, min(total_frames, int(round((window.end_ms * framerate) / 1000.0))))
+            if end_frame <= start_frame:
+                continue
+            wf.setpos(start_frame)
+            pcm_bytes = wf.readframes(end_frame - start_frame)
+            out_file = windows_dir / f"window_{window.window_index + 1:04d}.wav"
+            with wave.open(str(out_file), "wb") as out_wf:
+                out_wf.setnchannels(n_channels)
+                out_wf.setsampwidth(sampwidth)
+                out_wf.setframerate(framerate)
+                out_wf.writeframes(pcm_bytes)
+
+            actual_start_ms = int(round((start_frame * 1000.0) / framerate))
+            actual_end_ms = int(round((end_frame * 1000.0) / framerate))
+            specs.append(
+                AudioChunkSpec(
+                    chunk_index=len(specs),
+                    start_offset_ms=actual_start_ms,
+                    end_offset_ms=actual_end_ms,
+                    path=str(out_file),
+                    window_index=window.window_index,
+                    cue_ids=window.cue_ids,
+                )
+            )
+        return specs
+
+
+def _clamp_window_segments(
+    segments: list[dict[str, Any]],
+    spec: AudioChunkSpec,
+) -> list[dict[str, Any]]:
+    """Locks mapped window segments and word timestamps inside `[spec.start_offset_ms, spec.end_offset_ms]`
+    and tags each segment with its `windowIndex` for window-scoped cue attachment."""
+    low = max(0, spec.start_offset_ms)
+    high = max(low, spec.end_offset_ms)
+    clamped: list[dict[str, Any]] = []
+    for seg in segments:
+        rec = dict(seg)
+        s = int(rec.get("startMs", low))
+        e = int(rec.get("endMs", low))
+        if s == low and e == low and high > low:
+            s, e = low, high
+        else:
+            s = min(high, max(low, s))
+            e = min(high, max(s, e))
+        rec["startMs"] = s
+        rec["endMs"] = e
+        if spec.window_index is not None:
+            rec["windowIndex"] = spec.window_index
+        words = rec.get("words")
+        if isinstance(words, list) and words:
+            norm_words = []
+            for w in words:
+                w_rec = dict(w)
+                ws = min(high, max(low, int(w_rec.get("startMs", s))))
+                we = min(high, max(ws, int(w_rec.get("endMs", e))))
+                w_rec["startMs"] = ws
+                w_rec["endMs"] = we
+                norm_words.append(w_rec)
+            rec["words"] = norm_words
+        clamped.append(rec)
+    return clamped
 
 
 def split_wav_chunks(
@@ -1083,20 +1284,14 @@ def _call_anime_whisper_mlx(wav_path: str, *, model: str, output_dir: Path) -> l
     return items
 
 
-def _call_transformers_whisper(
-    wav_path: str,
+def _load_transformers_whisper(
     *,
     model: str,
     source_language: str,
-    output_dir: Path,
     family: str | None = None,
     initial_prompt: str | None = None,
     silence_padding_seconds: float | None = None,
-) -> list[dict[str, Any]]:
-    """Runs Hugging Face Transformers Whisper models on Apple Silicon MPS/CPU with hard guardrails:
-    - `kotoba-tech/kotoba-whisper-v2.2`: language hints, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
-    - Anime Whisper with PyTorch weights: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s and `no_repeat_ngram_size=5`.
-    - Both run with `condition_on_prev_tokens=False`, the transformers name for `condition_on_previous_text`."""
+) -> tuple[Any, dict[str, Any], dict[str, Any], float]:
     guardrails = resolve_model_guardrails(model, "mlxWhisper", family)
     if guardrails["blocks_initial_prompt"]:
         initial_prompt = None
@@ -1125,12 +1320,6 @@ def _call_transformers_whisper(
         if silence_padding_seconds is not None
         else float(guardrails["default_silence_padding_seconds"] or 0.0)
     )
-    vad_specs = segment_audio_with_vad(
-        Path(wav_path),
-        output_dir / "vad_segments",
-        max_segment_seconds=int(guardrails["max_vad_seconds"]),
-        silence_padding_seconds=vad_pad,
-    )
 
     processor = AutoProcessor.from_pretrained(model)
     hf_model = AutoModelForSpeechSeq2Seq.from_pretrained(model, torch_dtype=torch_dtype)
@@ -1158,6 +1347,42 @@ def _call_transformers_whisper(
     if safe_prompt is not None and not guardrails["blocks_initial_prompt"]:
         prompt_ids = processor.get_prompt_ids(safe_prompt, return_tensors="pt")
         generate_kwargs["prompt_ids"] = prompt_ids.to(device)
+
+    return asr, generate_kwargs, guardrails, vad_pad
+
+
+def _call_transformers_whisper(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+    output_dir: Path,
+    family: str | None = None,
+    initial_prompt: str | None = None,
+    silence_padding_seconds: float | None = None,
+    loaded: tuple[Any, dict[str, Any], dict[str, Any], float] | None = None,
+) -> list[dict[str, Any]]:
+    """Runs Hugging Face Transformers Whisper models on Apple Silicon MPS/CPU with hard guardrails:
+    - `kotoba-tech/kotoba-whisper-v2.2`: language hints, VAD chunking, optional 0.5 s silence padding, pyannote disabled.
+    - Anime Whisper with PyTorch weights: HARD BLOCK on `initial_prompt`, forced VAD <= 28 s and `no_repeat_ngram_size=5`.
+    - Both run with `condition_on_prev_tokens=False`, the transformers name for `condition_on_previous_text`."""
+    if loaded is None:
+        asr, generate_kwargs, guardrails, vad_pad = _load_transformers_whisper(
+            model=model,
+            source_language=source_language,
+            family=family,
+            initial_prompt=initial_prompt,
+            silence_padding_seconds=silence_padding_seconds,
+        )
+    else:
+        asr, generate_kwargs, guardrails, vad_pad = loaded
+
+    vad_specs = segment_audio_with_vad(
+        Path(wav_path),
+        output_dir / f"vad_segments_{Path(wav_path).stem}",
+        max_segment_seconds=int(guardrails["max_vad_seconds"]),
+        silence_padding_seconds=vad_pad,
+    )
 
     items: list[dict[str, Any]] = []
     for seg_spec in vad_specs:
@@ -1368,16 +1593,25 @@ def _call_moss_diarize_mlx(
     return parse_moss_transcript(str(result.text or ""), default_language=source_language or "und")
 
 
-def _call_faster_whisper(wav_path: str, *, model: str, source_language: str, initial_prompt: str | None = None) -> list[dict[str, Any]]:
-    try:
-        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise Stage15ProviderError(
-            "faster-whisper is not installed in the Python worker environment."
-        ) from exc
+def _call_faster_whisper(
+    wav_path: str,
+    *,
+    model: str,
+    source_language: str,
+    initial_prompt: str | None = None,
+    loaded: Any | None = None,
+) -> list[dict[str, Any]]:
+    wm = loaded
+    if wm is None:
+        try:
+            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise Stage15ProviderError(
+                "faster-whisper is not installed in the Python worker environment."
+            ) from exc
+        wm = WhisperModel(model, device="cpu", compute_type="int8")
 
     whisper_lang = whisper_iso639_1(source_language) if source_language else None
-    wm = WhisperModel(model, device="cpu", compute_type="int8")
     segments_iter, _info = wm.transcribe(
         wav_path, language=whisper_lang, vad_filter=True, word_timestamps=True,
         initial_prompt=sanitize_initial_prompt(initial_prompt, model), condition_on_previous_text=False,
@@ -1831,9 +2065,18 @@ def _run_stage15_stt(
     vocal_isolation_warning: str | None = None
     vocal_isolation_memory_released = False
 
+    last_progress = 0.0
+
+    def _emit_progress(fraction: float, current: int, total: int, message: str) -> None:
+        nonlocal last_progress
+        if on_progress is None:
+            return
+        clamped = max(last_progress, min(1.0, max(0.0, float(fraction))))
+        last_progress = clamped
+        on_progress(clamped, current, total, message)
+
     if engine == "disabled":
-        if on_progress:
-            on_progress(1.0, 1, 1, "Stage 1.5 Audio STT disabled — skipped.")
+        _emit_progress(1.0, 1, 1, "Stage 1.5 Audio STT disabled — skipped.")
         return {
             "segments": [],
             "provider": "disabled",
@@ -1869,8 +2112,7 @@ def _run_stage15_stt(
 
     effective_wav_file = wav_file
     if vocal_isolation_mode != "off" and wav_file is not None and wav_file.is_file():
-        if on_progress:
-            on_progress(0.05, 0, 1, f"Isolating vocals before STT ({vocal_isolation_mode})…")
+        _emit_progress(0.05, 0, 1, f"Isolating vocals before STT ({vocal_isolation_mode})…")
         try:
             iso_result = isolate_vocals(
                 wav_file,
@@ -1885,46 +2127,93 @@ def _run_stage15_stt(
         vocal_isolation_backend = iso_result.backend
         vocal_isolation_warning = iso_result.warning
         vocal_isolation_memory_released = iso_result.memory_released
-        if vocal_isolation_warning and on_progress:
-            on_progress(0.08, 0, 1, f"Warning (vocal_isolation_fallback): {vocal_isolation_warning}")
+        if vocal_isolation_warning:
+            _emit_progress(0.08, 0, 1, f"Warning (vocal_isolation_fallback): {vocal_isolation_warning}")
 
     if primary_guardrails["backend"] == "qwen3_asr_mlx":
         # VAD windows never overlap. Two adjacent utterances may legitimately repeat the same words.
         overlap_seconds = 0
     is_chunked_mode = engine == "cloudSTT" or is_moss
+    raw_subtitle_cues = payload.get("subtitleCues")
+    if raw_subtitle_cues is None:
+        raw_subtitle_cues = payload.get("subtitle_cues")
+    is_windowed = False
 
-    # Build chunk schedule (real WAV slicing when file exists, or virtual chunk list for offline mock tests).
-    chunks: list[AudioChunkSpec]
+    # Build chunk schedule: subtitle-windowed (<= 26 s padded/merged spans) when subtitle cues exist,
+    # falling back cleanly to full-audio chunking only when zero subtitle cues are supplied.
+    chunks: list[AudioChunkSpec] = []
     if effective_wav_file is not None and effective_wav_file.is_file():
-        if is_gemini:
-            overlap_seconds = 0
-            chunks = _gemini_chunks(effective_wav_file, scratch / "chunks", diarization)
-        elif engine in {"cloudSTT", "remoteLAN"} and not is_moss:
-            overlap_seconds = 0
-            chunks = _openai_chunks(effective_wav_file, scratch / "chunks", model)
-        elif is_chunked_mode:
-            chunks = split_wav_chunks(
-                effective_wav_file,
-                scratch / "chunks",
-                chunk_duration_seconds=chunk_seconds,
-                overlap_seconds=overlap_seconds,
+        with wave.open(str(effective_wav_file), "rb") as wf:
+            media_duration_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
+        if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
+            subtitle_windows = build_subtitle_windows(
+                raw_subtitle_cues,
+                media_duration_ms=media_duration_ms,
             )
-        else:
-            with wave.open(str(effective_wav_file), "rb") as wf:
-                dur_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
-            chunks = [AudioChunkSpec(chunk_index=0, start_offset_ms=0, end_offset_ms=dur_ms, path=str(effective_wav_file))]
+            if subtitle_windows:
+                chunks = slice_subtitle_windows(
+                    effective_wav_file,
+                    scratch / "subtitle_windows",
+                    subtitle_windows,
+                )
+                if chunks:
+                    is_windowed = True
+                    overlap_seconds = 0
+        if not is_windowed:
+            if is_gemini:
+                overlap_seconds = 0
+                chunks = _gemini_chunks(effective_wav_file, scratch / "chunks", diarization)
+            elif engine in {"cloudSTT", "remoteLAN"} and not is_moss:
+                overlap_seconds = 0
+                chunks = _openai_chunks(effective_wav_file, scratch / "chunks", model)
+            elif is_chunked_mode:
+                chunks = split_wav_chunks(
+                    effective_wav_file,
+                    scratch / "chunks",
+                    chunk_duration_seconds=chunk_seconds,
+                    overlap_seconds=overlap_seconds,
+                )
+            else:
+                chunks = [
+                    AudioChunkSpec(
+                        chunk_index=0,
+                        start_offset_ms=0,
+                        end_offset_ms=media_duration_ms,
+                        path=str(effective_wav_file),
+                    )
+                ]
     elif mock_responses is not None or provider_call is not None:
-        count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_mode else 1
-        step_ms = max(1000, (chunk_seconds - overlap_seconds) * 1000)
-        chunks = [
-            AudioChunkSpec(
-                chunk_index=i,
-                start_offset_ms=i * step_ms,
-                end_offset_ms=i * step_ms + chunk_seconds * 1000,
-                path=audio_wav_path or f"/tmp/virtual_chunk_{i + 1:03d}.wav",
+        if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
+            subtitle_windows = build_subtitle_windows(
+                raw_subtitle_cues,
+                media_duration_ms=payload.get("mediaDurationMs"),
             )
-            for i in range(count)
-        ]
+            if subtitle_windows:
+                is_windowed = True
+                overlap_seconds = 0
+                chunks = [
+                    AudioChunkSpec(
+                        chunk_index=i,
+                        start_offset_ms=w.start_ms,
+                        end_offset_ms=w.end_ms,
+                        path=audio_wav_path or f"/tmp/virtual_window_{i + 1:04d}.wav",
+                        window_index=w.window_index,
+                        cue_ids=w.cue_ids,
+                    )
+                    for i, w in enumerate(subtitle_windows)
+                ]
+        if not is_windowed:
+            count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_mode else 1
+            step_ms = max(1000, (chunk_seconds - overlap_seconds) * 1000)
+            chunks = [
+                AudioChunkSpec(
+                    chunk_index=i,
+                    start_offset_ms=i * step_ms,
+                    end_offset_ms=i * step_ms + chunk_seconds * 1000,
+                    path=audio_wav_path or f"/tmp/virtual_chunk_{i + 1:03d}.wav",
+                )
+                for i in range(count)
+            ]
     else:
         raise Stage15ProviderError(f"Audio WAV file not found at '{audio_wav_path}'.")
 
@@ -1977,13 +2266,14 @@ def _run_stage15_stt(
             rejected_vocabulary = True
         message = redact(message)
         logging.warning("%s", json.dumps({"code": code, "message": message}, allow_nan=False))
-        if on_progress:
-            done = len(chunk_results)
-            on_progress(done / len(chunks), done, len(chunks), f"Warning ({code}): {message}")
+        done = len(chunk_results)
+        _emit_progress(done / len(chunks), done, len(chunks), f"Warning ({code}): {message}")
 
     primary_moss = None
     qwen = None
     qwen_options: dict[str, Any] = {}
+    hf_whisper_cache: dict[tuple[str, str], tuple[Any, dict[str, Any], dict[str, Any], float]] = {}
+    faster_whisper_cache: dict[str, Any] = {}
 
     def _invoke_chunk(spec: AudioChunkSpec, cur_engine: str, cur_model: str, cur_base_url: str | None) -> list[dict[str, Any]]:
         nonlocal primary_moss, qwen, qwen_options
@@ -1994,9 +2284,11 @@ def _run_stage15_stt(
             except StopIteration as exc:
                 raise Stage15ProviderError("Exhausted mockChunkResponses.") from exc
             if guardrails["family"] == "moss-transcribe-diarize-ja-anime":
-                return parse_moss_transcript(raw, default_language=canon_lang, offset_ms=spec.start_offset_ms)
-            parsed = _parse_stt_json_response(raw)
-            return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+                segs = parse_moss_transcript(raw, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+            else:
+                parsed = _parse_stt_json_response(raw)
+                segs = normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+            return _clamp_window_segments(segs, spec) if spec.window_index is not None else segs
 
         if provider_call is not None:
             raw_out = guarded(lambda: provider_call(spec, cur_engine, cur_model))
@@ -2008,7 +2300,8 @@ def _run_stage15_stt(
                 parsed = list(raw_out.get("segments") or raw_out.get("transcription") or [])
             else:
                 raise Stage15ProviderError(f"Unexpected STT provider output type: {type(raw_out).__name__}")
-            return normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+            segs = normalize_stt_segments(parsed, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+            return _clamp_window_segments(segs, spec) if spec.window_index is not None else segs
 
         terms = vocabulary if active_role == "PRIMARY" else _vocabulary(payload, cur_model, primary=False)
         if guardrails["blocks_initial_prompt"]:
@@ -2021,14 +2314,24 @@ def _run_stage15_stt(
                 raise Stage15ProviderError(f"{cur_model} requires Linux/CUDA. Use {HAAS_MLX_REPO} locally.")
             backend = guardrails["backend"]
             if backend == "transformers_whisper":
+                cache_key = (cur_model, language)
+                if cache_key not in hf_whisper_cache:
+                    hf_whisper_cache[cache_key] = _load_transformers_whisper(
+                        model=cur_model,
+                        source_language=language,
+                        family=guardrails["family"],
+                        initial_prompt=safe_prompt,
+                        silence_padding_seconds=silence_padding_seconds,
+                    )
                 raw_items = _call_transformers_whisper(
                     spec.path, family=guardrails["family"], model=cur_model, source_language=language, output_dir=scratch,
                     initial_prompt=safe_prompt, silence_padding_seconds=silence_padding_seconds,
+                    loaded=hf_whisper_cache[cache_key],
                 )
             elif backend == "qwen3_asr_mlx":
                 # Slice here as well for quota fallback, where the outer spec can be a long cloud chunk.
                 _local_model_folder(cur_model)
-                windows = segment_audio_with_vad(Path(spec.path), scratch / "vad_segments_qwen3",
+                windows = segment_audio_with_vad(Path(spec.path), scratch / f"vad_segments_qwen3_{spec.chunk_index}",
                                                  max_segment_seconds=guardrails["max_vad_seconds"], skip_silence=True)
                 raw_items = []
                 for window in windows:
@@ -2052,14 +2355,23 @@ def _run_stage15_stt(
                     spec.path, loaded=primary_moss, source_language=language, vocabulary=safe_prompt,
                 )
             elif guardrails["family"] == "anime-whisper":
-                raw_items = _call_anime_whisper_mlx(spec.path, model=cur_model, output_dir=scratch)
+                raw_items = _call_anime_whisper_mlx(spec.path, model=cur_model, output_dir=scratch / f"anime_{spec.chunk_index}")
             else:
                 raw_items = _call_mlx_whisper(
                     spec.path, family=guardrails["family"], model=cur_model, source_language=language, initial_prompt=safe_prompt,
                 )
         elif cur_engine == "fasterWhisper":
+            if cur_model not in faster_whisper_cache:
+                try:
+                    from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+                except ImportError as exc:
+                    raise Stage15ProviderError(
+                        "faster-whisper is not installed in the Python worker environment."
+                    ) from exc
+                faster_whisper_cache[cur_model] = WhisperModel(cur_model, device="cpu", compute_type="int8")
             raw_items = _call_faster_whisper(
                 spec.path, model=cur_model, source_language=language, initial_prompt=safe_prompt,
+                loaded=faster_whisper_cache[cur_model],
             )
         elif cur_engine == "whisperCpp":
             raw_items = _call_whisper_cpp(
@@ -2098,35 +2410,38 @@ def _run_stage15_stt(
                     items[0]["endMs"] = part.end_offset_ms - part.start_offset_ms
                     items[0]["startMs"] = 0
                 results.extend(normalize_stt_segments(items, default_language=canon_lang, offset_ms=offset))
-            return results
+            return _clamp_window_segments(results, spec) if spec.window_index is not None else results
         else:
             raise Stage15ProviderError(f"Unsupported Stage 1.5 STT engine: {cur_engine}")
-        return normalize_stt_segments(raw_items, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+        segs = normalize_stt_segments(raw_items, default_language=canon_lang, offset_ms=spec.start_offset_ms)
+        return _clamp_window_segments(segs, spec) if spec.window_index is not None else segs
 
     try:
         total_chunks = len(chunks)
+        unit_label = "subtitle window" if is_windowed else "audio chunk"
         for idx, spec in enumerate(chunks):
             cached = checkpoint_store.load_batch(idx)
             if isinstance(cached, list):
                 chunk_results.append((spec, cached))
-                if on_progress:
-                    on_progress(
-                        (idx + 1) / total_chunks,
-                        idx + 1,
-                        total_chunks,
-                        f"Resumed STT chunk {idx + 1} / {total_chunks} from checkpoint…",
-                    )
+                _emit_progress(
+                    (idx + 1) / total_chunks,
+                    idx + 1,
+                    total_chunks,
+                    f"Resumed {unit_label} {idx + 1} / {total_chunks} from checkpoint…",
+                )
                 continue
 
-            if on_progress:
-                on_progress(
-                    idx / total_chunks,
-                    idx,
-                    total_chunks,
-                    f"Transcribing audio chunk {idx + 1} / {total_chunks} ({active_engine})…"
-                    if total_chunks > 1
-                    else f"Transcribing audio ({active_engine} · {active_model})…",
-                )
+            if cancelled and cancelled():
+                raise Stage15ProviderError("Stage 1.5 STT cancelled.")
+
+            _emit_progress(
+                idx / total_chunks,
+                idx,
+                total_chunks,
+                f"Transcribing {unit_label} {idx + 1} / {total_chunks} ({active_engine})…"
+                if total_chunks > 1
+                else f"Transcribing audio ({active_engine} · {active_model})…",
+            )
 
             try:
                 segs = _invoke_chunk(spec, active_engine, active_model, active_base_url)
@@ -2137,16 +2452,19 @@ def _run_stage15_stt(
                     active_base_url = fallback_base_url
                     active_role = "FALLBACK"
                     used_local_accelerator = used_local_accelerator or (active_engine in LOCAL_MEMORY_HEAVY_ENGINES)
-                    if on_progress:
-                        on_progress(
-                            idx / total_chunks,
-                            idx,
-                            total_chunks,
-                            f"Cloud STT quota reached — falling back to {active_engine} ({active_model})…",
-                        )
+                    _emit_progress(
+                        idx / total_chunks,
+                        idx,
+                        total_chunks,
+                        f"Cloud STT quota reached — falling back to {active_engine} ({active_model})…",
+                    )
                     segs = _invoke_chunk(spec, active_engine, active_model, active_base_url)
                 else:
-                    partial = merge_chunk_segments(chunk_results, overlap_seconds=overlap_seconds)
+                    partial = (
+                        [seg for _, s_list in chunk_results for seg in s_list]
+                        if is_windowed
+                        else merge_chunk_segments(chunk_results, overlap_seconds=overlap_seconds)
+                    )
                     return {
                         "segments": partial,
                         "provider": active_engine,
@@ -2163,13 +2481,12 @@ def _run_stage15_stt(
 
             checkpoint_store.save_batch(idx, segs)
             chunk_results.append((spec, segs))
-            if on_progress:
-                on_progress(
-                    (idx + 1) / total_chunks,
-                    idx + 1,
-                    total_chunks,
-                    f"Transcribed chunk {idx + 1} / {total_chunks} ({len(segs)} segments)…",
-                )
+            _emit_progress(
+                (idx + 1) / total_chunks,
+                idx + 1,
+                total_chunks,
+                f"Transcribed {unit_label} {idx + 1} / {total_chunks} ({len(segs)} segments)…",
+            )
 
         checkpoint_store.write_manifest(
             status="completed",
@@ -2177,6 +2494,8 @@ def _run_stage15_stt(
         )
     finally:
         del primary_moss
+        hf_whisper_cache.clear()
+        faster_whisper_cache.clear()
         if qwen is not None:
             qwen = None
             reclaim_mlx_memory()
@@ -2189,7 +2508,7 @@ def _run_stage15_stt(
     def _stitch_status(fraction: float) -> Callable[[str], None] | None:
         if on_progress is None:
             return None
-        return lambda message: on_progress(fraction, len(chunks), len(chunks), message)
+        return lambda message: _emit_progress(fraction, len(chunks), len(chunks), message)
 
     def _on_stitch_memory(report: MemoryReleaseReport) -> None:
         nonlocal memory_released
@@ -2199,11 +2518,14 @@ def _run_stage15_stt(
 
     def _report_stitch_warnings(report: dict[str, Any] | None, fraction: float) -> None:
         for item in (report or {}).get("warnings") or []:
-            if on_progress:
-                on_progress(fraction, len(chunks), len(chunks), f"Warning ({item['code']}): {redact(item['message'])}")
+            _emit_progress(fraction, len(chunks), len(chunks), f"Warning ({item['code']}): {redact(item['message'])}")
 
     # Level 3 speaker stitching runs strictly after Pass 1 unload so WavLM never stacks on ASR weights.
     def _plain_merge(results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]]) -> list[dict[str, Any]]:
+        if is_windowed:
+            flat = [seg for _, segs in results for seg in segs]
+            flat.sort(key=lambda s: (s["startMs"], s["endMs"], s.get("windowIndex", -1)))
+            return flat
         return merge_chunk_segments(results, overlap_seconds=overlap_seconds)
 
     def _pass1_legacy_merge(results: list[tuple[AudioChunkSpec, list[dict[str, Any]]]]) -> list[dict[str, Any]]:

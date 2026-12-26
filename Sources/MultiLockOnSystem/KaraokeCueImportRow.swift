@@ -59,9 +59,9 @@ struct KaraokeCueImportRow: View {
 
     private func explanation(of block: KaraokeCueBlock) -> String {
         switch block.lane {
-        case .japanese: "The lyrics are Japanese, which splits into syllables best"
-        case .romaji: "No Japanese was found for this song, so the lyrics are its Romaji"
-        case .primary: "No Japanese or Romaji was found for this song, so the lyrics are its subtitle text"
+        case .romaji: "Imported Romaji lyrics from cues tagged both OP/ED and Karaoke"
+        case .japanese: "Imported Japanese lyrics from cues tagged both OP/ED and Karaoke"
+        case .primary: "Imported lyric text from cues tagged both OP/ED and Karaoke"
         }
     }
 }

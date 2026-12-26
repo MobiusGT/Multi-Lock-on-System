@@ -38,6 +38,8 @@ nonisolated struct StagePreparation: Sendable {
                         jobUID: jobUID, fingerprint: StageCacheManager.computeFingerprints(inputs: inputs).stage15
                     )
                 }
+            } else {
+                result.stage1 = cache.loadStage1Cues(jobUID: jobUID)
             }
         case .stage2VisionOCR:
             if reuse { result.ocr = cache.loadStage2OCR(jobUID: jobUID) }

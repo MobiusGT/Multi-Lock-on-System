@@ -1,4 +1,5 @@
 import MultiLockOnSystemKit
+import PsychoFrame
 import SwiftUI
 
 // MARK: - 20n-QA2 The design that someone works on, over and over
@@ -99,11 +100,14 @@ final class KaraokeDesignLoop {
 }
 
 /// The loop on its dark backdrop. Only the picture follows the clock.
+/// 20n-QA3: supports 1x–8x pinch/scroll zoom, click-drag pan, clipped rendering, and conditional Reset.
 struct KaraokeDesignLoopView: View {
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     let loop: KaraokeDesignLoop
+    var resetID: AnyHashable? = nil
     @State private var isStopped: Bool?
     @State private var stoppedAt: Date?
+    @State private var zoom = VideoZoom()
 
     private var isPlaying: Bool { !(isStopped ?? reducesMotion) }
 
@@ -111,7 +115,8 @@ struct KaraokeDesignLoopView: View {
         ZStack {
             Surface.videoCanvas
             if let film = loop.film {
-                KaraokeFilmPicture(film: film, isPlaying: isPlaying, stoppedAt: stoppedAt)
+                KaraokeFilmPicture(film: film, isPlaying: isPlaying, stoppedAt: stoppedAt, transform: zoom.transform)
+                VideoZoomSurface(zoom: zoom)
             } else if let problem = loop.problem {
                 Text(problem)
                     .font(.caption)
@@ -124,6 +129,10 @@ struct KaraokeDesignLoopView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Design Preview")
         .accessibilityValue(isPlaying ? "Playing" : "Paused")
+        .accessibilityZoomAction { zoom.magnify(by: $0.direction == .zoomIn ? VideoZoom.step : 1 / VideoZoom.step) }
+        .overlay(alignment: .topTrailing) {
+            if loop.film != nil { VideoZoomReset(zoom: zoom) }
+        }
         .overlay(alignment: .bottomTrailing) {
             Button(isPlaying ? "Pause Preview" : "Play Preview", systemImage: isPlaying ? "pause.fill" : "play.fill") {
                 stoppedAt = isPlaying ? .now : nil
@@ -136,6 +145,8 @@ struct KaraokeDesignLoopView: View {
             .disabled(loop.film == nil)
             .help(isPlaying ? "Stop the design preview" : "Play your design over and over")
         }
+        .onChange(of: resetID) { zoom.reset() }
+        .onDisappear { zoom.reset() }
     }
 }
 
@@ -144,6 +155,7 @@ private struct KaraokeFilmPicture: View {
     let isPlaying: Bool
     /// Nil shows the picture at rest while nothing plays.
     let stoppedAt: Date?
+    let transform: ViewportTransform
 
     var body: some View {
         TimelineView(.animation(minimumInterval: Double(film.frameMs) / 1_000, paused: !isPlaying)) { context in
@@ -152,7 +164,13 @@ private struct KaraokeFilmPicture: View {
                 guard film.frames.indices.contains(place) else { return }
                 let frame = film.frames[place]
                 guard let image = frame.image else { return }
-                context.draw(Image(decorative: image, scale: 1).interpolation(.high), in: film.rect(of: frame.place, in: size))
+                var drawContext = context
+                if transform != .identity {
+                    drawContext.translateBy(x: size.width / 2 + transform.pan.x, y: size.height / 2 + transform.pan.y)
+                    drawContext.scaleBy(x: transform.zoom, y: transform.zoom)
+                    drawContext.translateBy(x: -size.width / 2, y: -size.height / 2)
+                }
+                drawContext.draw(Image(decorative: image, scale: 1).interpolation(.high), in: film.rect(of: frame.place, in: size))
             }
         }
     }

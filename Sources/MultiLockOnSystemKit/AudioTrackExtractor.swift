@@ -71,6 +71,7 @@ public enum AudioTrackExtractor: Sendable {
             "-i", videoPath,
             "-map", "0:a:\(safeIndex)",
             "-vn", "-sn", "-dn",
+            "-af", "aresample=async=1:first_pts=0",
             "-ac", "1",
             "-ar", "16000",
             "-c:a", "pcm_s16le",
@@ -215,6 +216,119 @@ public enum AudioTrackExtractor: Sendable {
 
         guard foundData, byteRate > 0 else { return nil }
         return Double(dataSize) / Double(byteRate)
+    }
+
+    /// Sample-accurately slices `[startMs, endMs]` from a PCM RIFF/WAVE file into a standalone WAV
+    /// anchored to original PCM sample positions, returning the exact sliced `(actualStartMs, actualEndMs)`.
+    public static func slicePCM16Wave(
+        from wavURL: URL,
+        startMs: Int,
+        endMs: Int,
+        to outputURL: URL
+    ) throws -> (actualStartMs: Int, actualEndMs: Int)? {
+        guard endMs > startMs, let handle = try? FileHandle(forReadingFrom: wavURL) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSizeU64 = try? handle.seekToEnd(), fileSizeU64 >= 44 else { return nil }
+        let fileSize = Int(min(fileSizeU64, UInt64(Int.max)))
+        try handle.seek(toOffset: 0)
+        guard let riff = try handle.read(upToCount: 12),
+              riff.count == 12,
+              riff.prefix(4) == Data("RIFF".utf8),
+              riff.subdata(in: 8..<12) == Data("WAVE".utf8)
+        else { return nil }
+
+        func readLE16(_ d: Data, at i: Int) -> UInt16 {
+            UInt16(d[d.startIndex + i]) | (UInt16(d[d.startIndex + i + 1]) << 8)
+        }
+        func readLE32(_ d: Data, at i: Int) -> UInt32 {
+            UInt32(d[d.startIndex + i])
+                | (UInt32(d[d.startIndex + i + 1]) << 8)
+                | (UInt32(d[d.startIndex + i + 2]) << 16)
+                | (UInt32(d[d.startIndex + i + 3]) << 24)
+        }
+
+        var offset = 12
+        var channels: UInt16 = 0
+        var sampleRate: UInt32 = 0
+        var bitsPerSample: UInt16 = 0
+        var blockAlign: UInt16 = 0
+        var dataOffset = 0
+        var dataSize = 0
+        var foundFmt = false
+        var foundData = false
+
+        while offset + 8 <= fileSize {
+            try handle.seek(toOffset: UInt64(offset))
+            guard let chunk = try handle.read(upToCount: 8), chunk.count == 8 else { break }
+            let id = String(data: chunk.subdata(in: 0..<4), encoding: .ascii) ?? ""
+            let size = Int(readLE32(chunk, at: 4))
+            let bodyStart = offset + 8
+            let bodyEnd = min(fileSize, bodyStart + size)
+            if id == "fmt " && bodyEnd - bodyStart >= 16 {
+                guard let fmt = try handle.read(upToCount: 16), fmt.count == 16 else { break }
+                let audioFormat = readLE16(fmt, at: 0)
+                guard audioFormat == 1 else { return nil }
+                channels = readLE16(fmt, at: 2)
+                sampleRate = readLE32(fmt, at: 4)
+                blockAlign = readLE16(fmt, at: 12)
+                bitsPerSample = readLE16(fmt, at: 14)
+                foundFmt = true
+            } else if id == "data" {
+                dataOffset = bodyStart
+                dataSize = max(0, bodyEnd - bodyStart)
+                foundData = true
+                break
+            }
+            offset = bodyStart + size + (size % 2)
+        }
+
+        let frameBytes = Int(blockAlign)
+        guard foundFmt, foundData, sampleRate > 0, channels > 0, frameBytes > 0, dataSize >= frameBytes else { return nil }
+        let totalFrames = dataSize / frameBytes
+        let clampedStartMs = max(0, startMs)
+        let clampedEndMs = max(clampedStartMs, endMs)
+        let startFrame = max(0, min(totalFrames, Int((Double(clampedStartMs) * Double(sampleRate) / 1_000.0).rounded())))
+        let endFrame = max(startFrame, min(totalFrames, Int((Double(clampedEndMs) * Double(sampleRate) / 1_000.0).rounded())))
+        guard endFrame > startFrame else { return nil }
+
+        let byteCount = (endFrame - startFrame) * frameBytes
+        try handle.seek(toOffset: UInt64(dataOffset + startFrame * frameBytes))
+        guard let pcm = try handle.read(upToCount: byteCount), !pcm.isEmpty else { return nil }
+
+        var wav = Data()
+        wav.reserveCapacity(44 + pcm.count)
+        func appendLE16(_ v: UInt16) {
+            wav.append(UInt8(v & 0xFF))
+            wav.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendLE32(_ v: UInt32) {
+            wav.append(UInt8(v & 0xFF))
+            wav.append(UInt8((v >> 8) & 0xFF))
+            wav.append(UInt8((v >> 16) & 0xFF))
+            wav.append(UInt8((v >> 24) & 0xFF))
+        }
+        let pcmCount = UInt32(pcm.count)
+        let byteRate = sampleRate * UInt32(frameBytes)
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE32(36 + pcmCount)
+        wav.append(contentsOf: "WAVE".utf8)
+        wav.append(contentsOf: "fmt ".utf8)
+        appendLE32(16)
+        appendLE16(1) // PCM
+        appendLE16(channels)
+        appendLE32(sampleRate)
+        appendLE32(byteRate)
+        appendLE16(blockAlign)
+        appendLE16(bitsPerSample)
+        wav.append(contentsOf: "data".utf8)
+        appendLE32(pcmCount)
+        wav.append(pcm)
+
+        try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try wav.write(to: outputURL, options: .atomic)
+        let actualStartMs = Int((Double(startFrame) * 1_000.0 / Double(sampleRate)).rounded())
+        let actualEndMs = Int((Double(endFrame) * 1_000.0 / Double(sampleRate)).rounded())
+        return (actualStartMs, actualEndMs)
     }
 
     /// Computes a duration-scaled deadline in seconds for vocal separation / Auto-Time alignment,

@@ -2009,6 +2009,17 @@ As a subtitler, I want doubtful words and wrong punctuation to stand out, and as
 
 Status: done
 
+### S-159: Subtitle-windowed Stage 1.5 STT, OP/ED+Karaoke Romaji import, resizable/zoomable Karaoke stage and tabbed grid Customizer (`20n-QA3`)
+
+As a subtitler and karaoke typesetter, I want Stage 1.5 STT timestamps locked to subtitle windows without cumulative drift, OP/ED Karaoke import to use tagged Romaji rather than Japanese STT, the Karaoke stage and design preview to resize and zoom cleanly like Sub Review, and Karaoke Customize to browse options visually in tabbed grids while tuning only active settings in one place.
+
+- **Subtitle-windowed Stage 1.5 STT** pads existing subtitle cue spans by `±300 ms` (clamped to `[0, duration]`), merges gaps up to `800 ms`, caps every window at `26 s` (`26,000 ms`) to fit inside one 30-second ASR frame, slices PTS-anchored audio (`aresample=async=1:first_pts=0` + sample-accurate PCM window slicing), restores `window_start_ms` onto every returned segment and word, performs window-scoped `attachStage15` (1:1 direct attach for single-cue windows and tight overlap/order matching with zero cross-window bleed for multi-cue windows), keeps monotonic progress and mid-stage pause/resume across windows, and falls back to full-audio STT only when a job has zero pre-existing cues.
+- **OP/ED + Karaoke Romaji import** strictly filters importable song cues to cues marked BOTH OP/ED (`section != .none`) and Karaoke (`isKaraoke == true`), pulls the Romaji lyric text from those cues rather than substituting Stage 1.5 Japanese STT (`heard`), preserves Opening vs. Ending song windows and paired OP/ED translations separately, writes `\k` timings back in one atomic `⌘Z` step, and skips `CueLockFlags.text` lines.
+- **Karaoke stage & preview viewports** add Classic-style aspect-coupled drag resizing (side and bottom `SplitDivider`s, double-click reset, zero black bars, min/max clamping, `@AppStorage` persistence outside `Models.swift`) and wire `1×–8×` pinch/scroll zoom, click-drag pan, and a conditional **Reset** button (plus reset on cue/song switch) clipped cleanly inside both the Karaoke video player and `KaraokeDesignLoopView`.
+- **Karaoke Customize** replaces nested disclosure dropdowns with a scrollable horizontal tab bar of visual `LazyVGrid` category galleries (`KaraokeCustomizerGalleries`, preserving cached `KaraokeOptionPicture` thumbnails, hover animation, active highlights, off-main-thread search, **Customize This Preset** handoff for all 619 presets, atomic `⌘Z` undo, and `CueLockFlags.text` protection) plus a dedicated **Current Settings** tab exposing parameter controls strictly for active components.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -11,15 +11,17 @@ struct KaraokeStageTools: View {
     @Environment(\.undoManager) private var undoManager
     let loop: KaraokeDesignLoop
     @Binding var animationName: String
+    /// Changing this resets the design preview zoom cleanly (e.g., on song or cue switch).
+    var zoomResetID: AnyHashable? = nil
     /// Opens the **Customize** page with everything that is chosen.
     let customize: () -> Void
 
     var body: some View {
         let choice = model.karaokeAnimationChoice, scene = scene(of: choice)
         VStack(alignment: .leading, spacing: Space.sm) {
-            KaraokeDesignLoopView(loop: loop)
+            KaraokeDesignLoopView(loop: loop, resetID: zoomResetID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .help("Your design over and over. It follows every change of the effects and colors")
+                .help("Your design over and over. Pinch or scroll to zoom, drag to pan")
             KaraokeQuickControls(choice: choice, name: $animationName, keep: keep, customize: customize)
             KaraokeLineRibbon()
         }

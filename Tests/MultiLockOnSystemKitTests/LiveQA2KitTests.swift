@@ -122,35 +122,33 @@ struct LiveQA2KitTests {
         #expect(KaraokeCueImport.blocks(in: [Self.line(0, "sora", Self.opening), Self.line(3_000, "umi", Self.ending)]).map(\.title) == ["Opening", "Ending"])
         let twice = [Self.line(0, "sora", Self.opening), Self.line(20_000, "Good morning"), Self.line(40_000, "umi", Self.opening)]
         #expect(KaraokeCueImport.blocks(in: twice).map(\.title) == ["Opening", "Opening 2"])
-        // Karaoke without a section gets the name of its chapter.
+        // 20n-QA3: Cues lacking EITHER OP/ED or Karaoke tag (or timed-only untagged cues) never seed a song block.
         let loose = [Self.line(5_000, "sora no uta", SongTag(isKaraoke: true))]
-        #expect(KaraokeCueImport.blocks(in: loose)[0].title == "Karaoke" && KaraokeCueImport.blocks(in: loose, spans: [(.ed, 0...60_000)])[0].title == "Ending")
+        #expect(KaraokeCueImport.blocks(in: loose).isEmpty && KaraokeCueImport.blocks(in: loose, spans: [(.ed, 0...60_000)]).isEmpty)
         var timed = Self.line(5_000, "sora no uta")
         timed.isTimed = true
-        #expect(KaraokeCueImport.blocks(in: [timed]).count == 1, "Timed syllables mark a song too")
+        #expect(KaraokeCueImport.blocks(in: [timed]).isEmpty, "Untagged timed cues require OP/ED + Karaoke tags")
     }
 
-    @Test("Japanese comes first, then Romaji, then the text itself, and English is the translation") func lanes() {
-        // Under one another: Romaji, Japanese and English, as fansubs have them.
+    @Test("Romaji from OP/ED + Karaoke cues comes first, never Stage 1.5 JP STT, and paired OP/ED English stays separate") func lanes() {
+        // Under one another: Romaji (OP+Karaoke), Japanese (OP+Karaoke) and English (OP Translation).
         let stacked = [
-            Self.line(1_000, "sora ni hibiku", Self.opening), Self.line(1_000, "空に響く", Self.opening), Self.line(1_050, "Echoes in the sky", SongTag(section: .op)),
-            Self.line(5_000, "kimi no koe", Self.opening), Self.line(5_000, "君の声", Self.opening), Self.line(5_000, "Your voice", SongTag(section: .op)),
+            Self.line(1_000, "sora ni hibiku", Self.opening, heard: "空に響く"), Self.line(1_000, "空に響く", Self.opening), Self.line(1_050, "Echoes in the sky", SongTag(section: .op)),
+            Self.line(5_000, "kimi no koe", Self.opening, heard: "君の声"), Self.line(5_000, "君の声", Self.opening), Self.line(5_000, "Your voice", SongTag(section: .op)),
         ]
         let song = KaraokeCueImport.blocks(in: stacked)[0]
-        #expect(song.lane == .japanese && song.rows.map(\.lyric) == ["空に響く", "君の声"] && song.rows.map(\.translation) == ["Echoes in the sky", "Your voice"])
-        #expect(song.rows[0].cues == [stacked[0].id, stacked[1].id], "Both rows of lyrics get the syllables, and the translation gets none")
-        #expect(song.lyrics == "空に響く\n君の声" && song.translations == "Echoes in the sky\nYour voice" && song.translatedCount == 2)
+        #expect(song.lane == .romaji && song.rows.map(\.lyric) == ["sora ni hibiku", "kimi no koe"] && song.rows.map(\.translation) == ["Echoes in the sky", "Your voice"])
+        #expect(song.rows[0].cues == [stacked[0].id, stacked[1].id], "Both OP+Karaoke lyric rows get the syllables, and the paired translation gets none")
+        #expect(song.lyrics == "sora ni hibiku\nkimi no koe" && song.translations == "Echoes in the sky\nYour voice" && song.translatedCount == 2)
 
-        // English subtitles, with what Stage 1.5 heard behind them.
-        let heard = [Self.line(1_000, "Echoes in the sky", SongTag(section: .op), heard: "空に響く", romaji: "sora ni hibiku"), Self.line(4_500, "Your voice", SongTag(section: .op), heard: "君の声", romaji: "kimi no koe")]
-        let japanese = KaraokeCueImport.blocks(in: heard)[0]
-        #expect(japanese.lane == .japanese && japanese.lyrics == "空に響く\n君の声" && japanese.translations == "Echoes in the sky\nYour voice" && japanese.rows[0].cues == [heard[0].id])
-        let onlyRomaji = KaraokeCueImport.blocks(in: heard.map { Self.line($0.startMs, $0.text, $0.tag, romaji: $0.heardRomaji) })[0]
-        #expect(onlyRomaji.lane == .romaji && onlyRomaji.rows.map(\.lyric) == ["sora ni hibiku", "kimi no koe"] && onlyRomaji.translatedCount == 2)
+        // OP-only translation cues WITHOUT Karaoke tag must not create a song block or pull Stage 1.5 STT.
+        let opOnly = [Self.line(1_000, "Echoes in the sky", SongTag(section: .op), heard: "空に響く", romaji: "sora ni hibiku"), Self.line(4_500, "Your voice", SongTag(section: .op), heard: "君の声", romaji: "kimi no koe")]
+        #expect(KaraokeCueImport.blocks(in: opOnly).isEmpty)
 
-        // Nothing but English.
-        let english = KaraokeCueImport.blocks(in: heard.map { Self.line($0.startMs, $0.text, $0.tag) })[0]
-        #expect(english.lane == .primary && english.lane.title == "Primary Text" && english.lyrics == "Echoes in the sky\nYour voice" && english.translations.isEmpty)
+        // OP + Karaoke cues with English-only text keep their own Primary Text rather than substituting Stage 1.5 STT.
+        let englishKaraoke = [Self.line(1_000, "Echoes in the sky", Self.opening, heard: "空に響く", romaji: "sora ni hibiku"), Self.line(4_500, "Your voice", Self.opening, heard: "君の声", romaji: "kimi no koe")]
+        let primary = KaraokeCueImport.blocks(in: englishKaraoke)[0]
+        #expect(primary.lane == .primary && primary.lane.title == "Primary Text" && primary.lyrics == "Echoes in the sky\nYour voice" && primary.translations.isEmpty)
     }
 
     @Test("A verse starts after a pause, tags and breaks are gone, and a missing translation keeps its row") func sheet() throws {

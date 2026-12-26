@@ -68,6 +68,114 @@ nonisolated enum AppleSpeechAnalyzerRunner {
                                 words: words.isEmpty ? nil : words)
     }
 
+    static func offsetSegment(
+        _ seg: CachedSTTSegment,
+        by windowStartMs: Int,
+        windowEndMs: Int,
+        windowIndex: Int
+    ) -> CachedSTTSegment {
+        let low = max(0, windowStartMs)
+        let high = max(low, windowEndMs)
+        let mappedStart = min(high, max(low, seg.startMs + low))
+        let mappedEnd = min(high, max(mappedStart, seg.endMs + low))
+        let mappedWords = seg.words?.map { word in
+            let wStart = min(high, max(low, word.startMs + low))
+            let wEnd = min(high, max(wStart, word.endMs + low))
+            return STTWordTimestamp(word: word.word, startMs: wStart, endMs: wEnd, confidence: word.confidence)
+        }
+        return CachedSTTSegment(
+            id: seg.id,
+            startMs: mappedStart,
+            endMs: mappedEnd,
+            language: seg.language,
+            text: seg.text,
+            romanized: seg.romanized,
+            words: mappedWords,
+            speakerLabel: seg.speakerLabel,
+            primaryDialogueText: seg.primaryDialogueText,
+            mossDialogueText: seg.mossDialogueText,
+            reconciliationSource: seg.reconciliationSource,
+            reconciliationNote: seg.reconciliationNote,
+            windowIndex: windowIndex
+        )
+    }
+
+    @concurrent
+    static func transcribeWindows(
+        _ file: URL,
+        windows: [Stage15SubtitleWindow],
+        locale: String,
+        progress: @Sendable (Stage15ProgressUpdate) -> Void
+    ) async throws -> [CachedSTTSegment] {
+        guard !windows.isEmpty else {
+            return try await transcribe(file, locale: locale, progress: progress)
+        }
+        let check = await inventory()?.check(locale)
+        try Task.checkCancellation()
+        guard check?.status.isReady == true else {
+            throw Stage15RunnerError.unsupportedLocalModel(check?.detail ?? "Test Engine to verify the speech model for \(locale).")
+        }
+        let scratch = FileManager.default.temporaryDirectory
+            .appending(path: "mls-apple-stt-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        var allSegments: [CachedSTTSegment] = []
+        let total = windows.count
+        var lastFraction = 0.15
+
+        for (idx, window) in windows.enumerated() {
+            try Task.checkCancellation()
+            let sliceURL = scratch.appending(path: String(format: "window_%04d.wav", window.windowIndex))
+            guard let actual = try AudioTrackExtractor.slicePCM16Wave(
+                from: file,
+                startMs: window.startMs,
+                endMs: window.endMs,
+                to: sliceURL
+            ) else { continue }
+            defer { try? FileManager.default.removeItem(at: sliceURL) }
+
+            let baseFraction = max(lastFraction, 0.15 + 0.84 * Double(idx) / Double(total))
+            lastFraction = baseFraction
+            progress(.init(
+                fraction: baseFraction,
+                message: "Transcribing subtitle window \(idx + 1) / \(total) (\(locale))…"
+            ))
+
+            let module = transcriber(locale)
+            let analyzer = SpeechAnalyzer(modules: [module])
+            let windowSegments: [CachedSTTSegment] = try await withTaskCancellationHandler {
+                do {
+                    let audio = try AVAudioFile(forReading: sliceURL)
+                    var local: [CachedSTTSegment] = []
+                    let results = module.results
+                    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+                    for try await result in results where result.isFinal {
+                        try Task.checkCancellation()
+                        guard let item = segment(text: result.text, range: result.range, language: locale) else { continue }
+                        local.append(offsetSegment(item, by: actual.actualStartMs, windowEndMs: actual.actualEndMs, windowIndex: window.windowIndex))
+                    }
+                    try Task.checkCancellation()
+                    return local
+                } catch {
+                    await analyzer.cancelAndFinishNow()
+                    try Task.checkCancellation()
+                    throw error
+                }
+            } onCancel: {
+                Task { await analyzer.cancelAndFinishNow() }
+            }
+            allSegments.append(contentsOf: windowSegments)
+            let doneFraction = max(lastFraction, 0.15 + 0.84 * Double(idx + 1) / Double(total))
+            lastFraction = doneFraction
+            progress(.init(
+                fraction: doneFraction,
+                message: "Transcribed subtitle window \(idx + 1) / \(total) · \(allSegments.count) segments"
+            ))
+        }
+        return allSegments.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+    }
+
     @concurrent
     static func transcribe(_ file: URL, locale: String,
                            progress: @Sendable (Stage15ProgressUpdate) -> Void) async throws -> [CachedSTTSegment] {

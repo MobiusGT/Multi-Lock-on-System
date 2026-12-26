@@ -49,6 +49,8 @@ struct Stage15RunRequest: Sendable {
     let launchConfiguration: WorkerLaunchConfiguration?
     let cacheRootDirectory: URL
     let stage15Fingerprint: String
+    /// 20n-QA3: Subtitle cue spans used to build buffered `<= 26 s` transcription windows (empty falls back to full-audio STT).
+    let subtitleCues: [WorkerSubtitleCueSpan]
     /// Optional scripted chunk responses used strictly in offline automated tests.
     let mockChunkResponses: [String]?
     let mockMossChunkResponses: [String]?
@@ -74,6 +76,7 @@ struct Stage15RunRequest: Sendable {
         launchConfiguration: WorkerLaunchConfiguration?,
         cacheRootDirectory: URL,
         stage15Fingerprint: String,
+        subtitleCues: [WorkerSubtitleCueSpan] = [],
         mockChunkResponses: [String]? = nil,
         mockMossChunkResponses: [String]? = nil,
         mockTieBreakerResponse: String? = nil
@@ -97,6 +100,7 @@ struct Stage15RunRequest: Sendable {
         self.launchConfiguration = launchConfiguration
         self.cacheRootDirectory = cacheRootDirectory
         self.stage15Fingerprint = stage15Fingerprint
+        self.subtitleCues = subtitleCues
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
@@ -290,10 +294,23 @@ enum Stage15Runner {
         if request.engines.stage15Engine == .appleSpeechAnalyzer {
             let locale = request.engines.speechLocale(sourceLanguage: request.preset.sourceLanguage,
                                                      audioLanguageTag: request.audioLanguageTag)
-            let segments = try await AppleSpeechAnalyzerRunner.transcribe(audioWavURL, locale: locale, progress: onProgress)
+            let durationMs = AudioTrackExtractor.waveDurationSeconds(at: audioWavURL).map { Int(($0 * 1_000.0).rounded()) }
+            let windows = Stage15SubtitleWindowPlanner.buildWindows(from: request.subtitleCues, mediaDurationMs: durationMs)
+            let segments: [CachedSTTSegment]
+            if !windows.isEmpty {
+                segments = try await AppleSpeechAnalyzerRunner.transcribeWindows(
+                    audioWavURL,
+                    windows: windows,
+                    locale: locale,
+                    progress: onProgress
+                )
+            } else {
+                segments = try await AppleSpeechAnalyzerRunner.transcribe(audioWavURL, locale: locale, progress: onProgress)
+            }
             try Task.checkCancellation()
             try cacheManager.saveStage15STT(segments, fingerprint: request.stage15Fingerprint, jobUID: request.jobUID)
-            return Stage15RunOutcome(segments: segments, audioWavURL: audioWavURL, chunksProcessed: 1, totalBatches: 1,
+            let batchCount = max(1, windows.count)
+            return Stage15RunOutcome(segments: segments, audioWavURL: audioWavURL, chunksProcessed: batchCount, totalBatches: batchCount,
                                      memoryReleased: true, pausedRateLimited: false, retryAfterSeconds: nil,
                                      quotaScope: nil, usedCache: false, wasCancelled: false)
         }
@@ -350,6 +367,7 @@ enum Stage15Runner {
             tieBreakerModel: enableMossSecondPass ? request.tieBreakerModel : nil,
             tieBreakerBaseURL: enableMossSecondPass ? request.tieBreakerBaseURL : nil,
             vocalIsolationMode: request.engines.stage15VocalIsolationMode == .off ? nil : request.engines.stage15VocalIsolationMode.rawValue,
+            subtitleCues: request.subtitleCues.isEmpty ? nil : request.subtitleCues,
             mockChunkResponses: request.mockChunkResponses,
             mockMossChunkResponses: request.mockMossChunkResponses,
             mockTieBreakerResponse: request.mockTieBreakerResponse
@@ -423,7 +441,8 @@ enum Stage15Runner {
                 primaryDialogueText: seg.primaryDialogueText,
                 mossDialogueText: seg.mossDialogueText,
                 reconciliationSource: seg.reconciliationSource,
-                reconciliationNote: seg.reconciliationNote
+                reconciliationNote: seg.reconciliationNote,
+                windowIndex: seg.windowIndex
             )
         }
 

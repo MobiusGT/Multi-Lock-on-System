@@ -14,10 +14,10 @@ struct KaraokeSignatureAppTests {
     /// The **Customize** page of the Karaoke page.
     private func openPage() async throws -> Page {
         let page = try Page(lines: 1, mode: .compact)
-        page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
+        page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 1_040, height: 1_900))
         try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
         page.model.subReviewTools.animations.gallery.page = .customize
-        try await page.wait("Its slots") { !page.buttons("Signature Kinetics · None").isEmpty }
+        try await page.wait("Its tabs") { !page.buttons("Current Settings").isEmpty && !page.buttons("Signature & Packs").isEmpty }
         return page
     }
 
@@ -40,63 +40,57 @@ struct KaraokeSignatureAppTests {
 
     // MARK: Customize
 
-    @Test("A signature effect is one checkbox with sliders, a switch and colors, and each change is one undo step", .timeLimit(.minutes(1))) func signatures() async throws {
+    @Test("A signature effect is selected in the gallery and tuned in Current Settings, one undo step each", .timeLimit(.minutes(1))) func signatures() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }
         func effect(_ kind: KaraokeSignatureFXKind) -> KaraokeSignatureFX? { model.karaokeRenderConfig.animation[signature: kind] }
-        try await page.press("Signature Kinetics · None") { !page.buttons("3D & Camera").isEmpty && !page.buttons("Particles & Emblems").isEmpty }
-        try await page.press("3D & Camera") { page.buttons("3D Seesaw", role: .checkBox).count == 1 && page.buttons("Domino Flip", role: .checkBox).count == 1 }
+        try await page.press("Signature & Packs") { !page.buttons("3D Seesaw").isEmpty && !page.buttons("Domino Flip").isEmpty }
         #expect(!page.describes("3D Seesaw Angle"))
-        try check(page, "3D Seesaw")
-        try await page.wait("Its sliders") { effect(.seesaw3D) == .init(.seesaw3D) && page.describes("3D Seesaw Angle") && page.describes("3D Seesaw Beat") && page.describes("Rhythm") }
-        #expect(page.window.undoManager?.undoActionName == "Karaoke Animation" && page.describes("The two ends of the line come closer in turns, like a seesaw."))
+        try await page.press("3D Seesaw") { effect(.seesaw3D) == .init(.seesaw3D) }
+        #expect(page.window.undoManager?.undoActionName == "Karaoke Animation")
+        try await page.press("Current Settings") { page.describes("3D Seesaw Angle") && page.describes("3D Seesaw Beat") && page.describes("Rhythm") }
+        #expect(page.describes("The two ends of the line come closer in turns, like a seesaw."))
         try await closeStep(page)
         try page.adjust("3D Seesaw Angle", up: true)
         try await page.wait("Further") { (effect(.seesaw3D)?.values[0] ?? 0) > 28 }
         try await undo(page)
         #expect(effect(.seesaw3D)?.values[0] == 28)
 
-        try check(page, "Domino Flip")
-        try await page.wait("Its switch") { !page.buttons("On the Way Out", role: .checkBox).isEmpty }
+        try await page.press("Signature & Packs") { !page.buttons("Domino Flip").isEmpty }
+        try await page.press("Domino Flip") { effect(.dominoWaveFlip) != nil }
+        try await page.press("Current Settings") { !page.buttons("On the Way Out", role: .checkBox).isEmpty }
         try check(page, "On the Way Out")
         try await page.wait("Out") { effect(.dominoWaveFlip)?.isOn == true }
 
-        try await page.press("Ghosts") { !page.buttons("Pastel Fan", role: .checkBox).isEmpty }
         let shades = wells(in: page.window.contentView)
-        try check(page, "Pastel Fan")
+        model.karaokeAnimationChoice.animation[signature: .chromaticFanSplit] = .init(.chromaticFanSplit)
         try await page.wait("Three colors") { wells(in: page.window.contentView) == shades + 3 && page.buttons("Usual Colors").isEmpty }
         model.karaokeAnimationChoice.animation[signature: .chromaticFanSplit]?.setColor("#112233", at: 1)
         try await page.press("Usual Colors") { effect(.chromaticFanSplit)?.colors == KaraokeSignatureFXKind.chromaticFanSplit.usualColors }
         for _ in 0..<3 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "signature-effects")
 
-        try await page.press("Particles & Emblems") { !page.buttons("Banner & Crest", role: .checkBox).isEmpty }
-        try check(page, "Banner & Crest")
+        model.karaokeAnimationChoice.animation[signature: .emblemBannerFrame] = .init(.emblemBannerFrame)
         try await page.wait("Its crest") { effect(.emblemBannerFrame)?.isOn == true && !page.buttons("Choose Icon…").isEmpty && !page.buttons("Beaded Rail", role: .checkBox).isEmpty }
-        // A drive has its own colors, except for one.
-        try check(page, "Drive Surge")
+        model.karaokeAnimationChoice.animation[signature: .driveParticleSurge] = .init(.driveParticleSurge)
         try await page.wait("No color yet") { effect(.driveParticleSurge) != nil && page.describes("Drive Surge Height") }
         let crest = wells(in: page.window.contentView)
         model.karaokeAnimationChoice.animation[signature: .driveParticleSurge]?.setOption(.ownColor)
         try await page.wait("Its own color") { wells(in: page.window.contentView) == crest + 1 }
-        try await page.press("Signature Kinetics") { !page.buttons("Signature Kinetics · 3D Seesaw, Domino Flip, Pastel Fan, Drive Surge, Banner & Crest").isEmpty }
     }
 
     @Test("19t An aura and transition details each undo in one step", .timeLimit(.minutes(1)))
     func iconicControls() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }
-        try await page.press("Signature Kinetics · None") { !page.buttons("Mecha, Cyber & Anime").isEmpty }
-        try await page.press("Mecha, Cyber & Anime") { !page.buttons("Power-Up Ki Aura", role: .checkBox).isEmpty }
-        try check(page, "Power-Up Ki Aura")
-        try await page.wait("Aura controls") { page.describes("Power-Up Ki Aura Spread") && page.describes("Climax Tremor") }
+        model.karaokeAnimationChoice.animation[signature: .powerAura] = .init(.powerAura)
+        try await page.press("Current Settings") { page.describes("Power-Up Ki Aura Spread") && page.describes("Climax Tremor") }
         try await closeStep(page)
         try check(page, "Climax Tremor")
         try await page.wait("Tremor enabled") { model.karaokeRenderConfig.animation[signature: .powerAura]?.isOn == true }
         try await undo(page)
         #expect(model.karaokeRenderConfig.animation[signature: .powerAura]?.isOn == false)
 
-        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Enters With") }
         model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .hyperBeamSweep, exit: .mirrorShatter)
         try await page.wait("Beam and mirror controls") { page.describes("Emitter") && page.describes("Sweep") && page.describes("Mirror-Seam Flip") }
         try await page.press("Transition Details") { !page.describes("Emitter") }
@@ -112,26 +106,24 @@ struct KaraokeSignatureAppTests {
     func creativeControls() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }
-        try await page.press("Signature Kinetics · None") { !page.buttons("Elements, Balloons & Creative").isEmpty }
-        try await page.press("Elements, Balloons & Creative") { !page.buttons("Elemental Force", role: .checkBox).isEmpty }
-        try check(page, "Elemental Force")
-        try await page.wait("Element controls") { page.describes("Element") && page.describes("Style") && page.describes("Elemental Force Size") && page.describes("Flames lick up behind each syllable.") }
+        model.karaokeAnimationChoice.animation[signature: .elementalForce] = .init(.elementalForce)
+        try await page.press("Current Settings") { page.describes("Element") && page.describes("Style") && page.describes("Elemental Force Size") && page.describes("Flames lick up behind each syllable.") }
         #expect(model.karaokeRenderConfig.animation[signature: .elementalForce]?.element == .flameTongues)
         try await page.press("Elemental Force Details") { !page.describes("Elemental Force Size") }
         try await page.press("Elemental Force Details") { page.describes("Elemental Force Size") }
         model.karaokeAnimationChoice.animation[signature: .elementalForce]?.setElement(.eclipseCorona)
         try await page.wait("Another style") { page.describes("A black sun with a crown of light, and a diamond at its edge.") }
-        try check(page, "Balloon Inflate & Pop")
+        model.karaokeAnimationChoice.animation[signature: .balloonInflatePop] = .init(.balloonInflatePop)
         try await page.wait("Balloon controls") { page.describes("Balloon Inflate & Pop Size") || page.describes("Mode") }
         try await closeStep(page)
-        try check(page, "Neon Tube Buzz & Ignite")
-        try await page.wait("Neon") { model.karaokeRenderConfig.animation[signature: .neonTubeIgnite] != nil }
+        model.subReviewTools.animations.gallery.effects.search = "Neon Tube Buzz & Ignite"
+        try await page.wait("Neon Tube result") { !page.buttons("Neon Tube Buzz & Ignite").isEmpty }
+        try await page.press("Neon Tube Buzz & Ignite") { model.karaokeRenderConfig.animation[signature: .neonTubeIgnite] != nil }
         try await undo(page)
         #expect(model.karaokeRenderConfig.animation[signature: .neonTubeIgnite] == nil && model.karaokeRenderConfig.animation[signature: .balloonInflatePop] != nil)
 
-        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Enters With") }
         model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .velvetCurtain, exit: .balloonFloatPop)
-        try await page.wait("Show and balloons") { page.describes("Show") && !page.buttons("Encore Confetti", role: .checkBox).isEmpty && !page.buttons("Pop Together", role: .checkBox).isEmpty && !page.describes("Cards") }
+        try await page.press("Current Settings") { page.describes("Show") && !page.buttons("Encore Confetti", role: .checkBox).isEmpty && !page.buttons("Pop Together", role: .checkBox).isEmpty && !page.describes("Cards") }
         try await closeStep(page)
         try check(page, "Pop Together")
         try await page.wait("Together") { model.karaokeRenderConfig.animation.lineTransition?.balloonsPopTogether == true }
@@ -141,13 +133,12 @@ struct KaraokeSignatureAppTests {
         try await page.wait("Cards") { page.describes("Cards") && !page.describes("Show") && page.buttons("Pop Together", role: .checkBox).isEmpty }
     }
 
-    @Test("Transitions, handoffs and pairs have rows of their own, and the choreography comes and goes with them", .timeLimit(.minutes(1))) func transitions() async throws {
+    @Test("Transitions, handoffs and pairs tune in Current Settings, and choreography stays clean", .timeLimit(.minutes(1))) func transitions() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }
         func choreography() -> KaraokeLineChoreography? { model.karaokeRenderConfig.animation.choreography }
-        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Enters With") && page.describes("Handoff") && !page.describes("Impact") }
         model.karaokeAnimationChoice.animation.lineTransition = .init(entry: .gravitySlamBounce, exit: .conveyorRibbon)
-        try await page.wait("Its time") { page.describes("Line Entry, Exit & Handoff Duration") && page.describes("Enters: Falls into place, gives way and bounces.") && page.describes("Leaves: Rolls on and out of the picture.") }
+        try await page.press("Current Settings") { page.describes("Line Entry, Exit & Handoff Duration") && page.describes("Enters: Falls into place, gives way and bounces.") && page.describes("Leaves: Rolls on and out of the picture.") }
         try page.adjust("Line Entry, Exit & Handoff Duration", up: true)
         try await page.wait("Slower") { (choreography()?.transition?.durationMs ?? 0) > 450 }
         try await undo(page)
@@ -158,25 +149,23 @@ struct KaraokeSignatureAppTests {
         KaraokeLibraryUITests.shoot(page.window.contentView, "transitions")
         model.karaokeAnimationChoice.animation.lineTransition?.handoffMode = .slashIntoPieces
         try await page.wait("The blade") { page.describes("Blade") && page.describes("Pieces") && !page.describes("Impact") }
-        try await page.press("Line Entry, Exit & Handoff") { !page.buttons("Line Entry, Exit & Handoff · Gravity Slam → Conveyor, Slash into Pieces").isEmpty }
         // It has no effect of its own under **Whole Line**.
-        #expect(!page.buttons("Whole Line · None").isEmpty)
+        #expect(!KaraokeEffectBrowser.activeComponents(in: model.karaokeAnimationChoice).contains(.choreography))
 
-        try await page.press("Paired Track Counter-FX · None") { !page.buttons("Swap the Colors", role: .checkBox).isEmpty }
-        try check(page, "Swap the Colors")
-        try await page.wait("Swapped") { choreography()?.pairedFX == .init(opposingColorInversion: true, counterPanDeltaPx: 0) }
+        try await page.press("Handoffs & Pairs") { !page.buttons("Swap the Colors").isEmpty }
+        try await page.press("Swap the Colors") { choreography()?.pairedFX == .init(opposingColorInversion: true, counterPanDeltaPx: 0) }
+        try await page.press("Current Settings") { page.describes("Paired Track Counter-FX Counter-Pan") }
         try page.adjust("Paired Track Counter-FX Counter-Pan", up: true)
         try await page.wait("Against each other") { (choreography()?.pairedFX?.counterPanDeltaPx ?? 0) > 0 }
-        try await page.press("Paired Track Counter-FX") { !page.buttons("Paired Track Counter-FX · Swapped Colors, Counter-Pan").isEmpty }
     }
 
-    @Test("A gradient is flipped with one click, flows, and follows the letters, one undo step each", .timeLimit(.minutes(1))) func gradient() async throws {
+    @Test("A gradient is picked from Fill & Gradients and flipped, flows, and follows the letters in Current Settings", .timeLimit(.minutes(1))) func gradient() async throws {
         let page = try await openPage(), model = page.model
         defer { page.close() }
         func gradient() -> KaraokeGradientConfig? { model.karaokeRenderConfig.animation.gradient }
-        try await page.press("Fill · Instant") { !page.buttons("Multi-Color Gradients").isEmpty }
-        try await page.press("Multi-Color Gradients") { !page.buttons("Fire Gradient").isEmpty }
-        try await page.press("Fire Gradient") { gradient() == KaraokeGradientConfig(.fire, isMotionSynced: true) && !page.buttons("Flip Direction").isEmpty }
+        try await page.press("Fill & Gradients") { !page.buttons("Fire").isEmpty }
+        try await page.press("Fire") { gradient() == KaraokeGradientConfig(.fire, isMotionSynced: true) }
+        try await page.press("Current Settings") { !page.buttons("Flip Direction").isEmpty }
         try await page.press("Flip Direction") { gradient()?.isReversed == true }
         try await page.wait("Its words") { page.describes("The colors go from the foot of the letters to the top (stacked \\clip).") }
         #expect(!page.describes("Gradient Flow"))

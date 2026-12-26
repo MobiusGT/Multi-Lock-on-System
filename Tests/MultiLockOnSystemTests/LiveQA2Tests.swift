@@ -270,30 +270,30 @@ struct LiveQA2KaraokeTests {
         #expect(drawn.withLock { $0 } == count && count == options.count + 1, "\(count) with the word without an effect")
     }
 
-    @Test("Customize shows its pictures beside the options", .timeLimit(.minutes(1))) func picturesOnThePage() async throws {
+    @Test("Customize shows visual gallery cards in horizontal category tabs", .timeLimit(.minutes(1))) func picturesOnThePage() async throws {
         let page = try Page(lines: 1, mode: .compact), gallery = page.model.subReviewTools.animations.gallery
         defer { page.close() }
         gallery.page = .customize
         page.show(KaraokePage(), size: CGSize(width: 1_100, height: 2_400))
-        try await page.press("Animations · None") { !page.buttons("Fill · Instant").isEmpty }
-        try await page.press("Fill · Instant") { !page.buttons("Smooth Sweep").isEmpty }
+        try await page.press("Animations · None") { !page.buttons("Fill & Gradients").isEmpty && !page.buttons("Current Settings").isEmpty }
+        try await page.wait("Fill gallery") { !page.buttons("Smooth Sweep").isEmpty }
         try await page.press("Smooth Sweep") { page.model.karaokeAnimationChoice.fill == .kf }
-        // The picture of a menu opens all of its options as pictures.
-        #expect(!page.buttons("Guide Movement Pictures").isEmpty || page.model.karaokeAnimationChoice.animation.guideMotion == nil)
+        try await page.press("Guide Movement") { !page.buttons("Classic Hop").isEmpty }
     }
 
     // MARK: C10
 
-    /// An episode with an opening in Romaji, dialogue, and an ending that Stage 1.5 heard in Japanese.
+    /// An episode with an opening and an ending tagged OP/ED + Karaoke in Romaji, paired ED translations, and dialogue.
     private struct Episode {
         let bench: Bench
         var model: AppModel { bench.model }
 
         @MainActor init() throws {
-            bench = try Bench(["sora ni hibiku", "kimi no koe", "Good morning", "Stars in the sea", "Until the morning"])
-            for (cue, start) in zip(bench.cues, [90_000, 93_500, 200_000, 1_300_000, 1_303_500]) { (cue.startMs, cue.endMs) = (start, start + 3_000) }
+            bench = try Bench(["sora ni hibiku", "kimi no koe", "Good morning", "umi no hoshi", "asa made", "Stars in the sea", "Until the morning"])
+            for (cue, start) in zip(bench.cues, [90_000, 93_500, 200_000, 1_300_000, 1_303_500, 1_300_000, 1_303_500]) { (cue.startMs, cue.endMs) = (start, start + 3_000) }
             for place in [0, 1] { bench.cues[place].song = SongTag(section: .op, isKaraoke: true) }
-            for (place, heard) in [(3, "海の星"), (4, "朝まで")] { (bench.cues[place].song, bench.cues[place].sttOriginal) = (SongTag(section: .ed), heard) }
+            for (place, heard) in [(3, "海の星"), (4, "朝まで")] { (bench.cues[place].song, bench.cues[place].sttOriginal) = (SongTag(section: .ed, isKaraoke: true), heard) }
+            for place in [5, 6] { bench.cues[place].song = SongTag(section: .ed, isKaraoke: false) }
             bench.cues[0].sttEnglish = "Echoes in the sky"
             try bench.container.mainContext.save()
             bench.model.karaokeJobUID = bench.job.uid
@@ -305,18 +305,18 @@ struct LiveQA2KaraokeTests {
         defer { episode.bench.close() }
         await model.readKaraokeCues()
         let blocks = model.karaokeCues.blocks
-        #expect(blocks.map(\.title) == ["Opening", "Ending"] && blocks.map(\.lane) == [.romaji, .japanese] && model.karaokeCues.chosen == blocks.first)
+        #expect(blocks.map(\.title) == ["Opening", "Ending"] && blocks.map(\.lane) == [.romaji, .romaji] && model.karaokeCues.chosen == blocks.first)
         (model.karaokeLyricsText, model.karaokeTranslationText) = ("my own words", "")
         model.setKaraokeSongSpan(startMs: 5, endMs: 9_000)
         model.importKaraokeCues(blocks[1], undoManager: undo)
-        #expect(model.karaokeLyricsText == "海の星\n朝まで" && model.karaokeTranslationText == "Stars in the sea\nUntil the morning")
+        #expect(model.karaokeLyricsText == "umi no hoshi\nasa made" && model.karaokeTranslationText == "Stars in the sea\nUntil the morning")
         #expect(model.karaokeSongStartMs == 1_300_000 && model.karaokeSongEndMs == 1_306_500 && undo.undoActionName == "Import Karaoke Cues")
         let linked = model.linkedKaraokeLyrics()
         #expect(linked.inputs.map(\.startMs) == [1_300_000, 1_303_500] && linked.rows.count == 2)
         undo.undo()
         #expect(model.karaokeLyricsText == "my own words" && model.karaokeSongStartMs == 5 && model.karaokeSongEndMs == 9_000 && model.karaokeCues.imported == nil && !undo.canUndo)
         undo.redo()
-        #expect(model.karaokeLyricsText == "海の星\n朝まで" && model.karaokeCues.imported == blocks[1])
+        #expect(model.karaokeLyricsText == "umi no hoshi\nasa made" && model.karaokeCues.imported == blocks[1])
     }
 
     @Test("The page offers the import while it has no lyrics, for the song that is chosen", .timeLimit(.minutes(1))) func offer() async throws {

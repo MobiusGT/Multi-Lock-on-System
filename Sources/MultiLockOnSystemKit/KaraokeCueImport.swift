@@ -26,20 +26,24 @@ public struct KaraokeCueLine: Identifiable, Equatable, Sendable {
         (self.heard, self.heardRomaji, self.heardEnglish, self.tag, self.isTimed) = (heard, heardRomaji, heardEnglish, tag, isTimed)
     }
 
-    /// Of an opening, an ending or a song in between.
-    public var isSung: Bool { !tag.isEmpty || isTimed }
+    /// Strictly tagged as both OP/ED and Karaoke (`Opening Karaoke` or `Ending Karaoke`).
+    public var isOPEDKaraoke: Bool { tag.section != .none && tag.isKaraoke }
+    /// Tagged as an OP/ED translation line (not Karaoke); paired separately as English translation.
+    public var isOPEDTranslation: Bool { tag.section != .none && !tag.isKaraoke }
+    /// Importable sung karaoke lyric cue (strictly both OP/ED and Karaoke).
+    public var isSung: Bool { isOPEDKaraoke }
 }
 
 /// The lines of one song: what is sung, what it means, and when.
 public struct KaraokeCueBlock: Identifiable, Equatable, Sendable {
-    /// Where the lyrics come from. The first one that a song has is the best one to split into syllables.
+    /// Where the lyrics come from. Romaji from OP/ED + Karaoke cues comes first, never Stage 1.5 STT.
     public enum Lane: Int, CaseIterable, Comparable, Sendable {
-        case japanese, romaji, primary
+        case romaji, japanese, primary
 
         public var title: String {
             switch self {
-            case .japanese: "Japanese"
             case .romaji: "Romaji"
+            case .japanese: "Japanese"
             case .primary: "Primary Text"
             }
         }
@@ -98,46 +102,51 @@ public enum KaraokeCueImport {
     /// The same without dialogue, for an instrumental part.
     static let instrumentalGapMs = 45_000
 
-    /// The songs of an episode in the order of the video. `spans` are its chapters. They name a song whose lines have no section.
+    /// The songs of an episode in the order of the video, strictly from cues tagged BOTH OP/ED and Karaoke.
+    /// Paired OP/ED translation lines in the same section are attached separately as translations.
     public static func blocks(in lines: [KaraokeCueLine], spans: [(section: SongSection, range: ClosedRange<Int>)] = []) -> [KaraokeCueBlock] {
-        let lines = lines.filter { $0.endMs > $0.startMs && !plain($0.text).isEmpty || $0.isSung && !plain($0.heard).isEmpty }.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        let valid = lines
+            .filter { $0.endMs > $0.startMs && !plain($0.text).isEmpty }
+            .sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        let pairedTranslations = valid.filter(\.isOPEDTranslation)
+
         var songs: [[KaraokeCueLine]] = [], end = 0, section = SongSection.none, hasDialogue = false
-        for line in lines {
-            guard line.isSung else {
+        for line in valid {
+            if line.isOPEDTranslation { continue }
+            guard line.isOPEDKaraoke else {
                 hasDialogue = true
                 continue
             }
-            let gap = line.startMs - end, isOther = line.tag.section != .none && section != .none && line.tag.section != section
+            let gap = line.startMs - end, isOther = section != .none && line.tag.section != section
             if songs.isEmpty || isOther || gap > (hasDialogue ? dialogueGapMs : instrumentalGapMs) {
                 songs.append([])
-                (end, section) = (line.endMs, .none)
+                (end, section) = (line.endMs, line.tag.section)
             }
             songs[songs.count - 1].append(line)
             end = max(end, line.endMs)
-            if section == .none { section = line.tag.section }
             hasDialogue = false
         }
         var counts: [String: Int] = [:]
         return songs.compactMap { song in
-            let rows = rows(of: song)
-            guard let first = rows.first, let last = rows.map(\.endMs).max() else { return nil }
-            var section = song.lazy.map(\.tag.section).first { $0 != .none } ?? .none
-            if section == .none { section = spans.first { $0.range.overlaps(first.startMs...max(first.startMs, last)) }?.section ?? .none }
-            let name = switch section {
+            guard let blockSection = song.lazy.map(\.tag.section).first(where: { $0 != .none }) else { return nil }
+            let sectionTranslations = pairedTranslations.filter { $0.tag.section == blockSection }
+            let rows = rows(of: song, pairedTranslations: sectionTranslations)
+            guard !rows.isEmpty else { return nil }
+            let name = switch blockSection {
             case .op: "Opening"
             case .ed: "Ending"
             case .none: "Karaoke"
             }
             counts[name, default: 0] += 1
-            return KaraokeCueBlock(section: section, title: counts[name] == 1 ? name : "\(name) \(counts[name] ?? 1)", rows: rows)
+            return KaraokeCueBlock(section: blockSection, title: counts[name] == 1 ? name : "\(name) \(counts[name] ?? 1)", rows: rows)
         }
     }
 
     // MARK: Rows
 
-    private enum Script { case japanese, romaji, other }
+    private enum Script { case romaji, japanese, other }
 
-    /// Lines that are on screen together, such as Romaji on top and the translation below it.
+    /// Lines that are on screen together, such as Romaji and Japanese lyrics of the same moment.
     private struct Group {
         var startMs: Int
         var endMs: Int
@@ -151,10 +160,10 @@ public enum KaraokeCueImport {
         }
     }
 
-    private static func rows(of song: [KaraokeCueLine]) -> [KaraokeCueBlock.Row] {
+    private static func rows(of song: [KaraokeCueLine], pairedTranslations: [KaraokeCueLine]) -> [KaraokeCueBlock.Row] {
         var groups: [Group] = []
         for line in song {
-            let script = script(of: plain(line.text), isTranslation: line.tag.section != .none && !line.tag.isKaraoke)
+            let script = script(of: plain(line.text), isTranslation: false)
             if let place = groups.indices.suffix(4).last(where: { groups[$0].isWith(line) && !groups[$0].has(script) }) {
                 groups[place].lines.append((line, script))
                 (groups[place].startMs, groups[place].endMs) = (min(groups[place].startMs, line.startMs), max(groups[place].endMs, line.endMs))
@@ -162,21 +171,24 @@ public enum KaraokeCueImport {
                 groups.append(Group(startMs: line.startMs, endMs: line.endMs, lines: [(line, script)]))
             }
         }
-        // One lane for the whole song, so a chorus is never half in kanji and half in Romaji.
-        let found = groups.map(lyrics), best = [KaraokeCueBlock.Lane.japanese, .romaji].first { lane in found.count { $0[lane] != nil } * 2 >= groups.count }
+        // One lane for the whole song, preferring tagged Romaji first and never substituting Stage 1.5 STT.
+        let found = groups.map(lyrics), best = [KaraokeCueBlock.Lane.romaji, .japanese].first { lane in found.count { $0[lane] != nil } * 2 >= groups.count }
         return zip(groups, found).compactMap { group, lyrics in
             let lanes = ([best].compactMap(\.self) + KaraokeCueBlock.Lane.allCases)
             guard let lane = lanes.first(where: { lyrics[$0] != nil }), let lyric = lyrics[lane] else { return nil }
-            // The lines that show the sung text get its syllables. When only a translation is on screen, that one does.
-            let sung = group.lines.filter { $0.script != .other }, shown = sung.isEmpty ? group.lines : sung
+            let matchedTranslations = pairedTranslations.filter { group.isWith($0) }
             return KaraokeCueBlock.Row(
-                cues: shown.map(\.line.id), startMs: shown.map(\.line.startMs).min() ?? group.startMs, endMs: shown.map(\.line.endMs).max() ?? group.endMs, lyric: lyric,
-                translation: translation(of: group, besides: lyric, lane: lane), lane: lane
+                cues: group.lines.map(\.line.id),
+                startMs: group.lines.map(\.line.startMs).min() ?? group.startMs,
+                endMs: group.lines.map(\.line.endMs).max() ?? group.endMs,
+                lyric: lyric,
+                translation: translation(of: group, pairedTranslations: matchedTranslations, besides: lyric, lane: lane),
+                lane: lane
             )
         }
     }
 
-    /// What a group has in each lane. What is on screen was read by a person, so it comes before what Stage 1.5 heard.
+    /// What a group has in each lane strictly from the OP/ED + Karaoke cues' own text (never Stage 1.5 STT).
     private static func lyrics(of group: Group) -> [KaraokeCueBlock.Lane: String] {
         func first(_ script: Script, _ texts: [(KaraokeCueLine) -> String]) -> String? {
             for text in texts {
@@ -185,16 +197,22 @@ public enum KaraokeCueImport {
             return nil
         }
         var lanes: [KaraokeCueBlock.Lane: String] = [:]
-        lanes[.japanese] = first(.japanese, [\.text, \.secondary, \.heard])
-        lanes[.romaji] = first(.romaji, [\.text, \.secondary, \.heardRomaji])
+        lanes[.romaji] = first(.romaji, [\.text, \.secondary])
+        lanes[.japanese] = first(.japanese, [\.text, \.secondary])
         lanes[.primary] = group.lines.lazy.map { plain($0.line.text) }.first { !$0.isEmpty }
         return lanes
     }
 
-    private static func translation(of group: Group, besides lyric: String, lane: KaraokeCueBlock.Lane) -> String {
-        let shown = lane == .primary ? [] : group.lines.filter { $0.script == .other }.map(\.line.text)
-        let others = group.lines.map(\.line.secondary) + group.lines.map(\.line.heardEnglish)
-        return (shown + others).lazy.map(plain).first { !$0.isEmpty && $0 != lyric && script(of: $0) == .other } ?? ""
+    private static func translation(
+        of group: Group,
+        pairedTranslations: [KaraokeCueLine],
+        besides lyric: String,
+        lane: KaraokeCueBlock.Lane
+    ) -> String {
+        let paired = pairedTranslations.map(\.text)
+        let secondary = group.lines.map(\.line.secondary)
+        let heard = group.lines.map(\.line.heardEnglish)
+        return (paired + secondary + heard).lazy.map(plain).first { !$0.isEmpty && $0 != lyric && script(of: $0) == .other } ?? ""
     }
 
     // MARK: Text

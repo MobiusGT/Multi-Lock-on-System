@@ -86,10 +86,208 @@ extension KaraokeAnimationEffects {
 
 // MARK: - 19i Categories
 
-/// The search and the open rows of the **Customize** page: ten parts, and the effects of each in categories.
+/// The search, horizontal category tabs, and active customization state of the **Customize** page.
 @MainActor
 @Observable
 final class KaraokeEffectBrowser {
+    /// 20n-QA3: Horizontal tabs replacing nested disclosure dropdowns.
+    /// Category tabs open visual grid galleries; `currentSettings` shows fine-tuning controls strictly for active selections.
+    enum Tab: String, CaseIterable, Identifiable, Hashable, Sendable {
+        case currentSettings = "Current Settings"
+        case fillAndGradient = "Fill & Gradients"
+        case beatAndOutline = "Outline & Beat"
+        case guideIcon = "Guide Icon"
+        case guideMovement = "Guide Movement"
+        case guideTrail = "Guide Trail"
+        case bounceImpact = "Bounce Impact"
+        case sungFX = "Sung FX"
+        case signatureAndPacks = "Signature & Packs"
+        case entranceAndExit = "Entrance & Exit"
+        case transitions = "Transitions"
+        case handoffs = "Handoffs & Pairs"
+        case particles = "Particles"
+        case backdrop = "Backdrop"
+        case lineScene = "Line Scene"
+        case soundAndVariation = "Sound & Variation"
+
+        var id: String { rawValue }
+
+        var symbol: String {
+            switch self {
+            case .currentSettings: "slider.horizontal.3"
+            case .fillAndGradient: "paintpalette"
+            case .beatAndOutline: "sparkles"
+            case .guideIcon: "circle.circle"
+            case .guideMovement: "point.topleft.down.to.point.bottomright.curvepath"
+            case .guideTrail: "scribble.variable"
+            case .bounceImpact: "burst"
+            case .sungFX: "wand.and.stars"
+            case .signatureAndPacks: "star.square.on.square"
+            case .entranceAndExit: "arrow.left.and.right.square"
+            case .transitions: "film"
+            case .handoffs: "arrow.triangle.2.circlepath"
+            case .particles: "sparkle"
+            case .backdrop: "square.on.square"
+            case .lineScene: "photo.artframe"
+            case .soundAndVariation: "waveform"
+            }
+        }
+
+        var help: String {
+            switch self {
+            case .currentSettings: "Fine-tune sliders, colors, and options strictly for effects currently active on your design"
+            case .fillAndGradient: "Choose syllable fill mode and multi-color gradients"
+            case .beatAndOutline: "Choose Glow Outline, Pop & Return, Pop-Off & Fall, and syllable beats"
+            case .guideIcon: "Choose the bouncing guide ball or vector icon"
+            case .guideMovement: "Choose how the bouncing guide moves, squashes, and flutters"
+            case .guideTrail: "Choose from 95 bounce guide tracks and trails"
+            case .bounceImpact: "Choose from 25 syllable landing impacts"
+            case .sungFX: "Browse and toggle all 128 Sung FX"
+            case .signatureAndPacks: "Browse Signature Kinetics, Elemental styles, Food & Animal FX, and Themed Packs"
+            case .entranceAndExit: "Browse line entrance, exit, and whole-line choreography effects"
+            case .transitions: "Browse all 101 whole-line entry and exit transitions"
+            case .handoffs: "Browse 23 two-line handoffs and paired track counter-FX"
+            case .particles: "Choose particle shapes and motion paths around sung syllables"
+            case .backdrop: "Choose behind-syllable backdrop styles and shapes"
+            case .lineScene: "Choose a staged Line Scene behind the whole line"
+            case .soundAndVariation: "Configure Follow the Sound and deterministic silhouette variation"
+            }
+        }
+
+        static var galleryTabs: [Tab] { allCases.filter { $0 != .currentSettings } }
+    }
+
+    /// Active components whose fine-tuning parameter controls appear on the **Current Settings** tab.
+    enum ActiveComponent: String, CaseIterable, Identifiable, Hashable, Sendable {
+        case fillMode = "Syllable Fill"
+        case gradient = "Multi-Color Gradient"
+        case guide = "Bouncing Guide"
+        case glowOutline = "Glow Outline"
+        case popReturn = "Pop & Return"
+        case popOff = "Pop-Off & Fall"
+        case beats = "Syllable Beats"
+        case sungFX = "Sung FX"
+        case signatures = "Signature Kinetics"
+        case foodAnimalFX = "Food & Animal FX"
+        case thematicFX = "Themed Pack FX"
+        case choreography = "Whole Line"
+        case entrances = "Entrance Effects"
+        case exits = "Exit Effects"
+        case lineTransition = "Transitions & Handoff"
+        case pairedTrackFX = "Paired Track Counter-FX"
+        case particles = "Particles"
+        case backdrop = "Backdrop"
+        case lineScene = "Line Scene"
+        case variation = "Shape Variation"
+        case audioReactive = "Follow the Sound"
+
+        var id: String { rawValue }
+    }
+
+    /// Returns strictly the components currently active on `choice`, in a predictable order for **Current Settings**.
+    static func activeComponents(in choice: KaraokeAnimationChoice) -> [ActiveComponent] {
+        let a = choice.animation
+        var active: [ActiveComponent] = []
+        if a.fillEffect != nil && choice.fillMode != .bouncingBallGuide { active.append(.fillMode) }
+        if a.gradient != nil { active.append(.gradient) }
+        if choice.fillMode == .bouncingBallGuide { active.append(.guide) }
+        if a.glowOutline != nil { active.append(.glowOutline) }
+        if a.popReturn != nil { active.append(.popReturn) }
+        if a.popOff != nil { active.append(.popOff) }
+        if !a.beats.isEmpty { active.append(.beats) }
+        if !a.sungFX.isEmpty { active.append(.sungFX) }
+        if !a.signatures.isEmpty { active.append(.signatures) }
+        if !a.foodAnimalFX.isEmpty { active.append(.foodAnimalFX) }
+        if !a.thematicFX.isEmpty { active.append(.thematicFX) }
+        if !KaraokeAnimationEffects.Slot.choreography.used(in: a).isEmpty { active.append(.choreography) }
+        if !a.entrances.isEmpty { active.append(.entrances) }
+        if !a.exits.isEmpty { active.append(.exits) }
+        if a.lineTransition != nil { active.append(.lineTransition) }
+        if a.pairedTrackFX != nil { active.append(.pairedTrackFX) }
+        if a.particles != nil { active.append(.particles) }
+        if a.backdrop != nil { active.append(.backdrop) }
+        if a.scene != nil { active.append(.lineScene) }
+        if a.canVary { active.append(.variation) }
+        if a.audioReactive != nil { active.append(.audioReactive) }
+        return active
+    }
+
+    /// Whether a horizontal tab currently has at least one active effect selected in `choice`.
+    static func hasActiveSelection(on tab: Tab, in choice: KaraokeAnimationChoice) -> Bool {
+        let a = choice.animation
+        switch tab {
+        case .currentSettings: return !activeComponents(in: choice).isEmpty
+        case .fillAndGradient: return a.fillEffect != nil || a.gradient != nil
+        case .beatAndOutline: return a.glowOutline != nil || a.popReturn != nil || a.popOff != nil || !a.beats.isEmpty
+        case .guideIcon: return choice.fillMode == .bouncingBallGuide && a.guideIcon != nil
+        case .guideMovement:
+            guard choice.fillMode == .bouncingBallGuide else { return false }
+            let m = a.guideMotion ?? .plain
+            return m.movement != .classicHop || m.pushesDown || m.squashes || m.spins || m.flashes || m.wobbles || m.flutterDrop != nil
+        case .guideTrail: return choice.fillMode == .bouncingBallGuide && a.guideMotion?.trackKind.isActive == true
+        case .bounceImpact: return choice.fillMode == .bouncingBallGuide && a.guideMotion?.impact.isActive == true
+        case .sungFX: return !a.sungFX.isEmpty
+        case .signatureAndPacks: return !a.signatures.isEmpty || !a.foodAnimalFX.isEmpty || !a.thematicFX.isEmpty
+        case .entranceAndExit:
+            return !a.entrances.isEmpty || !a.exits.isEmpty || !KaraokeAnimationEffects.Slot.choreography.used(in: a).isEmpty
+        case .transitions: return a.lineTransition?.entryTransition != nil || a.lineTransition?.exitTransition != nil
+        case .handoffs: return (a.lineTransition?.handoffMode ?? .none) != .none || a.pairedTrackFX != nil
+        case .particles: return a.particles != nil
+        case .backdrop: return a.backdrop != nil
+        case .lineScene: return a.scene != nil
+        case .soundAndVariation: return a.audioReactive != nil || a.variation != nil
+        }
+    }
+
+    /// Maps a search entry's destination to its matching horizontal tab.
+    static func tab(for entry: Entry) -> Tab {
+        let id = entry.id
+        if id.hasPrefix("icon.") { return .guideIcon }
+        if id.hasPrefix("movement.") { return .guideMovement }
+        if id.hasPrefix("track.") { return .guideTrail }
+        if id.hasPrefix("impact.") { return .bounceImpact }
+        if id.hasPrefix("handoff.") { return .handoffs }
+        if id.hasPrefix("transition.") || id.hasPrefix("beam.") || id.hasPrefix("emitter.") { return .transitions }
+        if entry.value.apply == nil { return .currentSettings }
+        switch entry.value.row {
+        case .sound: return .soundAndVariation
+        case .bounceImpact: return .bounceImpact
+        case .flutterDrop: return .guideMovement
+        case .group(let group): return tab(for: group)
+        case .part(let part):
+            if let group = entry.value.group { return tab(for: group) }
+            return tab(for: part)
+        }
+    }
+
+    static func tab(for part: Part) -> Tab {
+        switch part {
+        case .choreography, .entrance, .exit: .entranceAndExit
+        case .transition: .transitions
+        case .paired: .handoffs
+        case .fill: .fillAndGradient
+        case .beat: .beatAndOutline
+        case .signature, .foodAnimal, .thematic: .signatureAndPacks
+        case .particles: .particles
+        case .backdrop: .backdrop
+        case .scene: .lineScene
+        case .sung: .sungFX
+        }
+    }
+
+    static func tab(for group: Group) -> Tab {
+        switch group {
+        case .entrance, .exit: .entranceAndExit
+        case .fill(.guides): .guideMovement
+        case .fill: .fillAndGradient
+        case .beat: .beatAndOutline
+        case .shape, .path: .particles
+        case .backdrop: .backdrop
+        case .signature, .foodAnimal, .thematic: .signatureAndPacks
+        case .sung: .sungFX
+        }
+    }
+
     /// The five slots, with both ends of the first one, and the whole line before them. 19n: signature effects are between them.
     enum Part: String, CaseIterable {
         case choreography = "Whole Line", transition = "Line Entry, Exit & Handoff", entrance = "Entrance", exit = "Exit", fill = "Fill", beat = "Beat"
@@ -254,6 +452,8 @@ final class KaraokeEffectBrowser {
     /// app quits.
     fileprivate(set) var events = 0
     var hidesPlaybackWarning = false
+    /// 20n-QA3: Active horizontal tab in the redesigned Customize panel.
+    var selectedTab: Tab = .fillAndGradient
     private var open: Set<Row> = []
     /// Everything that a search finds is open until someone closes it.
     private var folded: Set<Row> = []
@@ -283,6 +483,7 @@ final class KaraokeEffectBrowser {
         set(destination.row, isOpen: true, for: steps.now)
         if let group = destination.group { set(.group(group), isOpen: true, for: steps.now) }
         jump = destination.group.map(Row.group) ?? destination.row
+        selectedTab = Self.tab(for: entry)
     }
 
     // MARK: Rows
@@ -307,16 +508,18 @@ final class KaraokeEffectBrowser {
         }
     }
 
-    /// Opens only what an animation uses. Without any effect, the first category of the first slot shows how it works.
+    /// Opens only what an animation uses and focuses **Current Settings** when a preset/effects are active,
+    /// or **Fill & Gradients** when starting from a blank design.
     func open(for choice: KaraokeAnimationChoice) {
         close()
         let slots = KaraokeAnimationEffects.Slot.inUse(by: choice.animation)
         for part in Part.allCases where !slots.isDisjoint(with: part.slots) { set(.part(part), isOpen: true, for: choice) }
         if choice.animation.audioReactive != nil { set(.sound, isOpen: true, for: choice) }
         if choice.animation.isEmpty { open.insert(.group(.entrance(.fades))) }
+        selectedTab = Self.activeComponents(in: choice).isEmpty ? .fillAndGradient : .currentSettings
     }
 
-    func close() { (open, folded, search) = ([], [], "") }
+    func close() { (open, folded, search, selectedTab) = ([], [], "", .fillAndGradient) }
 }
 
 extension KaraokeBeatCategory {
