@@ -38,6 +38,16 @@ extension KaraokeLineAnimator {
             return String(number - (place.isMultiple(of: 2) ? left : top))
         }.joined(separator: " ")
     }
+
+    /// 20n: a part of a drawing in a square of 100 units, from its own corner, and how far its middle is from the middle of the square.
+    static func partOfSquare(_ drawing: String) -> (path: String, x: Double, y: Double) {
+        let numbers = drawing.split(separator: " ").compactMap { Double($0) }
+        func middle(_ first: Int) -> Double {
+            let own = stride(from: first, to: numbers.count, by: 2).map { numbers[$0] }
+            return ((own.min() ?? 0) + (own.max() ?? 100) - 100) / 200
+        }
+        return (fromCorner(drawing), middle(0), middle(1))
+    }
 }
 
 /// What the shape does while its syllable is sung.

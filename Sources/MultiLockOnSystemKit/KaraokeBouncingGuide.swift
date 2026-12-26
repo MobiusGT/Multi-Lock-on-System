@@ -324,11 +324,16 @@ extension KaraokeLineAnimator {
         let totalRoom = max(1, eventLimit / 2)
         // 20b: a landing and two parts of a hop with every layer of its icon come first. The track gets what is left of that.
         let movement = guide.movement
-        let minimum = movement == .classicHop ? 3 : (movement == .spinningClash ? 6 : 4)
-        let colors = icon.map { guideLayers(of: $0, hops: sung.count, eventsEach: minimum) } ?? 1, least = min(totalRoom, 3 * sung.count * colors)
+        // 20n: while one of the two that leapfrog lands, the other one waits behind it, and needs its own events for that.
+        let waits = movement == .leapfrog && sung.count > 1 ? sung.count { contact($0) > 0 } : 0
+        let minimum = movement == .classicHop ? 3 : (movement == .spinningClash ? 6 : (waits > 0 ? 5 : 4))
+        var colors = icon.map { guideLayers(of: $0, hops: sung.count, eventsEach: minimum) } ?? 1
+        let least = min(totalRoom, 3 * sung.count * colors)
         let wholeRoom = guide.trackKind == .none ? totalRoom : max(least, totalRoom * 2 / 3)
         // 19r: the two butterflies that follow get what the first one leaves.
         let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(least, wholeRoom * 3 / 5) : wholeRoom
+        // 20n: a catch needs both of its guides on each hop. On a long line they rather have fewer layers than one of them is missing.
+        if movement == .catch { colors = min(colors, max(1, (room - (guide.flashes ? sung.count : 0)) / (3 * sung.count))) }
         let parts = (detail.bands > 4 && guide.moves ? [4, 3] : []).first { sung.count * ($0 + 1) * colors <= room } ?? 2
         let inks = icon?.inks(limit: colors) ?? [], rim = icon == nil ? 1.5 * unit : 0
         typealias Paint = (paint: String, drawing: String, hasWings: Bool)
@@ -388,6 +393,12 @@ extension KaraokeLineAnimator {
             let press = guide.pushesDown && movement != .neverQuiteLands ? pressDepth : 0
             return isOptical ? spot(place, -press, isFlat(place) ? squashed : whole) : spot(place, -press - (guide.squashes ? 0.15 * radius : 0))
         }
+        /// 20n: where the second guide of a leapfrog waits for its first jump: a little before the first syllable.
+        func behind() -> CGPoint {
+            let (from, to) = (low(0), spot(1)), back = -2.2 * radius
+            let way = isVertical ? (to.y < from.y ? -1.0 : 1) : (to.x < from.x ? -1.0 : 1)
+            return isVertical ? CGPoint(x: from.x, y: from.y + way * back) : CGPoint(x: from.x + way * back, y: from.y)
+        }
         func land(_ place: Int) -> [KaraokeAnimatedEvent] {
             let piece = sung[place], stays = contact(piece), half = stays / 2 * 10
             var leg = Leg(startCs: piece.startCs, endCs: piece.startCs + stays, from: spot(place), to: low(place), moveMs: half)
@@ -395,6 +406,14 @@ extension KaraokeLineAnimator {
             if guide.squashes { leg.sizes = [(0, half, squashed)] + (isOptical ? [] : [(half, stays * 10, tall)]) }
             // 19r: a butterfly folds its wings halfway while it sits.
             if flutter != nil { leg.wings = [(0, half, 0.7), (half, stays * 10, 1)] }
+            if stays > 0, waits > 0 {
+                // 20n: the other one stands where its next jump begins. It comes with the first landing and goes with the last one.
+                let isFirst = place == 0
+                var other = Leg(startCs: leg.startCs, endCs: leg.endCs, from: isFirst ? behind() : low(place - 1), to: isFirst ? behind() : spot(place - 1), moveMs: half)
+                other.fade = isFirst ? "\\fad(\(half),0)" : place == last ? "\\fad(0,\(half))" : ""
+                flap(&other, from: other.startCs, to: other.endCs)
+                return (guide.flashes ? [light(at: above(piece, heights[place]), piece.startCs, look: look)].compactMap(\.self) : []) + fly(other) + fly(leg)
+            }
             return (guide.flashes ? [light(at: above(piece, heights[place]), piece.startCs, look: look)].compactMap(\.self) : []) + (stays > 0 ? fly(leg) : [])
         }
         /// Out of its flat shape as it leaves.
@@ -419,7 +438,7 @@ extension KaraokeLineAnimator {
         var events = fly(arrival)
         var hopArcs: [KaraokeGuideHopArc] = []
         // Reserve contact, entry and exit layers first. The same allowance goes to every flight.
-        let flightRoom = max(0, room - colors * (sung.count + 2) - (guide.flashes ? sung.count : 0)) / max(1, last)
+        let flightRoom = max(0, room - colors * (sung.count + waits + 2) - (guide.flashes ? sung.count : 0)) / max(1, last)
         for place in 0..<last {
             events += land(place)
             let (piece, next) = (sung[place], sung[place + 1])
@@ -436,7 +455,7 @@ extension KaraokeLineAnimator {
                 let waiting = from
                 if movement == .leapfrog {
                     // The waiting guide becomes the jumper on the following syllable.
-                    arc.from = place == 0 ? arc.translated(from, along: -arc.direction * 2.2 * radius) : spot(place - 1)
+                    arc.from = place == 0 ? behind() : spot(place - 1)
                 }
                 let slots = flightRoom / max(1, colors)
                 let gap = piece.text.last?.isWhitespace == true || next.text.first?.isWhitespace == true

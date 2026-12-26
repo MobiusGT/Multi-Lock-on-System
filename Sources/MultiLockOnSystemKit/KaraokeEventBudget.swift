@@ -82,7 +82,11 @@ extension KaraokeLineAnimator {
         // The shapes behind the syllables have the lowest layer for themselves.
         // 20e: and so does a scene, also for the texts that it is not drawn with.
         // 20j: and so do the sung effects, whose shapes may be as large as the syllables beside them.
-        if hasBackdrop || hasSungShapes || (isOnStage ?? (animation.staged != nil)) { looks = looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
+        func raise(_ looks: [Look]) -> [Look] { looks.map { look in Look(colors: look.colors, outline: look.outline, shadow: look.shadow, blur: look.blur, layer: look.layer + 1, tags: look.tags) } }
+        if hasBackdrop || hasSungShapes || (isOnStage ?? (animation.staged != nil)) { looks = raise(looks) }
+        // 20n: and so do the drawings of a transition that runs while the line is sung, and those of a handoff, above all of those.
+        animator.hasBackLayer = animator.handsOverBehind || animator.singsOverPack(layout.pieces, rows: layout.rows)
+        if animator.hasBackLayer { looks = raise(looks) }
         var events: [[KaraokeAnimatedEvent]] = []
         for detail in Detail.ladder {
             animator.detail = detail

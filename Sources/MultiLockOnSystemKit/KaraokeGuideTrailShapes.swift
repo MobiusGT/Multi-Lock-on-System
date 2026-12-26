@@ -58,6 +58,9 @@ extension KaraokeGuideHopArc {
         return CGVector(dx: a.dx * along + u.dx * up, dy: a.dy * along + u.dy * up)
     }
 
+    /// 20n: the size of a drawing along the text and away from it, in percent. A drawing of a column is not turned, so there the two change places.
+    func stretch(along: Int, up: Int) -> String { isVertical ? "\\fscx\(up)\\fscy\(along)" : "\\fscx\(along)\\fscy\(up)" }
+
     /// Interpolates the guide's point, angle and scale along `path` (or defaults for Classic Hop).
     func frameState(at share: Double) -> (point: CGPoint, angle: Double, scale: CGSize) {
         if let first = path.first {

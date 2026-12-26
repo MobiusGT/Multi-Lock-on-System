@@ -5,10 +5,10 @@ import Testing
 
 @Suite("20l Line Transitions")
 struct Milestone20lKitTests {
-    @Test("All 579 earlier presets and their exported scripts retain the bytes of 41c892f")
+    @Test("All 579 earlier presets and their exported scripts retain the bytes of 41c892f, but for the five that 20n fixed")
     func parity() throws {
-        let presets = Array(KaraokeAnimationPreset.curated.prefix(579))
-        #expect(presets.count == 579)
+        let presets = PreQAFixes.others(579)
+        #expect(presets.count == 574)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var scripts = SHA256()
@@ -17,8 +17,8 @@ struct Milestone20lKitTests {
         }
         let scriptHash = Data(scripts.finalize()).base64EncodedString()
         let presetHash = Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString()
-        #expect(scriptHash == "fIo2fLo63C0R0rHsDCaSAhzawlgR3QmMnF1dzcUkbMY=")
-        #expect(presetHash == "Sf5/2Hersd7+1CKe2a+6e/A64wafT+Wy12djqDlHR1A=")
+        #expect(scriptHash == "CKQJvg15Gqt026ORn2MNKyfF8+gvbecgeYP5zp0uNw4=")
+        #expect(presetHash == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
     }
     typealias Kind = KaraokeWholeLineTransition
     static let batch = Array(Kind.allCases[26..<86])
@@ -31,7 +31,7 @@ struct Milestone20lKitTests {
         #expect(Kind.Group.allCases.prefix(12).flatMap(\.kinds) == Array(Kind.allCases.prefix(86)))
         #expect(Self.batch.compactMap(\.number) == Array(1...60))
         #expect(KaraokePresetCategory.allCases[51] == .transitionPack && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 20 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 21 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
         #expect(all.count == 619 && Array(all[579..<599]) == Self.shows)
         #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)
@@ -150,13 +150,13 @@ struct Milestone20lKitTests {
             if kind == .midnightStrike {
                 #expect(events.filter { $0.isShape && $0.letters == IconicShape.tile }.count == 26)
             } else {
-                let digit = KaraokeHandoffShape.vectorDigit(kind == .calendarTear ? 5 : 3)
+                let digit = KaraokeHandoffShape.centeredDigit(kind == .calendarTear ? 5 : 3)
                 // Each calendar page holds, then moves. A countdown digit has one exposure.
                 let copies = events.filter { $0.isShape && $0.letters == digit }
                 #expect(copies.count == (kind == .calendarTear ? 4 : 2))
                 if kind != .calendarTear {
                     let numbers = events.filter(\.isShape).sorted { $0.start < $1.start }.compactMap { event in
-                        (1...3).first { KaraokeHandoffShape.vectorDigit($0) == event.letters }
+                        (1...3).first { KaraokeHandoffShape.centeredDigit($0) == event.letters }
                     }
                     #expect(numbers == [3, 2, 1, 3, 2, 1])
                 }

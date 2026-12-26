@@ -9,10 +9,10 @@ struct Milestone20mKitTests {
     static let batch = Array(Kind.allCases[86..<127])
     static let shows = KaraokePresetCategory.stylizedTransitions.presets
 
-    @Test("All 599 earlier presets and their exported scripts retain the bytes of 763a87a")
+    @Test("All 599 earlier presets and their exported scripts retain the bytes of 763a87a, but for those that 20n fixed")
     func parity() throws {
-        let presets = Array(KaraokeAnimationPreset.curated.prefix(599))
-        #expect(presets.count == 599)
+        let presets = PreQAFixes.others(599)
+        #expect(presets.count == 574)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var scripts = SHA256()
@@ -21,8 +21,8 @@ struct Milestone20mKitTests {
         }
         let scriptHash = Data(scripts.finalize()).base64EncodedString()
         let presetHash = Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString()
-        #expect(scriptHash == "0b3iVMX5ooyE20rmqOth32otZaukYeqK3hgU5t1sB8U=")
-        #expect(presetHash == "12tRNOkd4vnTT1gy+8x1yvSbfAauAmtPfH32I95phjA=")
+        #expect(scriptHash == "CKQJvg15Gqt026ORn2MNKyfF8+gvbecgeYP5zp0uNw4=")
+        #expect(presetHash == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
     }
 
     @Test("Four genres follow the first twelve, with one final shelf of 20")
@@ -36,7 +36,7 @@ struct Milestone20mKitTests {
         #expect(Self.batch.allSatisfy(\.isStylized) && Kind.allCases.prefix(86).allSatisfy { !$0.isStylized })
         #expect(Self.batch.allSatisfy { OwnedWords.found(in: $0.title).isEmpty } && Set(Kind.allCases.map(\.title)).count == 127)
         #expect(KaraokePresetCategory.allCases.last == .stylizedTransitions && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 20 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 21 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
         #expect(all.count == 619 && Array(all.suffix(20)) == Self.shows)
         #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)

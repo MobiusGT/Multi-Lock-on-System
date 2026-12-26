@@ -232,7 +232,8 @@ extension KaraokeLineAnimator {
         for idx in 1...4 {
             let t = Double(idx) / 5.0
             let p = hop.point(at: t), tan = hop.tangent(at: t)
-            trackContours.append(Self.rotatedBox(center: p, halfW: max(0.7 * unit, railHW * 0.9), halfH: gap + railHW, angle: atan2(tan.dy, tan.dx)))
+            // 20n: a tie runs the way of the rails, or it would cut a hole where it crosses them.
+            trackContours.append(Self.rotatedBox(center: p, halfW: max(0.7 * unit, railHW * 0.9), halfH: gap + railHW, angle: atan2(tan.dy, tan.dx)).reversed())
         }
         var out: [KaraokeAnimatedEvent] = []
         if let tracks = staticEvent(window: win, layer: ctx.layer, contours: trackContours, color: ctx.color, opacity: ctx.opacity * 0.92, blur: min(2.0 * unit, ctx.width * 0.6), fadeInMs: 35, fadeOutMs: 220) {
@@ -314,7 +315,8 @@ extension KaraokeLineAnimator {
         let mid = hop.point(at: 0.65)
         let pts = [hop.from, hop.point(at: 0.35), mid, hop.to]
         let band = KaraokeGuideTrailShapes.taperedRibbon(pts, startHW: max(1.2 * unit, ctx.width * 0.52), endHW: max(1.8 * unit, ctx.width * 0.78))
-        let cap = Self.discPoints(center: mid, radius: max(3.0 * unit, ctx.width * 1.15), sides: 10)
+        // 20n: the knob runs the way of the band, or it would be a hole in it.
+        let cap = Array(Self.discPoints(center: mid, radius: max(3.0 * unit, ctx.width * 1.15), sides: 10).reversed())
         let lifeMs = (win.1 - win.0) * 10
         let snap = "\\fscx108\\fscy92\\t(0,\(max(20, lifeMs / 2)),\\fscx88\\fscy108)\\t(\(max(20, lifeMs / 2)),\(lifeMs),\\fscx100\\fscy100)"
         guard let ev = staticEvent(window: win, layer: ctx.layer, contours: [band, cap], color: ctx.color, opacity: ctx.opacity * 0.92, blur: 0.3 * unit, fadeInMs: 12, fadeOutMs: 100, extraTags: snap) else { return [] }
@@ -459,7 +461,7 @@ extension KaraokeLineAnimator {
             let spire = KaraokeGuideTrailShapes.alongUpPolygon(center: p, points: [
                 (-w, 0), (w, 0), (w * 0.55 + lean * 0.4, h * 0.58), (lean, h), (-w * 0.55 + lean * 0.4, h * 0.52),
             ], hop: hop)
-            let erupt = "\\fscx100\\fscy20\\t(0,110,\\fscx100\\fscy100)"
+            let erupt = "\(hop.stretch(along: 100, up: 20))\\t(0,110,\(hop.stretch(along: 100, up: 100)))"
             if let ev = staticEvent(window: win, layer: ctx.layer, contours: [spire], color: ctx.color, opacity: ctx.opacity * 0.88, blur: 0.6 * unit, fadeInMs: 15, fadeOutMs: 200, extraTags: erupt) {
                 out.append(ev)
             }

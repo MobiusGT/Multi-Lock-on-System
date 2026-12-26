@@ -14,6 +14,7 @@ extension KaraokeAnimationPreset {
             movement: KaraokeGuideMovement,
             track: KaraokeGuideTrackKind,
             impact: KaraokeBounceImpactKind = .none,
+            on trigger: KaraokeBounceImpactTrigger = .everySyllable,
             strokePx: Double = 3.5,
             opacity: Double = 0.88,
             press: Bool = false
@@ -25,7 +26,7 @@ extension KaraokeAnimationPreset {
                 trackKind: track,
                 trackOpacity: opacity,
                 trackWidthPx: strokePx,
-                impact: .init(impact),
+                impact: .init(impact, trigger: trigger),
                 movement: movement
             )
             let animation = KaraokeAnimation(
@@ -44,7 +45,8 @@ extension KaraokeAnimationPreset {
         return [
             // Warriors (2)
             showcase("Sheathed Iaido Draw", "Sheathed Katana", "Ember", movement: .armsBackSprint, track: .sumiEInkBrushstroke, impact: .mangaCrossGlint, press: true),
-            showcase("Oni Mask Kabuki Strike", "Oni Mask", "Gold Stage", movement: .spinningClash, track: .redThread, impact: .shockwaveRing, press: true),
+            // 20n: a ring on each syllable took it over 1,500 events, so only held ones strike one.
+            showcase("Oni Mask Kabuki Strike", "Oni Mask", "Gold Stage", movement: .spinningClash, track: .redThread, impact: .shockwaveRing, on: .heldSyllables, press: true),
             // Mecha (2)
             showcase("Spiral Drill Breakthrough", "Drill Cone", "Neon City", movement: .wireAndGas, track: .greenSpiralBore, impact: .starburstSparks, strokePx: 4.0),
             showcase("Orbital Fighter Sortie", "Star Fighter", "Clear Sky", movement: .skySurf, track: .thrusterDiamonds, strokePx: 3.5),

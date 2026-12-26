@@ -1969,6 +1969,19 @@ As a karaoke typesetter, I want title cards, doors, cards and stage flourishes t
 
 Status: done
 
+### S-156: Fixes before the live check of karaoke (`20n`)
+
+As a karaoke typesetter, I want every effect to look the same in rows and columns, stay on its side of the letters and keep its sweep, so that a page in mpv or IINA matches the card I chose.
+
+- **Line transitions** keep their drawings behind or in front of the letters on a page, which sorts events by their start: *Last Broadcast*, *Letters from the Coast* and *One More Token* show it. Hinges turn with a column, and digits and gold bands are where they belong. Handoffs such as **Zipper** and **Tug-of-War** draw behind both lines. **Shared Letters** pairs the same letters both ways, once for a line.
+- **Sung Effects** leave a `\kf` sweep whole in **Return Point**, **Still-Pattern Fabric**, **Out-of-Step Reflection** and **Social Meltdown**.
+- **Bouncing Ball Guide** shows both guides of **Leapfrog** while one of them lands, and both of **Catch** on a line of 90 syllables. Rails and the rubber arm have no holes. Mushrooms, drips, dominoes, ice spires and the hand of the clock follow a column. *Oni Mask Kabuki Strike* and *Boar Charge Rush* stay below 1,500 events.
+- **Line Scene** goes on for the longer one of two paired lines once the other one is over.
+- **Search** puts the effect that a number or a whole name stands for first, and a number is never a typo of another one. The choosers build their index away from the main thread. A new choreography of a song leaves a chorus line with locked text alone.
+- **Verification** looks at the pictures of libass: draw order for 101 transitions, a column as the exact quarter turn of its row, drawings without holes, and digits around their point. The 574 presets that nobody changed are byte for byte those of `265d5e3`. Card previews use version 21.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

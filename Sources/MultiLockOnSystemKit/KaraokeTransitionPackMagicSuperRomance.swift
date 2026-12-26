@@ -14,8 +14,7 @@ extension KaraokeTransitionPack {
     private func magic() {
         switch kind {
         case .drawnHeartOrStar:
-            let star = engine.variantIndex(key: "drawnHeartOrStar", count: 2, syllable: index) == 1
-            let n = star ? 10 : 28
+            let star = isStar, n = star ? 10 : 28
             func vertex(_ i: Int) -> CGPoint {
                 let angle = Double(i) * 2 * .pi / Double(n)
                 if star {
@@ -183,7 +182,7 @@ extension KaraokeTransitionPack {
                     draw(path, color, t, t + 0.36, mid, width, height, to: at(0.36, -0.67), spin: -142, zoom: 0.5, flip: 130)
                 }
                 page(tile, white, h * 0.7, h * 0.83)
-                page(KaraokeHandoffShape.vectorDigit(i + 5), red, h * 0.33, h * 0.57)
+                page(KaraokeHandoffShape.centeredDigit(i + 5), red, h * 0.33, h * 0.57)
             }
         case .chalkEraser:
             draw(tile, "#67483E", 0, 1, at(-0.5), h * 0.27, h * 0.75, to: at(0.5), turn: -9)

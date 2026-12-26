@@ -301,6 +301,8 @@ extension KaraokeLineAnimator {
             }
             return [sender, receiver]
         }
+        // 20n: the way of a catch is the one of its light, so a guide that is alone waits where the light comes from.
+        if movement == .catch { return [held(arc.from)] }
         var legs: [Leg] = []
         for (a, b) in zip(arc.path, arc.path.dropFirst()) {
             let ms = (b.cs - a.cs) * 10

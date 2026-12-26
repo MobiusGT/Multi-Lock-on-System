@@ -187,7 +187,7 @@ struct Milestone20fKitTests {
     @Test("12 curated handoff presets append last (495 total), pass PlayerRules and .gatx, with zero audioReactive")
     func showcasePresets() throws {
         let presets = KaraokePresetCategory.twoLineHandoffs.presets
-        #expect(KaraokePresetCategory.allCases[45] == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 20)
+        #expect(KaraokePresetCategory.allCases[45] == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 21)
         #expect(presets.count == 12 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[483..<495]) == presets)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
         #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 619)

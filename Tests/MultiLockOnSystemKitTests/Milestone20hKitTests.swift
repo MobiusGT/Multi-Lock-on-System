@@ -143,7 +143,7 @@ struct Milestone20hKitTests {
     func twelveCuratedGuidePackPresets() throws {
         #expect(KaraokePresetCategory.allCases[47] == .guidePacks && KaraokePresetCategory.allCases.count == 53)
         #expect(KaraokePresetCategory.guidePacks.title == "Guide Packs")
-        #expect(KaraokePreviewSample.version == 20)
+        #expect(KaraokePreviewSample.version == 21)
         #expect(Self.showcases.count == 12 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Array(KaraokeAnimationPreset.curated[511..<523]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

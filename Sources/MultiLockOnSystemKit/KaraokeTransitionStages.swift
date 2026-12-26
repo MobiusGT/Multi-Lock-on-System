@@ -403,7 +403,7 @@ extension KaraokeLineAnimator {
             case .transition(let kind) where kind.isPack:
                 let room = min(limit, particleLimit) / max(1, passages.count)
                 let letters = kind.isStylized ? KaraokeTransitionLetters(syllables.map(\.text).joined(), rows: layout.rows.count, tags: tags.joined(), scale: fontScale, escape: escape) : nil
-                let art = packShapes(kind, passage, layer: look.layer, limit: room, letters: letters)
+                let art = packShapes(kind, passage, layer: look.layer, back: look.layer - (hasBackLayer ? 1 : 0), limit: room, letters: letters)
                 below += art.below
                 above += art.above
             case .transition(let kind):

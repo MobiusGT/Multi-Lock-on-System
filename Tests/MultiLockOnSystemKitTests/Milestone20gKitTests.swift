@@ -185,7 +185,7 @@ struct Milestone20gKitTests {
     @Test("16 curated Guide Trails showcase presets append last (511 total), cover all 7 new categories, pass PlayerRules & .gatx")
     func curatedShowcasePresets() throws {
         #expect(KaraokePresetCategory.allCases[46] == .guideTrails && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 20)
+        #expect(KaraokePreviewSample.version == 21)
         #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Array(KaraokeAnimationPreset.curated[495..<511]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

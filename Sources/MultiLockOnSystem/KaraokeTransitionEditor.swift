@@ -251,16 +251,18 @@ struct KaraokeTransitionChooser: View {
         }
     }
 
-    static let entries: [KaraokeSearchEntry<Kind>] = KaraokeSearchCatalog.effects.compactMap { item in
+    nonisolated static let entries: [KaraokeSearchEntry<Kind>] = KaraokeSearchCatalog.effects.compactMap { item in
         guard case .transition(let kind) = item.value else { return nil }
         return .init(id: item.id, title: item.title, subtitle: kind.group.rawValue, groupTitle: item.groupTitle,
                      themeBucket: item.themeBucket, keywords: item.keywords + [kind.help(isExit: false), kind.help(isExit: true)], value: kind)
     }
-    static let searchIndex = KaraokeSearchIndex(entries)
+    /// 20n: the popover asks for it off the main thread, so the first letter of a search never waits for it.
+    nonisolated static let searchIndex = KaraokeSearchIndex(entries)
+    @concurrent nonisolated static func loadIndex() async -> KaraokeSearchIndex<KaraokeSearchEntry<Kind>> { searchIndex }
 
-    static func filtered(query: String, genre: GenreFilter) -> [Kind] {
+    static func filtered(query: String, genre: GenreFilter, in index: KaraokeSearchIndex<KaraokeSearchEntry<Kind>> = searchIndex) -> [Kind] {
         guard !KaraokeSearchEngine.tokens(query).isEmpty else { return genre.groups.flatMap(\.kinds) }
-        return KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+        return KaraokeSearchEngine.search(query: query, in: index).map(\.item.value)
     }
 
     let config: KaraokeLineTransitionConfig
@@ -268,10 +270,11 @@ struct KaraokeTransitionChooser: View {
     @State private var search = ""
     @State private var genre: GenreFilter = .all
     @State private var exit = false
+    @State private var index: KaraokeSearchIndex<KaraokeSearchEntry<Kind>>?
 
     var body: some View {
         let searching = !KaraokeSearchEngine.tokens(search).isEmpty
-        let matches = searching ? Self.filtered(query: search, genre: genre) : nil
+        let matches = searching ? index.map { Self.filtered(query: search, genre: genre, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             Picker("Apply to", selection: $exit) {
                 Text("Enters With").tag(false)
@@ -312,6 +315,7 @@ struct KaraokeTransitionChooser: View {
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
         .frame(width: LayoutMetric.sheetCompact)
+        .task { index = await Self.loadIndex() }
     }
 
     private func row(_ kind: Kind, showsGenre: Bool) -> some View {

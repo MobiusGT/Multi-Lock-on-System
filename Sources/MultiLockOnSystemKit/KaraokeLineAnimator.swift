@@ -53,6 +53,8 @@ struct KaraokeLineAnimator {
     let canvas: CGSize
     /// `\fs` in pixels of the script.
     let fontSize: Double
+    /// 20n: whether the layer below the text belongs to the drawings of a transition.
+    var hasBackLayer = false
     /// 19i: what the style has of its own, which `\fscx`, `\fscy` and `\fsp` would replace.
     var fontScale = CGSize(width: 1, height: 1)
     var fontSpacing = 0.0

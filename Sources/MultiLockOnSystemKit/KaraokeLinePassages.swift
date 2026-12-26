@@ -37,6 +37,8 @@ extension KaraokeLineAnimator {
         var starts: [Int]
         /// 19n: nil for a way of `LineTransitionSpec`.
         var stage: Stage?
+        /// 20n: how far each unit is from the same letter of the other line, for **Shared Letters**.
+        var letterDeltas: [Int: Double] = [:]
 
         func unit(_ piece: Int, _ letter: Int = 0) -> Int { places[piece].isEmpty ? 0 : places[piece][min(letter, places[piece].count - 1)] }
         func start(_ piece: Int, _ letter: Int = 0) -> Int { starts[unit(piece, letter)] }
@@ -154,6 +156,13 @@ extension KaraokeLineAnimator {
                 }
                 var passage = passage(spec, isArrival: stage.isArrival, parts, pieces, isPatient: stage.isHandoff)
                 passage?.stage = stage
+                if case .handoff(let handoff) = stage.kind, handoff.config.handoffMode == .sharedLetters {
+                    let frame = frameBox, own = isVertical ? frame.height : frame.width
+                    passage?.letterDeltas = KaraokeSharedLettersMatcher.alongDeltas(
+                        ownUnits: parts.units, partnerText: handoff.partnerText, ownLength: own, partnerLength: handoff.partnerLength > 1 ? handoff.partnerLength : own,
+                        frame: frame, isVertical: isVertical, isArrival: stage.isArrival
+                    )
+                }
                 return passage
             }
     }

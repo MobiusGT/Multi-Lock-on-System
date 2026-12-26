@@ -27,14 +27,15 @@ public struct KaraokeSearchIndex<Item: KaraokeSearchableItem>: Sendable {
     fileprivate let titles: [String]
     fileprivate let postings: [String: [Posting]]
     fileprivate let vocabulary: [SearchWord]
-    fileprivate let concepts: [[Int]]
+    /// The items of each alias family, and whether a concept of it is the whole title of the item.
+    fileprivate let concepts: [[(offset: Int, isTitle: Bool)]]
 
     public init(_ items: [Item]) {
         self.items = items
         var titles: [String] = []
         var postings: [String: [Posting]] = [:]
         let families = KaraokeSearchAliases.families
-        var concepts = Array(repeating: [Int](), count: families.count)
+        var concepts = Array(repeating: [(offset: Int, isTitle: Bool)](), count: families.count)
         for (offset, item) in items.enumerated() {
             let title = KaraokeSearchEngine.tokens(item.title)
             titles.append(title.joined(separator: " "))
@@ -50,7 +51,7 @@ public struct KaraokeSearchIndex<Item: KaraokeSearchableItem>: Sendable {
                 if family.concepts.contains(where: { concept in
                     if concept.contains(" ") { return phrases.contains(" \(concept) ") || phrases.contains(" \(concept)s ") }
                     return words.contains(concept) || words.contains(concept + "s")
-                }) { concepts[index].append(offset) }
+                }) { concepts[index].append((offset, family.concepts.contains(titles[offset]))) }
             }
         }
         self.titles = titles
@@ -72,6 +73,8 @@ public enum KaraokeSearchEngine {
         search(query: query, in: KaraokeSearchIndex(items))
     }
 
+    /// What an alias is worth for an item with one of its concepts, and for the item whose whole title is that concept.
+    private static let phrasePoints = 28, titlePoints = 36
     private static let triggers = KaraokeSearchAliases.families.map { $0.triggers.map(SearchWord.init) }
 
     public static func search<Item>(query: String, in index: KaraokeSearchIndex<Item>) -> [KaraokeSearchResult<Item>] {
@@ -85,6 +88,8 @@ public enum KaraokeSearchEngine {
         var scores = totals
         for (position, token) in tokens.enumerated() {
             let needle = SearchWord(token)
+            // 20n: a catalog number such as "g143" is one edit from a dozen others, so it is never a typo of them.
+            let isCode = token.contains(where: \.isNumber)
             // An existing spelling still allows a nearby typo, but two edits from an
             // exact word can change the subject entirely (for example, sakura and aura).
             let known = index.postings[token] != nil
@@ -103,13 +108,16 @@ public enum KaraokeSearchEngine {
                     if alias.text == token
                         || (position > 0 && alias.text == tokens[position - 1] + " " + token)
                         || (position + 1 < tokens.count && alias.text == token + " " + tokens[position + 1]) {
-                        points = 28
+                        points = phrasePoints
                         break
                     }
-                    if !known, !alias.text.contains(" "), needle.isNear(alias) { points = 10 }
+                    if !known, !isCode, !alias.text.contains(" "), needle.isNear(alias) { points = 10 }
                 }
                 if points > 0 {
-                    for offset in index.concepts[family] { scores[offset] = max(scores[offset], points) }
+                    // 20n: the item that an alias names comes before the ones that only share a part of its name.
+                    for hit in index.concepts[family] {
+                        scores[hit.offset] = max(scores[hit.offset], hit.isTitle && points == phrasePoints ? titlePoints : points)
+                    }
                 }
             }
             for i in scores.indices where scores[i] > 0 {
@@ -124,7 +132,7 @@ public enum KaraokeSearchEngine {
         var results: [KaraokeSearchResult<Item>] = []
         for i in totals.indices where coverage[i] > 0 {
             // Keep strong partials only when nothing covers the whole query.
-            guard coverage[i] == tokens.count || (!complete && best[i] >= 28 && coverage[i] * 2 >= tokens.count) else { continue }
+            guard coverage[i] == tokens.count || (!complete && best[i] >= phrasePoints && coverage[i] * 2 >= tokens.count) else { continue }
             let title = index.titles[i]
             let bonus = title == phrase ? 100 : title.hasPrefix(phrase) ? 80 : 0
             let item = index.items[i]

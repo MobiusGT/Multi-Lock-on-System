@@ -65,18 +65,22 @@ struct KaraokeSungFXChooser: View {
         }
     }
 
-    static let entries: [KaraokeSearchEntry<KaraokeSungFXKind>] = KaraokeSearchCatalog.effects.compactMap { item in
+    nonisolated static let entries: [KaraokeSearchEntry<KaraokeSungFXKind>] = KaraokeSearchCatalog.effects.compactMap { item in
         guard case .sung(let kind) = item.value else { return nil }
         return KaraokeSearchEntry(
             id: item.id, title: item.title, subtitle: kind.family.title, groupTitle: item.groupTitle, themeBucket: item.themeBucket, keywords: item.keywords, value: kind
         )
     }
 
-    static let searchIndex = KaraokeSearchIndex(entries)
+    /// 20n: the popover asks for it off the main thread, so the first letter of a search never waits for it.
+    nonisolated static let searchIndex = KaraokeSearchIndex(entries)
+    @concurrent nonisolated static func loadIndex() async -> KaraokeSearchIndex<KaraokeSearchEntry<KaraokeSungFXKind>> { searchIndex }
 
     /// What the popover shows. A search looks through all genres.
-    static func filtered(query: String, genre: GenreFilter) -> [KaraokeSungFXKind] {
-        KaraokeSearchEngine.tokens(query).isEmpty ? genre.families.flatMap(\.kinds) : KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+    static func filtered(
+        query: String, genre: GenreFilter, in index: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeSungFXKind>> = searchIndex
+    ) -> [KaraokeSungFXKind] {
+        KaraokeSearchEngine.tokens(query).isEmpty ? genre.families.flatMap(\.kinds) : KaraokeSearchEngine.search(query: query, in: index).map(\.item.value)
     }
 
     let chosen: Set<KaraokeSungFXKind>
@@ -84,10 +88,11 @@ struct KaraokeSungFXChooser: View {
     let clear: () -> Void
     @State private var genre: GenreFilter = .all
     @State private var search = ""
+    @State private var index: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeSungFXKind>>?
 
     var body: some View {
         let isSearching = !KaraokeSearchEngine.tokens(search).isEmpty
-        let matches = isSearching ? Self.filtered(query: search, genre: genre) : nil
+        let matches = isSearching ? index.map { Self.filtered(query: search, genre: genre, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
                 AdaptiveOptionPicker("Genre", options: GenreFilter.allCases, selection: $genre, help: "Filter sung effects by genre") { $0.title }
@@ -135,6 +140,7 @@ struct KaraokeSungFXChooser: View {
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
         .frame(width: LayoutMetric.sheetCompact)
+        .task { index = await Self.loadIndex() }
     }
 
     private func rows(_ kinds: [KaraokeSungFXKind], showsGenre: Bool) -> some View {

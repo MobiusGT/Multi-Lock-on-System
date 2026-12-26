@@ -99,23 +99,33 @@ struct KaraokeScenePlan: Equatable, Hashable, Sendable {
     var before = Edge.alone
     var after = Edge.alone
 
+    /// 20n: a shorter rest of a paired line than the longest fade of a scene is not worth a second one.
+    static let leastTailMs = 320
+
     /// There is one stage on screen, wherever the lines are. A line that is there only while another one is keeps to the scene of that.
     static func plans(_ spans: [Span]) -> [Self] {
         var plans = spans.map { _ in Self.alone }, last: Int?
         for place in spans.indices.sorted(by: { (spans[$0].shownMs.lowerBound, $0) < (spans[$1].shownMs.lowerBound, $1) }) {
             guard let scene = spans[place].staged else { continue }
             let own = spans[place].shownMs
-            if let last, let other = spans[last].staged, spans[last].shownMs.upperBound >= own.lowerBound {
-                let end = spans[last].shownMs.upperBound, shared = end - own.lowerBound
-                if own.upperBound <= end || isPaired(spans[last], spans[place]) {
+            if let before = last, let other = spans[before].staged, spans[before].shownMs.upperBound >= own.lowerBound {
+                let end = spans[before].shownMs.upperBound, shared = end - own.lowerBound
+                let pairs = isPaired(spans[before], spans[place])
+                if own.upperBound <= end || pairs && own.upperBound - end < leastTailMs {
                     plans[place].isDrawn = false
+                    continue
+                }
+                if pairs {
+                    // 20n: the one that is there longer takes over at the end of the other one, or the rest of it would have no scene.
+                    (plans[before].after, plans[place].before) = (.seam(ms: 0), .seam(ms: shared))
+                    last = place
                     continue
                 }
                 if scene == other {
                     let first = shared / 20 * 10
-                    (plans[last].after, plans[place].before) = (.seam(ms: shared - first), .seam(ms: first))
+                    (plans[before].after, plans[place].before) = (.seam(ms: shared - first), .seam(ms: first))
                 } else if shared > 0 {
-                    (plans[last].after, plans[place].before) = (.crossfade(ms: shared), .crossfade(ms: shared))
+                    (plans[before].after, plans[place].before) = (.crossfade(ms: shared), .crossfade(ms: shared))
                 }
             }
             last = place

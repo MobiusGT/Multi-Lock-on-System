@@ -5,10 +5,10 @@ import Testing
 
 @Suite("20k Stylized Sung FX")
 struct Milestone20kKitTests {
-    @Test("All 559 earlier presets and their exported scripts retain the bytes of 0e687c2")
+    @Test("All 559 earlier presets and their exported scripts retain the bytes of 0e687c2, but for the five that 20n fixed")
     func parity() throws {
-        let presets = Array(KaraokeAnimationPreset.curated.prefix(559))
-        #expect(presets.count == 559)
+        let presets = PreQAFixes.others(559)
+        #expect(presets.count == 554)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var scripts = SHA256()
@@ -17,8 +17,8 @@ struct Milestone20kKitTests {
         }
         let scriptHash = Data(scripts.finalize()).base64EncodedString()
         let presetHash = Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString()
-        #expect(scriptHash == "9vDBRdVv5JM4bRxoMpUy1DIao1LLqrna5mA7S7yPmz8=")
-        #expect(presetHash == "w8zkgbQoNVAYjxJQKpHXoe4jN26JpDwsZKz+/FO9J+A=")
+        #expect(scriptHash == "0yl6roGJERm404cSj2HKiroblV6XCLX2zeQAvAydmzg=")
+        #expect(presetHash == "iNJVMXKmszMVBv1RSK4LkLPh8da7/7H++bJwEdO5W1M=")
     }
 
     typealias Kind = KaraokeSungFXKind
@@ -35,7 +35,7 @@ struct Milestone20kKitTests {
         #expect(all.syllableSungFX.count == 47 && all.staged?.eventBudget == 300)
         #expect(all.staged?.effects.map(\.kind.number) == [72, 74, 78, 86, 87, 89, 90, 101, 102, 103, 104, 105, 107, 108, 112, 113, 114, 115, 119, 121, 124])
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[50] == .stylizedSungFX)
-        #expect(KaraokePreviewSample.version == 20 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 21 && Self.shows.count == 20)
         #expect(KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[559..<579]) == Self.shows)
         for family in families {
             let kinds = Self.shows.flatMap(\.animation.sungFX).map(\.kind).filter { $0.family == family }

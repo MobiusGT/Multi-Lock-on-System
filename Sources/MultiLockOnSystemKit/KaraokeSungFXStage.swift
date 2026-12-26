@@ -372,6 +372,11 @@ extension KaraokeLineAnimator {
         func ink(_ slot: Int) -> String { ASSExporter.assColorCode(fromHex: fx.inks[slot]) ?? "&HFFFFFF&" }
         func pulse(_ peak: Double) -> KaraokeTrack { course([(start, 0), (hit, peak), (max(end, hit + 10), 0)]) }
         func color(_ slot: Int, _ track: KaraokeTrack) { motion.tintColor = ink(slot); motion.tint = track }
+        /// 20n: away in one move, and back only when nothing is swept anymore. A second move would cut a sweep in two.
+        func stays(_ from: Int, _ height: Double) -> KaraokeTrack {
+            KaraokeTrack([(from, 0), (from + 20, height), (max(end, from + 20), height)] + (durationMs - end >= 40 ? [(min(durationMs, max(end, from + 20) + 90), 0)] : []))
+        }
+        let isSwept = fill == .kf
         switch fx.kind {
         case .blackSparkHit:
             motion.add(\.angle, course([(start, 0), (hit, -9), (hit + 60, 4), (hit + 130, 0)]))
@@ -427,11 +432,11 @@ extension KaraokeLineAnimator {
             color(0, course([(start, 0), (end, 0.95)]))
         case .returnPoint:
             let t = (pulses.first?.startCs ?? 0) * 10, shift = piece.syllable.isMultiple(of: 2) ? -5.0 : 5.0
-            motion.add(\.hop, course([(t - 30, 0), (t + 20, shift * px), (t + 100, 0)]))
+            motion.add(\.hop, isSwept && start == t ? stays(t, shift * px) : course([(t - 30, 0), (t + 20, shift * px), (t + 100, 0)]))
         case .grayCrowd:
             color(1, .steps(from: 1, [(start, 0), (end, 1)]))
         case .stillPatternFabric, .outOfStepReflection:
-            motion.add(\.hop, course([(start, 0), (min(hit, end), px * 6), (release, 0)]))
+            motion.add(\.hop, isSwept ? stays(start, px * 6) : course([(start, 0), (min(hit, end), px * 6), (release, 0)]))
         case .colorlessToColor:
             let t = firstStrongBeatMs
             color(1, course([(t, 1), (t + 160, 0)]))
@@ -446,7 +451,12 @@ extension KaraokeLineAnimator {
         case .starPupil:
             motion.whiteEdge = pulse(0.84)
         case .socialMeltdown:
-            motion.add(\.slide, course([(start, 0), (start + 30, 3 * px), (start + 60, -4 * px), (start + 90, 0)]))
+            if isSwept {
+                // 20n: a turn cuts nothing, so the letters shiver around their middle while they are swept.
+                motion.add(\.angle, course([(start, 0), (start + 30, 4), (start + 60, -5), (start + 90, 0)]))
+            } else {
+                motion.add(\.slide, course([(start, 0), (start + 30, 3 * px), (start + 60, -4 * px), (start + 90, 0)]))
+            }
             motion.add(\.hop, course([(start, 0), (end, -8 * px), (release, -13 * px), (release + 160, 0)]))
             motion.stretch(course([(end, 1), (release, 1.5), (release + 160, 1)]), course([(end, 1), (release, 0.28), (release + 160, 1)]))
         case .xRayZap:

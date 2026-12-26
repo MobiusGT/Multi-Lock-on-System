@@ -218,12 +218,10 @@ extension KaraokeLineAnimator {
             slide([(0, dx / w), (0.42, 0.45 * dx / w), (0.78, 0), (1, 0)])
             rise([(0, dy / h - 0.1), (0.2, dy / h + 0.52), (0.42, 0), (0.6, 0.3), (0.78, 0), (1, 0)])
             motion.stretch(track([(0, 0.35), (0.42, 1), (1, 1)]), track([(0, 0.35), (0.36, 1), (0.42, 0.8), (0.52, 1.08), (0.78, 0.92), (1, 1)]))
-            seam(0.9)
         case .splitPanelRally: show(0.38, 0.4)
         case .conceptSketch:
             clip(.edge(.left), [(0, 0), (0.72, 1), (1, 1)])
             motion.add(\.hollow, track([(0, 1), (0.6, 1), (0.92, 0)]))
-            seam(0.5, 0.92)
         case .endlessLoop:
             // The second time around, everything is a little off.
             let loop = KaraokeEndlessLoop(variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0), kind)
@@ -233,40 +231,82 @@ extension KaraokeLineAnimator {
             motion.add(\.angle, track([(0, 0), (0.42, 0), (0.44, loop.tilt), (0.76, 0), (1, 0)]))
             motion.tintColor = ASSExporter.assColorCode(fromHex: loop.second) ?? "&HFFFFFF&"
             motion.add(\.tint, track([(0, 0), (0.42, 0), (0.44, 0.7), (0.9, 0), (1, 0)]))
-            seam(0.44, 0.94)
-        case .goldLeafPainting: show(0.18, 0.6); size([(0, 0.93), (0.8, 1), (1, 1)]); flash(0.62); seam(0.45, 0.94)
+        case .goldLeafPainting: show(0.18, 0.6); size([(0, 0.93), (0.8, 1), (1, 1)]); flash(0.62)
         default: break
         }
+        if kind.hasBackSeams, isClear { motion.cuts += backSeams(kind, passage, index, in: window, motion) }
     }
+
+    /// 20n: when the letters start anew, so a page, which sorts events by their start, keeps every drawing behind them that starts while
+    /// they are on screen. One moment is enough for all of those that start before the letters can be seen.
+    private func backSeams(_ kind: KaraokeWholeLineTransition, _ passage: Passage, _ index: Int, in window: Range<Int>, _ motion: Motion) -> [Int] {
+        let engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0), own = veiled(passage.units[index].box)
+        // Syllables take turns, and what is drawn for one of them reaches into the ones beside it. In one house they share its time.
+        let near = kind.ownUnit == .perSyllable && !kind.isShared
+            ? passage.units.indices.filter { $0 != index && abs($0 - index) < 3 && veiled(passage.units[$0].box).intersects(own) } : []
+        let starts = ([index] + near).flatMap { unit in
+            let late = window.lowerBound + passage.starts[unit] - passage.starts[index]
+            let time = kind.isShared ? window.lowerBound + passage.shared.lowerBound - passage.starts[index]..<window.lowerBound + passage.shared.upperBound - passage.starts[index] : late..<late + passage.length
+            return KaraokeTransitionPack.backOpenings(kind, arrival: passage.isArrival, isStar: KaraokeTransitionPack.drawsStar(kind, engine, unit)).map { KaraokeTransitionPack.moment($0, in: time) }
+        }
+        let curtains = [motion.presence].compactMap(\.self) + motion.veils.filter { $0.window == window }.map(\.open)
+        let seen = stride(from: window.lowerBound, through: window.upperBound, by: 10).filter { ms in !curtains.contains { $0.value(at: ms) <= 0 } }
+        guard let first = seen.first, let last = seen.last else { return [] }
+        return starts.filter { $0 > first && $0 < last } + [starts.filter { $0 <= first }.max()].compactMap(\.self)
+    }
+
+    /// 20n: whether a handoff of the line draws behind the letters, its own or those of the other line.
+    var handsOverBehind: Bool { stages.contains { if case .handoff(let handoff) = $0.kind { handoff.config.handoffMode.drawsBehind } else { false } } }
+
+    /// 20n: whether a syllable is sung while its drawings come or go, as in a line without time around it. Its sweep cannot start anew then, so
+    /// the letters get a layer of their own instead.
+    func singsOverPack(_ pieces: [KaraokeLineLayout.Piece], rows: [CGRect]) -> Bool {
+        let sung = pieces.filter { $0.endCs > $0.startCs }
+        guard let first = sung.map(\.startCs).min(), let last = sung.map(\.endCs).max(),
+              stages.contains(where: { if case .transition(let kind) = $0.kind { kind.drawsBehind } else { false } }) else { return false }
+        return (isSplit ? passages(pieces, rows: rows) : wholeStages(sung: first * 10..<last * 10)).contains { passage in
+            guard case .transition(let kind) = passage.stage?.kind, kind.drawsBehind else { return false }
+            return zip(passage.units, passage.starts).contains { unit, start in
+                let own = unit.pieces.isEmpty ? sung[...] : pieces[unit.pieces].filter { $0.endCs > $0.startCs }[...]
+                return own.contains { passage.isArrival ? start + passage.length > $0.startCs * 10 : start < $0.endCs * 10 }
+            }
+        }
+    }
+}
+
+private extension KaraokeLineAnimator.Passage {
+    /// From the first moment to the last one of all of its units.
+    var shared: Range<Int> { (starts.min() ?? 0)..<(starts.max() ?? 0) + length }
 }
 
 // MARK: - Drawings in local row coordinates
 
 extension KaraokeLineAnimator {
     func packShapes(
-        _ kind: KaraokeWholeLineTransition, _ passage: Passage, layer: Int, limit: Int, letters: KaraokeTransitionLetters? = nil
+        _ kind: KaraokeWholeLineTransition, _ passage: Passage, layer: Int, back: Int, limit: Int, letters: KaraokeTransitionLetters? = nil
     ) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         guard limit > 0, passage.length > 0, let first = passage.starts.min(), let last = passage.starts.max() else { return ([], []) }
         let engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0)
         // 20m: syllables that share one house have one drawing, for as long as any of them is on its way.
-        let isShared = kind == .everyoneBackInside
+        let isShared = kind.isShared
         let pieces = (isShared ? 0..<1 : passage.units.indices).map { index in
             let box = veiled(isShared ? frameBox : passage.units[index].box), start = isShared ? first : passage.starts[index], end = isShared ? last : start
             let paint = KaraokeShapePass(durationMs: durationMs, unit: unit, top: layer, turn: columnTurn)
             let art = KaraokeTransitionPack(paint, frame: columnTurn?.line(box) ?? box, index: index,
                 window: start..<(end + passage.length), arrival: passage.isArrival, engine: engine, kind: kind, skyHop: skyHop(box), letters: letters)
-            switch kind.group {
-            case .tvFilm, .battle, .mecha: art.filmBattleMecha()
-            case .magic, .supernatural, .romance: art.magicSuperRomance()
-            case .stage, .games, .comedySport: art.stageGamesComedy()
-            case .titleCards, .doorsWorlds: art.stylizedCardsDoors()
-            case .cardsAction, .stageFlourish: art.stylizedActionStage()
-            default: break
-            }
+            art.drawAll()
             return art.placed
         }
         let events = Self.fitting(pieces, limit: limit)
-        return (events.filter(\.isBehind).map(\.event), events.filter { !$0.isBehind }.map(\.event))
+        // 20n: what is in front has a layer above the letters, because a page sorts events by their start and letters can start anew after it.
+        func placed(_ isBehind: Bool, _ layer: Int) -> [KaraokeAnimatedEvent] {
+            events.filter { $0.isBehind == isBehind }.map { shape in
+                var event = shape.event
+                event.layer = layer
+                return event
+            }
+        }
+        return (placed(true, back), placed(false, layer + 2))
     }
 }
 
@@ -279,6 +319,20 @@ private extension KaraokeWholeLineTransition {
              .chalkEraser, .wakingEyes, .windshieldWiper, .shoreline, .encounterSpiral, .craneClaw, .bootLogo,
              .pipePop, .giantMallet, .fishingHook, .checkeredFlag, .finishTape: true
         default: isStylized
+        }
+    }
+
+    /// Syllables that share one drawing.
+    var isShared: Bool { self == .everyoneBackInside }
+
+    /// 20n: whether some of its drawings are behind the letters.
+    var drawsBehind: Bool { isPack && (!isCover || isStylized) }
+
+    /// 20n: the ones whose letters start anew with each drawing behind them. The others of 20m name those moments themselves.
+    var hasBackSeams: Bool {
+        switch self {
+        case .everyoneBackInside, .conceptSketch, .endlessLoop, .goldLeafPainting: true
+        default: isPack && !isStylized && !isCover
         }
     }
 }
@@ -297,6 +351,11 @@ final class KaraokeTransitionPack {
     let letters: KaraokeTransitionLetters?
     /// 20m: the events that a cover draws behind the letters.
     private var behindRuns: [Range<Int>] = []
+    private var isBack = false
+    /// 20n: when each drawing behind the letters starts, as a share of the window.
+    private var openings: [Double] = []
+    /// 20n: whether a line is drawn as a star or a heart around the letters.
+    let isStar: Bool
     var placed: [(event: KaraokeAnimatedEvent, isBehind: Bool)] {
         paint.events.enumerated().map { number, event in (event, !kind.isCover || behindRuns.contains { $0.contains(number) }) }
     }
@@ -309,7 +368,7 @@ final class KaraokeTransitionPack {
     let tile = IconicShape.tile, dot = IconicShape.disc, ring = IconicShape.ring, glint = IconicShape.glint
 
     init(_ paint: KaraokeShapePass, frame: CGRect, index: Int, window: Range<Int>, arrival: Bool,
-         engine: KaraokeEffectVariationEngine, kind: KaraokeWholeLineTransition, skyHop: Double, letters: KaraokeTransitionLetters? = nil) {
+         engine: KaraokeEffectVariationEngine, kind: KaraokeWholeLineTransition, skyHop: Double, letters: KaraokeTransitionLetters? = nil, isStar: Bool? = nil) {
         self.paint = paint
         self.frame = frame
         self.index = index
@@ -319,6 +378,54 @@ final class KaraokeTransitionPack {
         self.kind = kind
         self.skyHop = skyHop
         self.letters = letters
+        self.isStar = isStar ?? Self.drawsStar(kind, engine, index)
+    }
+
+    static func drawsStar(_ kind: KaraokeWholeLineTransition, _ engine: KaraokeEffectVariationEngine, _ index: Int) -> Bool {
+        kind == .drawnHeartOrStar && engine.variantIndex(key: "drawnHeartOrStar", count: 2, syllable: index) == 1
+    }
+
+    static func moment(_ share: Double, in window: Range<Int>) -> Int {
+        window.lowerBound + Int((Double(window.count / 10) * min(1, max(0, share))).rounded()) * 10
+    }
+
+    private struct Opening: Hashable {
+        let kind: KaraokeWholeLineTransition
+        let arrival: Bool
+        let isStar: Bool
+    }
+
+    /// 20n: when the drawings behind the letters start, found once by drawing each of them into nothing.
+    private static let backOpenings: [Opening: [Double]] = {
+        var found: [Opening: [Double]] = [:]
+        for kind in KaraokeWholeLineTransition.allCases where kind.hasBackSeams {
+            for arrival in [true, false] {
+                for isStar in kind == .drawnHeartOrStar ? [false, true] : [false] {
+                    let art = KaraokeTransitionPack(
+                        KaraokeShapePass(durationMs: 1_000, unit: 1, top: 0), frame: CGRect(x: 0, y: 0, width: 400, height: 40), index: 0, window: 0..<1_000, arrival: arrival,
+                        engine: KaraokeEffectVariationEngine(lineID: 0, userSeed: 0), kind: kind, skyHop: 1, isStar: isStar
+                    )
+                    art.drawAll()
+                    found[Opening(kind: kind, arrival: arrival, isStar: isStar)] = Set(art.openings).sorted()
+                }
+            }
+        }
+        return found
+    }()
+
+    static func backOpenings(_ kind: KaraokeWholeLineTransition, arrival: Bool, isStar: Bool) -> [Double] {
+        backOpenings[Opening(kind: kind, arrival: arrival, isStar: isStar)] ?? []
+    }
+
+    func drawAll() {
+        switch kind.group {
+        case .tvFilm, .battle, .mecha: filmBattleMecha()
+        case .magic, .supernatural, .romance: magicSuperRomance()
+        case .stage, .games, .comedySport: stageGamesComedy()
+        case .titleCards, .doorsWorlds: stylizedCardsDoors()
+        case .cardsAction, .stageFlourish: stylizedActionStage()
+        default: break
+        }
     }
 
     /// 20m: whether another drawing goes on where this one stops, or stopped where this one starts. Neither of them fades there.
@@ -326,7 +433,9 @@ final class KaraokeTransitionPack {
 
     func behind(_ body: () -> Void) {
         let first = paint.events.count
+        isBack = true
         body()
+        isBack = false
         behindRuns.append(first..<paint.events.count)
     }
 
@@ -341,9 +450,7 @@ final class KaraokeTransitionPack {
         case .filmLeader, .selfDestruct, .midnightStrike, .daysLeft, .todaysResult, .fallingColony: true
         default: arrival
         }
-        func time(_ share: Double) -> Int {
-            window.lowerBound + Int((Double(window.count / 10) * min(1, max(0, share))).rounded()) * 10
-        }
+        func time(_ share: Double) -> Int { Self.moment(share, in: window) }
         let first = time(forward ? start : 1 - end), last = time(forward ? end : 1 - start)
         guard last > first else { return nil }
         let duration = min(last - first, cap ?? window.count)
@@ -353,9 +460,10 @@ final class KaraokeTransitionPack {
     func draw(
         _ path: String, _ color: String, _ start: Double, _ end: Double, _ from: CGPoint, _ width: Double, _ height: Double,
         to: CGPoint? = nil, turn: Double = 0, spin: Double? = nil, zoom: Double = 1, alpha: String = "00",
-        blur: Double = 0, fade: Int = 30, cap: Int? = nil, pivot: CGPoint? = nil, flip: Double? = nil, reshape: (wide: Double, tall: Double)? = nil, link: Link = .none
+        blur: Double = 0, fade: Int = 30, cap: Int? = nil, pivot: CGPoint? = nil, flip: Double? = nil, reshape: (wide: Double, tall: Double)? = nil, link: Link = .none, isPart: Bool = false
     ) {
         guard let (a, duration, forward) = clock(start, end, cap: cap) else { return }
+        if isBack || !kind.isCover { openings.append(forward ? start : 1 - end) }
         let angle = forward ? turn : spin ?? turn
         let origin = pivot.map { "\\org(\(KaraokeShapePass.point(paint.turn?.column($0) ?? $0)))" } ?? ""
         var tags = origin + "\\frz\(KaraokeLineAnimator.pixels(angle))"
@@ -377,13 +485,18 @@ final class KaraokeTransitionPack {
         case .goesOn: (forward, !forward)
         case .joins: (!forward, forward)
         }
+        // 20n: a part of a drawing keeps its place in the square of 100 units that all of them share. A player only moves a path that starts
+        // at 0 0 to its middle, so the path goes there and its place takes over the way that it was moved.
+        let part = isPart ? KaraokeLineAnimator.partOfSquare(path) : (path: path, x: 0, y: 0)
+        let away = CGVector(dx: part.x * width, dy: part.y * height)
         // A player turns a shape around `\org` after it is put into its place, so in a column the place is the one of the row there.
         func placed(_ p: CGPoint) -> CGPoint {
-            guard kind.isStylized, let pivot, let turn = paint.turn else { return p }
+            let p = CGPoint(x: p.x + away.dx, y: p.y + away.dy)
+            guard let pivot, let turn = paint.turn else { return p }
             let hinge = turn.column(pivot)
             return turn.line(CGPoint(x: hinge.x + p.x - pivot.x, y: hinge.y + p.y - pivot.y))
         }
-        paint.draw(path, color, a..<(a + duration), placed(forward ? from : to ?? from), width * scale, height * scale,
+        paint.draw(part.path, color, a..<(a + duration), placed(forward ? from : to ?? from), width * scale, height * scale,
                    to: forward ? to.map(placed) : to.map { _ in placed(from) }, above: true, alpha: alpha, blur: blur, tags: tags,
                    change: change, zoom: target, fade: min(fade, duration / 30 * 10), ends: ends)
     }

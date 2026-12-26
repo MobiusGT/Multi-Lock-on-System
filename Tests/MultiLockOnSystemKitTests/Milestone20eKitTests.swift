@@ -286,7 +286,7 @@ struct Milestone20eKitTests {
 
     @Test("Eight presets go last, are calm enough for players, and belong to nobody else") func presets() throws {
         let presets = KaraokePresetCategory.lineScenes.presets
-        #expect(KaraokePresetCategory.allCases[44] == .lineScenes && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 20)
+        #expect(KaraokePresetCategory.allCases[44] == .lineScenes && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 21)
         #expect(presets.count == 8 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[475..<483]) == presets)
         #expect(Set(presets.compactMap(\.animation.scene?.kind)).isSuperset(of: KaraokeLineSceneKind.Family.places.kinds) && Set(presets.compactMap(\.animation.scene?.kind)).count == 8)
         for preset in presets {

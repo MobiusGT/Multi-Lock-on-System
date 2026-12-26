@@ -203,7 +203,7 @@ struct KaraokeGuideTrackChooser: View {
         }
     }
 
-    static let entries: [KaraokeSearchEntry<KaraokeGuideTrackKind>] = KaraokeSearchCatalog.effects.compactMap { item in
+    nonisolated static let entries: [KaraokeSearchEntry<KaraokeGuideTrackKind>] = KaraokeSearchCatalog.effects.compactMap { item in
         guard case .track(let kind) = item.value else { return nil }
         return KaraokeSearchEntry(
             id: item.id, title: item.title, subtitle: kind.category?.title ?? item.groupTitle,
@@ -212,13 +212,17 @@ struct KaraokeGuideTrackChooser: View {
         )
     }
 
-    static let searchIndex = KaraokeSearchIndex(entries)
+    /// 20n: the popover asks for it off the main thread, so the first letter of a search never waits for it.
+    nonisolated static let searchIndex = KaraokeSearchIndex(entries)
+    @concurrent nonisolated static func loadIndex() async -> KaraokeSearchIndex<KaraokeSearchEntry<KaraokeGuideTrackKind>> { searchIndex }
 
     /// Pure filtering helper used by the popover and unit tests.
-    static func filtered(query: String, category: CategoryFilter) -> [KaraokeGuideTrackKind] {
+    static func filtered(
+        query: String, category: CategoryFilter, in index: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeGuideTrackKind>> = searchIndex
+    ) -> [KaraokeGuideTrackKind] {
         let tokens = KaraokeSearchEngine.tokens(query)
         if !tokens.isEmpty {
-            return KaraokeSearchEngine.search(query: query, in: searchIndex).map(\.item.value)
+            return KaraokeSearchEngine.search(query: query, in: index).map(\.item.value)
         }
         switch category {
         case .all: return KaraokeGuideTrackKind.activeCases
@@ -230,10 +234,11 @@ struct KaraokeGuideTrackChooser: View {
     let choose: (KaraokeGuideTrackKind) -> Void
     @State private var selectedCategory: CategoryFilter = .all
     @State private var search = ""
+    @State private var index: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeGuideTrackKind>>?
 
     var body: some View {
         let filtering = !KaraokeSearchEngine.tokens(search).isEmpty
-        let matches = filtering ? KaraokeSearchEngine.search(query: search, in: Self.searchIndex) : nil
+        let matches = filtering ? index.map { KaraokeSearchEngine.search(query: search, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
                 AdaptiveOptionPicker("Category", options: CategoryFilter.allCases, selection: $selectedCategory, help: "Filter guide tracks and trails by category") {
@@ -297,6 +302,7 @@ struct KaraokeGuideTrackChooser: View {
             .frame(height: LayoutMetric.karaokeCardsHeight)
         }
         .frame(width: LayoutMetric.sheetCompact)
+        .task { index = await Self.loadIndex() }
     }
 
     private func row(_ kind: KaraokeGuideTrackKind, showCategory: Bool) -> some View {

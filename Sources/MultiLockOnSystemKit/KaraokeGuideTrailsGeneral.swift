@@ -576,7 +576,7 @@ extension KaraokeLineAnimator {
             guard let mWin = clampWindow(appear, hop.endCs + 34) else { continue }
             let sz = max(5.2 * unit, ctx.width * ctx.engine.sample(key: "shroomSz", syllable: hop.hopIndex, particle: idx, low: 1.5, high: 2.1))
             let parts = KaraokeGuideTrailShapes.mushroomContours(base: base, size: sz, hop: hop)
-            let sprout = "\\fscx100\\fscy25\\t(0,140,\\fscx100\\fscy100)"
+            let sprout = "\(hop.stretch(along: 100, up: 25))\\t(0,140,\(hop.stretch(along: 100, up: 100)))"
             if let stem = staticEvent(window: mWin, layer: ctx.layer, contours: [parts.stem], color: ctx.accent("#F4ECD8"), opacity: ctx.opacity, blur: 0, fadeInMs: 20, fadeOutMs: 200, extraTags: sprout) {
                 out.append(stem)
             }
@@ -878,7 +878,8 @@ extension KaraokeLineAnimator {
             let center = hop.point(at: 0.5)
             let hand = KaraokeGuideTrailShapes.segmentRibbon(from: center, to: CGPoint(x: center.x + r, y: center.y), halfWidth: max(0.65 * unit, ctx.width * 0.22))
             let lifeMs = (win.1 - win.0) * 10
-            let sweep = "\\frz0\\t(0,\(lifeMs),\\frz-180)"
+            // 20n: it turns around the middle of the dial and not around its own.
+            let sweep = "\\org(\(Self.pixels(center.x)),\(Self.pixels(center.y)))\\frz0\\t(0,\(lifeMs),\\frz-180)"
             if let ev = staticEvent(window: win, layer: ctx.layer, contours: [hand], color: "&HFFFFFF&", opacity: ctx.opacity * 0.9, blur: 0.3 * unit, fadeInMs: 20, fadeOutMs: 180, extraTags: sweep) {
                 out.append(ev)
             }
@@ -933,7 +934,7 @@ extension KaraokeLineAnimator {
             ], hop: hop)
             let drift = hop.offsetVector(along: 0, up: -10 * unit)
             let lifeMs = (dWin.1 - dWin.0) * 10
-            let stretch = "\\fscx100\\fscy75\\t(0,\(lifeMs),\\fscx85\\fscy135)"
+            let stretch = "\(hop.stretch(along: 100, up: 75))\\t(0,\(lifeMs),\(hop.stretch(along: 85, up: 135)))"
             if let ev = movingEvent(window: dWin, layer: ctx.layer, contours: [drop], drift: drift, color: ctx.color, opacity: ctx.opacity * 0.85, blur: 0.9 * unit, fadeInMs: 20, fadeOutMs: 200, extraTags: stretch) {
                 out.append(ev)
             }
@@ -1170,7 +1171,7 @@ extension KaraokeLineAnimator {
         let hop = ctx.hop, span = max(1, hop.endCs - hop.startCs)
         let count = min(ctx.limit, detail.isThin ? 3 : 4)
         let halfW = max(1.6 * unit, ctx.width * 0.62), halfH = max(4.6 * unit, ctx.width * 1.75)
-        let tipAngle = (hop.isVertical ? -1.0 : 1.0) * hop.direction * -68.0
+        let tipAngle = hop.direction * -68.0
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
             let share = Double(idx + 1) / Double(count + 1)

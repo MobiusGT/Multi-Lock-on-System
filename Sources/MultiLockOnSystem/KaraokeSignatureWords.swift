@@ -168,7 +168,7 @@ extension KaraokeSignatureDial.Role {
 // MARK: Whole lines
 
 extension KaraokeWholeLineTransition {
-    func help(isExit: Bool) -> String {
+    nonisolated func help(isExit: Bool) -> String {
         switch self {
         case .conveyorRibbon: isExit ? "Rolls on and out of the picture" : "Rolls in from the edge of the picture"
         case .gravitySlamBounce: isExit ? "Drops away as if a trapdoor opened" : "Falls into place, gives way and bounces"

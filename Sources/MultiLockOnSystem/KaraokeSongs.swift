@@ -428,8 +428,12 @@ extension AppModel {
         _ choreography: KaraokeLineChoreography, chorus: KaraokeLineChoreography?, for id: UUID, of episode: UUID, undoManager: UndoManager?
     ) {
         guard var song = karaokeSong(id, of: episode) else { return }
+        let locked = Set(songLocks(song, of: episode).filter { !$0.value.isDisjoint(with: .text) }.keys)
         song.choreography = choreography
-        song.lineChoreographyOverrides = song.lineChoreographyOverrides.mapValues { (chorus ?? $0).following(choreography) }
+        // 20n: as for `setChorus`, a chorus line with locked text keeps its own way.
+        song.lineChoreographyOverrides = Dictionary(uniqueKeysWithValues: song.lineChoreographyOverrides.map { line, own in
+            (line, (locked.contains(line) ? own : chorus ?? own).following(choreography))
+        })
         subReviewTools.animations.noteUse(of: KaraokeAnimationChoice(animation: KaraokeAnimation(choreography: choreography)))
         makeEffect(of: song, for: episode, name: "Song Choreography", undoManager: undoManager)
     }

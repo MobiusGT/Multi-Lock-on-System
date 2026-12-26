@@ -14,6 +14,7 @@ extension KaraokeAnimationPreset {
             movement: KaraokeGuideMovement,
             track: KaraokeGuideTrackKind,
             impact: KaraokeBounceImpactKind = .none,
+            on trigger: KaraokeBounceImpactTrigger = .everySyllable,
             strokePx: Double = 3.5,
             opacity: Double = 0.88,
             press: Bool = false
@@ -25,7 +26,7 @@ extension KaraokeAnimationPreset {
                 trackKind: track,
                 trackOpacity: opacity,
                 trackWidthPx: strokePx,
-                impact: .init(impact),
+                impact: .init(impact, trigger: trigger),
                 movement: movement
             )
             let animation = KaraokeAnimation(
@@ -53,7 +54,8 @@ extension KaraokeAnimationPreset {
             showcase("Emerald Dragon Glide", "Long Eastern Dragon", "Mint", movement: .skySurf, track: .riverOfLivingLight, impact: .starburstSparks, strokePx: 4.0),
             // Stylized Blades & Masks (2)
             showcase("Scissor Seam Slash", "Half-Scissor Blade", "Ember", movement: .armsBackSprint, track: .unravelingRedSeam, impact: .mangaCrossGlint, strokePx: 4.0, press: true),
-            showcase("Boar Charge Rush", "Boar Mask", "Gold Stage", movement: .spinningClash, track: .zigzagThunderStep, impact: .shockwaveRing, strokePx: 4.0, press: true),
+            // 20n: a ring on each syllable took it over 1,500 events, so only held ones strike one.
+            showcase("Boar Charge Rush", "Boar Mask", "Gold Stage", movement: .spinningClash, track: .zigzagThunderStep, impact: .shockwaveRing, on: .heldSyllables, strokePx: 4.0, press: true),
             // Stylized Food & Keepsakes (2)
             showcase("Swirled Fruit Leap", "Swirled Fruit", "Violet Dream", movement: .boomerang, track: .rubberArmStretch, impact: .smokePoof, press: true),
             showcase("Braided Fate Thread", "Braided Cord", "Sakura", movement: .figureEightWeave, track: .braidedCord, impact: .sakuraScatter, strokePx: 3.5),

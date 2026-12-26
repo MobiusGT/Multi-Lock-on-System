@@ -122,8 +122,8 @@ extension KaraokeTransitionPack {
             let mallet = "m 0 22 l 24 22 24 44 100 44 100 57 24 57 24 100 0 100"
             let pivot = at(0.55, -0.19)
             for (path, color) in [(mallet, "#AF6127"), ("m 3 22 l 7 22 7 100 3 100 m 17 22 l 21 22 21 100 17 100", gold)] {
-                draw(path, color, 0, 0.45, at(0.27, -0.19), w * 0.65, h * 0.63, turn: -24, spin: 0, fade: 0, pivot: pivot)
-                draw(path, color, 0.45, 0.92, at(0.27, -0.19), w * 0.65, h * 0.63, spin: -86, pivot: pivot)
+                draw(path, color, 0, 0.45, at(0.27, -0.19), w * 0.65, h * 0.63, turn: -24, spin: 0, fade: 0, pivot: pivot, isPart: true)
+                draw(path, color, 0.45, 0.92, at(0.27, -0.19), w * 0.65, h * 0.63, spin: -86, pivot: pivot, isPart: true)
             }
             sparks(8, at: mid, start: 0.39, end: 0.84, color: gold)
         case .bananaSlip:

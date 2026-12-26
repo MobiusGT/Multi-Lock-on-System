@@ -61,6 +61,9 @@ enum KaraokeHandoffShape {
     static func vectorDigit(_ value: Int) -> String {
         digitMasks[((value % 10) + 10) % 10].joined(separator: " ")
     }
+
+    /// 20n: a digit alone, from its own corner, so a player puts its middle where it belongs. The two bars of a 1 are far on one side otherwise.
+    static func centeredDigit(_ value: Int) -> String { KaraokeLineAnimator.fromCorner(vectorDigit(value)) }
 }
 
 // MARK: - Handoff shape pass for H1–H22
@@ -68,7 +71,7 @@ enum KaraokeHandoffShape {
 extension KaraokeLineAnimator {
     /// Draws `\p1` vector accents for `H1`–`H22`.
     /// Uses `KaraokeShapePass` with `columnTurn` so horizontal and vertical columns share one coordinate frame,
-    /// places below-text props on `look.layer` (above any layer-0 Line Scene), and respects `limit`.
+    /// places below-text props below `look.layer` (above any layer-0 Line Scene), and respects `limit`.
     func handoffShapes(
         _ handoff: KaraokeLineHandoff, passage: Passage, isArrival: Bool, window: Range<Int>, frame: CGRect, layout: KaraokeLineLayout, look: Look, limit: Int
     ) -> [KaraokeAnimatedEvent] {
@@ -306,7 +309,7 @@ extension KaraokeLineAnimator {
                 for tube in 0..<tubes {
                     let cx = startX + Double(tube) * pitch
                     let pt = CGPoint(x: cx, y: mid.y)
-                    pass.draw(KaraokeHandoffShape.tubeShell, "#8C4C1E", first..<last, pt, tubeW * 1.15, tubeH * 1.15, above: false, alpha: "55", blur: 1.2, fade: 20)
+                    pass.draw(Self.fromCorner(KaraokeHandoffShape.tubeShell), "#8C4C1E", first..<last, pt, tubeW * 1.15, tubeH * 1.15, above: false, alpha: "55", blur: 1.2, fade: 20)
                     let finalDigit = (baseCode / (tube == 0 ? 1000 : tube == 1 ? 100 : tube == 2 ? 10 : 1)) % 10
                     for frameIdx in 0..<3 {
                         let t0 = first + frameIdx * stepMs
@@ -314,11 +317,11 @@ extension KaraokeLineAnimator {
                         guard t1 - t0 >= 10 else { continue }
                         let digit = frameIdx == 2 ? finalDigit : (finalDigit + frameIdx * 3 + tube * 7 + 1) % 10
                         let col = frameIdx == 2 ? "#FFB854" : "#FF8A34"
-                        pass.draw(KaraokeHandoffShape.vectorDigit(digit), col, t0..<t1, pt, tubeW * 0.72, tubeH * 0.72, above: true, alpha: frameIdx == 2 ? "00" : "28", blur: frameIdx == 2 ? 1.8 : 1.0, fade: 0)
+                        pass.draw(KaraokeHandoffShape.centeredDigit(digit), col, t0..<t1, pt, tubeW * 0.72, tubeH * 0.72, above: true, alpha: frameIdx == 2 ? "00" : "28", blur: frameIdx == 2 ? 1.8 : 1.0, fade: 0)
                     }
                 }
                 // Decimal point dot between tube 0 and tube 1
-                pass.draw(KaraokeHandoffShape.dot, "#FFB854", first..<last, CGPoint(x: startX + pitch * 0.5, y: mid.y + tubeH * 0.12), 8 * px, 8 * px, above: true, blur: 1.2, fade: 20)
+                pass.draw(Self.fromCorner(KaraokeHandoffShape.dot), "#FFB854", first..<last, CGPoint(x: startX + pitch * 0.5, y: mid.y + tubeH * 0.33), 8 * px, 8 * px, above: true, blur: 1.2, fade: 20)
             }
 
         case .twoBirdsOneWing:
@@ -366,10 +369,11 @@ extension KaraokeLineAnimator {
             break
         }
 
-        // Remap below-text events (layer 0 from KaraokeShapePass) onto `look.layer` so layer-0 Line Scenes always stay behind.
+        // Remap below-text events (layer 0 from KaraokeShapePass) so layer-0 Line Scenes always stay behind.
+        // 20n: onto the layer below the text. A page sorts its events by their start, so on the layer of the letters they came out above them.
         return pass.events.prefix(limit).map { event in
             var copy = event
-            if copy.layer == 0 { copy.layer = look.layer }
+            if copy.layer == 0 { copy.layer = look.layer - (hasBackLayer ? 1 : 0) }
             return copy
         }
     }

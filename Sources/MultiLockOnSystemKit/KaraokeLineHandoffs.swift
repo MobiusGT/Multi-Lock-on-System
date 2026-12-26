@@ -23,6 +23,14 @@ extension KaraokeLineHandoffMode {
         }
     }
 
+    /// 20n: whether something of it is behind the letters, so the layer below the text belongs to it.
+    var drawsBehind: Bool {
+        switch self {
+        case .zipper, .orbitSwap, .gearMesh, .dripAndPool, .eclipsePass, .tugOfWar, .tagTeamSwing, .seesawToss, .twilightBodySwap, .otherSelf, .equalTrade, .worldlineShift, .twoBirdsOneWing: true
+        default: false
+        }
+    }
+
     /// True for the 22 handoffs added in 20f (`H1`–`H22`). Classic `.knockOff` and `.slashIntoPieces` stay untouched.
     public var isExtended: Bool {
         switch self {
@@ -87,62 +95,46 @@ extension KaraokeLineHandoffMode {
 
 /// Deterministic character matcher between two consecutive lines for `H2` **Shared Letters**.
 enum KaraokeSharedLettersMatcher {
-    /// Greedy nearest-slot match of alphanumeric/letter characters (case-insensitive) between two strings.
-    static func sharedIndices(own: String, partner: String) -> [(ownIndex: Int, partnerIndex: Int)] {
-        let ownChars = Array(own), partnerChars = Array(partner)
-        guard !ownChars.isEmpty, !partnerChars.isEmpty else { return [] }
-        let ownCount = max(1, ownChars.count - 1), partnerCount = max(1, partnerChars.count - 1)
-        let partnerKeys: [String?] = partnerChars.map { ($0.isLetter || $0.isNumber) ? String($0).lowercased() : nil }
-        var used = Array(repeating: false, count: partnerChars.count)
+    /// What makes two characters the same. Nil for a space or a sign, which never glide.
+    private static func key(_ letter: Character) -> String? { letter.isLetter || letter.isNumber ? String(letter).lowercased() : nil }
+
+    /// The letters and digits that two lines have in common, the nearest ones of a kind first. Letters that are equally far apart go from
+    /// the left, whichever of the two lines is asked, so both of them always get the same pairs.
+    static func sharedIndices(own: some StringProtocol, partner: some StringProtocol) -> [(ownIndex: Int, partnerIndex: Int)] {
+        let ownLetters = Array(own), partnerLetters = Array(partner)
+        // In whole numbers: two shares of the way along a line, over the same denominator.
+        let ownLast = max(1, ownLetters.count - 1), partnerLast = max(1, partnerLetters.count - 1)
+        var places: [String: (own: [Int], partner: [Int])] = [:]
+        for (place, letter) in ownLetters.enumerated() { if let key = key(letter) { places[key, default: ([], [])].own.append(place) } }
+        for (place, letter) in partnerLetters.enumerated() { if let key = key(letter) { places[key]?.partner.append(place) } }
         var pairs: [(ownIndex: Int, partnerIndex: Int)] = []
-        for (i, ch) in ownChars.enumerated() where ch.isLetter || ch.isNumber {
-            let key = String(ch).lowercased()
-            let ownNorm = Double(i) / Double(ownCount)
-            var best: (index: Int, distance: Double)?
-            for j in partnerChars.indices where !used[j] && partnerKeys[j] == key {
-                let dist = abs(Double(j) / Double(partnerCount) - ownNorm)
-                if best == nil || dist < best!.distance { best = (j, dist) }
-            }
-            if let best {
-                used[best.index] = true
-                pairs.append((i, best.index))
+        for (own, partner) in places.values {
+            var near = own.flatMap { a in partner.map { (distance: abs(a * partnerLast - $0 * ownLast), own: a, partner: $0) } }
+            near.sort { ($0.distance, $0.own + $0.partner, min($0.own, $0.partner)) < ($1.distance, $1.own + $1.partner, min($1.own, $1.partner)) }
+            var (ownLeft, partnerLeft) = (Set(own), Set(partner))
+            for pair in near where ownLeft.contains(pair.own) && partnerLeft.contains(pair.partner) {
+                ownLeft.remove(pair.own)
+                partnerLeft.remove(pair.partner)
+                pairs.append((pair.own, pair.partner))
             }
         }
-        return pairs
+        return pairs.sorted { $0.ownIndex < $1.ownIndex }
     }
 
-    /// Along-axis pixel shifts (`partnerSlot - ownSlot`) keyed by unit index for matched characters in `ownUnits`.
+    /// 20n: how far along the line each letter of it is from its partner, by unit. The pairs are always those of the line that leaves,
+    /// read backwards for the line that comes, and a passage asks for them once.
     static func alongDeltas(
-        ownUnits: [KaraokeLineAnimator.Unit], partnerText: String, ownLength: Double, partnerLength: Double, frame: CGRect, isVertical: Bool
+        ownUnits: [KaraokeLineAnimator.Unit], partnerText: String, ownLength: Double, partnerLength: Double, frame: CGRect, isVertical: Bool, isArrival: Bool
     ) -> [Int: Double] {
-        let partnerChars = partnerText.filter { !$0.isWhitespace }
-        guard !ownUnits.isEmpty, !partnerChars.isEmpty else { return [:] }
-        let partnerKeys: [String?] = partnerChars.map { ($0.isLetter || $0.isNumber) ? String($0).lowercased() : nil }
-        let pLen = partnerLength > 1 ? partnerLength : max(ownLength, isVertical ? frame.height : frame.width)
-        let pCount = partnerChars.count
-        func partnerAlong(_ index: Int) -> Double {
-            guard pCount > 1 else { return 0 }
-            let share = Double(index) / Double(pCount - 1) * 2 - 1
-            return share * pLen * 0.46
-        }
-        var used = Array(repeating: false, count: pCount)
-        var deltas: [Int: Double] = [:]
-        for (unitIndex, unit) in ownUnits.enumerated() {
-            guard let ch = unit.letter, ch.isLetter || ch.isNumber else { continue }
-            let key = String(ch).lowercased()
-            let ownAlong = isVertical ? unit.box.midY - frame.midY : unit.box.midX - frame.midX
-            var best: (index: Int, delta: Double, distance: Double)?
-            for j in 0..<pCount where !used[j] && partnerKeys[j] == key {
-                let delta = partnerAlong(j) - ownAlong
-                let dist = abs(delta)
-                if best == nil || dist < best!.distance { best = (j, delta, dist) }
-            }
-            if let best {
-                used[best.index] = true
-                deltas[unitIndex] = best.delta
-            }
-        }
-        return deltas
+        let partner = partnerText.filter { !$0.isWhitespace }, letters = ownUnits.enumerated().compactMap { place, unit in unit.letter.map { (place, $0) } }.filter { !$0.1.isWhitespace }
+        guard !letters.isEmpty, !partner.isEmpty else { return [:] }
+        let own = String(letters.map(\.1)), last = partner.count - 1
+        let pairs = isArrival ? sharedIndices(own: partner, partner: own).map { ($0.partnerIndex, $0.ownIndex) } : sharedIndices(own: own, partner: partner).map { ($0.ownIndex, $0.partnerIndex) }
+        let length = partnerLength > 1 ? partnerLength : max(ownLength, isVertical ? frame.height : frame.width)
+        return Dictionary(uniqueKeysWithValues: pairs.map { place, other in
+            let box = ownUnits[letters[place].0].box, along = isVertical ? box.midY - frame.midY : box.midX - frame.midX
+            return (letters[place].0, (last > 0 ? (Double(other) / Double(last) * 2 - 1) * length * 0.46 : 0) - along)
+        })
     }
 }
 
@@ -238,10 +230,7 @@ extension KaraokeLineAnimator {
             }
 
         case .sharedLetters:
-            let deltas = KaraokeSharedLettersMatcher.alongDeltas(
-                ownUnits: passage.units, partnerText: handoff.partnerText, ownLength: alongSpan, partnerLength: partnerSpan, frame: frame, isVertical: isVertical
-            )
-            if let delta = deltas[place] {
+            if let delta = passage.letterDeltas[place] {
                 let clamped = min(max(delta, -0.65 * farAlong), 0.65 * farAlong)
                 let arc = (place.isMultiple(of: 2) ? 1.0 : -1.0) * min(12 * px, max(3 * px, abs(clamped) * 0.08))
                 if isArrival {

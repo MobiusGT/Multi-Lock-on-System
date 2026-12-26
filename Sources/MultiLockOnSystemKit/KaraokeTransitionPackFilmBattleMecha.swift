@@ -60,7 +60,7 @@ extension KaraokeTransitionPack {
     private func countdown(_ color: String) {
         for i in 0..<3 {
             let t = Double(i) * 0.24
-            draw(KaraokeHandoffShape.vectorDigit(3 - i), color, t, t + 0.24, mid, h * 0.37, h * 0.6, blur: 0.4, fade: 10)
+            draw(KaraokeHandoffShape.centeredDigit(3 - i), color, t, t + 0.24, mid, h * 0.37, h * 0.6, blur: 0.4, fade: 10)
         }
     }
 
