@@ -163,15 +163,19 @@ public struct OnboardingSampleEpisode: Equatable, Sendable {
 /// Pure, deterministic launch-policy helper deciding whether the Layer 1 Welcome Sheet
 /// should auto-present on startup without ever interrupting existing users or automated runs.
 public enum OnboardingLaunchPolicy: Sendable {
-    /// Returns `true` only when the user has zero existing projects, has not dismissed/completed
-    /// welcome, and the app is running interactively (never during tests, snapshots, seed runs,
+    /// Returns `true` only when the user has zero existing projects, Show Presets and saved comparisons, did not
+    /// just get a damaged or missing library back, has not dismissed/completed welcome, and the app is running interactively (never during tests, snapshots, seed runs,
     /// isolated test stores, or `--selftest`).
     public static func shouldPresentWelcomeOnLaunch(
         existingProjectCount: Int,
+        existingPresetCount: Int = 0,
+        hasSavedComparisons: Bool = false,
+        didRecoverLibrary: Bool = false,
         hasDismissedWelcome: Bool,
         isAutomatedOrHeadlessRun: Bool
     ) -> Bool {
-        existingProjectCount == 0 && !hasDismissedWelcome && !isAutomatedOrHeadlessRun
+        existingProjectCount == 0 && existingPresetCount == 0 && !hasSavedComparisons && !didRecoverLibrary
+            && !hasDismissedWelcome && !isAutomatedOrHeadlessRun
     }
 
     /// Detects headless unit tests, snapshot capture, self-test, seed runs, and `APP_STORE` overrides.

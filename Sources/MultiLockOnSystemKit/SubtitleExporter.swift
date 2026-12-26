@@ -285,6 +285,48 @@ public enum SubtitleExportError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+// MARK: - 19z Cues of a plain text file
+
+/// The cues of an `.srt` or `.vtt` file in the order of their times. A cue that shows the same text at the same place while
+/// another one is still there makes that one longer. One that starts when the other ends is a second one, as somebody wrote it.
+struct PlainSubtitleCues {
+    struct Entry {
+        var startMs: Int
+        var endMs: Int
+        var isTop: Bool
+        var body: String
+    }
+
+    private struct Key: Hashable {
+        var body: String
+        var isTop: Bool
+    }
+
+    private(set) var entries: [Entry] = []
+    /// The last entry of each text and place. It is always the one that ends last.
+    private var latest: [Key: Int] = [:]
+    private let offsetMs: Int
+
+    init(offsetMs: Int, capacity: Int) {
+        self.offsetMs = SubtitleTime.clamp(offsetMs)
+        entries.reserveCapacity(capacity)
+    }
+
+    /// - Parameter cue: Not before the one that was added last.
+    mutating func add(_ cue: ExportableSubtitleCue, body: String, isTop: Bool) {
+        guard !body.isEmpty else { return }
+        let start = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + offsetMs))
+        let end = max(start + 1, SubtitleTime.clamp(cue.endMs) + offsetMs)
+        let key = Key(body: body, isTop: isTop)
+        if let index = latest[key], entries[index].endMs > start {
+            entries[index].endMs = max(entries[index].endMs, end)
+        } else {
+            latest[key] = entries.count
+            entries.append(Entry(startMs: start, endMs: end, isTop: isTop, body: body))
+        }
+    }
+}
+
 // MARK: - SubRip (.srt) Exporter
 
 /// Emits clean, UTF-8 SubRip (`.srt`) files with sequential indices, `HH:MM:SS,mmm` timestamps,
@@ -300,20 +342,13 @@ public enum SRTExporter: Sendable {
     }
 
     public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
+        render(entries(of: cues, timingOffsetMs: timingOffsetMs))
+    }
+
+    static func entries(of cues: [ExportableSubtitleCue], timingOffsetMs: Int) -> [PlainSubtitleCues.Entry] {
         let valid = filterAndSort(cues)
-        struct Entry {
-            var startMs: Int
-            var endMs: Int
-            var body: String
-        }
-        var entries: [Entry] = []
-        entries.reserveCapacity(valid.count)
-
-        let offset = SubtitleTime.clamp(timingOffsetMs)
+        var plain = PlainSubtitleCues(offsetMs: timingOffsetMs, capacity: valid.count)
         for cue in valid {
-            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + offset))
-            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + offset)
-
             var body = normalizeLineEndings(cue.text)
             let secondary = normalizeLineEndings(cue.secondaryText)
             if cue.isDualSpeaker,
@@ -326,19 +361,13 @@ public enum SRTExporter: Sendable {
             if cue.isItalic {
                 body = "<i>\(body)</i>"
             }
-
-            guard !body.isEmpty else { continue }
-
-            // Deduplicate consecutive or overlapping identical cues while preserving monotonic timestamps.
-            if let matchIndex = entries.indices.reversed().first(where: {
-                entries[$0].body == body && entries[$0].endMs >= shiftedStart
-            }) {
-                entries[matchIndex].endMs = max(entries[matchIndex].endMs, shiftedEnd)
-            } else {
-                entries.append(Entry(startMs: shiftedStart, endMs: shiftedEnd, body: body))
-            }
+            // The place of a line is lost in `.srt`, so the same text at the top is the same cue.
+            plain.add(cue, body: body, isTop: false)
         }
+        return plain.entries
+    }
 
+    static func render(_ entries: [PlainSubtitleCues.Entry]) -> String {
         guard !entries.isEmpty else { return "" }
         var blocks: [String] = []
         blocks.reserveCapacity(entries.count)
@@ -371,21 +400,13 @@ public enum VTTExporter: Sendable {
     }
 
     public static func render(_ cues: [ExportableSubtitleCue], timingOffsetMs: Int = 0) -> String {
+        render(entries(of: cues, timingOffsetMs: timingOffsetMs))
+    }
+
+    static func entries(of cues: [ExportableSubtitleCue], timingOffsetMs: Int) -> [PlainSubtitleCues.Entry] {
         let valid = filterAndSort(cues)
-        struct Entry {
-            var startMs: Int
-            var endMs: Int
-            var isTop: Bool
-            var body: String
-        }
-        var entries: [Entry] = []
-        entries.reserveCapacity(valid.count)
-
-        let offset = SubtitleTime.clamp(timingOffsetMs)
+        var plain = PlainSubtitleCues(offsetMs: timingOffsetMs, capacity: valid.count)
         for cue in valid {
-            let shiftedStart = min(SubtitleTime.limit - 1, max(0, SubtitleTime.clamp(cue.startMs) + offset))
-            let shiftedEnd = max(shiftedStart + 1, SubtitleTime.clamp(cue.endMs) + offset)
-
             let primary = convertText(cue.text, defaultItalic: cue.isItalic)
             var isTop = cue.zone == .top || primary.hasTopAlignment
             var body = primary.text
@@ -401,18 +422,12 @@ public enum VTTExporter: Sendable {
                 }
             }
 
-            guard !body.isEmpty else { continue }
-
-            // Deduplicate consecutive or overlapping identical cues (same text & cue settings) with monotonic timestamps.
-            if let matchIndex = entries.indices.reversed().first(where: {
-                entries[$0].body == body && entries[$0].isTop == isTop && entries[$0].endMs >= shiftedStart
-            }) {
-                entries[matchIndex].endMs = max(entries[matchIndex].endMs, shiftedEnd)
-            } else {
-                entries.append(Entry(startMs: shiftedStart, endMs: shiftedEnd, isTop: isTop, body: body))
-            }
+            plain.add(cue, body: body, isTop: isTop)
         }
+        return plain.entries
+    }
 
+    static func render(_ entries: [PlainSubtitleCues.Entry]) -> String {
         guard !entries.isEmpty else { return "WEBVTT\n" }
         var blocks: [String] = []
         blocks.reserveCapacity(entries.count)
@@ -929,7 +944,7 @@ public enum ASSExporter: Sendable {
             .joined(separator: " ").trimmingCharacters(in: .whitespaces)
     }
 
-    private static func sanitizeEventName(_ text: String) -> String {
+    static func sanitizeEventName(_ text: String) -> String {
         sanitizeHeaderField(text)
             .replacingOccurrences(of: ",", with: "_")
             .replacingOccurrences(of: "\r", with: "")
@@ -1065,6 +1080,19 @@ public enum SubtitleExporter: Sendable {
         SubtitleCleanupEngine.clean(filterAndSort(cues), options: cleanup)
     }
 
+    /// How many cues the longest of the written files has. `.srt` and `.vtt` can have fewer than `prepared`, because the same text
+    /// at the same time is one cue there.
+    /// - Parameter drawsASS: Whether `.ass` or `.sup` is written, which have every cue.
+    public static func writtenCueCount(
+        _ prepared: [ExportableSubtitleCue], drawsASS: Bool, srt: Bool, vtt: Bool, timingOffsetMs: Int = 0
+    ) -> Int {
+        guard !drawsASS, srt || vtt else { return prepared.count }
+        return max(
+            srt ? SRTExporter.entries(of: prepared, timingOffsetMs: timingOffsetMs).count : 0,
+            vtt ? VTTExporter.entries(of: prepared, timingOffsetMs: timingOffsetMs).count : 0
+        )
+    }
+
     /// Write exactly one English sidecar without release notes or remuxing.
     public static func exportStandalone(
         cues: [ExportableSubtitleCue],
@@ -1198,7 +1226,10 @@ public enum SubtitleExporter: Sendable {
             assURL: assURL,
             vttURL: vttURL,
             releaseNotesURL: notesURL,
-            exportedCueCount: exportable.count,
+            exportedCueCount: writtenCueCount(
+                exportable, drawsASS: options.exportASS, srt: options.exportSRT, vtt: options.exportVTT,
+                timingOffsetMs: options.assStyle.globalTimingOffsetMs
+            ),
             skippedNoiseCount: skippedNoiseCount
         )
     }

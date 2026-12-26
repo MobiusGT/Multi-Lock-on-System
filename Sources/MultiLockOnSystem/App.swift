@@ -682,7 +682,7 @@ enum Store {
                     .warning,
                     "swiftdata_recovery",
                     recovery.summaryTitle,
-                    fields: ["quarantine": recovery.quarantine.quarantinedDirectoryPath]
+                    fields: ["quarantine": recovery.quarantine?.quarantinedDirectoryPath ?? "none"]
                 )
             }
             return opened.container

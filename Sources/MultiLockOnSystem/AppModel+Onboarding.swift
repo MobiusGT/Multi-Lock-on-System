@@ -7,12 +7,15 @@ import SwiftUI
 
 extension AppModel {
     /// Evaluates Layer 1 Welcome visibility once at startup. Never interrupts users who already
-    /// have projects, users who dismissed welcome, or automated/test launches.
+    /// have projects, Show Presets or comparisons, whose library was just recovered, users who dismissed welcome, or automated/test launches.
     func evaluateOnboardingOnLaunch(
         isAutomatedOrHeadlessRun: Bool = OnboardingLaunchPolicy.isAutomatedOrHeadlessProcess()
     ) {
         onboarding.evaluateFirstLaunchIfNeeded(
             existingProjectCount: fetchJobs().count,
+            existingPresetCount: fetchPresets().count,
+            hasSavedComparisons: subCompareSessionStore.hasSessions,
+            didRecoverLibrary: swiftDataRecoveryOutcome != nil,
             isAutomatedOrHeadlessRun: isAutomatedOrHeadlessRun
         )
     }
@@ -146,14 +149,21 @@ extension AppModel {
         return job
     }
 
+    /// Installs the sample song once. A sample that was opened before keeps what the user made of it.
     private func installOnboardingSampleKaraoke(_ sample: OnboardingSampleEpisode, for job: ExtractionJob) {
+        // A change of a moment ago can still be on its way to the disk.
+        sessionFiles.sync {}
+        guard zgmfxStore.loadKaraokeState(jobUID: job.uid) == nil else { return }
         let alreadyHasSongs = !karaokeSongs(of: job.uid).isEmpty
         if !alreadyHasSongs {
             subReviewTools.songs.install([sample.songBlock], for: job.uid)
         }
         // Make Rooftop Signal immediately previewable in Karaoke Studio without overwriting an
         // unrelated active video karaoke session unless none is loaded or this job is selected.
-        if karaokeJobUID == nil || karaokeJobUID == job.uid {
+        // A video or lyrics without an episode are work of the user as well.
+        let isWorkspaceEmpty = karaokeJobUID == nil && karaokeVideoURL == nil && karaokeLyricsText.isEmpty && karaokeDocument == nil
+            && karaokeSongs(of: KaraokeSongShelf.looseEpisode).isEmpty
+        if isWorkspaceEmpty || karaokeJobUID == job.uid {
             karaokeJobUID = job.uid
             karaokeVideoURL = nil
             karaokeMediaTitle = job.title

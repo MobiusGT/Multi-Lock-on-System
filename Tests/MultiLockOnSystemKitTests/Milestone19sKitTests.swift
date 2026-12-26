@@ -207,13 +207,13 @@ struct Milestone19sKitTests {
 
     // MARK: - 3. SRT & VTT Deduplication Fix (with ASSExporter Byte Parity)
 
-    @Test("SRTExporter and VTTExporter merge consecutive and overlapping identical cues cleanly with monotonic timestamps while preserving gapped repeats")
+    @Test("SRTExporter and VTTExporter merge overlapping identical cues cleanly with monotonic timestamps while preserving back-to-back and gapped repeats")
     func srtAndVttDeduplicationEdgeCases() {
         let cues: [ExportableSubtitleCue] = [
-            // Consecutive touching identical cues -> merge to 1.000..5.000
+            // 19z: a repeat that starts when the first one ends was written on purpose -> two cues
             ExportableSubtitleCue(index: 1, startMs: 1_000, endMs: 3_000, text: "Target acquired."),
             ExportableSubtitleCue(index: 2, startMs: 3_000, endMs: 5_000, text: "Target acquired."),
-            // Overlapping identical cue -> merge into the same 1.000..5.500 cue
+            // Overlapping identical cue -> merge into the second one, 3.000..5.500
             ExportableSubtitleCue(index: 3, startMs: 4_800, endMs: 5_500, text: "Target acquired."),
             // Exact duplicate with a distinct gap afterwards -> keep separate later utterance
             ExportableSubtitleCue(index: 4, startMs: 9_000, endMs: 10_500, text: "Target acquired."),
@@ -226,22 +226,25 @@ struct Milestone19sKitTests {
 
         let srt = SRTExporter.render([cues[0], cues[1], cues[2], cues[3], cues[4]])
         let srtBlocks = srt.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n\n")
-        #expect(srtBlocks.count == 2)
-        #expect(srtBlocks[0] == "1\n00:00:01,000 --> 00:00:05,500\nTarget acquired.")
-        #expect(srtBlocks[1] == "2\n00:00:09,000 --> 00:00:10,500\nTarget acquired.")
+        #expect(srtBlocks == [
+            "1\n00:00:01,000 --> 00:00:03,000\nTarget acquired.",
+            "2\n00:00:03,000 --> 00:00:05,500\nTarget acquired.",
+            "3\n00:00:09,000 --> 00:00:10,500\nTarget acquired.",
+        ])
 
         let vtt = VTTExporter.render(cues)
         #expect(vtt.hasPrefix("WEBVTT\n\n"))
-        #expect(vtt.contains("00:00:01.000 --> 00:00:05.500\nTarget acquired."))
+        #expect(vtt.contains("00:00:01.000 --> 00:00:03.000\nTarget acquired."))
+        #expect(vtt.contains("00:00:03.000 --> 00:00:05.500\nTarget acquired."))
         #expect(vtt.contains("00:00:09.000 --> 00:00:10.500\nTarget acquired."))
         // Interleaved top sign cues whose ASS \pos tags stripped to identical text merged to 12.000..16.500!
         #expect(vtt.contains("00:00:12.000 --> 00:00:16.500 line:10%\nSECTOR 07"))
         #expect(vtt.contains("00:00:13.000 --> 00:00:14.000\nHold position!"))
-        // Only 4 cues total in VTT (1.0..5.5, 9.0..10.5, 12.0..16.5, 13.0..14.0) in monotonic start order.
+        // Only 5 cues total in VTT (1.0..3.0, 3.0..5.5, 9.0..10.5, 12.0..16.5, 13.0..14.0) in monotonic start order.
         let vttBlocks = vtt.replacingOccurrences(of: "WEBVTT\n\n", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n\n")
-        #expect(vttBlocks.count == 4)
+        #expect(vttBlocks.count == 5)
 
         // Different VTT alignment (top vs bottom) with same text does NOT collapse.
         let topBottom = VTTExporter.render([

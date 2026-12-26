@@ -139,8 +139,7 @@ struct HonorificsExportTests {
             let tiers: [String: Tier]
             let autoDiscoveryRules: Rules
         }
-        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appending(path: "docs/reference/honorifics-lexicon.json"))
+        let data = try Data(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/honorifics-lexicon.json"))
         let lexicon = try JSONDecoder().decode(Lexicon.self, from: data)
         let known = lexicon.tiers.values.flatMap(\.entries).flatMap { [$0.suffix] + $0.aliases }
         let excluded = known + lexicon.autoDiscoveryRules.excludeEnglishCompounds + ["custom", "a", "abcdefghijklm", "Boyo", "boyo2"]

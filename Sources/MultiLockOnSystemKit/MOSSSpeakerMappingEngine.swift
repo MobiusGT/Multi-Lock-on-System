@@ -82,6 +82,12 @@ public struct MOSSSpeakerCueSnapshot: Identifiable, Equatable, Sendable {
         MOSSSpeakerMappingEngine.canonicalTag(for: rawSpeakerTag)
             ?? MOSSSpeakerMappingEngine.canonicalTag(for: speakerLabel)
     }
+
+    /// 19z: who speaks according to MOSS, also when it heard several: `[S01] / [S02]`. Nil for a cue without a tag.
+    public var sourceLabel: String? {
+        MOSSSpeakerMappingEngine.canonicalSource(for: rawSpeakerTag)
+            ?? MOSSSpeakerMappingEngine.canonicalSource(for: speakerLabel)
+    }
 }
 
 /// Aggregated discovery summary for one canonical MOSS `[Sxx]` speaker in an episode.
@@ -215,6 +221,36 @@ public enum MOSSSpeakerMappingEngine: Sendable {
         canonicalTag(for: raw) != nil
     }
 
+    /// A speaker label with each of its tags in canonical form: `S01 / s02` is `[S01] / [S02]`. Nil for one without a tag.
+    public static func canonicalSource(for raw: String) -> String? {
+        let tags = embeddedTags(in: raw)
+        guard !tags.isEmpty else { return nil }
+        return canonicalTag(for: raw) ?? replaceSpeakerTags(in: raw, activeByTag: [:], revertedTags: Set(tags))
+    }
+
+    /// The name that saved mappings give a speaker label. A tag without a mapping stays in it.
+    public static func mappedLabel(for raw: String, mappings: [MOSSSpeakerMappingEntry]) -> String {
+        guard let source = canonicalSource(for: raw) else { return raw }
+        return speakerLabel(source, activeByTag: activeEntries(mappings), revertedTags: [])
+    }
+
+    private static func activeEntries(_ mappings: [MOSSSpeakerMappingEntry]) -> [String: MOSSSpeakerMappingEntry] {
+        mappings.reduce(into: [:]) { entries, entry in
+            guard let tag = canonicalTag(for: entry.canonicalTag), !entry.target.resolvedName.isEmpty else { return }
+            entries[tag] = MOSSSpeakerMappingEntry(canonicalTag: tag, target: entry.target)
+        }
+    }
+
+    /// Two tags of one label can be the same character, who is then named once.
+    private static func speakerLabel(
+        _ source: String, activeByTag: [String: MOSSSpeakerMappingEntry], revertedTags: Set<String>
+    ) -> String {
+        let label = replaceSpeakerTags(in: source, activeByTag: activeByTag, revertedTags: revertedTags)
+        let names = label.components(separatedBy: " / ")
+        guard names.count > 1 else { return label }
+        return names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " / ")
+    }
+
     /// Extracts all distinct canonical `[Sxx]` tags embedded in a text or compound actor field
     /// (for example `"[S01] & [S02]"` or `"[S01] Launch now!"`), sorted in natural order.
     public static func embeddedTags(in text: String) -> [String] {
@@ -277,24 +313,28 @@ public enum MOSSSpeakerMappingEngine: Sendable {
         )
 
         for cue in cues where !cue.isNoise && !cue.isSign {
-            guard let tag = cue.effectiveSourceTag else { continue }
-            var bucket = buckets[tag] ?? Bucket()
-            bucket.cueCount += 1
-            if !cue.locks.canMutateText {
-                bucket.lockedCueCount += 1
-            }
+            guard let source = cue.sourceLabel else { continue }
+            let tags = embeddedTags(in: source)
             let trimmedLabel = cue.speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedLabel.isEmpty, canonicalTag(for: trimmedLabel) == nil {
-                bucket.mappedNameCounts[trimmedLabel, default: 0] += 1
-            }
             let cleanSample = cue.text
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if bucket.sampleLine.isEmpty && !cleanSample.isEmpty {
-                bucket.sampleLine = String(cleanSample.prefix(120))
+            for tag in tags {
+                var bucket = buckets[tag] ?? Bucket()
+                bucket.cueCount += 1
+                if !cue.locks.canMutateText {
+                    bucket.lockedCueCount += 1
+                }
+                // The label of a cue with several speakers does not say which name is whose.
+                if tags.count == 1, !trimmedLabel.isEmpty, embeddedTags(in: trimmedLabel).isEmpty {
+                    bucket.mappedNameCounts[trimmedLabel, default: 0] += 1
+                }
+                if bucket.sampleLine.isEmpty && !cleanSample.isEmpty {
+                    bucket.sampleLine = String(cleanSample.prefix(120))
+                }
+                bucket.firstCueStartMs = min(bucket.firstCueStartMs, cue.startMs)
+                buckets[tag] = bucket
             }
-            bucket.firstCueStartMs = min(bucket.firstCueStartMs, cue.startMs)
-            buckets[tag] = bucket
         }
 
         for block in songBlocks {
@@ -371,14 +411,7 @@ public enum MOSSSpeakerMappingEngine: Sendable {
         characterSheet: ShowCharacterSheet? = nil,
         revertUnmappedTags: Set<String> = []
     ) -> MOSSSpeakerMappingPlan {
-        var activeByTag: [String: MOSSSpeakerMappingEntry] = [:]
-        for entry in mappings {
-            guard let tag = canonicalTag(for: entry.canonicalTag) else { continue }
-            let name = entry.target.resolvedName
-            guard !name.isEmpty else { continue }
-            activeByTag[tag] = MOSSSpeakerMappingEntry(canonicalTag: tag, target: entry.target)
-        }
-
+        let activeByTag = activeEntries(mappings)
         let normalizedRevert = Set(revertUnmappedTags.compactMap { canonicalTag(for: $0) })
             .subtracting(activeByTag.keys)
 
@@ -387,20 +420,15 @@ public enum MOSSSpeakerMappingEngine: Sendable {
         var skippedLockedCues = 0
 
         for cue in cues where !cue.isNoise && !cue.isSign {
-            guard let sourceTag = cue.effectiveSourceTag else { continue }
-            let desiredLabel: String?
-            if let entry = activeByTag[sourceTag] {
-                desiredLabel = entry.target.resolvedName
-            } else if normalizedRevert.contains(sourceTag) {
-                desiredLabel = sourceTag
-            } else {
-                desiredLabel = nil
-            }
-            guard let desiredLabel else { continue }
+            guard let source = cue.sourceLabel else { continue }
+            let tags = embeddedTags(in: source)
+            guard tags.contains(where: { activeByTag[$0] != nil || normalizedRevert.contains($0) }) else { continue }
+            let desiredLabel = speakerLabel(source, activeByTag: activeByTag, revertedTags: normalizedRevert)
 
             let currentTrimmed = cue.speakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-            let needsChange = currentTrimmed != desiredLabel || cue.rawSpeakerTag != sourceTag
-            guard needsChange else { continue }
+            // `S01` and `[S01]` are the same speaker, so a cue that never had a name has nothing to go back to.
+            if desiredLabel == source, canonicalSource(for: currentTrimmed) == source { continue }
+            guard currentTrimmed != desiredLabel || canonicalSource(for: cue.rawSpeakerTag) != source else { continue }
 
             guard cue.locks.canMutateText else {
                 skippedLockedCues += 1
@@ -411,7 +439,7 @@ public enum MOSSSpeakerMappingEngine: Sendable {
                 MOSSSpeakerMappingPlan.CueUpdate(
                     cueID: cue.id,
                     newSpeakerLabel: desiredLabel,
-                    preservedRawTag: sourceTag
+                    preservedRawTag: source
                 )
             )
         }
@@ -558,9 +586,11 @@ public enum MOSSSpeakerMappingEngine: Sendable {
                         for pid in singerIDs {
                             linesToAssignByProfile[pid, default: []].append(line.id)
                         }
-                        if cast.assignments[line.id]?.singers != singerIDs {
-                            cast.assign(singerIDs, to: [line.id])
-                        }
+                        // Who else sings the line, and who sings which syllable, was somebody's decision.
+                        var assignment = cast.assignments[line.id] ?? KaraokeVocalistAssignment()
+                        let known = Set(assignment.singers).union(assignment.syllables.values.joined())
+                        for id in singerIDs where !known.contains(id) && !assignment.singers.contains(id) { assignment.singers.append(id) }
+                        if cast.assignments[line.id] != assignment { cast.assignments[line.id] = assignment }
                     }
                     pendingCast = cast
                 }
@@ -604,30 +634,13 @@ public enum MOSSSpeakerMappingEngine: Sendable {
             return rawActor
         }
 
-        var result = rawActor
-        let tags = embeddedTags(in: rawActor)
-        for tag in tags {
-            let replacement: String
-            if let entry = activeByTag[tag] {
-                replacement = entry.target.resolvedName
-            } else if revertedTags.contains(tag) {
-                replacement = tag
-            } else {
-                continue
-            }
-            let bare = String(tag.dropFirst().dropLast())
-            // Replace bracketed forms `[S01]` / `[[S01]]` first, then bare word-bounded `S01`.
-            result = result.replacingOccurrences(
-                of: #"(?i)\[+"# + NSRegularExpression.escapedPattern(for: bare) + #"\]+"#,
-                with: NSRegularExpression.escapedTemplate(for: replacement),
-                options: .regularExpression
-            )
-            result = result.replacingOccurrences(
-                of: #"(?i)\b"# + NSRegularExpression.escapedPattern(for: bare) + #"\b"#,
-                with: NSRegularExpression.escapedTemplate(for: replacement),
-                options: .regularExpression
-            )
+        // All tags in one pass, so nothing is replaced in a name that was just put in.
+        let tags = Set(embeddedTags(in: rawActor))
+        return rawActor.replacing(#/\[+[Ss](\d{1,8})\]+|\b[Ss](\d{1,8})\b/#.wordBoundaryKind(.simple)) { match in
+            let tag = "[S\(match.output.1 ?? match.output.2 ?? "")]"
+            guard tags.contains(tag) else { return String(match.output.0) }
+            if let entry = activeByTag[tag] { return entry.target.resolvedName }
+            return revertedTags.contains(tag) ? tag : String(match.output.0)
         }
-        return result
     }
 }

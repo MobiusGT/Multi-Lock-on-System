@@ -711,6 +711,8 @@ nonisolated struct ExportPreflight: Sendable {
     var styleNames: Set<String>?
     /// 19s rendered `.ass` payload reused by `PreExportQCEngine` & strict `inspectASS(allowSystemFontFallback: false)`.
     var renderedASS: String?
+    /// 19z hash of `renderedASS`, so no view has to read the whole script to see that it is another one.
+    var scriptHash = 0
 }
 
 extension ExportContext {
@@ -765,6 +767,7 @@ extension ExportContext {
         try Task.checkCancellation()
         let rendered = ASSExporter.render(prepared, options: draft)
         report.renderedASS = rendered
+        report.scriptHash = rendered.hashValue
         report.styleNames = SubtitleQCLinter.styleNames(inASS: rendered)
         report.fonts = try await ASSFontInspector.inspect(ass: rendered)
         return report

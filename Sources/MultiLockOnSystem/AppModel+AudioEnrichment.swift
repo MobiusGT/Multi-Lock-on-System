@@ -545,7 +545,8 @@ extension AppModel {
             cue.sttReconciliationSource = ""
             cue.sttReconciliationNote = ""
             // A diarizer's own label is a result. A name someone gave a speaker is an edit.
-            if diarized.contains(cue.sttSpeakerLabel) || MOSSSpeakerMappingEngine.isUnresolvedTag(cue.sttSpeakerLabel) {
+            if diarized.contains(cue.sttSpeakerLabel) || MOSSSpeakerMappingEngine.canonicalSource(for: cue.sttSpeakerLabel) == cue.sttRawSpeakerTag
+                || MOSSSpeakerMappingEngine.isUnresolvedTag(cue.sttSpeakerLabel) {
                 cue.sttSpeakerLabel = ""
             }
             cue.sttRawSpeakerTag = ""
@@ -582,6 +583,7 @@ extension AppModel {
     /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
     func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, preserveVerified: Bool) {
         let cues = fetchCues(for: job.uid)
+        let mappings = job.mossSpeakerMappings
         for cue in cues where !preserveVerified || !cue.isVerified {
             let aligned = STTTimestampAligner.align(
                 cueStartMs: cue.startMs,
@@ -591,10 +593,11 @@ extension AppModel {
             cue.sttOriginal = aligned.original
             cue.sttRomanized = aligned.romanized
             cue.sttEnglish = aligned.english
-            cue.sttSpeakerLabel = aligned.speakerLabel
-            if let canonicalTag = MOSSSpeakerMappingEngine.canonicalTag(for: aligned.speakerLabel) {
-                cue.sttRawSpeakerTag = canonicalTag
-            }
+            // The tag is always the one of this run, and the names that the user gave the speakers stay with them.
+            // A line with locked text keeps its name, but never gets a new one.
+            let name = MOSSSpeakerMappingEngine.mappedLabel(for: aligned.speakerLabel, mappings: mappings)
+            cue.sttSpeakerLabel = cue.cueLocks.canMutateText || cue.sttSpeakerLabel == name ? name : aligned.speakerLabel
+            cue.sttRawSpeakerTag = MOSSSpeakerMappingEngine.canonicalSource(for: aligned.speakerLabel) ?? ""
             cue.sttPrimaryDialogueText = aligned.primaryDialogueText
             cue.sttMossDialogueText = aligned.mossDialogueText
             cue.sttReconciliationSource = aligned.reconciliationSource

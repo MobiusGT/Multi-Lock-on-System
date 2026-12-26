@@ -40,16 +40,22 @@ final class OnboardingController {
     }
 
     /// Evaluates first-launch welcome visibility once per session. Existing users (any existing
-    /// project), users who previously skipped/completed welcome, and headless/automated runs are
+    /// project, Show Preset or saved comparison, or a library that was just recovered), users who previously skipped/completed welcome, and headless/automated runs are
     /// never interrupted.
     func evaluateFirstLaunchIfNeeded(
         existingProjectCount: Int,
+        existingPresetCount: Int = 0,
+        hasSavedComparisons: @autoclosure () -> Bool = false,
+        didRecoverLibrary: Bool = false,
         isAutomatedOrHeadlessRun: Bool = OnboardingLaunchPolicy.isAutomatedOrHeadlessProcess()
     ) {
         guard !didEvaluateFirstLaunch else { return }
         didEvaluateFirstLaunch = true
         if OnboardingLaunchPolicy.shouldPresentWelcomeOnLaunch(
             existingProjectCount: existingProjectCount,
+            existingPresetCount: existingPresetCount,
+            hasSavedComparisons: hasSavedComparisons(),
+            didRecoverLibrary: didRecoverLibrary,
             hasDismissedWelcome: hasDismissedWelcome,
             isAutomatedOrHeadlessRun: isAutomatedOrHeadlessRun
         ) {
@@ -78,6 +84,8 @@ final class OnboardingController {
 
     /// Opens **Help ▸ MLS Field Guide**, optionally selecting a specific chapter.
     func openFieldGuide(chapter: OnboardingFieldGuideChapterID? = nil) {
+        // Going on to the Field Guide is an answer to Welcome, so the next launch does not ask again.
+        if isWelcomeSheetPresented { hasDismissedWelcome = true }
         isWelcomeSheetPresented = false
         if let chapter {
             fieldGuideChapter = chapter

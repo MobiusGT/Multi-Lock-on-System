@@ -378,7 +378,7 @@ public struct HonorificsExportEngine: Sendable {
         return parts.flatMap { $0.split(separator: /\\[Nnh]/) }
     }
 
-    // Schema 1 of docs/reference/honorifics-lexicon.json, including aliases.
+    // Schema 1 of Tests/MultiLockOnSystemKitTests/Fixtures/honorifics-lexicon.json, including aliases.
     // Kept in Kit so exports work without a source checkout or a Python installation.
     private static func words(_ list: String) -> Set<String> {
         Set(list.split(whereSeparator: \.isWhitespace).map(String.init))

@@ -71,6 +71,7 @@ enum WorkspaceSheet: Identifiable {
                     .help("Close Translator Notes")
                     .padding(.bottom, Space.lg)
             }
+            .sheetUndoRouting(parentUndoManager: undoManager)
         case .export(let renderedQC):
             ExportSheetView(mainUndoManager: undoManager, startInRenderedQC: renderedQC)
         }

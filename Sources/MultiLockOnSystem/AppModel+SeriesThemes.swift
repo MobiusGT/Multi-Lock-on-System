@@ -311,9 +311,9 @@ extension AppModel {
         let previous = CueBatchState(job, cues: cues, selection: selectedCueUID)
         let live = Dictionary(cues.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         func isAsApplied(_ cue: SubtitleCue) -> Bool {
-            guard let state = notice.after[cue.uid]?.record else { return true }
-            return cue.cueLocks.permits(structural: true) && cue.editedText == state.editedText
-                && cue.startMs == state.startMs && cue.endMs == state.endMs
+            // A line that the song had replaced and that is back again is somebody's as well.
+            guard let state = notice.after[cue.uid] else { return false }
+            return cue.cueLocks.permits(structural: true) && CueEditState(cue).isUnchanged(from: state)
         }
         for id in notice.after.keys where notice.before[id] == nil {
             if let cue = live[id], isAsApplied(cue) { container.mainContext.delete(cue) }

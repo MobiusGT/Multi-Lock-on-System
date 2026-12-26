@@ -476,16 +476,12 @@ extension AppModel {
         guard !stored.isEmpty else { return synthesized }
 
         // Merge live cue counts / labels with persisted WavLM embeddings so any newly labeled speakers appear too.
-        var byID: [String: EpisodeSpeakerCentroid] = [:]
-        for entry in stored {
-            byID[entry.speakerID.lowercased()] = entry
-        }
         var merged: [EpisodeSpeakerCentroid] = []
         var seen = Set<String>()
         for entry in stored {
-            let key = entry.speakerID.lowercased()
+            let key = Self.speakerKey(entry.speakerID)
             seen.insert(key)
-            if let live = synthesized.first(where: { $0.speakerID.caseInsensitiveCompare(entry.speakerID) == .orderedSame }) {
+            if let live = synthesized.first(where: { Self.speakerKey($0.speakerID) == key }) {
                 merged.append(
                     EpisodeSpeakerCentroid(
                         speakerID: entry.speakerID,
@@ -499,7 +495,7 @@ extension AppModel {
                 merged.append(entry)
             }
         }
-        for live in synthesized where !seen.contains(live.speakerID.lowercased()) {
+        for live in synthesized where !seen.contains(Self.speakerKey(live.speakerID)) {
             merged.append(live)
         }
         return merged
@@ -617,8 +613,8 @@ extension AppModel {
         let allCues = fetchCues(for: jobUID)
 
         // Snapshot prior cue speaker labels for atomic ⌘Z undo/redo.
-        var previousCueLabels: [UUID: String] = [:]
-        var nextCueLabels: [UUID: String] = [:]
+        var previousSpeakers: [UUID: SpeakerIdentity] = [:]
+        var nextSpeakers: [UUID: SpeakerIdentity] = [:]
         var updatedCueCount = 0
         var enrolledProfileCount = 0
 
@@ -644,7 +640,7 @@ extension AppModel {
                     canonicalName = match.canonicalName
                 } else {
                     let firstCueMs = allCues
-                        .filter { !$0.isNoise && !$0.isSign && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
+                        .filter { !$0.isNoise && !$0.isSign && Self.isSpeaker(speakerID, of: $0) }
                         .map(\.startMs)
                         .min()
                     let created = CharacterSheetEntry(
@@ -668,7 +664,7 @@ extension AppModel {
                updatedSheet.characters[charIdx].firstAppearanceEpisode == nil
             {
                 let firstCueMs = allCues
-                    .filter { !$0.isNoise && !$0.isSign && $0.sttSpeakerLabel.caseInsensitiveCompare(speakerID) == .orderedSame }
+                    .filter { !$0.isNoise && !$0.isSign && Self.isSpeaker(speakerID, of: $0) }
                     .map(\.startMs)
                     .min()
                 updatedSheet.characters[charIdx].firstAppearanceEpisode = job.title
@@ -678,16 +674,15 @@ extension AppModel {
             // Update matching cues' `sttSpeakerLabel` -> ASS `Name` (Actor) field.
             for cue in allCues where !cue.isSign {
                 let current = cue.sttSpeakerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard current.caseInsensitiveCompare(speakerID) == .orderedSame else { continue }
-                guard current != targetName else { continue }
-                if previousCueLabels[cue.uid] == nil {
-                    previousCueLabels[cue.uid] = cue.sttSpeakerLabel
+                guard Self.isSpeaker(speakerID, of: cue), current != targetName else { continue }
+                if previousSpeakers[cue.uid] == nil {
+                    previousSpeakers[cue.uid] = SpeakerIdentity(cue)
                 }
                 if cue.sttRawSpeakerTag.isEmpty, let canonicalTag = MOSSSpeakerMappingEngine.canonicalTag(for: current) {
                     cue.sttRawSpeakerTag = canonicalTag
                 }
                 cue.sttSpeakerLabel = targetName
-                nextCueLabels[cue.uid] = targetName
+                nextSpeakers[cue.uid] = SpeakerIdentity(cue)
                 updatedCueCount += 1
             }
 
@@ -726,8 +721,8 @@ extension AppModel {
             registerSpeakerBindingUndo(
                 jobUID: jobUID,
                 presetUID: presetUID,
-                restoreLabels: previousCueLabels,
-                redoLabels: nextCueLabels,
+                restoring: previousSpeakers,
+                redoing: nextSpeakers,
                 restoreSheet: previousSheet,
                 redoSheet: updatedSheet,
                 undoManager: undoManager
@@ -737,11 +732,30 @@ extension AppModel {
         return (updatedCueCount, enrolledProfileCount)
     }
 
+    /// The name of a cue's speaker, with the tag that the name was given to.
+    private struct SpeakerIdentity {
+        var label: String
+        var rawTag: String
+
+        init(_ cue: SubtitleCue) { (label, rawTag) = (cue.sttSpeakerLabel, cue.sttRawSpeakerTag) }
+    }
+
+    /// `S01`, `[S01]` and `[s01]` are one speaker.
+    private static func speakerKey(_ speakerID: String) -> String {
+        MOSSSpeakerMappingEngine.canonicalTag(for: speakerID) ?? speakerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// A line that has a name already is still one of the speaker whose tag it kept.
+    private static func isSpeaker(_ speakerID: String, of cue: SubtitleCue) -> Bool {
+        let key = speakerKey(speakerID)
+        return speakerKey(cue.sttSpeakerLabel) == key || speakerKey(cue.sttRawSpeakerTag) == key
+    }
+
     private func registerSpeakerBindingUndo(
         jobUID: UUID,
         presetUID: UUID,
-        restoreLabels: [UUID: String],
-        redoLabels: [UUID: String],
+        restoring: [UUID: SpeakerIdentity],
+        redoing: [UUID: SpeakerIdentity],
         restoreSheet: ShowCharacterSheet,
         redoSheet: ShowCharacterSheet,
         undoManager: UndoManager
@@ -749,8 +763,8 @@ extension AppModel {
         undoManager.registerUndo(withTarget: self) { [weak undoManager] model in
             let cues = model.fetchCues(for: jobUID)
             for cue in cues {
-                if let label = restoreLabels[cue.uid] {
-                    cue.sttSpeakerLabel = label
+                if let speaker = restoring[cue.uid] {
+                    (cue.sttSpeakerLabel, cue.sttRawSpeakerTag) = (speaker.label, speaker.rawTag)
                 }
             }
             if let preset = model.fetchPresets().first(where: { $0.uid == presetUID }) {
@@ -763,8 +777,8 @@ extension AppModel {
                 model.registerSpeakerBindingUndo(
                     jobUID: jobUID,
                     presetUID: presetUID,
-                    restoreLabels: redoLabels,
-                    redoLabels: restoreLabels,
+                    restoring: redoing,
+                    redoing: restoring,
                     restoreSheet: redoSheet,
                     redoSheet: restoreSheet,
                     undoManager: undoManager

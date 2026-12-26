@@ -238,6 +238,14 @@ public struct SubCompareSessionStore: Sendable {
         return try? load(id: latest.id)
     }
 
+    /// Whether there is any saved session, without reading one.
+    public var hasSessions: Bool {
+        guard (try? ProjectStorageLayout.checkDirectory(sessionsDirectory)) == true,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: sessionsDirectory.path)
+        else { return false }
+        return names.contains { UUID(uuidString: ($0 as NSString).deletingPathExtension) != nil && $0.lowercased().hasSuffix(".json") }
+    }
+
     public func listSummaries() -> [SubCompareSessionSummary] {
         guard (try? ProjectStorageLayout.checkDirectory(sessionsDirectory)) == true,
               let files = try? FileManager.default.contentsOfDirectory(

@@ -49,7 +49,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
     }
 
     private var effectiveUndoManager: UndoManager? {
-        parentUndoManager ?? model.mainUndoManager ?? environmentUndoManager
+        parentUndoManager ?? environmentUndoManager
     }
 
     @State private var selectedPresetUID: UUID? = nil
@@ -138,7 +138,7 @@ struct EpisodeSpeakerAssignmentSheet: View {
         .frame(width: LayoutMetric.sheetWide)
         .gridArea("speaker-assignment-sheet")
         .noInitialFocus()
-        .sheetUndoRouting(effectiveUndoManager, fallback: model.mainUndoManager)
+        .sheetUndoRouting(parentUndoManager: parentUndoManager)
         .onAppear {
             selectedPresetUID = job?.presetUID ?? presets.first?.uid
             rebuildMatches()

@@ -122,12 +122,14 @@ public struct PreExportQCIssue: Identifiable, Equatable, Codable, Sendable {
 public struct PreExportQCReport: Equatable, Codable, Sendable {
     public var issues: [PreExportQCIssue]
     public var fontCheckRan: Bool
+    /// Set when the task ended before every check ran. Such a report says nothing about the payload.
+    public var wasCancelled = false
 
     public var errorCount: Int { issues.count { $0.severity == .error } }
     public var warningCount: Int { issues.count { $0.severity == .warning } }
     public var infoCount: Int { issues.count { $0.severity == .info } }
     public var hasErrors: Bool { errorCount > 0 }
-    public var isClean: Bool { issues.isEmpty }
+    public var isClean: Bool { issues.isEmpty && !wasCancelled }
 
     public var presentCategories: [PreExportQCCategory] {
         PreExportQCCategory.allCases.filter { cat in issues.contains { $0.category == cat } }
@@ -216,7 +218,7 @@ public struct PreExportQCInput: Sendable {
     public var strictFontPassSamples: [RenderedInspectionSampleInput]?
     /// When `true` (e.g. MKV muxing or strict verification), unattached fonts that trigger fallback
     /// under `allowSystemFontFallback: false` are `.error`; when `false` (standalone sidecar without
-    /// attachment packaging), fallback without missing glyphs is `.warning` while missing glyphs stay `.error`.
+    /// attachment packaging), fallback is `.warning` while glyphs that an attached font lacks stay `.error`.
     public var requireSelfContainedFonts: Bool
 
     public init(
@@ -245,8 +247,15 @@ public enum PreExportQCEngine: Sendable {
     public static let maxEventsPerKaraokeLine = KaraokeAnimation.maxEventsPerLine
     public static let maxBlurPixels = KaraokeAnimation.maxBlur
 
+    /// Stops between two checks, and inside the long ones, when its task is cancelled. The report then has `wasCancelled`.
     public static func analyze(_ input: PreExportQCInput) -> PreExportQCReport {
         var issues: [PreExportQCIssue] = []
+        var cancelled: PreExportQCReport {
+            var report = PreExportQCReport()
+            report.wasCancelled = true
+            return report
+        }
+        if Task.isCancelled { return cancelled }
 
         // 1. Subtitle & Metadata Hygiene
         checkEmptyAndZeroDurationCues(in: input, issues: &issues)
@@ -255,10 +264,13 @@ public enum PreExportQCEngine: Sendable {
 
         // 2. Karaoke & libass Parity
         checkKaraokeOverlaps(in: input, issues: &issues)
+        if Task.isCancelled { return cancelled }
         checkSongBlockBudgetsAndParity(in: input, issues: &issues)
+        if Task.isCancelled { return cancelled }
         if let assScript = input.assScript, !assScript.isEmpty {
-            checkASSScriptParityAndBudget(assScript, cues: input.cues, issues: &issues)
+            checkASSScriptParityAndBudget(assScript, input: input, issues: &issues)
         }
+        if Task.isCancelled { return cancelled }
 
         // 3. Strict Font Attachments (`allowSystemFontFallback: false`)
         let fontCheckRan: Bool
@@ -547,20 +559,20 @@ public enum PreExportQCEngine: Sendable {
             }
 
             if !block.lines.isEmpty && !activeEffects.isEmpty {
-                var countsByLine: [UUID: Int] = [:]
-                for event in activeEffects {
-                    let mid = (event.startMs + event.endMs) / 2
-                    let owner = block.lines.min { lhs, rhs in
-                        let lDist = distanceFromInterval(mid, start: lhs.startMs, end: lhs.endMs)
-                        let rDist = distanceFromInterval(mid, start: rhs.startMs, end: rhs.endMs)
-                        return lDist < rDist
-                    }
-                    if let owner {
-                        countsByLine[owner.id, default: 0] += 1
-                    }
-                }
-                for line in block.lines {
-                    let count = countsByLine[line.id] ?? 0
+                let ledger = KaraokeBudgetLedger(
+                    activeEffects,
+                    lines: block.lines.map {
+                        // A template may write its rows in any style, so the style only settles what it can.
+                        KaraokeBudgetLedger.Line(
+                            style: $0.event.style, takesOtherStyles: true, actor: $0.event.actor,
+                            startMs: $0.startMs, endMs: $0.endMs
+                        )
+                    },
+                    reachMs: nil
+                )
+                let totals = ledger.totals
+                for (index, line) in block.lines.enumerated() {
+                    let count = totals[index]
                     if count > maxEventsPerKaraokeLine {
                         issues.append(
                             PreExportQCIssue(
@@ -590,92 +602,134 @@ public enum PreExportQCEngine: Sendable {
         }
     }
 
+    /// A row of a script as two parts of the app both know it.
+    private struct ScriptRow: Hashable {
+        var layer: Int
+        var startCs: Int
+        var endCs: Int
+        var text: String
+    }
+
     private static func checkASSScriptParityAndBudget(
         _ assScript: String,
-        cues: [PreExportQCCueInput],
+        input: PreExportQCInput,
         issues: inout [PreExportQCIssue]
     ) {
         let script = KaraokeScript(assScript)
-        let dialogueEvents: [KaraokeScriptEvent] = script.lines.compactMap { line in
-            if case .event(let event, _) = line, !event.isComment { return event }
+        let allEvents: [KaraokeScriptEvent] = script.lines.compactMap { line in
+            if case .event(let event, _) = line { return event }
             return nil
         }
-        guard !dialogueEvents.isEmpty else { return }
+        // The lines that a template was applied to say which styles are karaoke, and where one line ends.
+        let sources = allEvents.filter(\.isKaraokeSource)
+        let karaokeStyles = Set((sources.map(\.style) + input.importedKaraokeBlocks.flatMap(\.lines).map(\.event.style)).map { $0.lowercased() })
+        let karaokeEvents = allEvents.filter { !$0.isComment && isKaraokeOrFXEvent($0, karaokeStyles: karaokeStyles) }
+        guard !karaokeEvents.isEmpty, !Task.isCancelled else { return }
 
-        // 1. \blur <= 10 and zero vector \clip(m ...) inside \t(...)
-        auditEventsForLibassParity(dialogueEvents, sourceLabel: "ASS export", issues: &issues)
+        // 1. \blur <= 10 and zero vector \clip(m ...) inside \t(...). Dialogue and imported signs may do as they like.
+        auditEventsForLibassParity(karaokeEvents, sourceLabel: "ASS export", issues: &issues)
 
         // 2. <= 600 events/line for karaoke/fx events in the rendered ASS script
-        let karaokeEvents = dialogueEvents.filter(isKaraokeOrFXEvent)
-        guard karaokeEvents.count > maxEventsPerKaraokeLine else { return }
+        guard karaokeEvents.count > maxEventsPerKaraokeLine, !Task.isCancelled else { return }
 
-        // Group by normalized style so multi-track/duet songs don't falsely merge unrelated styles.
-        let byStyle = Dictionary(grouping: karaokeEvents) { $0.style.lowercased() }
-        for (styleKey, events) in byStyle.sorted(by: { $0.key < $1.key }) where events.count > maxEventsPerKaraokeLine {
-            // Check per-line buckets:
-            // (a) If cues with karaoke exist, map each event to nearest karaoke cue window.
-            let karaokeCues = cues.filter { !$0.isNoise && ($0.karaoke != nil || $0.song.isKaraoke) }
-            var reportedStyleBudget = false
+        // `checkSongBlockBudgetsAndParity` counted the rows of the Song Blocks already.
+        let offset = SubtitleTime.clamp(input.globalTimingOffsetMs)
+        let blockRows = Set(input.importedKaraokeBlocks.lazy.flatMap(\.shownEffects).map { event in
+            ScriptRow(layer: event.layer, startCs: centiseconds(event.startMs + offset), endCs: centiseconds(event.endMs + offset), text: event.text)
+        })
+        let events = blockRows.isEmpty ? karaokeEvents : karaokeEvents.filter {
+            !blockRows.contains(ScriptRow(layer: $0.layer, startCs: centiseconds($0.startMs), endCs: centiseconds($0.endMs), text: $0.text))
+        }
+        guard events.count > maxEventsPerKaraokeLine else { return }
 
-            if !karaokeCues.isEmpty {
-                var perCueCounts: [Int: Int] = [:]
-                for event in events {
-                    let mid = (event.startMs + event.endMs) / 2
-                    if let owner = karaokeCues.min(by: {
-                        distanceFromInterval(mid, start: $0.startMs, end: $0.endMs)
-                            < distanceFromInterval(mid, start: $1.startMs, end: $1.endMs)
-                    }), distanceFromInterval(mid, start: owner.startMs, end: owner.endMs) <= 2_500 {
-                        perCueCounts[owner.index, default: 0] += 1
-                    }
-                }
-                for cue in karaokeCues {
-                    let count = perCueCounts[cue.index] ?? 0
-                    if count > maxEventsPerKaraokeLine {
-                        reportedStyleBudget = true
-                        issues.append(
-                            PreExportQCIssue(
-                                id: "gate-budget-ass-cue-\(cue.index)-\(styleKey)",
-                                severity: .error,
-                                category: .karaokeEventBudget,
-                                title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                                detail: "Cue #\(cue.index) emits \(count) rendered ASS events (limit is \(maxEventsPerKaraokeLine) events/line for smooth libass playback).",
-                                fixHint: "Simplify stacked karaoke slots, particle counts, or gradient bands on cue #\(cue.index).",
-                                cueID: cue.id,
-                                cueIndex: cue.index,
-                                timecodeLabel: "\(formatShortTimecode(cue.startMs)) → \(formatShortTimecode(cue.endMs))",
-                                measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
-                                action: .jumpToCue(cueID: cue.id, cueIndex: cue.index)
-                            )
-                        )
-                    }
-                }
-            }
+        let cues = karaokeCues(of: input)
+        let ledger = KaraokeBudgetLedger(
+            events,
+            lines: cues.map { cue, style in
+                KaraokeBudgetLedger.Line(
+                    style: style, takesOtherStyles: style == nil, actor: ASSExporter.sanitizeEventName(cue.speakerLabel),
+                    startMs: max(0, SubtitleTime.clamp(cue.startMs) + offset), endMs: SubtitleTime.clamp(cue.endMs) + offset
+                )
+            } + sources.map {
+                KaraokeBudgetLedger.Line(style: $0.style, takesOtherStyles: true, actor: $0.actor, startMs: $0.startMs, endMs: $0.endMs)
+            },
+            reachMs: 2_500
+        )
+        guard !Task.isCancelled else { return }
 
-            if !reportedStyleBudget {
-                // (b) Sweep-line peak concurrent events + exact-window cluster count (catches raw/imported ASS lines).
-                let peak = peakClusterCount(in: events)
-                if peak.count > maxEventsPerKaraokeLine {
-                    let alreadyReportedForTime = issues.contains {
-                        $0.category == .karaokeEventBudget && $0.measuredValue == "\(peak.count) / \(maxEventsPerKaraokeLine)"
-                    }
-                    if !alreadyReportedForTime {
-                        issues.append(
-                            PreExportQCIssue(
-                                id: "gate-budget-ass-cluster-\(styleKey)-\(peak.startMs)",
-                                severity: .error,
-                                category: .karaokeEventBudget,
-                                title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
-                                detail: "Style “\(events.first?.style ?? styleKey)” peaks at \(peak.count) karaoke events in one line window around \(formatShortTimecode(peak.startMs)) (limit is \(maxEventsPerKaraokeLine)).",
-                                fixHint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.",
-                                timecodeLabel: "\(formatShortTimecode(peak.startMs)) → \(formatShortTimecode(peak.endMs))",
-                                measuredValue: "\(peak.count) / \(maxEventsPerKaraokeLine)",
-                                action: .openKaraokeWorkspace
-                            )
-                        )
-                    }
-                }
+        for (entry, count) in ledger.counts.sorted(by: { ($0.key.line, $0.key.style) < ($1.key.line, $1.key.style) })
+        where count > maxEventsPerKaraokeLine {
+            if cues.indices.contains(entry.line) {
+                let cue = cues[entry.line].cue
+                issues.append(
+                    PreExportQCIssue(
+                        id: "gate-budget-ass-cue-\(cue.index)-\(entry.style)",
+                        severity: .error,
+                        category: .karaokeEventBudget,
+                        title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
+                        detail: "Cue #\(cue.index) emits \(count) rendered ASS events (limit is \(maxEventsPerKaraokeLine) events/line for smooth libass playback).",
+                        fixHint: "Simplify stacked karaoke slots, particle counts, or gradient bands on cue #\(cue.index).",
+                        cueID: cue.id,
+                        cueIndex: cue.index,
+                        timecodeLabel: "\(formatShortTimecode(cue.startMs)) → \(formatShortTimecode(cue.endMs))",
+                        measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
+                        action: .jumpToCue(cueID: cue.id, cueIndex: cue.index)
+                    )
+                )
+            } else {
+                let line = sources[entry.line - cues.count]
+                issues.append(
+                    PreExportQCIssue(
+                        id: "gate-budget-ass-line-\(entry.style)-\(line.startMs)-\(entry.line)",
+                        severity: .error,
+                        category: .karaokeEventBudget,
+                        title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
+                        detail: "“\(CueKaraoke(sourceText: line.text).text.prefix(40))” emits \(count) rendered ASS events (limit is \(maxEventsPerKaraokeLine) events/line for smooth libass playback).",
+                        fixHint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.",
+                        timecodeLabel: "\(formatShortTimecode(line.startMs)) → \(formatShortTimecode(line.endMs))",
+                        measuredValue: "\(count) / \(maxEventsPerKaraokeLine)",
+                        action: .openKaraokeWorkspace
+                    )
+                )
             }
         }
+
+        // 3. Rows of imported `.ass` lines that nobody in the app knows: only how close they are says what one line is.
+        let strays = Dictionary(grouping: ledger.strays) { KaraokeBudgetLedger.styleKey($0.style) }
+        for (styleKey, events) in strays.sorted(by: { $0.key < $1.key }) where events.count > maxEventsPerKaraokeLine {
+            let peak = peakClusterCount(in: events)
+            guard peak.count > maxEventsPerKaraokeLine else { continue }
+            issues.append(
+                PreExportQCIssue(
+                    id: "gate-budget-ass-cluster-\(styleKey)-\(peak.startMs)",
+                    severity: .error,
+                    category: .karaokeEventBudget,
+                    title: "Karaoke line exceeds \(maxEventsPerKaraokeLine)-event budget",
+                    detail: "Style “\(events.first?.style ?? styleKey)” peaks at \(peak.count) karaoke events in one line window around \(formatShortTimecode(peak.startMs)) (limit is \(maxEventsPerKaraokeLine)).",
+                    fixHint: "Reduce particle counts, gradient bands, or template loop iterations in Karaoke.",
+                    timecodeLabel: "\(formatShortTimecode(peak.startMs)) → \(formatShortTimecode(peak.endMs))",
+                    measuredValue: "\(peak.count) / \(maxEventsPerKaraokeLine)",
+                    action: .openKaraokeWorkspace
+                )
+            )
+        }
+    }
+
+    /// The karaoke cues that the script draws, in its order, with the name of their style there. Nil for a cue that is only
+    /// tagged as karaoke: what an imported effect draws for it can have any style.
+    private static func karaokeCues(of input: PreExportQCInput) -> [(cue: PreExportQCCueInput, style: String?)] {
+        let cues = input.cues.filter { !$0.isNoise && ($0.karaoke != nil || $0.song.isKaraoke) }
+            .sorted { ($0.startMs, $0.endMs, $0.index) < ($1.startMs, $1.endMs, $1.index) }
+        var exported = cues.enumerated().map { offset, cue in
+            ExportableSubtitleCue(
+                index: offset, startMs: cue.startMs, endMs: cue.endMs, zone: cue.zone, text: cue.text, isTypeset: cue.isTypeset,
+                isSign: cue.isSign, song: cue.song, karaoke: cue.karaoke
+            )
+        }
+        // A Song Block draws these lines instead.
+        if !input.importedKaraokeBlocks.isEmpty { exported = ImportedKaraokeExport.uncovered(exported, by: input.importedKaraokeBlocks) }
+        let names = CueKaraokeStyles(exported, playResX: 1920, playResY: 1080, marginLR: 0, marginV: 0)
+        return exported.map { line in (cues[line.index], line.shownKaraoke.map { names.name(of: $0.style) }) }
     }
 
     private static func auditEventsForLibassParity(
@@ -691,6 +745,7 @@ public enum PreExportQCEngine: Sendable {
         var firstVectorClipEvent: (event: KaraokeScriptEvent, snippet: String)? = nil
 
         for event in events {
+            if Task.isCancelled { return }
             for block in overrideBlocks(in: event.text) {
                 // Check \blur and \be limits (0...10)
                 for match in block.matches(of: /\\(?:blur|be)(-?[\d.]+)/) {
@@ -768,6 +823,10 @@ public enum PreExportQCEngine: Sendable {
             var firstTimestampMs: Int
         }
 
+        // libass found these among the attachments, so a glyph that is missing there is missing for every viewer.
+        let attached = Set(strictSamples.lazy.flatMap(\.fontDiagnostics).filter {
+            $0.confidence == .authoritativeLibass && !$0.isFallback && $0.resolvedFont?.isEmpty == false
+        }.map { $0.requestedFont.lowercased() })
         var failuresByKey: [String: FontFailure] = [:]
 
         for sample in strictSamples {
@@ -802,10 +861,11 @@ public enum PreExportQCEngine: Sendable {
         for key in failuresByKey.keys.sorted() {
             let fail = failuresByKey[key]!
             let hasMissingGlyphs = !fail.missingCharacters.isEmpty
-            let severity: PreExportQCSeverity = (requireSelfContainedFonts || hasMissingGlyphs) ? .error : .warning
+            let lacksGlyphs = hasMissingGlyphs && attached.contains(key)
+            let severity: PreExportQCSeverity = requireSelfContainedFonts || lacksGlyphs ? .error : .warning
 
             var detailParts: [String] = []
-            if fail.isFallback || (fail.resolvedFont?.isEmpty ?? true) {
+            if !lacksGlyphs, fail.isFallback || (fail.resolvedFont?.isEmpty ?? true) {
                 detailParts.append("not resolved from exported font attachments (allowSystemFontFallback: false)")
             }
             if hasMissingGlyphs {
@@ -818,9 +878,11 @@ public enum PreExportQCEngine: Sendable {
                     id: "gate-font-\(key)",
                     severity: severity,
                     category: .fontAttachments,
-                    title: "Missing font attachment: \(fail.requestedFont)",
+                    title: "\(lacksGlyphs ? "Missing letters in font" : "Missing font attachment"): \(fail.requestedFont)",
                     detail: "“\(fail.requestedFont)” \(detailParts.joined(separator: "; ")).",
-                    fixHint: "Attach the .ttf/.otf font file in Export > Mastering / Muxing or inspect Font Portability.",
+                    fixHint: lacksGlyphs
+                        ? "Use a font that has these letters for this text, or change the text."
+                        : "Attach the .ttf/.otf font file in Export > Mastering / Muxing or inspect Font Portability.",
                     timecodeLabel: formatShortTimecode(fail.firstTimestampMs),
                     measuredValue: hasMissingGlyphs ? "\(fail.missingCharacters.count) missing glyphs" : "Unattached",
                     action: .openFontPortability
@@ -831,20 +893,21 @@ public enum PreExportQCEngine: Sendable {
 
     // MARK: - Parsing Helpers
 
-    private static func isKaraokeOrFXEvent(_ event: KaraokeScriptEvent) -> Bool {
+    /// A `\p1` drawing alone is no karaoke: the masks and shapes of imported signs are drawings as well.
+    private static func isKaraokeOrFXEvent(_ event: KaraokeScriptEvent, karaokeStyles: Set<String>) -> Bool {
         if event.isGenerated { return true }
         let styleLower = event.style.lowercased()
         if styleLower.contains("karaoke") || styleLower == "op" || styleLower == "ed"
             || styleLower.hasPrefix("op ") || styleLower.hasPrefix("ed ")
             || styleLower.hasPrefix("op-") || styleLower.hasPrefix("ed-")
+            || karaokeStyles.contains(styleLower)
         {
             return true
         }
-        if event.text.contains(#/\\(?:k[fo]?|K)\d/#) || event.text.contains(#/\\p[1-9]/#) {
-            return true
-        }
-        return false
+        return event.text.contains(#/\\(?:k[fo]?|K)\d/#)
     }
+
+    private static func centiseconds(_ ms: Int) -> Int { (max(0, SubtitleTime.clamp(ms)) + 5) / 10 }
 
     private static func peakClusterCount(in events: [KaraokeScriptEvent]) -> (count: Int, startMs: Int, endMs: Int) {
         let sorted = events.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
@@ -903,12 +966,6 @@ public enum PreExportQCEngine: Sendable {
         }
 
         return (bestCount, bestStart, bestEnd)
-    }
-
-    private static func distanceFromInterval(_ value: Int, start: Int, end: Int) -> Int {
-        if value < start { return start - value }
-        if value > end { return value - end }
-        return 0
     }
 
     /// Extracts `{...}` override blocks from an ASS dialogue text field.

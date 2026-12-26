@@ -5,6 +5,62 @@ import SwiftUI
 
 // MARK: - 19s Unified Pre-Export & Karaoke QC Runner + Card
 
+/// 19z: what the gate knows about the payload on screen. Export waits until the report is about exactly that payload.
+struct PreExportQCGate: Equatable {
+    enum Phase: Equatable {
+        case notChecked
+        case running
+        case checked
+        /// The check itself ended with an error, so nothing is known about the payload.
+        case failed(String)
+    }
+
+    /// Everything that a report depends on.
+    struct Key: Equatable {
+        var revision: UInt64?
+        var offsetMs: Int
+        var scriptHash: Int
+        var usesASSRendering: Bool
+        var requiresAttachedFonts: Bool
+        var fontPaths: [String]
+    }
+
+    private(set) var phase = Phase.notChecked
+    private(set) var report = PreExportQCReport()
+    private(set) var checkedKey: Key?
+    /// The user lets the export run in spite of the errors on screen, or of a check that failed.
+    var isOverridden = false
+
+    /// The payload is about to change. The last report stays on screen, but it opens nothing.
+    mutating func invalidate() { phase = .notChecked }
+
+    mutating func start() { phase = .running }
+
+    mutating func finish(_ report: PreExportQCReport, for key: Key?) {
+        // An override is for the issues that the user saw.
+        if !report.hasErrors || Set(report.issues.map(\.id)) != Set(self.report.issues.map(\.id)) || isFailed { isOverridden = false }
+        (self.report, checkedKey, phase) = (report, key, .checked)
+    }
+
+    /// - Parameter key: Nil when there was no payload to check, because it could not be made.
+    mutating func fail(_ message: String, for key: Key?) {
+        if phase != .failed(message) { isOverridden = false }
+        (report, checkedKey, phase) = (PreExportQCReport(), key, .failed(message))
+    }
+
+    /// - Parameter key: Of the payload that an export would write now. Nil while it is being made.
+    func allowsExport(of key: Key?) -> Bool {
+        guard checkedKey == key else { return false }
+        return switch phase {
+        case .notChecked, .running: false
+        case .checked: key != nil && (!report.hasErrors || isOverridden)
+        case .failed: isOverridden
+        }
+    }
+
+    private var isFailed: Bool { if case .failed = phase { true } else { false } }
+}
+
 /// Off-`@MainActor` runner feeding `PsychoFrameTools.inspectASS(..., allowSystemFontFallback: false)`
 /// into `PreExportQCEngine.analyze(_:)`.
 nonisolated enum PreExportQCRunner: Sendable {
@@ -19,19 +75,23 @@ nonisolated enum PreExportQCRunner: Sendable {
         fontPaths: [String],
         requireSelfContainedFonts: Bool,
         runStrictFontPass: Bool = true
-    ) async -> PreExportQCReport {
+    ) async throws -> PreExportQCReport {
         var strictSamples: [RenderedInspectionSampleInput]? = nil
         if runStrictFontPass, let assScript, !assScript.isEmpty {
-            let sources = RenderedSubtitleQCEngine.loadFontSources(from: fontPaths)
-            strictSamples = try? await RenderedSubtitleQCEngine.collectSamplesWithPsychoFrame(
-                script: assScript,
+            // One sample for each pair of a style and a font, however many events the script has.
+            guard let probe = PreExportFontProbe(ass: assScript) else { throw CancellationError() }
+            strictSamples = probe.samples.isEmpty ? [] : try await RenderedSubtitleQCEngine.collectSamplesWithPsychoFrame(
+                script: probe.script,
                 canvasWidth: canvasWidth,
                 canvasHeight: canvasHeight,
-                fontSources: sources,
-                times: .midpoints,
+                fontSources: RenderedSubtitleQCEngine.loadFontSources(from: fontPaths),
+                times: .timestamps(probe.samples.map { RationalTime(rawPTS: Int64($0.probeMs), timebase: Rational(1, 1_000)) }),
                 allowSystemFontFallback: false
-            )
-            if Task.isCancelled { return PreExportQCReport() }
+            ).map { sample in
+                var sample = sample
+                sample.timestampMs = probe.shownMs(atProbeMs: sample.timestampMs)
+                return sample
+            }
         }
         let input = PreExportQCInput(
             cues: cues,
@@ -41,7 +101,9 @@ nonisolated enum PreExportQCRunner: Sendable {
             strictFontPassSamples: strictSamples,
             requireSelfContainedFonts: requireSelfContainedFonts
         )
-        return PreExportQCEngine.analyze(input)
+        let report = PreExportQCEngine.analyze(input)
+        if report.wasCancelled { throw CancellationError() }
+        return report
     }
 }
 
@@ -49,12 +111,13 @@ nonisolated enum PreExportQCRunner: Sendable {
 /// Warnings allow proceeding immediately; errors clearly explain what to fix with one-click jump/fix
 /// actions and an explicit safe override toggle.
 struct PreExportQCGateCard: View {
-    let report: PreExportQCReport
-    let isScanning: Bool
+    @Binding var gate: PreExportQCGate
     let isExporting: Bool
     @Binding var isExpanded: Bool
-    @Binding var allowOverrideErrors: Bool
     let onAction: (PreExportQCFixAction) -> Void
+
+    private var report: PreExportQCReport { gate.report }
+    private var isScanning: Bool { gate.phase == .running || gate.phase == .notChecked }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -67,7 +130,9 @@ struct PreExportQCGateCard: View {
                 tip: OnboardingTips.preExportQCGate,
                 guideChapter: .preExportQCArchivesBackups
             )
-            if report.isClean && !isScanning {
+            if case .failed(let message) = gate.phase {
+                failedRow(message)
+            } else if report.isClean && gate.phase == .checked {
                 HStack(spacing: Space.sm) {
                     StatusBadge(
                         title: "Pre-Export & Karaoke QC Passed",
@@ -94,7 +159,7 @@ struct PreExportQCGateCard: View {
                         if isScanning {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Verifying strict font attachments…")
+                            Text(gate.phase == .notChecked ? "Waiting for the export preview…" : "Checking the export…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -148,7 +213,7 @@ struct PreExportQCGateCard: View {
                     HStack(spacing: Space.sm) {
                         Toggle(
                             "Override \(errCount) QC \(errCount == 1 ? "error" : "errors") and allow export anyway",
-                            isOn: $allowOverrideErrors
+                            isOn: $gate.isOverridden
                         )
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
@@ -164,16 +229,38 @@ struct PreExportQCGateCard: View {
         .background(Surface.card, in: shape)
         .overlay(
             shape.strokeBorder(
-                errCount > 0 ? Surface.danger.opacity(0.45)
+                errCount > 0 || isFailed ? Surface.danger.opacity(0.45)
                     : (warnCount > 0 ? Surface.warning.opacity(0.45) : Surface.hairline),
                 lineWidth: 1
             )
         )
     }
 
+    private var isFailed: Bool { if case .failed = gate.phase { true } else { false } }
+
+    private func failedRow(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(spacing: Space.sm) {
+                StatusBadge(title: "Pre-Export & Karaoke QC Failed", symbol: "exclamationmark.octagon.fill", tone: .error)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(message)
+                Spacer(minLength: Space.xs)
+                infoPopover
+            }
+            Toggle("Export without this check", isOn: $gate.isOverridden)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .disabled(isExporting)
+                .help("The check could not run, so nobody knows whether fonts or lines are missing. Change a setting above to run it again, or check this box to export anyway.")
+        }
+    }
+
     private func collapsedTitle(err: Int, warn: Int, info: Int) -> String {
-        if isScanning && report.isClean {
-            return "Pre-Export & Karaoke QC — Checking payload…"
+        if isScanning && report.issues.isEmpty {
+            return gate.phase == .notChecked ? "Pre-Export & Karaoke QC — Not Checked Yet" : "Pre-Export & Karaoke QC — Checking payload…"
         }
         var parts: [String] = []
         if err > 0 { parts.append("\(err) \(err == 1 ? "Error" : "Errors")") }

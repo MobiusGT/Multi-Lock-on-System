@@ -16,6 +16,13 @@ struct CueEditState: Equatable {
 
     var uid: UUID { record.uid }
 
+    /// The same cue apart from its number, which changes when a line somewhere before it comes or goes.
+    func isUnchanged(from other: Self) -> Bool {
+        var numbered = record
+        numbered.index = other.record.index
+        return numbered == other.record && crop == other.crop && bounds == other.bounds
+    }
+
     func makeCue() -> SubtitleCue {
         let cue = SubtitleCue(archived: record)
         cue.effectiveCropRectJSON = crop

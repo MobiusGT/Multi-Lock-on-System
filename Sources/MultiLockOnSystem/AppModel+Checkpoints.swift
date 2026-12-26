@@ -862,7 +862,7 @@ extension CheckpointCueSnapshot {
             secondaryText: cue.secondaryText, isItalic: cue.isItalic, zone: ZoneKind(rawValue: cue.zoneRaw) ?? .bottom,
             isTypeset: cue.isTypeset, isNoise: cue.isNoise, isVerified: cue.isVerified,
             textApproved: cue.userApprovedText, timingApproved: cue.userApprovedTiming, speakerLabel: cue.sttSpeakerLabel,
-            textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming, isSign: cue.isTaggedSign,
+            rawSpeakerTag: cue.sttRawSpeakerTag, textModified: cue.userModifiedText, timingModified: cue.userModifiedTiming, isSign: cue.isTaggedSign,
             signComment: cue.signComment, song: cue.song, frameTiming: cue.frameTiming,
             karaoke: cue.karaoke
         )
@@ -894,6 +894,7 @@ extension SubtitleCue {
         karaoke = cue.karaoke
         frameTiming = cue.frameTiming
         sttSpeakerLabel = cue.speakerLabel ?? ""
+        sttRawSpeakerTag = cue.rawSpeakerTag ?? MOSSSpeakerMappingEngine.canonicalSource(for: sttSpeakerLabel) ?? ""
         userApprovedText = cue.textApproved
         userApprovedTiming = cue.timingApproved
         userModifiedText = cue.textModified
@@ -918,6 +919,8 @@ extension SubtitleCue {
             isVerified = snapshot.isVerified
             userApprovedText = snapshot.textApproved
             userModifiedText = snapshot.textModified
+            // A checkpoint from before 19z says nothing about the tag, so the one of the line stays.
+            if let tag = snapshot.rawSpeakerTag { sttRawSpeakerTag = tag }
             sttSpeakerLabel = snapshot.speakerLabel ?? ""
         }
         if timing {

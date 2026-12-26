@@ -41,7 +41,8 @@ let package = Package(
         ),
         .testTarget(
             name: "MultiLockOnSystemKitTests",
-            dependencies: ["MultiLockOnSystemKit"]
+            dependencies: ["MultiLockOnSystemKit"],
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "MultiLockOnSystemTests",

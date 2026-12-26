@@ -240,6 +240,15 @@ extension ExportContext {
             )
             : []
 
+        /// The cues of one written track, without the repeats that `.srt` and `.vtt` leave out.
+        func writtenCueCount(_ cues: [ExportableSubtitleCue], srt: Bool) -> Int {
+            SubtitleExporter.writtenCueCount(
+                SubtitleExporter.preparedCues(cues, cleanup: request.options.cleanup),
+                drawsASS: exportsASS || exportsSUP, srt: srt, vtt: exportsVTT,
+                timingOffsetMs: request.options.assStyle.globalTimingOffsetMs
+            )
+        }
+
         var outcome: ExportOutcome
         if usesCustomBuilder {
             let builtTracks = try SubtitleTrackBuilderEngine.buildTracks(
@@ -344,10 +353,7 @@ extension ExportContext {
             }
             var result = resultBase
             let primaryTrack = builtTracks.first(where: \.isDefault) ?? builtTracks[0]
-            result.exportedCueCount = SubtitleExporter.preparedCues(
-                primaryTrack.cues,
-                cleanup: request.options.cleanup
-            ).count
+            result.exportedCueCount = writtenCueCount(primaryTrack.cues, srt: exportsSRT)
             outcome = ExportOutcome(result: result, builtTrackSidecars: builtSidecars)
         } else if let analysis = (mastering.dualHonorifics && (exportsASS || exportsVTT || exportsSUP)
             ? try mastering.honorificsEngine.analyze(request.table.honorifics) : nil),
@@ -420,8 +426,7 @@ extension ExportContext {
                     sidecars.append(.init(track: rendered.track, url: url, fileExtension: "sup"))
                 }
             }
-            result.exportedCueCount = SubtitleExporter.preparedCues(analysis.tracks[0].cues,
-                                                                     cleanup: request.options.cleanup).count
+            result.exportedCueCount = writtenCueCount(analysis.tracks[0].cues, srt: false)
             outcome = ExportOutcome(result: result, sidecars: sidecars)
         } else if exportsSUP {
             try preflight()

@@ -1794,6 +1794,20 @@ Acceptance:
 - [unit] `Milestone19xAppTests`, `KaraokeAnimeGenreAppTests`, `KaraokeLibraryUITests`: `KaraokeFilterPills` groups the four `19t` categories into **Iconic VFX** and the four `19x` categories into **Themed Packs**; `KaraokeIconChooser` exposes all 4 thematic guide categories while preserving `LayoutMetric.karaokeCardsHeight == 320`; `KaraokeThematicFXRow` and `KaraokeEffectBrowser` support collapsible controls, keyword search, atomic `⌘Z` undo, `CueLockFlags.text` protection, and zero UI state in `Models.swift`.
 Status: done
 
+### S-142: Audit Fixes for Data Safety, Export QC Gate, Onboarding, MOSS Speakers & Review Undo (`19z`)
+As a subtitler with weeks of work in one library, I want a damaged or missing store to always come back from my own files or the latest valid backup, an Export check that is about exactly what I export and raises no false alarms, an onboarding that never touches my work, speaker names that survive new runs, splits and checkpoints, and `⌘Z` that only changes what I can see, so that nothing is lost or blocked without a reason.
+Checkpoint: `19z`
+Screens: Export, Sub Review, Karaoke, Welcome, MLS Field Guide, **Find & Replace**, **Checkpoints**
+Depends: S-135, S-138
+Acceptance:
+- [unit] `Milestone19zKitTests` (`B-01`, `B-18`): when nothing opens, the original files are back at their place and the first error is thrown. A launch that ended in a recovery is wound back, a missing store comes from the latest valid backup, and a launch that recovers drops no backup. Only the new backup is validated, and `.staging-*` folders older than ten minutes go.
+- [unit] `Milestone19zKitTests`, `Milestone19zAppTests` (`B-02` to `B-06`, `B-21`, `B-22`): events belong to a line by style, actor and row before time, and only events of no line are counted as a cluster. `\blur` limits hold for karaoke and `fx` rows only. **Export** waits for a report about the same script, fonts and settings, and an override ends with other issues. A font that is not attached is an error only where the file has to carry it, each pair of style and font is asked for once, and the check can be cancelled.
+- [unit] `Milestone19zAppTests` (`B-07`, `B-08`, `B-23`, `B-24`): *Rooftop Signal* keeps changed and deleted songs, leaves a video or lyrics on the Karaoke page alone, and Welcome stays away from libraries with presets, comparisons or a recovery. **MLS Field Guide** from Welcome counts as seen.
+- [unit] `Milestone19zKitTests`, `Milestone19zAppTests` (`B-09` to `B-11`, `B-28`): a Stage 2.5 run replaces every raw tag and gives speakers their saved names again, `S01 / S02` maps both, mapped vocalists join the singers of a line without touching its syllables, and tags survive splits, checkpoints and the Voice Bank.
+- [unit] `Milestone19zKitTests`, `HonorificsExportTests`, golden `ASSExporter` suites (`B-17`, `B-19`): the lexicon is a tracked fixture, `.srt` and `.vtt` merge only repeats that overlap, in one pass, and Export says how many cues the file has. `.ass` stays byte for byte the same.
+- [unit] `Milestone19zAppTests` (`B-20`, `A-07`, `A-09`, `A-10`): `⌘Z` in a sheet reaches the window behind it only when the sheet passes `parentUndoManager`. **Undo** in the season banner leaves lines alone that somebody changed or locked since. A nudge is one `⌘Z` step with redo, and Combine keeps syllables at their sound.
+Status: done
+
 ---
 
 ## Seed Data

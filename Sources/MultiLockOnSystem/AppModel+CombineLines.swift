@@ -66,7 +66,9 @@ extension SubtitleCue {
         let parts = [self, next].sorted { $0.startMs < $1.startMs }
         let original = Self.speech(\.sttOriginal, in: parts), romanized = Self.speech(\.sttRomanized, in: parts)
         let english = Self.speech(\.sttEnglish, in: parts)
-        startMs = min(startMs, next.startMs)
+        let delta = min(startMs, next.startMs) - startMs
+        startMs += delta
+        keepSyllablesInPlace(startMovedBy: delta)
         endMs = max(endMs, next.endMs)
         sttOriginal = original
         sttRomanized = romanized

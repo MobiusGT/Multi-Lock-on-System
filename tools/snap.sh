@@ -28,6 +28,8 @@ mkdir -p "$base"
 store="$base/MultiLockOnSystem-test.store"
 shots="$base/MultiLockOnSystem-shots"
 rm -f "$store" "$store-shm" "$store-wal"
+# The app restores a missing store from its backups, so the ones of the last run go too.
+rm -rf "$base/Backups/swiftdata"
 rm -rf "$shots"
 export APP_STORE="$store" APP_SEED=1 APP_SNAPSHOT="$shots"
 run_isolated_app "$@"

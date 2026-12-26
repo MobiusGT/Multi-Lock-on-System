@@ -45,10 +45,11 @@ struct ContentView: View {
                                 tone: .warning,
                                 actionTitle: "Dismiss",
                                 actionHelp: "Dismiss this database recovery notice",
-                                secondaryActionTitle: "Show Preserved Copy",
+                                secondaryActionTitle: recovery.quarantine == nil ? nil : "Show Preserved Copy",
                                 secondaryActionHelp: "Reveal the untouched quarantined database files in Finder",
                                 secondaryAction: {
-                                    NSWorkspace.shared.activateFileViewerSelecting([recovery.quarantine.quarantinedDirectoryURL])
+                                    guard let quarantine = recovery.quarantine else { return }
+                                    NSWorkspace.shared.activateFileViewerSelecting([quarantine.quarantinedDirectoryURL])
                                 },
                                 action: {
                                     model.swiftDataRecoveryOutcome = nil

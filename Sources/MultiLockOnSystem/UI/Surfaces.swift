@@ -279,9 +279,10 @@ extension View {
     }
 
     /// The same behind the content of a sheet, with modal `⌘Z` / `⇧⌘Z` undo routing.
-    func sheetCanvas(undoManager: UndoManager? = nil) -> some View {
+    /// - Parameter parentUndoManager: The history of the window behind the sheet, only for a sheet that writes its own changes there.
+    func sheetCanvas(parentUndoManager: UndoManager? = nil) -> some View {
         modifier(WorkspaceCanvas(color: Surface.sheet))
-            .sheetUndoRouting(undoManager)
+            .sheetUndoRouting(parentUndoManager: parentUndoManager)
     }
 }
 

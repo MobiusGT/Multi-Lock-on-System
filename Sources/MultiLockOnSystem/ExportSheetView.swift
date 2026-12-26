@@ -65,10 +65,8 @@ struct ExportSheetView: View {
     @State private var showQCDetails: Bool = false
     @State private var qcFixableCount = 0
     @State private var hygieneReport = SubtitleHygieneReport()
-    @State private var preExportGateReport = PreExportQCReport()
-    @State private var isRunningGateQC = false
+    @State private var preExportGate = PreExportQCGate()
     @State private var showGateQCDetails = false
-    @State private var allowExportWithGateQCErrors = false
     @State private var speakerMappingRequest: EpisodeSpeakerAssignmentRequest?
     @State private var qcFixRequest: QCFixItRequest?
     @State private var renderedQCRequest: RenderedSubtitleQCSheetRequest?
@@ -218,11 +216,9 @@ struct ExportSheetView: View {
                         }
                         preflightSection
                         PreExportQCGateCard(
-                            report: preExportGateReport,
-                            isScanning: isRunningGateQC,
+                            gate: $preExportGate,
                             isExporting: exportTask != nil,
                             isExpanded: $showGateQCDetails,
-                            allowOverrideErrors: $allowExportWithGateQCErrors,
                             onAction: handleGateQCAction
                         )
                         preExportQCSection
@@ -309,12 +305,13 @@ struct ExportSheetView: View {
         }
         .frame(width: LayoutMetric.sheetWide, height: 584) // grid: ok modal sheet proportion
         .noInitialFocus()
-        .sheetUndoRouting(mainUndoManager ?? undoManager, fallback: model.mainUndoManager)
+        .sheetUndoRouting(parentUndoManager: mainUndoManager)
         .onAppear { model.flushPendingCueEdits() }
         .task(id: model.exportRevision) { await loadContext() }
         .task(id: PreflightKey(revision: loadedRevision, style: styleDraft, cleanup: cleanup,
                                ass: usesASSRendering, inject: injectOPEDTemplates, karaoke: includesKaraoke)) {
             preflight = nil
+            preExportGate.invalidate()
             copiedSummary = false
             guard let context else { return }
             do {
@@ -326,7 +323,9 @@ struct ExportSheetView: View {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
+                preExportGate.fail("The export preview could not be made.", for: nil)
             }
         }
         .task(id: HonorificsKey(revision: loadedRevision, policy: honorificsPolicy,
@@ -354,16 +353,7 @@ struct ExportSheetView: View {
             guard preflight?.styleNames != nil else { return }
             await refreshQCReport()
         }
-        .task(id: GateQCKey(
-            revision: loadedRevision,
-            offsetMs: styleDraft.globalTimingOffsetMs,
-            renderedASSHash: preflight?.renderedASS?.hashValue ?? 0,
-            exportsASS: usesASSRendering,
-            requiresSelfContainedFonts: !format.isStandalone && (format == .mkv || alsoMuxMKV),
-            fontCount: muxFontPaths.count
-        )) {
-            await refreshPreExportGateQC()
-        }
+        .task(id: gateKey) { await refreshPreExportGateQC() }
         .sheet(item: $speakerMappingRequest) { request in
             EpisodeSpeakerAssignmentSheet(request: request, parentUndoManager: mainUndoManager ?? undoManager)
                 .sheetCanvas()
@@ -1381,50 +1371,50 @@ struct ExportSheetView: View {
         hygieneReport = hygiene
     }
 
-    private struct GateQCKey: Equatable {
-        let revision: UInt64?
-        let offsetMs: Int
-        let renderedASSHash: Int
-        let exportsASS: Bool
-        let requiresSelfContainedFonts: Bool
-        let fontCount: Int
+    /// What an export would write now. Nil until the preview of these settings is there.
+    private var gateKey: PreExportQCGate.Key? {
+        guard let preflight, context != nil else { return nil }
+        let isMuxing = !format.isStandalone && (format == .mkv || alsoMuxMKV)
+        return PreExportQCGate.Key(
+            revision: loadedRevision,
+            offsetMs: styleDraft.globalTimingOffsetMs,
+            scriptHash: preflight.scriptHash,
+            usesASSRendering: usesASSRendering,
+            // Collect Fonts attaches what is missing during the export.
+            requiresAttachedFonts: isMuxing && !(masteringAvailable && masterCollectFonts),
+            fontPaths: muxFontPaths
+        )
     }
 
     private func refreshPreExportGateQC() async {
-        guard let context else {
-            preExportGateReport = PreExportQCReport()
-            isRunningGateQC = false
-            return
-        }
-        let revision = loadedRevision
+        guard let context, let key = gateKey else { return }
         let cues: [PreExportQCCueInput] = zip(context.table.cues, context.table.inputs).map { cue, input in
             PreExportQCCueInput(id: input.id, exportable: cue)
         }
         let assScript = usesASSRendering ? preflight?.renderedASS : nil
-        let importedBlocks = context.options.importedKaraoke
-        let offsetMs = styleDraft.globalTimingOffsetMs
+        // SRT and VTT have the words of a song, but nothing of its effect.
+        let importedBlocks = usesASSRendering ? context.options.importedKaraoke : []
         let width = context.options.videoWidth
         let height = context.options.videoHeight
-        let fontPaths = muxFontPaths + context.fontDirectories
-        let requireFonts = !format.isStandalone && (format == .mkv || alsoMuxMKV)
 
-        isRunningGateQC = assScript != nil
-        let report = await PreExportQCRunner.evaluate(
-            cues: cues,
-            assScript: assScript,
-            importedKaraokeBlocks: importedBlocks,
-            globalTimingOffsetMs: offsetMs,
-            canvasWidth: width,
-            canvasHeight: height,
-            fontPaths: fontPaths,
-            requireSelfContainedFonts: requireFonts,
-            runStrictFontPass: assScript != nil
-        )
-        guard !Task.isCancelled, revision == loadedRevision else { return }
-        preExportGateReport = report
-        isRunningGateQC = false
-        if !report.hasErrors {
-            allowExportWithGateQCErrors = false
+        preExportGate.start()
+        do {
+            let report = try await PreExportQCRunner.evaluate(
+                cues: cues,
+                assScript: assScript,
+                importedKaraokeBlocks: importedBlocks,
+                globalTimingOffsetMs: key.offsetMs,
+                canvasWidth: width,
+                canvasHeight: height,
+                fontPaths: key.fontPaths,
+                requireSelfContainedFonts: key.requiresAttachedFonts,
+                runStrictFontPass: assScript != nil
+            )
+            guard !Task.isCancelled, key == gateKey else { return }
+            preExportGate.finish(report, for: key)
+        } catch {
+            guard !Task.isCancelled, key == gateKey else { return }
+            preExportGate.fail(error.localizedDescription, for: key)
         }
     }
 
@@ -2951,13 +2941,19 @@ struct ExportSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(focusedField == nil ? .defaultAction : nil)
-            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && !includePGSSUP && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true) || (preExportGateReport.hasErrors && !allowExportWithGateQCErrors))
-            .help(preExportGateReport.hasErrors && !allowExportWithGateQCErrors
-                  ? "Resolve Pre-Export & Karaoke QC errors above or enable the override checkbox to export anyway"
-                  : "Write selected subtitle files to the destination folder (Return)")
+            .disabled(exportTask != nil || loadedRevision != model.exportRevision || !hasExportTarget || (!format.isStandalone && !includeSRT && !includeASS && !includeVTT && !includePGSSUP && (!includeReleaseNotes || alsoMuxMKV)) || (liveExportPlan?.hasBlockingCollisions == true) || !preExportGate.allowsExport(of: gateKey))
+            .help(exportHelp)
         }
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.md)
+    }
+
+    private var exportHelp: String {
+        guard !preExportGate.allowsExport(of: gateKey) else { return "Write selected subtitle files to the destination folder (Return)" }
+        return switch preExportGate.phase {
+        case .notChecked, .running: "Export is ready once the Pre-Export & Karaoke QC check is done"
+        case .checked, .failed: "Resolve Pre-Export & Karaoke QC errors above or enable the override checkbox to export anyway"
+        }
     }
 
     // MARK: - Actions
@@ -2992,7 +2988,7 @@ struct ExportSheetView: View {
 
     private func performExport() {
         guard exportTask == nil, model.flushPendingCueEdits(), loadedRevision == model.exportRevision,
-              var request = context else { return }
+              preExportGate.allowsExport(of: gateKey), var request = context else { return }
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
         request.options.exportVTT = includeVTT

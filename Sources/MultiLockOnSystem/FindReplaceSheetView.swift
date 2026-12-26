@@ -24,6 +24,8 @@ struct FindReplaceSheetView: View {
     @State private var deselected: Set<UUID> = []
     @State private var savesToSeasonMemory = false
     @State private var lastSummary: String?
+    /// Only then `⌘Z` in this sheet is about the cues.
+    @State private var hasReplaced = false
     @FocusState private var isQueryFocused: Bool
 
     private static let listHeight: CGFloat = 160
@@ -113,6 +115,7 @@ struct FindReplaceSheetView: View {
         .padding(Space.xl)
         .frame(width: LayoutMetric.sheetWide)
         .gridArea("find-replace-sheet")
+        .sheetUndoRouting(parentUndoManager: hasReplaced ? undoManager : nil)
         .onAppear { isQueryFocused = true }
         .task(id: currentItemsKey) { await reloadItems(currentItemsKey) }
         .task(id: previewKey) { await recomputePreview(previewKey) }
@@ -333,6 +336,7 @@ struct FindReplaceSheetView: View {
             chosen, source: source, savesToSeasonMemory: savesToSeasonMemory && canSaveToSeasonMemory,
             wholeWord: model.findWholeWord, undoManager: undoManager
         )
+        if result.changed > 0 { hasReplaced = true }
         if result.changed == 0 {
             lastSummary = "Nothing was replaced. The cues changed since the preview"
         } else {

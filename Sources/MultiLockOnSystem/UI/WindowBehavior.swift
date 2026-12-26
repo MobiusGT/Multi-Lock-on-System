@@ -65,7 +65,7 @@ private struct WindowHook: NSViewRepresentable {
         /// AppKit asks the views of the key window, SwiftUI's shortcuts first, and only then the menu bar.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             if super.performKeyEquivalent(with: event) { return true }
-            // Never swallow ⌘Z / ⇧⌘Z inside a modal sheet when an active sheet or parent undo manager can handle it.
+            // Never swallow ⌘Z / ⇧⌘Z inside a modal sheet when an undo manager of the sheet can handle it.
             if window?.sheetParent != nil, SheetUndoRouter.canHandle(event: event, in: window) {
                 return false
             }

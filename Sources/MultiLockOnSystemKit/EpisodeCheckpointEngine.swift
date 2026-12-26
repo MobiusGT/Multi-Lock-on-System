@@ -35,6 +35,9 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     public var textApproved: Bool
     public var timingApproved: Bool
     public var speakerLabel: String?
+    /// 19z: the MOSS `[Sxx]` that the label was given to, so a restored line can still be mapped anew. Empty without one, and
+    /// nil when nobody knows, like in a checkpoint from before.
+    public var rawSpeakerTag: String?
     /// Review provenance, kept so a rollback also restores which low-confidence `.ass` `Comment:` notes
     /// stay suppressed.
     public var textModified: Bool
@@ -64,6 +67,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         textApproved: Bool = false,
         timingApproved: Bool = false,
         speakerLabel: String? = nil,
+        rawSpeakerTag: String? = nil,
         textModified: Bool = false,
         timingModified: Bool = false,
         isSign: Bool = false,
@@ -86,6 +90,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         self.textApproved = textApproved
         self.timingApproved = timingApproved
         self.speakerLabel = Self.nonEmpty(speakerLabel)
+        self.rawSpeakerTag = rawSpeakerTag
         self.textModified = textModified
         self.timingModified = timingModified
         self.isSign = isSign
@@ -98,7 +103,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, index, startMs, endMs, text, secondaryText, isItalic, zone, isTypeset, isNoise, isVerified
         case textApproved, timingApproved, speakerLabel, textModified, timingModified, isSign, signComment, song, frameTiming
-        case karaoke
+        case karaoke, rawSpeakerTag
     }
 
     /// Tolerates checkpoints written by newer builds: unknown zones read as `.bottom`, missing flags as off.
@@ -119,6 +124,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
             textApproved: try c.decodeIfPresent(Bool.self, forKey: .textApproved) ?? false,
             timingApproved: try c.decodeIfPresent(Bool.self, forKey: .timingApproved) ?? false,
             speakerLabel: try c.decodeIfPresent(String.self, forKey: .speakerLabel),
+            rawSpeakerTag: try c.decodeIfPresent(String.self, forKey: .rawSpeakerTag),
             textModified: try c.decodeIfPresent(Bool.self, forKey: .textModified) ?? false,
             timingModified: try c.decodeIfPresent(Bool.self, forKey: .timingModified) ?? false,
             isSign: try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false,
@@ -184,6 +190,7 @@ public struct CheckpointCueSnapshot: Codable, Hashable, Identifiable, Sendable {
         copy.textApproved = baseline.textApproved
         copy.textModified = baseline.textModified
         copy.speakerLabel = baseline.speakerLabel
+        copy.rawSpeakerTag = baseline.rawSpeakerTag
         return copy
     }
 

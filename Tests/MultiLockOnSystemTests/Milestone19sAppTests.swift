@@ -130,7 +130,7 @@ struct Milestone19sAppTests {
     // MARK: - 2. Strict inspectASS(allowSystemFontFallback: false) Missing Font Detection
 
     @Test("PreExportQCRunner detects missing font attachments via PsychoFrame inspectASS(allowSystemFontFallback: false)")
-    func preExportQCStrictFontCheck() async {
+    func preExportQCStrictFontCheck() async throws {
         let missingFontASS = """
         [Script Info]
         ScriptType: v4.00+
@@ -144,7 +144,7 @@ struct Milestone19sAppTests {
         Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Missing font attachment test
         """
 
-        let report = await PreExportQCRunner.evaluate(
+        let report = try await PreExportQCRunner.evaluate(
             cues: [PreExportQCCueInput(index: 1, startMs: 1_000, endMs: 3_000, text: "Missing font attachment test")],
             assScript: missingFontASS,
             importedKaraokeBlocks: [],
@@ -309,7 +309,7 @@ struct Milestone19sAppTests {
             defer: false
         )
         let host = SheetUndoKeyBridge.Host()
-        host.preferredUndoManager = parentUndo
+        host.parentUndoManager = parentUndo
         window.contentView?.addSubview(host)
 
         // 1. With no text editor focused, ⌘Z undoes and ⇧⌘Z redoes via SheetUndoKeyBridge.Host.

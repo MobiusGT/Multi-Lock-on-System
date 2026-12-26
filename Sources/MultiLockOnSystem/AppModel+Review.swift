@@ -198,39 +198,19 @@ extension AppModel {
         deltaEndMs: Int,
         undoManager: UndoManager? = nil
     ) {
-        guard let cue = fetchCue(uid: uid) else { return }
-        let locks = cue.cueLocks
-        let effectiveDeltaStart = locks.canMutateStart ? deltaStartMs : 0
-        let effectiveDeltaEnd = locks.canMutateEnd ? deltaEndMs : 0
-        if (deltaStartMs != 0 && !locks.canMutateStart) || (deltaEndMs != 0 && !locks.canMutateEnd) {
-            lastBatchSkippedLockedCount = 1
+        var isHeldByLock = false
+        _ = changeCues([uid], name: "Adjust Cue Timing", respectsTextLock: false, undoManager: undoManager) { cue in
+            let locks = cue.cueLocks, start = cue.startMs, end = cue.endMs
+            isHeldByLock = (deltaStartMs != 0 && !locks.canMutateStart) || (deltaEndMs != 0 && !locks.canMutateEnd)
+            let nextStart = max(0, start + (locks.canMutateStart ? deltaStartMs : 0))
+            let nextEnd = locks.canMutateEnd ? max(nextStart + 150, end + deltaEndMs) : end
+            guard nextStart < nextEnd, nextStart != start || nextEnd != end else { return }
+
+            (cue.startMs, cue.endMs, cue.userModifiedTiming) = (nextStart, nextEnd, true)
+            // 19d: a line that moves as a whole takes its syllables along.
+            if nextStart - start != nextEnd - end { cue.keepSyllablesInPlace(startMovedBy: nextStart - start) }
         }
-        let wasModified = cue.userModifiedTiming
-        let prevStart = cue.startMs
-        let prevEnd = cue.endMs
-        let prevKaraoke = cue.karaokeRaw
-
-        let nextStart = max(0, prevStart + effectiveDeltaStart)
-        let nextEnd = locks.canMutateEnd ? max(nextStart + 150, prevEnd + effectiveDeltaEnd) : prevEnd
-        guard nextStart < nextEnd, nextStart != prevStart || nextEnd != prevEnd else { return }
-
-        cue.userModifiedTiming = true
-        cue.startMs = nextStart
-        cue.endMs = nextEnd
-        // 19d: a line that moves as a whole takes its syllables along.
-        if nextStart - prevStart != nextEnd - prevEnd { cue.keepSyllablesInPlace(startMovedBy: nextStart - prevStart) }
-        try? container.mainContext.save()
-
-        undoManager?.registerUndo(withTarget: self) { model in
-            if let target = model.fetchCue(uid: uid) {
-                target.userModifiedTiming = wasModified
-                target.startMs = prevStart
-                target.endMs = prevEnd
-                target.karaokeRaw = prevKaraoke
-                try? model.container.mainContext.save()
-            }
-        }
-        undoManager?.setActionName("Adjust Cue Timing")
+        if isHeldByLock { lastBatchSkippedLockedCount = 1 }
     }
 
     /// 12-21b Measures rendered pixel width for one cue against the active job's Show Preset ASS style profile.
@@ -310,6 +290,7 @@ extension AppModel {
             effectiveCropRect: cue.effectiveCropRect
         )
         newCue.sttSpeakerLabel = cue.sttSpeakerLabel
+        newCue.sttRawSpeakerTag = cue.sttRawSpeakerTag
         newCue.userModifiedText = true
         newCue.userModifiedTiming = true
         newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence
@@ -385,6 +366,8 @@ extension AppModel {
             cropFilename: cue.cropFilename,
             effectiveCropRect: cue.effectiveCropRect
         )
+        newCue.sttSpeakerLabel = cue.sttSpeakerLabel
+        newCue.sttRawSpeakerTag = cue.sttRawSpeakerTag
         newCue.userModifiedText = true
         newCue.userModifiedTiming = true
         newCue.hasLowTimingConfidence = cue.hasLowTimingConfidence

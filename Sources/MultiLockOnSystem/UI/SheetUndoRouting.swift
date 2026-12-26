@@ -10,8 +10,11 @@ enum SheetUndoAction: Equatable, Sendable {
 }
 
 /// Pure routing logic for `⌘Z` / `⇧⌘Z` inside macOS modal sheets.
-/// Preserves native `NSTextView` field-editor undo while typing, and routes sheet-level undo/redo
-/// cleanly to the active undo manager (preferred -> sheet window -> parent window -> fallback).
+/// Preserves native `NSTextView` field-editor undo while typing. Everything else goes to the history that the sheet was
+/// given (`parentUndoManager`), then to the sheet's own.
+///
+/// 19z: a sheet never looks for the history of the window behind it by itself. The steps there are of cues that nobody sees
+/// now, and `⌘Z` in an empty text field would change them.
 @MainActor
 enum SheetUndoRouter {
     private static let commandShiftMask: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
@@ -42,73 +45,41 @@ enum SheetUndoRouter {
         }
     }
 
-    /// Selects the highest-priority undo manager capable of executing `action`.
+    /// The first undo manager that can execute `action`.
     static func resolveUndoManager(
         for action: SheetUndoAction,
-        preferred: UndoManager? = nil,
-        sheetWindowUndoManager: UndoManager? = nil,
-        parentWindowUndoManager: UndoManager? = nil,
-        fallback: UndoManager? = nil
+        parentUndoManager: UndoManager? = nil,
+        sheetWindowUndoManager: UndoManager? = nil
     ) -> UndoManager? {
-        var seen: Set<ObjectIdentifier> = []
-        let candidates = [preferred, sheetWindowUndoManager, parentWindowUndoManager, fallback]
-        for candidate in candidates {
-            guard let candidate else { continue }
-            let id = ObjectIdentifier(candidate)
-            guard seen.insert(id).inserted else { continue }
+        [parentUndoManager, sheetWindowUndoManager].compactMap(\.self).first { manager in
             switch action {
-            case .undo where candidate.canUndo:
-                return candidate
-            case .redo where candidate.canRedo:
-                return candidate
-            default:
-                continue
+            case .undo: manager.canUndo
+            case .redo: manager.canRedo
             }
         }
-        return nil
     }
 
-    /// True when `event` is a sheet-level `⌘Z`/`⇧⌘Z` that an active undo manager can execute
-    /// (so `WindowHook` / `QuietKeys` must never swallow it as a disabled menu shortcut).
-    static func canHandle(
-        event: NSEvent,
-        in window: NSWindow?,
-        preferred: UndoManager? = nil,
-        fallback: UndoManager? = nil
-    ) -> Bool {
-        guard let action = action(for: event) else { return false }
-        if shouldDeferToTextField(firstResponder: window?.firstResponder, action: action) {
-            return false
-        }
+    /// The undo manager that executes `action` in `window` now. Nil while a focused text editor has steps of its own.
+    private static func manager(for action: SheetUndoAction, in window: NSWindow?) -> UndoManager? {
+        guard !shouldDeferToTextField(firstResponder: window?.firstResponder, action: action) else { return nil }
         return resolveUndoManager(
             for: action,
-            preferred: preferred,
-            sheetWindowUndoManager: window?.undoManager,
-            parentWindowUndoManager: window?.sheetParent?.undoManager,
-            fallback: fallback
-        ) != nil
+            parentUndoManager: SheetUndoKeyBridge.Host.parentUndoManager(of: window),
+            sheetWindowUndoManager: window?.undoManager
+        )
+    }
+
+    /// True when `event` is a sheet-level `⌘Z`/`⇧⌘Z` that an undo manager of the sheet can execute
+    /// (so `WindowHook` / `QuietKeys` must never swallow it as a disabled menu shortcut).
+    static func canHandle(event: NSEvent, in window: NSWindow?) -> Bool {
+        guard let action = action(for: event) else { return false }
+        return manager(for: action, in: window) != nil
     }
 
     /// Executes `⌘Z` / `⇧⌘Z` against the active undo manager when not deferred to a focused text editor.
     @discardableResult
-    static func perform(
-        _ action: SheetUndoAction,
-        in window: NSWindow?,
-        preferred: UndoManager? = nil,
-        fallback: UndoManager? = nil
-    ) -> Bool {
-        if shouldDeferToTextField(firstResponder: window?.firstResponder, action: action) {
-            return false
-        }
-        guard let manager = resolveUndoManager(
-            for: action,
-            preferred: preferred,
-            sheetWindowUndoManager: window?.undoManager,
-            parentWindowUndoManager: window?.sheetParent?.undoManager,
-            fallback: fallback
-        ) else {
-            return false
-        }
+    static func perform(_ action: SheetUndoAction, in window: NSWindow?) -> Bool {
+        guard let manager = manager(for: action, in: window) else { return false }
         switch action {
         case .undo: manager.undo()
         case .redo: manager.redo()
@@ -120,47 +91,48 @@ enum SheetUndoRouter {
 /// Invisible AppKit bridge mounted inside modal sheets (automatically via `.sheetCanvas()`) to route
 /// `⌘Z` / `⇧⌘Z` reliably to the active undo manager while leaving focused text field undo intact.
 struct SheetUndoKeyBridge: NSViewRepresentable {
-    var preferredUndoManager: UndoManager?
-    var fallbackUndoManager: UndoManager?
+    var parentUndoManager: UndoManager?
 
     func makeNSView(context: Context) -> Host {
         let view = Host()
-        view.preferredUndoManager = preferredUndoManager
-        view.fallbackUndoManager = fallbackUndoManager
+        view.parentUndoManager = parentUndoManager
         return view
     }
 
     func updateNSView(_ view: Host, context: Context) {
-        view.preferredUndoManager = preferredUndoManager
-        view.fallbackUndoManager = fallbackUndoManager
+        view.parentUndoManager = parentUndoManager
     }
 
     final class Host: NSView {
-        weak var preferredUndoManager: UndoManager?
-        weak var fallbackUndoManager: UndoManager?
+        /// Every bridge on screen. A sheet can have two: the one of its canvas, and one that its content brings along.
+        private static let hosts = NSHashTable<Host>.weakObjects()
+
+        weak var parentUndoManager: UndoManager?
+
+        /// What the content of `window` passed on, or nil when it passed nothing.
+        static func parentUndoManager(of window: NSWindow?) -> UndoManager? {
+            guard let window else { return nil }
+            return hosts.allObjects.lazy.filter { $0.window === window }.compactMap(\.parentUndoManager).first
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { Self.hosts.remove(self) } else { Self.hosts.add(self) }
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            if let action = SheetUndoRouter.action(for: event),
-               SheetUndoRouter.perform(
-                   action,
-                   in: window,
-                   preferred: preferredUndoManager,
-                   fallback: fallbackUndoManager
-               )
-            {
-                return true
-            }
+            if let action = SheetUndoRouter.action(for: event), SheetUndoRouter.perform(action, in: window) { return true }
             return super.performKeyEquivalent(with: event)
         }
     }
 }
 
 extension View {
-    /// Routes `⌘Z` and `⇧⌘Z` inside a modal editing sheet to `undoManager` (falling back through the
-    /// sheet and parent window undo managers) without breaking text field editing.
-    func sheetUndoRouting(_ undoManager: UndoManager? = nil, fallback: UndoManager? = nil) -> some View {
-        background(SheetUndoKeyBridge(preferredUndoManager: undoManager, fallbackUndoManager: fallback))
+    /// Routes `⌘Z` and `⇧⌘Z` inside a modal editing sheet without breaking text field editing.
+    /// - Parameter parentUndoManager: The history of the window behind the sheet, only for a sheet that writes its own changes there.
+    func sheetUndoRouting(parentUndoManager: UndoManager? = nil) -> some View {
+        background(SheetUndoKeyBridge(parentUndoManager: parentUndoManager))
     }
 }
