@@ -108,7 +108,7 @@ struct KaraokeShapePass {
     mutating func draw(
         _ path: String, _ hex: String, _ time: Range<Int>, _ point: CGPoint, _ width: Double, _ height: Double,
         to end: CGPoint? = nil, above: Bool = false, alpha: String = "00", blur: Double = 0,
-        tags: String = "", change: String = "", zoom: Double? = nil, fade: Int = 70, anchor: Int = 5, within: Range<Int>? = nil
+        tags: String = "", change: String = "", zoom: Double? = nil, fade: Int = 70, anchor: Int = 5, within: Range<Int>? = nil, ends: (in: Bool, out: Bool)? = nil
     ) {
         let first = max(0, time.lowerBound / 10), last = min(durationMs, time.upperBound) / 10
         guard last > first, width > 0, height > 0 else { return }
@@ -125,7 +125,8 @@ struct KaraokeShapePass {
         let motion = target.isEmpty ? "" : "\\t(0,\(length),\(target))"
         let soft = blur > 0 ? KaraokeLineAnimator.blurTag(blur * unit) : ""
         let edge = min(fade, length / 3)
-        let fades = edge > 0 ? "\\fad(\(min(30, edge)),\(edge))" : ""
+        // 20m: a drawing that goes on where another one stopped fades on its other side only.
+        let fades = edge <= 0 ? "" : ends.map { "\\fad(\($0.in ? edge : 0),\($0.out ? edge : 0))" } ?? "\\fad(\(min(30, edge)),\(edge))"
         let style = "\\bord0\\shad0\\1c\(color)\\1a&H\(alpha)&\(soft)\(size(1))"
         events.append(.init(startCs: first, endCs: last, layer: above ? top : 0,
                             text: "{\\an\(anchor)\(pos)\(style)\(fades)\(tags)\(motion)\\p1}\(path){\\p0}"))

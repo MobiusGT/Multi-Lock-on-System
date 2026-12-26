@@ -52,6 +52,15 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
     case encounterSpiral, fallingBlocks, slotReels, craneClaw, bootLogo, pipePop
     // T53–T60 Comedy & Sport
     case twinkleInTheSky, cartoonDash, giantMallet, bananaSlip, fishingHook, driftPark, checkeredFlag, finishTape
+    // 20m: the stylized ones keep the order of their numbers, so a group is not one run of cases.
+    // T61–T67 Title Cards & Cinema
+    case serifTitleCard, flashCardCuts, hugeLetters, redSlabTitles, jazzColorBlocks, recordScratch, freezeNameCard
+    // T68–T78 Doors & Worlds
+    case steelDoorSlam, shiftingCastleRooms, endlessTatamiRooms, doorInTheRuins, fourColorDoorDial, pinkDoor, truthGate, upsideDownCastle, sunbeamInTheRain, nameReturn, treeOvernight
+    // T79–T88 Cards & Action
+    case sealIntoCard, fiveSealedPieces, capsuleToss, twoFingerTeleport, shellOfSand, cloudSplitter, threeMachineCombine, armorFromStatue, fallingColony, spaceDivide
+    // T89–T101
+    case daysLeft, burntToWhiteAsh, centerStageMark, pictogramCrowd, cardSweep, todaysResult, pleaseStandBy, wrongShow, everyoneBackInside, splitPanelRally, conceptSketch, endlessLoop, goldLeafPainting
 
     public enum Group: String, CaseIterable, Sendable {
         case classic = "Classic", epic = "Epic", creative = "Stagecraft"
@@ -64,6 +73,11 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
         case stage = "Stage"
         case games = "Games"
         case comedySport = "Comedy & Sport"
+        // 20m
+        case titleCards = "Title Cards & Cinema"
+        case doorsWorlds = "Doors & Worlds"
+        case cardsAction = "Cards & Action"
+        case stageFlourish = "Stage & Flourish"
 
         public var kinds: [KaraokeWholeLineTransition] { KaraokeWholeLineTransition.allCases.filter { $0.group == self } }
     }
@@ -83,6 +97,12 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
         case .stageLift, .lightByLight, .mirrorBall, .marchingBandSplit: .stage
         case .encounterSpiral, .fallingBlocks, .slotReels, .craneClaw, .bootLogo, .pipePop: .games
         case .twinkleInTheSky, .cartoonDash, .giantMallet, .bananaSlip, .fishingHook, .driftPark, .checkeredFlag, .finishTape: .comedySport
+        case .serifTitleCard, .flashCardCuts, .hugeLetters, .redSlabTitles, .jazzColorBlocks, .recordScratch, .freezeNameCard, .daysLeft, .todaysResult, .pleaseStandBy, .wrongShow: .titleCards
+        case .steelDoorSlam, .shiftingCastleRooms, .endlessTatamiRooms, .doorInTheRuins, .fourColorDoorDial, .pinkDoor, .truthGate, .upsideDownCastle, .sunbeamInTheRain,
+             .nameReturn, .treeOvernight: .doorsWorlds
+        case .sealIntoCard, .fiveSealedPieces, .capsuleToss, .twoFingerTeleport, .shellOfSand, .cloudSplitter, .threeMachineCombine, .armorFromStatue, .fallingColony,
+             .spaceDivide, .burntToWhiteAsh, .cardSweep: .cardsAction
+        case .centerStageMark, .pictogramCrowd, .everyoneBackInside, .splitPanelRally, .conceptSketch, .endlessLoop, .goldLeafPainting: .stageFlourish
         }
     }
 
@@ -90,6 +110,14 @@ public enum KaraokeWholeLineTransition: String, CaseIterable, Codable, Sendable 
         switch group {
         case .classic, .epic, .creative: false
         default: true
+        }
+    }
+
+    /// The ones of 20m. Each of their drawings says whether it is behind the letters.
+    var isStylized: Bool {
+        switch group {
+        case .titleCards, .doorsWorlds, .cardsAction, .stageFlourish: true
+        default: false
         }
     }
 

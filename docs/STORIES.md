@@ -1956,6 +1956,19 @@ As a karaoke typesetter, I want to find a transition by name, genre or number an
 
 Status: done
 
+### S-155: 41 stylized line transitions in four genres (`20m`)
+
+As a karaoke typesetter, I want title cards, doors, cards and stage flourishes that open or close a line, and I want to find them by name, genre or number.
+
+- **Line Entry, Exit & Handoff** gets **Title Cards & Cinema** (11), **Doors & Worlds** (11), **Cards & Action** (12) and **Stage & Flourish** (7): 127 transitions in 16 groups. **Browse Transitions…** and **Transitions & Handoffs** also find `T61`–`T101` and shorthand. Each selection takes one undo step and leaves text locks intact.
+- **Letters and digits** on cards, counters and stamps are those of the line, in the font of its track, or drawings. No transition asks for a font of its own.
+- **Rendering** follows the rules of S-154: whole centiseconds, rectangular wipes only, a blur limit of 10, and drawings that turn with a column and stay above a Line Scene. The impact of **Falling Colony** is white for at most 80 ms.
+- **Three-Machine Combine** and **Endless Loop** take their order, colors and second entrance from the words of the line, so lines differ and a chorus stays the same.
+- **Stylized Transitions** adds 20 presets with Follow the Sound off, for 619 presets in 53 categories. Card previews use version 20.
+- **Verification** covers entry and exit in libass in rows and columns, short lines, single-font inspection, preset sharing, search, undo and byte parity for the 599 earlier presets of `763a87a`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

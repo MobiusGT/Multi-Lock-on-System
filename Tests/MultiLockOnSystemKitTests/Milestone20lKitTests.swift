@@ -24,17 +24,17 @@ struct Milestone20lKitTests {
     static let batch = Array(Kind.allCases[26..<86])
     static let shows = KaraokePresetCategory.transitionPack.presets
 
-    @Test("Nine genres follow the legacy transitions, with one final shelf of 20")
+    @Test("Nine genres follow the legacy transitions, with a shelf of 20")
     func catalog() throws {
-        let genres = Kind.Group.allCases.suffix(9)
+        let genres = Kind.Group.allCases[3..<12]
         #expect(genres.map(\.kinds.count) == [6, 7, 7, 6, 6, 10, 4, 6, 8])
-        #expect(Kind.Group.allCases.flatMap(\.kinds) == Kind.allCases)
+        #expect(Kind.Group.allCases.prefix(12).flatMap(\.kinds) == Array(Kind.allCases.prefix(86)))
         #expect(Self.batch.compactMap(\.number) == Array(1...60))
-        #expect(KaraokePresetCategory.allCases.last == .transitionPack && KaraokePresetCategory.allCases.count == 52)
-        #expect(KaraokePreviewSample.version == 19 && Self.shows.count == 20)
+        #expect(KaraokePresetCategory.allCases[51] == .transitionPack && KaraokePresetCategory.allCases.count == 53)
+        #expect(KaraokePreviewSample.version == 20 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
-        #expect(all.count == 599 && Array(all.suffix(20)) == Self.shows)
-        #expect(Set(all.map(\.animation)).count == 599 && Set(all.map(\.name)).count == 599)
+        #expect(all.count == 619 && Array(all[579..<599]) == Self.shows)
+        #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)
         let cuts = Self.shows.compactMap(\.animation.lineTransition)
         #expect(Set(cuts.compactMap(\.entryTransition?.group) + cuts.compactMap(\.exitTransition?.group)) == Set(genres))
         let unknown = Data(#"{"entryTransition":"unknown","exitTransition":"filmLeader"}"#.utf8)

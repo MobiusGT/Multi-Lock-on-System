@@ -64,7 +64,7 @@ extension KaraokePresetCategory {
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
         case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks, .stylizedGuides: .action
-        case .lineScenes, .sungEffectsPack, .stylizedSungFX, .transitionPack: .music
+        case .lineScenes, .sungEffectsPack, .stylizedSungFX, .transitionPack, .stylizedTransitions: .music
         }
     }
 
@@ -113,6 +113,7 @@ extension KaraokePresetCategory {
         case .stylizedGuides: "bounce guide stylized icon music tabletop food treats aquatic wildlife blades masks keepsakes gadgets magic cards vehicles oddities"
         case .sungEffectsPack: "sung syllable effect battle mecha magical comedy horror old Japan stage"
         case .transitionPack: "entry exit transitions handoffs"
+        case .stylizedTransitions: "entry exit transitions title cards cinema doors worlds action stage flourish"
         case .stylizedSungFX: "sung syllable effect shonen action mecha sci fi magic fantasy mood drama comedy"
         }
     }
@@ -346,6 +347,9 @@ private extension KaraokeWholeLineTransition {
             case .romance: .nature
             case .stage: .music
             case .games: .gaming
+            case .cardsAction: .action
+            case .doorsWorlds: .magic
+            case .stageFlourish: .music
             default: .iconic
             }
         }
@@ -561,6 +565,47 @@ public extension KaraokeWholeLineTransition {
         case .driftPark: "Drift Park"
         case .checkeredFlag: "Checkered Flag"
         case .finishTape: "Finish Tape"
+        case .serifTitleCard: "Serif Title Card"
+        case .flashCardCuts: "Flash-Card Cuts"
+        case .hugeLetters: "One Huge Letter at a Time"
+        case .redSlabTitles: "Red Slab Titles"
+        case .jazzColorBlocks: "Jazz Color Blocks"
+        case .recordScratch: "Record Scratch"
+        case .freezeNameCard: "Freeze and Name Card"
+        case .steelDoorSlam: "Steel Door Slam"
+        case .shiftingCastleRooms: "Shifting Castle Rooms"
+        case .endlessTatamiRooms: "Endless Tatami Rooms"
+        case .doorInTheRuins: "Door in the Ruins"
+        case .fourColorDoorDial: "Four-Color Door Dial"
+        case .pinkDoor: "Pink Door"
+        case .truthGate: "Truth Gate"
+        case .upsideDownCastle: "Upside-Down Castle"
+        case .sunbeamInTheRain: "Sunbeam in the Rain"
+        case .nameReturn: "Name Return"
+        case .treeOvernight: "Tree Overnight"
+        case .sealIntoCard: "Seal into a Card"
+        case .fiveSealedPieces: "Five Sealed Pieces"
+        case .capsuleToss: "Capsule Toss"
+        case .twoFingerTeleport: "Two-Finger Teleport"
+        case .shellOfSand: "Shell of Sand"
+        case .cloudSplitter: "Cloud Splitter"
+        case .threeMachineCombine: "Three-Machine Combine"
+        case .armorFromStatue: "Armor from the Statue"
+        case .fallingColony: "Falling Colony"
+        case .spaceDivide: "Space Divide"
+        case .daysLeft: "Days Left"
+        case .burntToWhiteAsh: "Burnt to White Ash"
+        case .centerStageMark: "Center-Stage Mark"
+        case .pictogramCrowd: "Pictogram Crowd"
+        case .cardSweep: "Card Sweep"
+        case .todaysResult: "Today's Result"
+        case .pleaseStandBy: "Please Stand By"
+        case .wrongShow: "Wrong Show"
+        case .everyoneBackInside: "Everyone Back Inside"
+        case .splitPanelRally: "Split-Panel Rally"
+        case .conceptSketch: "Concept Sketch"
+        case .endlessLoop: "Endless Loop"
+        case .goldLeafPainting: "Gold-Leaf Painting"
         }
     }
 }

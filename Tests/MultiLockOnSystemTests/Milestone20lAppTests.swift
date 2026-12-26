@@ -11,7 +11,7 @@ struct Milestone20lRenderTests {
     typealias Kind = KaraokeWholeLineTransition
 
     /// Use the actual decorated interval rather than assuming the cue has a particular lead.
-    private func check(_ script: String, _ name: String, column: Bool = false) async throws {
+    static func check(_ script: String, _ name: String, column: Bool = false) async throws {
         let (count, shapes) = Render.events(script)
         #expect(count < 1_500 && !shapes.isEmpty, "\(name)")
         func seconds(_ stamp: Substring) -> Double {
@@ -47,15 +47,15 @@ struct Milestone20lRenderTests {
     @Test("Entry and exit are visible in both orientations", arguments: Array(Kind.allCases[26..<86]))
     func draw(_ kind: Kind) async throws {
         let animation = KaraokeAnimation(choreography: .init(leadInMs: 600, leadOutMs: 600, transition: .init(entry: kind, exit: kind, durationMs: 600)))
-        try await check(Render.row(animation), kind.title)
+        try await Self.check(Render.row(animation), kind.title)
         let column = Render.column(animation)
         #expect(column == Render.column(animation))
-        try await check(column, kind.title, column: true)
+        try await Self.check(column, kind.title, column: true)
     }
 
     @Test("Showcases pass single-font inspection and their cards animate", arguments: KaraokePresetCategory.transitionPack.presets)
     func show(_ preset: KaraokeAnimationPreset) async throws {
-        try await check(Render.row(preset.animation, preset.fill ?? .kf), preset.name)
+        try await Self.check(Render.row(preset.animation, preset.fill ?? .kf), preset.name)
         let frames = try await Libass.frames(KaraokePreviewSample(preset).script, at: KaraokePreviewSample.frameTimes)
         #expect(Set(frames.map(\.rgbaData)).count >= 5, "\(preset.name)")
     }
@@ -65,9 +65,9 @@ struct Milestone20lRenderTests {
 struct Milestone20lAppTests {
     typealias Chooser = KaraokeTransitionChooser
 
-    @Test("The chooser groups all 86 transitions and ranks T numbers and shorthand")
+    @Test("The chooser groups all 127 transitions and ranks T numbers and shorthand")
     func picker() throws {
-        #expect(Chooser.entries.count == 86 && Chooser.GenreFilter.allCases.count == 13)
+        #expect(Chooser.entries.count == 127 && Chooser.GenreFilter.allCases.count == 17)
         for genre in KaraokeWholeLineTransition.Group.allCases {
             #expect(Chooser.filtered(query: "", genre: .genre(genre)) == genre.kinds)
             for kind in genre.kinds {

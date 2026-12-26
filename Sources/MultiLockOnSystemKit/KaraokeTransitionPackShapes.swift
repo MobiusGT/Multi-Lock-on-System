@@ -45,11 +45,26 @@ extension KaraokeLineAnimator {
         func size(_ wide: Keys, _ tall: Keys? = nil) {
             let along = track(wide)
             motion.stretch(along, tall.map(track) ?? along)
+            // 20m: an event with all of the line grows from its anchor, so it is moved along to keep its middle.
+            if kind.isStylized, center == nil, isClear, !alignment.contains("\\an5") {
+                let away = isVertical ? box.minY - frame.midY : frame.midY - (alignment.contains("\\an8") ? box.minY : box.maxY)
+                let shift = (isVertical ? along : tall.map(track) ?? along).map { away * ($0 - 1) }
+                motion.add(isVertical ? \.slide : \.hop, shift)
+                motion.cuts += shift.points.map(\.ms).filter { $0 > time && $0 < window.upperBound }
+            }
             if let center, isClear {
                 let offset = isVertical ? center.y - frame.midY : center.x - frame.midX
                 if abs(offset) > 0.5 { motion.add(\.slide, along.map { offset * ($0 - 1) }) }
             }
         }
+        /// 20m: a page sorts events by their start, so what is behind the letters stays behind them only when they start anew after it.
+        func seam(_ shares: Double...) {
+            guard isClear else { return }
+            motion.cuts += shares.map { time + Int((Double(length / 10) * (passage.isArrival ? $0 : 1 - $0)).rounded()) * 10 }.filter { $0 > time && $0 < window.upperBound }
+        }
+        /// Hard cuts have one side before the line and one after it, when the drawing runs forward both times.
+        func cut(in arrives: Double, out leaves: Double) { let at = passage.isArrival ? arrives : 1 - leaves; show(at - 0.02, at) }
+        let parted: Veil.Kind = .split(isAcross: false)
         switch kind {
         case .eyecatchPlate:
             show(0.2, 0.36)
@@ -148,6 +163,78 @@ extension KaraokeLineAnimator {
         case .driftPark:
             show(0, 0.2); slide([(0, -1.35), (0.75, 0.07), (1, 0)])
             motion.add(\.angle, track([(0, 16), (0.68, -9), (1, 0)]))
+        // 20m: T61–T67, T89 and T94–T96
+        case .serifTitleCard: show(0.6, 0.62); size([(0, 1.1), (0.62, 1.1), (0.8, 1), (1, 1)])
+        case .flashCardCuts: show(0.63, 0.65)
+        case .hugeLetters: show(0.72, 0.76); size([(0, 1.16), (0.74, 1.16), (0.9, 1), (1, 1)])
+        case .redSlabTitles: show(0.6, 0.62)
+        case .jazzColorBlocks: show(0.38, 0.4)
+        case .recordScratch:
+            show(0, 0.12); slide([(0, -0.5), (0.34, 0.06), (0.52, -0.26), (0.6, -0.26), (0.82, 0.03), (0.92, 0), (1, 0)]); seam(0.34, 0.52, 0.6, 0.92)
+        case .freezeNameCard: show(0, 0.08); size([(0, 1.35), (0.16, 1), (1, 1)]); flash(0.16)
+        case .daysLeft: cut(in: 0.68, out: 0.04)
+        case .todaysResult: cut(in: 0.3, out: 0.34); size([(0, 1.12), (0.3, 1.12), (0.46, 1), (1, 1)])
+        case .pleaseStandBy: show(0.6, 0.62)
+        case .wrongShow: show(0.28, 0.3)
+        // T68–T78
+        case .steelDoorSlam: clip(parted, [(0, 0), (0.3, 0), (0.9, 1), (1, 1)])
+        case .shiftingCastleRooms: show(0.42, 0.44)
+        case .endlessTatamiRooms: show(0.32, 0.66); size([(0, 0.22), (0.82, 1), (1, 1)]); seam(0.86)
+        case .doorInTheRuins: clip(parted, [(0, 0), (0.42, 0), (0.9, 1), (1, 1)]); seam(0.2, 0.95); flash(0.62)
+        case .fourColorDoorDial: clip(parted, [(0, 0), (0.66, 0), (0.95, 1), (1, 1)])
+        case .pinkDoor: clip(.edge(.left), [(0, 0.999), (1, 1)]); slide([(0, -1.02), (0.28, -1.02), (0.86, 0), (1, 0)]); seam(0.14, 0.95)
+        case .truthGate: clip(parted, [(0, 0), (0.34, 0), (0.95, 1), (1, 1)]); seam(0.95)
+        case .upsideDownCastle: show(0.3, 0.72); rise([(0, 0.26), (0.8, 0)]); flash(0.64); seam(0.28, 0.95)
+        case .sunbeamInTheRain: show(0.34, 0.72); flash(0.66); seam(0.3, 0.95)
+        case .nameReturn: show(0.54, 0.82); rise([(0, 0.18), (0.54, 0.18), (0.86, 0)]); motion.add(\.shear, track([(0, -0.3), (0.54, -0.3), (0.86, 0)])); seam(0.6)
+        case .treeOvernight: show(0.36, 0.64); size([(0, 0.72), (0.36, 0.72), (0.82, 1), (1, 1)]); seam(0.36, 0.95)
+        // T79–T88, T90 and T93
+        case .sealIntoCard: show(0.28, 0.44); size([(0, 0.04), (0.3, 0.04), (0.86, 1.03), (1, 1)]); seam(0.36, 0.92)
+        case .fiveSealedPieces: show(0.55, 0.62); size([(0, 1.25), (0.56, 1.25), (0.74, 1), (1, 1)]); flash(0.64); seam(0.56, 0.95)
+        case .capsuleToss: show(0.46, 0.64); size([(0, 0.2), (0.46, 0.2), (0.74, 1.08), (0.88, 1), (1, 1)])
+        case .twoFingerTeleport:
+            show(0.14, 0.3)
+            size([(0, 1.7), (0.4, 1.22), (0.62, 1), (1, 1)], [(0, 0.04), (0.4, 0.26), (0.62, 1), (1, 1)])
+            slide([(0, 0.03), (0.4, -0.02), (0.62, 0.014), (0.72, -0.012), (0.82, 0.006), (0.92, 0), (1, 0)])
+        case .shellOfSand: clip(parted, [(0, 0), (0.5, 0), (0.95, 1), (1, 1)])
+        case .cloudSplitter: clip(.split(isAcross: true), [(0, 0), (0.38, 0), (0.92, 1), (1, 1)])
+        case .threeMachineCombine: show(0.58, 0.68); size([(0, 0.8), (0.58, 0.8), (0.8, 1.04), (1, 1)]); flash(0.68)
+        case .armorFromStatue: show(0.32, 0.54); size([(0, 0.68), (0.32, 0.68), (0.62, 1), (1, 1)]); flash(0.68)
+        case .fallingColony: cut(in: 0.6, out: 0.6)
+        case .spaceDivide: clip(parted, [(0, 0), (0.3, 0), (0.94, 1), (1, 1)])
+        case .burntToWhiteAsh:
+            clip(.edge(.left), [(0, 0), (0.62, 1), (1, 1)])
+            motion.tintColor = "&HE4EAEC&"
+            motion.add(\.tint, track([(0, 1), (0.62, 1), (1, 0)]))
+        case .cardSweep:
+            show(0, 0.14); slide([(0, 1.5), (0.1, 1.5), (0.64, 0), (1, 0)]); motion.add(\.angle, track([(0, -16), (0.1, -16), (0.64, 0), (1, 0)]))
+        // T91, T92 and T97–T101
+        case .centerStageMark: show(0.28, 0.48); rise([(0, -0.3), (0.28, -0.3), (0.5, 0.05), (0.62, 0), (1, 0)]); seam(0.28, 0.94)
+        case .pictogramCrowd: clip(parted, [(0, 0), (0.1, 0), (0.88, 1), (1, 1)])
+        case .everyoneBackInside:
+            // Out of the house, or back into it, whatever row a syllable is in.
+            let house = veiled(frameBox), dx = isVertical ? house.midY - frame.midY : house.midX - frame.midX, dy = isVertical ? house.midX - frame.midX : frame.midY - house.midY
+            show(0, 0.2)
+            slide([(0, dx / w), (0.42, 0.45 * dx / w), (0.78, 0), (1, 0)])
+            rise([(0, dy / h - 0.1), (0.2, dy / h + 0.52), (0.42, 0), (0.6, 0.3), (0.78, 0), (1, 0)])
+            motion.stretch(track([(0, 0.35), (0.42, 1), (1, 1)]), track([(0, 0.35), (0.36, 1), (0.42, 0.8), (0.52, 1.08), (0.78, 0.92), (1, 1)]))
+            seam(0.9)
+        case .splitPanelRally: show(0.38, 0.4)
+        case .conceptSketch:
+            clip(.edge(.left), [(0, 0), (0.72, 1), (1, 1)])
+            motion.add(\.hollow, track([(0, 1), (0.6, 1), (0.92, 0)]))
+            seam(0.5, 0.92)
+        case .endlessLoop:
+            // The second time around, everything is a little off.
+            let loop = KaraokeEndlessLoop(variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0), kind)
+            motion.show(track([(0, 0), (0.1, 1), (0.4, 1), (0.44, 0), (0.54, 1), (1, 1)]))
+            slide([(0, -loop.reach), (0.28, 0), (0.42, 0), (0.44, loop.side * loop.reach), (0.76, 0), (1, 0)])
+            rise([(0, 0), (0.42, 0), (0.44, loop.drop), (0.76, 0), (1, 0)])
+            motion.add(\.angle, track([(0, 0), (0.42, 0), (0.44, loop.tilt), (0.76, 0), (1, 0)]))
+            motion.tintColor = ASSExporter.assColorCode(fromHex: loop.second) ?? "&HFFFFFF&"
+            motion.add(\.tint, track([(0, 0), (0.42, 0), (0.44, 0.7), (0.9, 0), (1, 0)]))
+            seam(0.44, 0.94)
+        case .goldLeafPainting: show(0.18, 0.6); size([(0, 0.93), (0.8, 1), (1, 1)]); flash(0.62); seam(0.45, 0.94)
         default: break
         }
     }
@@ -157,25 +244,29 @@ extension KaraokeLineAnimator {
 
 extension KaraokeLineAnimator {
     func packShapes(
-        _ kind: KaraokeWholeLineTransition, _ passage: Passage, layer: Int, limit: Int
+        _ kind: KaraokeWholeLineTransition, _ passage: Passage, layer: Int, limit: Int, letters: KaraokeTransitionLetters? = nil
     ) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
-        guard limit > 0, passage.length > 0 else { return ([], []) }
+        guard limit > 0, passage.length > 0, let first = passage.starts.min(), let last = passage.starts.max() else { return ([], []) }
         let engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0)
-        let pieces = passage.units.indices.map { index in
-            let box = veiled(passage.units[index].box), start = passage.starts[index]
+        // 20m: syllables that share one house have one drawing, for as long as any of them is on its way.
+        let isShared = kind == .everyoneBackInside
+        let pieces = (isShared ? 0..<1 : passage.units.indices).map { index in
+            let box = veiled(isShared ? frameBox : passage.units[index].box), start = isShared ? first : passage.starts[index], end = isShared ? last : start
             let paint = KaraokeShapePass(durationMs: durationMs, unit: unit, top: layer, turn: columnTurn)
             let art = KaraokeTransitionPack(paint, frame: columnTurn?.line(box) ?? box, index: index,
-                window: start..<(start + passage.length), arrival: passage.isArrival, engine: engine, kind: kind, skyHop: skyHop(box))
+                window: start..<(end + passage.length), arrival: passage.isArrival, engine: engine, kind: kind, skyHop: skyHop(box), letters: letters)
             switch kind.group {
             case .tvFilm, .battle, .mecha: art.filmBattleMecha()
             case .magic, .supernatural, .romance: art.magicSuperRomance()
             case .stage, .games, .comedySport: art.stageGamesComedy()
+            case .titleCards, .doorsWorlds: art.stylizedCardsDoors()
+            case .cardsAction, .stageFlourish: art.stylizedActionStage()
             default: break
             }
-            return art.paint.events
+            return art.placed
         }
         let events = Self.fitting(pieces, limit: limit)
-        return kind.isCover ? ([], events) : (events, [])
+        return (events.filter(\.isBehind).map(\.event), events.filter { !$0.isBehind }.map(\.event))
     }
 }
 
@@ -187,7 +278,7 @@ private extension KaraokeWholeLineTransition {
              .loveLetter, .passingTrain, .umbrellaReveal, .classroomCurtain, .scatteredPhotos, .calendarTear,
              .chalkEraser, .wakingEyes, .windshieldWiper, .shoreline, .encounterSpiral, .craneClaw, .bootLogo,
              .pipePop, .giantMallet, .fishingHook, .checkeredFlag, .finishTape: true
-        default: false
+        default: isStylized
         }
     }
 }
@@ -203,6 +294,12 @@ final class KaraokeTransitionPack {
     let engine: KaraokeEffectVariationEngine
     let kind: KaraokeWholeLineTransition
     let skyHop: Double
+    let letters: KaraokeTransitionLetters?
+    /// 20m: the events that a cover draws behind the letters.
+    private var behindRuns: [Range<Int>] = []
+    var placed: [(event: KaraokeAnimatedEvent, isBehind: Bool)] {
+        paint.events.enumerated().map { number, event in (event, !kind.isCover || behindRuns.contains { $0.contains(number) }) }
+    }
     var w: Double { frame.width }
     var h: Double { frame.height }
     var u: Double { paint.unit }
@@ -212,7 +309,7 @@ final class KaraokeTransitionPack {
     let tile = IconicShape.tile, dot = IconicShape.disc, ring = IconicShape.ring, glint = IconicShape.glint
 
     init(_ paint: KaraokeShapePass, frame: CGRect, index: Int, window: Range<Int>, arrival: Bool,
-         engine: KaraokeEffectVariationEngine, kind: KaraokeWholeLineTransition, skyHop: Double) {
+         engine: KaraokeEffectVariationEngine, kind: KaraokeWholeLineTransition, skyHop: Double, letters: KaraokeTransitionLetters? = nil) {
         self.paint = paint
         self.frame = frame
         self.index = index
@@ -221,6 +318,16 @@ final class KaraokeTransitionPack {
         self.engine = engine
         self.kind = kind
         self.skyHop = skyHop
+        self.letters = letters
+    }
+
+    /// 20m: whether another drawing goes on where this one stops, or stopped where this one starts. Neither of them fades there.
+    enum Link { case none, goesOn, joins }
+
+    func behind(_ body: () -> Void) {
+        let first = paint.events.count
+        body()
+        behindRuns.append(first..<paint.events.count)
     }
 
     func at(_ x: Double, _ y: Double = 0) -> CGPoint { CGPoint(x: frame.midX + x * w, y: frame.midY + y * h) }
@@ -228,20 +335,27 @@ final class KaraokeTransitionPack {
         engine.sample(key: kind.rawValue, syllable: index, particle: i, low: low, high: high)
     }
 
-    func draw(
-        _ path: String, _ color: String, _ start: Double, _ end: Double, _ from: CGPoint, _ width: Double, _ height: Double,
-        to: CGPoint? = nil, turn: Double = 0, spin: Double? = nil, zoom: Double = 1, alpha: String = "00",
-        blur: Double = 0, fade: Int = 30, cap: Int? = nil, pivot: CGPoint? = nil, flip: Double? = nil
-    ) {
-        // A countdown always runs forwards, even when the line is leaving.
-        let forward = arrival || kind == .filmLeader || kind == .selfDestruct || kind == .midnightStrike
+    /// The times of a drawing in the line. A countdown always runs forwards, even when the line is leaving, and so does what falls on it.
+    func clock(_ start: Double, _ end: Double, cap: Int? = nil) -> (start: Int, length: Int, forward: Bool)? {
+        let forward = switch kind {
+        case .filmLeader, .selfDestruct, .midnightStrike, .daysLeft, .todaysResult, .fallingColony: true
+        default: arrival
+        }
         func time(_ share: Double) -> Int {
             window.lowerBound + Int((Double(window.count / 10) * min(1, max(0, share))).rounded()) * 10
         }
         let first = time(forward ? start : 1 - end), last = time(forward ? end : 1 - start)
-        guard last > first else { return }
+        guard last > first else { return nil }
         let duration = min(last - first, cap ?? window.count)
-        let a = forward ? first : last - duration
+        return (forward ? first : last - duration, duration, forward)
+    }
+
+    func draw(
+        _ path: String, _ color: String, _ start: Double, _ end: Double, _ from: CGPoint, _ width: Double, _ height: Double,
+        to: CGPoint? = nil, turn: Double = 0, spin: Double? = nil, zoom: Double = 1, alpha: String = "00",
+        blur: Double = 0, fade: Int = 30, cap: Int? = nil, pivot: CGPoint? = nil, flip: Double? = nil, reshape: (wide: Double, tall: Double)? = nil, link: Link = .none
+    ) {
+        guard let (a, duration, forward) = clock(start, end, cap: cap) else { return }
         let angle = forward ? turn : spin ?? turn
         let origin = pivot.map { "\\org(\(KaraokeShapePass.point(paint.turn?.column($0) ?? $0)))" } ?? ""
         var tags = origin + "\\frz\(KaraokeLineAnimator.pixels(angle))"
@@ -250,11 +364,28 @@ final class KaraokeTransitionPack {
             tags += "\\fry\(forward ? 0 : Int(flip))"
             change += "\\fry\(forward ? Int(flip) : 0)"
         }
+        // 20m: a new width and a new height, in script pixels.
+        var (width, height) = (width, height)
+        if let reshape {
+            change += "\\fscx\(KaraokeLineAnimator.pixels(forward ? reshape.wide : width))\\fscy\(KaraokeLineAnimator.pixels(forward ? reshape.tall : height))"
+            if !forward { (width, height) = reshape }
+        }
         let scale = forward ? 1 : zoom
         let target = zoom == 1 ? nil : forward ? zoom : 1 / zoom
-        paint.draw(path, color, a..<(a + duration), forward ? from : to ?? from, width * scale, height * scale,
-                   to: forward ? to : to.map { _ in from }, above: true, alpha: alpha, blur: blur, tags: tags,
-                   change: change, zoom: target, fade: min(fade, duration / 30 * 10))
+        let ends: (in: Bool, out: Bool)? = switch link {
+        case .none: nil
+        case .goesOn: (forward, !forward)
+        case .joins: (!forward, forward)
+        }
+        // A player turns a shape around `\org` after it is put into its place, so in a column the place is the one of the row there.
+        func placed(_ p: CGPoint) -> CGPoint {
+            guard kind.isStylized, let pivot, let turn = paint.turn else { return p }
+            let hinge = turn.column(pivot)
+            return turn.line(CGPoint(x: hinge.x + p.x - pivot.x, y: hinge.y + p.y - pivot.y))
+        }
+        paint.draw(path, color, a..<(a + duration), placed(forward ? from : to ?? from), width * scale, height * scale,
+                   to: forward ? to.map(placed) : to.map { _ in placed(from) }, above: true, alpha: alpha, blur: blur, tags: tags,
+                   change: change, zoom: target, fade: min(fade, duration / 30 * 10), ends: ends)
     }
 
     func sparks(_ n: Int, at p: CGPoint, start: Double, end: Double, color: String, reach: Double = 0.42) {

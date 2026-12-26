@@ -15,9 +15,9 @@ enum OwnedWords {
         "plasma wings of light", "orbital funnel", "mega-particle", "mega particle", "beam rifle", "positron cannon", "silver instinct", "ultra instinct",
     ]
 
-    /// Whole words only, so `Standby` is no `stand`.
+    /// Whole words only, so `Standby` is no `stand`, and neither is the notice of a TV station (T95 **Please Stand By**).
     static func found(in name: String) -> [String] {
-        let words = " " + name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined() + " ", exact = name.lowercased()
+        let exact = name.lowercased(), words = (" " + exact.map { $0.isLetter || $0.isNumber ? String($0) : " " }.joined() + " ").replacing(" please stand by ", with: " ")
         return all.filter { word in words.contains(" \(word) ") || (word.contains { !$0.isLetter } && exact.contains(word)) }
     }
 }

@@ -40,6 +40,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
     case stylizedSungFX
     // 20l
     case transitionPack
+    // 20m
+    case stylizedTransitions
 
     public var title: String {
         switch self {
@@ -95,6 +97,7 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
         case .sungEffectsPack: "Sung FX Pack"
         case .stylizedSungFX: "Stylized Sung FX"
         case .transitionPack: "Transitions Pack"
+        case .stylizedTransitions: "Stylized Transitions"
         }
     }
 
@@ -143,6 +146,8 @@ public enum KaraokePresetCategory: String, CaseIterable, Codable, Sendable {
             own = KaraokeAnimationPreset.stylizedSungFX
         } else if category == .transitionPack {
             own = KaraokeAnimationPreset.transitionPack
+        } else if category == .stylizedTransitions {
+            own = KaraokeAnimationPreset.stylizedTransitions
         } else {
             let early = KaraokeAnimationPreset.gallery[category] ?? KaraokeAnimationPreset.choreographed[category] ?? KaraokeAnimationPreset.animeGenres[category]
             let guides = KaraokeAnimationPreset.signature[category] ?? KaraokeAnimationPreset.foodAndAnimals[category] ?? KaraokeAnimationPreset.impactsAndDrops[category]

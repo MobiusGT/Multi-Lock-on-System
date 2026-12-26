@@ -34,9 +34,9 @@ struct Milestone20kKitTests {
         let all = KaraokeAnimation(sungFX: Self.batch.reversed().map { .init($0) })
         #expect(all.syllableSungFX.count == 47 && all.staged?.eventBudget == 300)
         #expect(all.staged?.effects.map(\.kind.number) == [72, 74, 78, 86, 87, 89, 90, 101, 102, 103, 104, 105, 107, 108, 112, 113, 114, 115, 119, 121, 124])
-        #expect(KaraokePresetCategory.allCases.count == 52 && KaraokePresetCategory.allCases[50] == .stylizedSungFX)
-        #expect(KaraokePreviewSample.version == 19 && Self.shows.count == 20)
-        #expect(KaraokeAnimationPreset.curated.count == 599 && Array(KaraokeAnimationPreset.curated[559..<579]) == Self.shows)
+        #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[50] == .stylizedSungFX)
+        #expect(KaraokePreviewSample.version == 20 && Self.shows.count == 20)
+        #expect(KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[559..<579]) == Self.shows)
         for family in families {
             let kinds = Self.shows.flatMap(\.animation.sungFX).map(\.kind).filter { $0.family == family }
             #expect(kinds.contains(where: \.isLineWide) && kinds.contains { !$0.isLineWide })
