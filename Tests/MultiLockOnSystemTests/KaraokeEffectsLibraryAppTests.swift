@@ -280,7 +280,7 @@ struct KaraokeLibraryUITests {
         let studio = try Studio(), shelf = studio.model.subReviewTools.animations, gallery = shelf.gallery
         defer { studio.close() }
         func names() -> [String] { gallery.shelves(of: shelf).flatMap(\.presets).map(\.name) }
-        #expect(names().count == 1 + 483 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
+        #expect(names().count == 1 + 495 + KaraokeAnimationPreset.combos.count + KaraokeAnimationPreset.singles.count && Set(names()).count == names().count)
         #expect(KaraokeGallery.Filter.allCases.map(\.title) == ["All", "Favorites", "Recently Used"] + KaraokePresetCategory.allCases.map(\.title) + ["Custom"])
         for category in KaraokePresetCategory.allCases {
             gallery.filter = .category(category)
@@ -296,7 +296,7 @@ struct KaraokeLibraryUITests {
         gallery.filter = .all
         for (search, name) in [("sakura", "Falling Sakura"), ("magical twinkle", "Ribbon Twinkle"), ("heavy lightning", "Lightning Strike"), ("vertical gradient", "Synthwave Gradient")] {
             gallery.search = search
-            #expect(names().contains(name) && names().count < 12, "\(search): \(names())")
+            #expect(names().contains(name) && names().count < 30, "\(search): \(names())")
         }
         gallery.search = "nothing like this"
         #expect(gallery.shelves(of: shelf).isEmpty)

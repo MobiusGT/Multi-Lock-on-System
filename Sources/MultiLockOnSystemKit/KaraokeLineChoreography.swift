@@ -270,14 +270,16 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
         public var track: Int
         /// Of the text, in pixels of the script. 0 when nobody measured it.
         public var length: Double
+        /// 20f: raw text of the line for `H2` **Shared Letters** matching.
+        public var text: String
         public var transition: KaraokeLineTransitionConfig?
         public var pairedFX: KaraokePairedTrackFXConfig?
 
         public init(
-            startMs: Int, endMs: Int, hasLanes: Bool = false, isSung: Bool = true, zone: Int = 0, track: Int = 0, length: Double = 0, choreography: KaraokeLineChoreography? = nil
+            startMs: Int, endMs: Int, hasLanes: Bool = false, isSung: Bool = true, zone: Int = 0, track: Int = 0, length: Double = 0, text: String = "", choreography: KaraokeLineChoreography? = nil
         ) {
             (self.startMs, self.endMs, self.hasLanes, self.isSung, self.zone) = (startMs, max(startMs, endMs), hasLanes, isSung, zone)
-            (self.track, self.length, transition, pairedFX) = (track, length, choreography?.transition, choreography?.pairedFX)
+            (self.track, self.length, self.text, transition, pairedFX) = (track, length, text, choreography?.transition, choreography?.pairedFX)
         }
     }
 
@@ -354,8 +356,9 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
                   hands(spans[next]), result[next]?.before == nil else { continue }
             let gap = spans[next].startMs - own.endMs
             guard (0...config.handoffWindowMs).contains(gap) else { continue }
-            result[place, default: (nil, nil)].after = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: spans[next].length)
-            result[next, default: (nil, nil)].before = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: own.length)
+            let sharesLetters = config.handoffMode == .sharedLetters
+            result[place, default: (nil, nil)].after = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: spans[next].length, partnerText: sharesLetters ? spans[next].text : "")
+            result[next, default: (nil, nil)].before = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: own.length, partnerText: sharesLetters ? own.text : "")
         }
         return result
     }
@@ -448,7 +451,10 @@ extension KaraokeLineChoreography {
     var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasOwnUnits { $0 == .perCharacter } }
     /// 19n: whether it has something to do with a line that is close.
     var handsOver: Bool { transition.map { $0.handoffMode != .none } == true }
-    private func hasOwnUnits(_ fits: (CascadeUnit) -> Bool) -> Bool { [transition?.entryTransition, transition?.exitTransition].contains { $0?.ownUnit.map(fits) == true } }
+    private func hasOwnUnits(_ fits: (CascadeUnit) -> Bool) -> Bool {
+        [transition?.entryTransition, transition?.exitTransition].contains { $0?.ownUnit.map(fits) == true }
+            || (transition?.handoffMode.ownUnit.map(fits) == true)
+    }
 }
 
 extension KaraokeAnimation {

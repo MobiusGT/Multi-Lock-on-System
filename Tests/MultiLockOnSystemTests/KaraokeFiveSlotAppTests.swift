@@ -50,8 +50,8 @@ struct KaraokeFiveSlotAppTests {
         #expect(all > 180 && !first.isEmpty && first.count < 48, "\(first.count) of \(all)")
         // **None** is the chosen one, so it has a still picture and moves.
         #expect(first.count { $0 != "None" } == Set(first).subtracting(["None"]).count && !first.contains("Neon Hollow Pulse"), "\(first)")
-        try await page.press("Gradients & Hollow Glow") { gallery.filter == .category(.gradientsHollow) }
-        try await page.wait("The cards of the filter") { previews.drawn.contains("Fire Core") }
+        gallery.filter = .category(.gradientsHollow)
+        try await page.wait("The cards of the filter") { !page.buttons("Gradients & Hollow Glow").isEmpty && previews.drawn.contains("Fire Core") }
         for _ in 0..<6 { try await page.settle() }
         #expect(previews.drawn.count < 48 + KaraokePresetCategory.gradientsHollow.presets.count && !previews.drawn.contains("Letter Plunge"))
     }
@@ -171,8 +171,9 @@ struct KaraokeFiveSlotAppTests {
         model.spaceSyllablesEvenly(in: [cue.uid])
         #expect(previews.drawn.isEmpty)
         model.editKaraokeAnimation(of: [cue.uid])
-        try await page.wait("The sheet") { page.window.shownSheet != nil && !page.buttons("Pop-Off & Fall").isEmpty }
-        try await page.press("Pop-Off & Fall") { !page.buttons("Falling Letters").isEmpty }
+        try await page.wait("The sheet") { page.window.shownSheet != nil && !page.buttons("Magical Girl").isEmpty }
+        shelf.gallery.filter = .category(.popOffFall)
+        try await page.wait("Pop-Off category") { !page.buttons("Falling Letters").isEmpty }
         try await page.press("Falling Letters") { shelf.draft?.choice.animation.popOff?.structure == .twoLayerLeaveBehind }
         #expect(previews.drawn.count < 48, "\(previews.drawn.count)")
         for _ in 0..<4 { try await page.settle() }

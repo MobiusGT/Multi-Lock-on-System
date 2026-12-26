@@ -137,8 +137,11 @@ final class KaraokeGallery {
         guard let directory else { return [] }
         let index = directory.index
         let tokens = KaraokeSearchEngine.tokens(search)
-        let weight = KaraokeComplexity.allCases.first { tokens.contains($0.title.lowercased()) }
-        let query = tokens.filter { $0 != weight?.title.lowercased() }.joined(separator: " ")
+        let weight = KaraokeComplexity.allCases.first { tokens.contains($0.rawValue) }
+        let query = tokens.filter { token in
+            guard let weight else { return true }
+            return token != weight.rawValue && !(weight == .heavy && token == "fx")
+        }.joined(separator: " ")
         let mood: Set<String>? = switch vibe {
         case .all: nil
         case .foodCute: Set(index.items.filter { [.food, .animals].contains($0.themeBucket) }.map(\.value))

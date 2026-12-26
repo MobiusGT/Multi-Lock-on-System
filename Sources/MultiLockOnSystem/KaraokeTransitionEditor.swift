@@ -42,9 +42,24 @@ struct KaraokeTransitionEditor: View {
             .foregroundStyle(.secondary)
             .accessibilityAddTraits(.isHeader)
         WrappingRow(spacing: Space.md) {
-            picker("Handoff", KaraokeLineHandoffMode.allCases, \.handoffMode, help: shown.handoffMode.help) { $0.title }
+            Picker("Handoff", selection: steps.binding(
+                { ($0.animation.lineTransition ?? .init()).handoffMode },
+                { choice, mode in Self.change(&choice, isInSong) { $0.handoffMode = mode } }
+            )) {
+                Text(KaraokeLineHandoffMode.none.title).tag(KaraokeLineHandoffMode.none)
+                ForEach(KaraokeLineHandoffMode.Group.allCases, id: \.self) { group in
+                    Section(group.rawValue) {
+                        ForEach(group.modes, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .fixedSize()
+            .help(shown.handoffMode.help)
             switch shown.handoffMode {
-            case .none: EmptyView()
             case .knockOff:
                 picker("Knocked", KaraokeKnockOffDirection.allCases, \.knockOffDirection, help: "Where this line goes. The next one comes from the other side") { $0.title }
                 picker("Impact", KaraokeKnockOffPhysics.allCases, \.knockOffPhysics, help: shown.knockOffPhysics.help) { $0.title }
@@ -54,6 +69,7 @@ struct KaraokeTransitionEditor: View {
                 ), help: "Which way the blade leans and the pieces go") { $0.title }
                 .fixedSize()
                 picker("Pieces", Array(KaraokeLineTransitionConfig.bandRange), \.slashBandCount, help: "How many bands the line is cut into") { "\($0)" }
+            default: EmptyView()
             }
         }
         if shown.handoffMode != .none {

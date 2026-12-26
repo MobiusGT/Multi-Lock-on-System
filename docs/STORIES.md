@@ -1867,6 +1867,18 @@ Acceptance:
 - [UI] `Milestone20eAppTests`: **Line Scene** in the Customizer has a scene, **Foreground Accents**, **Intensity** and **Density**. The picker and the search each take one ⌘Z step and leave locked text alone. **Line Scenes** brings the gallery to 483 presets.
 Status: done
 
+### S-148: Two-line handoffs (`20f`)
+As a karaoke typesetter, I want 22 expressive two-line handoffs (12 general motion/physics and 10 stylized/dramatic) integrated with Line Scenes and fuzzy search, plus the 6 stale pre-`20c` app tests brought cleanly up to date.
+Checkpoint: `20f`
+Screens: **Karaoke**, **Sub Review**
+Depends: S-125, S-129, S-130, S-144, S-145, S-147
+Acceptance:
+- [unit] Fixed all 6 stale pre-`20c` app tests across `KaraokeChoreographyAppTests`, `KaraokeFiveSlotAppTests`, and `KaraokeEffectsLibraryAppTests` (plus `KaraokeGallery` complexity token parsing so `"heavy …"` filters `.heavy`).
+- [unit] `Milestone20fKitTests`: 22 new `KaraokeLineHandoffMode` cases (`H1`–`H22`) appended last (`Knock Off` and `Slash into Pieces` untouched), backward-compatible `Codable`, `.gatx` round-trip safe, deterministic horizontal + vertical column scripts under budget (`< 1,500` events/line, `PlayerRules` clean at 720p/1080p/2160p), `H2` Shared Letters glides matching characters via `\move`, `H19` Worldline Shift renders digits strictly as `\p1` vector strokes, handoff + `KaraokeLineScene` obeys `20e`'s `KaraokeScenePlan` seam/crossfade contract, 100% byte-for-byte parity on all 483 earlier curated presets, and `20c` fuzzy search hits all 22 handoffs and 12 showcase presets without `OwnedWords`.
+- [unit] `Milestone20fRenderTests`: all 22 handoffs, all 12 curated presets, overlapping handoff + `KaraokeLineScene`, and `H19` under strict `inspectASS(allowSystemFontFallback: false)` render cleanly through `libass` (`inspectASS` and `rasterizeASSBitmaps`).
+- [UI] `Milestone20fAppTests`: `KaraokeTransitionEditor` exposes all handoffs grouped into **Classic**, **Motion & Physics**, and **Stylized & Dramatic** with atomic `⌘Z` undo and `CueLockFlags.text` protection; **Two-Line Handoffs** brings the gallery to 495 presets (`KaraokePreviewSample.version == 13`).
+Status: done
+
 ---
 
 ## Seed Data

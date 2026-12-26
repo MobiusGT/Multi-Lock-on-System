@@ -24,10 +24,9 @@ extension KaraokeLineAnimator {
         guard let choreography = animation.choreography else { return [] }
         func stage(isArrival: Bool) -> Stage? {
             if choreography.handsOver, let handoff = isArrival ? place.handoffBefore : place.handoffAfter {
-                return Stage(
-                    kind: .handoff(handoff), isArrival: isArrival,
-                    spec: LineTransitionSpec(.fade, durationMs: isArrival ? handoff.lengthMs : handoff.lengthMs - handoff.contactMs, easing: .linear)
-                )
+                var spec = LineTransitionSpec(.fade, durationMs: isArrival ? handoff.lengthMs : handoff.lengthMs - handoff.contactMs, easing: .linear, staggerMs: 0)
+                if let own = handoff.config.handoffMode.ownUnit { spec.unit = own }
+                return Stage(kind: .handoff(handoff), isArrival: isArrival, spec: spec)
             }
             guard let transition = choreography.transition, let kind = isArrival ? transition.entryTransition : transition.exitTransition else { return nil }
             var spec = LineTransitionSpec(.fade, durationMs: transition.durationMs, easing: .linear, staggerMs: LineTransitionSpec.staggerRange.lowerBound)
@@ -44,7 +43,7 @@ extension KaraokeLineAnimator {
     }
 
     /// Two moments of a way at the same time would divide by nothing, so the later one counts.
-    private static func moments(_ points: [(share: Double, value: Double)], from time: Int, _ length: Int) -> KaraokeTrack {
+    static func moments(_ points: [(share: Double, value: Double)], from time: Int, _ length: Int) -> KaraokeTrack {
         var kept: [(ms: Int, value: Double)] = []
         for point in points {
             let ms = time + Int(Double(length) * point.share / 10) * 10
@@ -54,7 +53,7 @@ extension KaraokeLineAnimator {
     }
 
     /// Around the line with everything that is drawn of it.
-    private func veiled(_ box: CGRect) -> CGRect {
+    func veiled(_ box: CGRect) -> CGRect {
         let pad = 0.35 * fontSize + 4 * unit
         return box.insetBy(dx: -pad, dy: -pad)
     }
@@ -257,6 +256,8 @@ extension KaraokeLineAnimator {
                 ))
                 motion.cuts.append(window.lowerBound)
             }
+        case .handoff(let handoff) where handoff.config.handoffMode.isExtended:
+            addExtendedHandoff(handoff, stage, passage, place, at: time, isClear: isClear, to: &motion, center: center)
         case .handoff(let handoff): knock(handoff, isArrival: isArrival, window, go: go, turn: { motion.add(\.angle, track($0)) }, show: show) { point in
             motion.pivots.append(Pivot(window: window, point: point))
         }
@@ -390,6 +391,12 @@ extension KaraokeLineAnimator {
                 for (wide, blur, alpha) in [(3.0, 6.0, "70"), (1, 1.5, "00")] {
                     if let light = shape(blade, "\\pos(\(point(middle)))", "\\1c\(alpha == "00" ? "&HFFFFFF&" : colors.flashOutline)\\1a&H\(alpha)&\(Self.blurTag(blur * px))\(isFlipped ? "\\fry180" : "")\\frz\(isFlipped ? -angle : angle)\\fscx0\\fscy\(Self.pixels(100 * wide * px))\\t(0,\(cut),0.6,\\fscx\(Self.pixels(long)))\\t(\(cut),\(blade.count),\\1a&HFF&\\fscy0)",
                                          draw?.drawing ?? "m 0 3 l 100 0 l 200 3 l 100 6", layer: top) { above.append(light) }
+                }
+            case .handoff(let handoff) where handoff.config.handoffMode.isExtended:
+                let room = min(limit, particleLimit) / max(1, passages.count)
+                guard room > 0 else { continue }
+                for event in handoffShapes(handoff, passage: passage, isArrival: isArrival, window: window, frame: frame, layout: layout, look: look, limit: room) {
+                    if event.layer <= look.layer { below.append(event) } else { above.append(event) }
                 }
             case .transition(let kind):
                 let room = min(limit, particleLimit) / max(1, passages.count)

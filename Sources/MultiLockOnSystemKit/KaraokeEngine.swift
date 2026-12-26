@@ -357,14 +357,15 @@ public enum KaraokeEngine: Sendable {
         // 19i: a column has no second row to go to.
         let choreography = config.animation.choreography, hasLanes = choreography?.hasLanes == true && frame == nil
         // 19n: Romaji pushes Romaji away, and Japanese pushes Japanese, so each has lengths of its own.
-        func places(_ length: (Int) -> Double) -> [KaraokeLinePlace] {
+        func places(_ length: (Int) -> Double, text: (Int) -> String) -> [KaraokeLinePlace] {
             choreography == nil ? [] : KaraokeLinePlace.places(of: document.lines.enumerated().map { number, line in
-                KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes, length: length(number), choreography: choreography)
+                KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes, length: length(number), text: text(number), choreography: choreography)
             })
         }
         let touches = choreography?.transition.map { $0.handoffMode != .none } == true
-        let romajiPlaces = places { touches && config.showRomaji ? min(available, advance(romajiBlocks(document.lines[$0], durations: prepared[$0].durations)) * Double(m.romajiSize) * m.latinRatio) : 0 }
-        let japanesePlaces = places { !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }
+        let sharesLetters = choreography?.transition?.handoffMode == .sharedLetters
+        let romajiPlaces = places({ touches && config.showRomaji ? min(available, advance(romajiBlocks(document.lines[$0], durations: prepared[$0].durations)) * Double(m.romajiSize) * m.latinRatio) : 0 }, text: { sharesLetters ? document.lines[$0].romaji : "" })
+        let japanesePlaces = places({ !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }, text: { sharesLetters ? document.lines[$0].japanese : "" })
 
         // 20e: every line has the same scene, so it goes from one line to the next where they share the screen.
         let scenes: [KaraokeScenePlan] = config.animation.scene == nil ? [] : KaraokeScenePlan.plans(document.lines.enumerated().map { number, line in

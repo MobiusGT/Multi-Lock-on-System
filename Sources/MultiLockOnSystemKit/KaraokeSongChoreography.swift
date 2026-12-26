@@ -129,7 +129,9 @@ extension ImportedKaraokeBlockEngine {
                 zone: line.lane.group < 0 ? Int(line.look.margins.vertical + line.look.away) * 10 + line.look.alignment
                     : -(line.lane.lane * 1_000_000 + Int(line.look.margins.vertical) * 10 + line.look.alignment),
                 // 19n: Romaji and Japanese have styles of their own.
-                track: tracks[line.line.event.style] ?? 0, length: line.length, choreography: line.isTimed ? choreography(for: line.line) : nil
+                track: tracks[line.line.event.style] ?? 0, length: line.length,
+                text: line.isTimed && choreography(for: line.line)?.transition?.handoffMode == .sharedLetters ? line.karaoke.syllables.map(\.text).joined() : "",
+                choreography: line.isTimed ? choreography(for: line.line) : nil
             )
         }
         /// The time until something else is at the height of a line in a row of its own.

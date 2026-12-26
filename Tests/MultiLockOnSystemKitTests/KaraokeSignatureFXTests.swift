@@ -266,14 +266,14 @@ struct KaraokeSignatureFXTests {
 
     @Test("More than 260 presets, and every new one has a name of its own that belongs to nobody else") func names() {
         let categories = KaraokePresetCategory.signatures, presets = categories.flatMap(\.presets)
-        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 483)
-        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 483)
+        #expect(categories.count == 5 && categories.allSatisfy { $0.presets.count >= 8 } && presets.count == 63 && KaraokeAnimationPreset.curated.count == 495)
+        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 495)
         for name in presets.map(\.name) + categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The original shelves still cover every 19n effect, transition and handoff.
         #expect(Set(presets.flatMap(\.animation.signatures).map(\.kind)) == Set(KaraokeSignatureFXKind.allCases.prefix(22)))
         #expect(KaraokePresetCategory.fullTurnDrops.presets.contains { $0.animation[signature: .rotateDown360] != nil })
         let transitions = presets.compactMap(\.animation.choreography?.transition)
-        #expect(Set(transitions.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases.prefix(7)) && Set(transitions.map(\.handoffMode)) == Set(KaraokeLineHandoffMode.allCases))
+        #expect(Set(transitions.compactMap(\.entryTransition)) == Set(KaraokeWholeLineTransition.allCases.prefix(7)) && Set(transitions.map(\.handoffMode)) == Set(KaraokeLineHandoffMode.allCases.prefix(3)))
         #expect(Set(transitions.filter { $0.handoffMode == .knockOff }.map(\.knockOffPhysics)) == Set(KaraokeKnockOffPhysics.allCases))
     }
 

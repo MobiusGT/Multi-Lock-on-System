@@ -475,7 +475,7 @@ struct KaraokeLineAnimator {
                     shot.shift.hop = lift(shot, adding: shot.shift.hop)
                     if let slide = stroke.slide { shot.shift.slide = shot.shift.slide?.merged(with: slide, +) ?? slide }
                     // Without a place of their own, several texts of the same time push each other away in libass, and the bands of a gradient would come apart.
-                    let isMoving = anchor.isFixed || !moves.isEmpty || motion.veils.contains(where: \.movesText) || motion.pan.points.count > 1 || !motion.pivots.isEmpty || bands.count > 1
+                    let isMoving = anchor.isFixed || !moves.isEmpty || motion.veils.contains(where: \.movesText) || motion.pan.points.count > 1 || !motion.pivots.isEmpty || bands.count > 1 || isExtendedHandoff
                     let place = self.place(anchor.point, motion, in: window, isMoving: isMoving, shift: shot.shift)
                     let head = [alignment].filter { !$0.isEmpty } + tags + look.tags + place + overrides(motion, look, shot) + [stroke.tags].filter { !$0.isEmpty }
                     return KaraokeAnimatedEvent(

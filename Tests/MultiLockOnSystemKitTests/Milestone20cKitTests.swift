@@ -26,7 +26,7 @@ struct Milestone20cKitTests {
         #expect(Set(KaraokeSearchTheme.allCases.flatMap(\.categories)) == Set(KaraokePresetCategory.allCases))
         #expect(KaraokeSearchTheme.packs.categories == KaraokePresetCategory.themedPacks)
         for option in KaraokeSignatureOption.allCases { #expect(OwnedWords.found(in: option.title).isEmpty) }
-        #expect(Catalog.presets.count == 483)
+        #expect(Catalog.presets.count == 495)
         #expect(Catalog.icons.count == 146)
         #expect(Set(Catalog.icons.map(\.title)) == KaraokeIconStore.namesOfTheApp)
         let ids = Catalog.effects.map(\.id)

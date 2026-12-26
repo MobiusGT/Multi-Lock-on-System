@@ -21,6 +21,8 @@ extension KaraokeLineAnimator {
         var box: CGRect
         /// From -1 at the start of its row to 1 at its end.
         var share: Double
+        /// 20f: character for per-character handoffs such as `H2` **Shared Letters**.
+        var letter: Character? = nil
     }
 
     /// The way in or the way out, with a time for each unit of the line. Times are milliseconds from the start of the line.
@@ -119,7 +121,7 @@ extension KaraokeLineAnimator {
                     defer { left = edge }
                     if !letter.isWhitespace || units.isEmpty {
                         let spot = isVertical ? CGRect(x: row.minX, y: left, width: row.width, height: max(1, edge - left)) : CGRect(x: left, y: row.minY, width: max(1, edge - left), height: row.height)
-                        units.append(Unit(pieces: number..<(number + 1), box: spot, share: share(spot, numbers[number])))
+                        units.append(Unit(pieces: number..<(number + 1), box: spot, share: share(spot, numbers[number]), letter: letter))
                     }
                     return units.count - 1
                 }
@@ -146,6 +148,9 @@ extension KaraokeLineAnimator {
                 if case .transition(let kind) = stage.kind, kind.isPaced {
                     let room = min(durationCs / 2 * 10, max(100, spare(pieces, isArrival: stage.isArrival)))
                     spec.staggerMs = min(spec.staggerMs, 6 * room / 10 / max(1, parts.units.count - 1))
+                } else if case .handoff(let handoff) = stage.kind, stage.isArrival, handoff.config.handoffMode.ownUnit != nil {
+                    let room = spare(pieces, isArrival: true)
+                    if room >= 40 { spec.durationMs = min(spec.durationMs, room) }
                 }
                 var passage = passage(spec, isArrival: stage.isArrival, parts, pieces, isPatient: stage.isHandoff)
                 passage?.stage = stage

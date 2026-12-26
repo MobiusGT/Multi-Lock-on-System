@@ -41,6 +41,7 @@ struct KaraokeCueStaging {
             return KaraokeLinePlace.Span(
                 startMs: time.startMs, endMs: time.endMs, hasLanes: choreography?.hasLanes == true, isSung: karaoke != nil, zone: cue.zone == .top ? 1 : 0,
                 track: karaoke.flatMap { tracks[$0.style.name] } ?? 0, length: choreography?.transition.map { $0.handoffMode != .none } == true ? karaoke.map(length) ?? 0 : 0,
+                text: choreography?.transition?.handoffMode == .sharedLetters ? (karaoke?.syllables.map(\.text).joined() ?? "") : "",
                 choreography: choreography
             )
         }

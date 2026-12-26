@@ -67,14 +67,14 @@ struct KaraokeBrowserTests {
         #expect(KaraokeEffectBrowser.Group.beat(.kinetic).used(in: choice) == [KaraokeBeatEffect.waveRipple.title])
 
         browser.search = "katana"
-        #expect(browser.parts == [.choreography, .entrance, .exit] && browser.groups(of: .entrance) == [.entrance(.masks)])
+        #expect(browser.parts == [.choreography, .entrance, .exit, .fill] && browser.groups(of: .entrance) == [.entrance(.masks)] && browser.groups(of: .fill) == [.fill(.guides)])
         #expect(browser.isOpen(.part(.exit)) && browser.isOpen(.group(.exit(.masks))))
         browser.set(.part(.exit), isOpen: false, for: choice)
         #expect(!browser.isOpen(.part(.exit)) && browser.isOpen(.part(.entrance)))
         browser.search = "hexagon"
         #expect(browser.parts == [.backdrop, .scene] && browser.isOpen(.part(.backdrop)), "And the scene with a wall of hexagons")
-        browser.search = "nothing like this"
-        #expect(browser.parts.isEmpty)
+        browser.search = "zzqxnonesuch"
+        #expect(browser.parts.isEmpty && browser.results.isEmpty)
         browser.search = ""
         #expect(browser.parts == KaraokeEffectBrowser.Part.allCases && browser.isOpen(.part(.beat)) && !browser.isOpen(.part(.exit)), "As it was before the search")
 
@@ -325,12 +325,12 @@ struct KaraokeChoreographyUITests {
         try await page.press("Whole Line") { !page.buttons("Whole Line · Slide → Soft Fade, Two Rows").isEmpty }
 
         gallery.effects.search = "sakura"
-        try await page.wait("Only the petals") { !page.buttons("Particles").isEmpty && !page.buttons("Sakura Petal").isEmpty && page.buttons("Entrance · None").isEmpty }
+        try await page.wait("Only the petals") { page.describes("Particles, Backdrops & Scenes") && !page.buttons("Sakura Petal").isEmpty && page.buttons("Entrance · None").isEmpty }
         try await page.press("Sakura Petal") { model.karaokeRenderConfig.animation.particles?.shape == .sakuraPetal }
         for _ in 0..<3 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "effect-search")
-        gallery.effects.search = "nothing like this"
-        try await page.wait("Nothing") { page.describes("No effect matches “nothing like this”.") }
+        gallery.effects.search = "zzqxnonesuch"
+        try await page.wait("Nothing") { page.describes("No matching effects") && !page.buttons("Clear Search").isEmpty }
     }
 
     @Test("A star on a card puts it on top the next time, and a used preset is there too", .timeLimit(.minutes(1))) func favorites() async throws {
@@ -338,7 +338,8 @@ struct KaraokeChoreographyUITests {
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_500))
         try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
-        try await page.press("Favorites") { page.describes("No favorites yet. Point at a preset and click its star.") }
+        try check(page, "Favorites")
+        try await page.wait("Empty favorites") { page.describes("No favorites yet. Point at a preset and click its star.") }
         shelf.gallery.filter = .category(.magicalGirl)
         try await page.press("Starlight Trail") { model.karaokeRenderConfig.animation.particles != nil }
         #expect(shelf.pins.recent == ["Starlight Trail"])
@@ -347,7 +348,8 @@ struct KaraokeChoreographyUITests {
         try await page.press("All") { shelf.gallery.filter == .all && page.describes("Recently Used") && page.buttons("Remove Starlight Trail from Favorites").count >= 2 }
         for _ in 0..<4 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "favorites")
-        try await page.press("Favorites") { page.buttons("Remove Starlight Trail from Favorites").count == 1 }
+        try check(page, "Favorites")
+        try await page.wait("Favorite list") { page.buttons("Remove Starlight Trail from Favorites").count == 1 }
         try await page.press("Remove Starlight Trail from Favorites") { shelf.pins.favorites.isEmpty }
         #expect(!page.buttons("Starlight Trail").isEmpty, "It stays until the list is shown again")
     }

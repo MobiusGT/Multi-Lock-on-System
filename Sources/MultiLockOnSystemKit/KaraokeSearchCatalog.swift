@@ -63,7 +63,7 @@ extension KaraokePresetCategory {
         case .retroPop, .retroOVA, .gamingArcadeTabletop: .gaming
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
-        case .lineHandoffs, .guideMovements: .action
+        case .lineHandoffs, .guideMovements, .twoLineHandoffs: .action
         case .lineScenes: .music
         }
     }
@@ -107,6 +107,7 @@ extension KaraokePresetCategory {
         case .gamingArcadeTabletop: "game arcade tabletop play"
         case .guideMovements: "bounce guide motion movement"
         case .lineScenes: "scene stage backdrop background scenery setting"
+        case .twoLineHandoffs: "two lines handoff relay swap choreography transition"
         }
     }
 }
@@ -241,7 +242,8 @@ public enum KaraokeSearchCatalog {
             add(.transition(transition), "transition." + transition.rawValue, transition.title, "Line Transition", theme, ["entry", "exit", "sweep"])
         }
         for mode in KaraokeLineHandoffMode.allCases where mode != .none {
-            add(.handoff(mode), "handoff." + mode.rawValue, mode.title, "Handoff", .action, ["two lines", "transition", "impact"])
+            add(.handoff(mode), "handoff." + mode.rawValue, mode.title, "Handoff", mode.searchTheme,
+                ["two lines", "handoff", "transition", mode.group.rawValue] + mode.searchTags)
         }
         for palette in KaraokeBeamPalette.allCases {
             add(.beam(palette), "beam." + palette.rawValue, palette.title, "Hyper Energy Beam Sweep", .mecha, ["charge", "laser"])
@@ -447,6 +449,28 @@ public extension KaraokeLineHandoffMode {
         case .none: "None"
         case .knockOff: "Knock Off"
         case .slashIntoPieces: "Slash into Pieces"
+        case .batonPass: "Baton Pass"
+        case .sharedLetters: "Shared Letters"
+        case .zipper: "Zipper"
+        case .orbitSwap: "Orbit Swap"
+        case .gearMesh: "Gear Mesh"
+        case .dripAndPool: "Drip and Pool"
+        case .eclipsePass: "Eclipse Pass"
+        case .tugOfWar: "Tug-of-War"
+        case .tagTeamSwing: "Tag-Team Swing"
+        case .seesawToss: "Seesaw Toss"
+        case .samePoleMagnets: "Same-Pole Magnets"
+        case .foldAndPass: "Fold and Pass"
+        case .mirrorPoseFusion: "Mirror-Pose Fusion"
+        case .clapSwap: "Clap Swap"
+        case .twilightBodySwap: "Twilight Body Swap"
+        case .otherSelf: "Other Self"
+        case .crossCounter: "Cross-Counter"
+        case .equalTrade: "Equal Trade"
+        case .worldlineShift: "Worldline Shift"
+        case .twoBirdsOneWing: "Two Birds, One Wing Each"
+        case .hotAndColdSplash: "Hot and Cold Splash"
+        case .purifyingArrow: "Purifying Arrow"
         }
     }
 }

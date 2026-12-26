@@ -49,6 +49,30 @@ public enum KaraokeLineHandoffMode: String, CaseIterable, Codable, Sendable {
     case knockOff
     /// A blade of light cuts this line into bands, and the next line is behind it.
     case slashIntoPieces
+    // 20f: 12 General Handoffs (H1–H12) — appended last
+    case batonPass
+    case sharedLetters
+    case zipper
+    case orbitSwap
+    case gearMesh
+    case dripAndPool
+    case eclipsePass
+    case tugOfWar
+    case tagTeamSwing
+    case seesawToss
+    case samePoleMagnets
+    case foldAndPass
+    // 20f: 10 Stylized Handoffs (H13–H22) — appended last
+    case mirrorPoseFusion
+    case clapSwap
+    case twilightBodySwap
+    case otherSelf
+    case crossCounter
+    case equalTrade
+    case worldlineShift
+    case twoBirdsOneWing
+    case hotAndColdSplash
+    case purifyingArrow
 }
 
 /// Where the line that leaves is knocked to. The next one comes from the other side.
@@ -168,9 +192,11 @@ public struct KaraokeLineHandoff: Equatable, Hashable, Sendable {
     public var gapMs: Int
     /// How long the text of the other line is, in pixels of the script. 0 when nobody measured it.
     public var partnerLength: Double
+    /// 20f: text of the partner line, used by `H2` **Shared Letters** to match shared characters.
+    public var partnerText: String
 
-    public init(config: KaraokeLineTransitionConfig, gapMs: Int, partnerLength: Double = 0) {
-        (self.config, self.gapMs, self.partnerLength) = (config, max(0, gapMs) / 10 * 10, partnerLength)
+    public init(config: KaraokeLineTransitionConfig, gapMs: Int, partnerLength: Double = 0, partnerText: String = "") {
+        (self.config, self.gapMs, self.partnerLength, self.partnerText) = (config, max(0, gapMs) / 10 * 10, partnerLength, partnerText)
     }
 
     /// From when the next line can be seen to when this one is gone.
