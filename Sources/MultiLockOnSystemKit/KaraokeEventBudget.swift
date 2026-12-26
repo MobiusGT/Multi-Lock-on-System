@@ -140,7 +140,7 @@ extension KaraokeLineAnimator {
         let thematic = thematicFXEvents(pieces, rows: layout.rows, look: looks[place], limit: share(of: !animation.thematicFX.isEmpty))
         left -= thematic.below.count + thematic.above.count
         // 20j
-        let sung = sungFXEvents(pieces, look: looks[place], limit: share(of: !animation.syllableSungFX.isEmpty))
+        let sung = sungFXEvents(pieces, look: looks[place], limit: share(of: !animation.syllableSungFX.isEmpty), escape: escape)
         left -= sung.below.count + sung.above.count
         // 19r: what the guide sets off as it lands.
         let struck = landingEvents(pieces, look: looks[place], limit: share(of: landsWithShapes))

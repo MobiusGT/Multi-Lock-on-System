@@ -20,6 +20,9 @@ extension KaraokeSungFXKind {
         case .comedy: comedy(s, inks[0], inks[1], inks[2], &p)
         case .horror, .oldJapan: horrorAndOldJapan(s, inks[0], inks[1], inks[2], &p)
         case .stage: everyday(s, inks[0], inks[1], inks[2], &p)
+        case .shonenAction: shonen(s, inks[0], inks[1], inks[2], &p)
+        case .mechaSciFi, .magicFantasy: mechaMagic(s, inks[0], inks[1], inks[2], &p)
+        case .moodDrama: moodDrama(s, inks[0], inks[1], inks[2], &p)
         }
     }
 

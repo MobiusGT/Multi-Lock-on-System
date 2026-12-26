@@ -32,6 +32,9 @@ struct KaraokeSungStage {
     var density = 1.0
     /// Whether the color runs through the syllable. Nothing may cut it in two then.
     var sweeps = false
+    /// Only lyric echoes use text. The exporter has already escaped it.
+    var lyric = ""
+    var bloomMs = 0
 
     /// What is left of the line when the syllable starts. Never less than a moment, so nothing ends before it begins.
     var rest: Int { max(240, lineEnd - start) }
@@ -91,7 +94,7 @@ struct KaraokeSungPass {
     mutating func draw(
         _ art: Art, _ hex: String, _ time: Range<Int>, _ x: Double, _ y: Double, _ wide: Double, _ high: Double? = nil, to end: (x: Double, y: Double)? = nil, way: Range<Int>? = nil,
         opacity: Double = 1, blur: Double = 0, angle: Double = 0, tilt: CGSize = .zero, keys: [Key] = [], fade: (in: Int, out: Int) = (30, 90), edge: (hex: String, width: Double)? = nil,
-        above: Bool = false, pivot: (x: Double, y: Double)? = nil, isUpright: Bool = false, isMirrored: Bool = false
+        above: Bool = false, pivot: (x: Double, y: Double)? = nil, isUpright: Bool = false, isMirrored: Bool = false, crop: CGSize? = nil
     ) {
         let origin = stage.start, first = max(0, origin + time.lowerBound) / 10 * 10, last = min(stage.lineEnd, origin + time.upperBound) / 10 * 10
         let size = CGSize(width: wide * stage.unit, height: (high ?? wide * art.height / art.width) * stage.unit)
@@ -152,6 +155,10 @@ struct KaraokeSungPass {
             }
         }
         if let pivot { position += "\\org(\(KaraokeShapePass.point(turned(pivot.x, pivot.y))))" }
+        if let crop {
+            let a = turned(-crop.width / 2, crop.height / 2), b = turned(crop.width / 2, -crop.height / 2)
+            position += "\\clip(\(Int(min(a.x, b.x))),\(Int(min(a.y, b.y))),\(Int(max(a.x, b.x))),\(Int(max(a.y, b.y))))"
+        }
         var (rise, fall) = (first > max(0, origin + time.lowerBound) + 10 ? 0 : fade.in, fade.out)
         if rise + fall > length { (rise, fall) = (rise * length / (rise + fall), fall * length / (rise + fall)) }
         let turns = angle + quarter != 0 || pivot != nil || keys.contains { $0.angle != nil }, leans = tilt != .zero || isMirrored || keys.contains { $0.tilt != nil }
@@ -159,6 +166,22 @@ struct KaraokeSungPass {
         let head = "\\an5\(position)\(border)\\shad0\(color(hex))\(alpha(opacity))\(blur > 0 ? KaraokeLineAnimator.blurTag(blur * pixel) : "")\(scale(zoom))"
         let text = "{\(head)\(turns ? rotation(angle) : "")\(leans ? lean(tilt) : "")\(rise + fall > 0 ? "\\fad(\(rise),\(fall))" : "")\(changes)\\p1}\(art.path){\\p0}"
         shapes.append((KaraokeAnimatedEvent(startCs: first / 10, endCs: last / 10, layer: above ? layers.above : layers.below, text: text), above))
+    }
+
+    /// Escaped copies share the same allowance as the drawings. No font override, karaoke tags or independent text track.
+    mutating func echo(_ hex: String, _ time: Range<Int>, _ x: Double, _ y: Double, to end: (Double, Double), opacity: Double, hollow: Bool = false, inverted: Bool = false) {
+        let first = max(0, stage.start + time.lowerBound) / 10, last = min(stage.lineEnd, stage.start + time.upperBound) / 10
+        guard last > first, !stage.lyric.isEmpty, let ink = ASSExporter.assColorCode(fromHex: hex) else { return }
+        func place(_ x: Double, _ y: Double) -> String {
+            let point = CGPoint(x: stage.center.x + x * stage.unit, y: stage.center.y - y * stage.unit)
+            return KaraokeShapePass.point(turn?.column(point) ?? point)
+        }
+        let a = place(x, y), b = place(end.0, end.1), alpha = KaraokeLineAnimator.assAlpha(opacity)
+        let position = a == b ? "\\pos(\(a))" : "\\move(\(a),\(b))"
+        let orientation = (turn == nil ? "" : "\\frz-90") + (inverted ? (turn == nil ? "\\frx180" : "\\fry180") : "")
+        let fill = hollow ? "&HFF&" : alpha, fade = min(12, (last - first) / 2) * 10
+        let tags = "\\an5\(position)\(orientation)\\shad0\\bord\(KaraokeLineAnimator.pixels(pixel))\\1c\(ink)\\3c\(ink)\\1a\(fill)\\3a\(alpha)\\fad(0,\(fade))"
+        shapes.append((KaraokeAnimatedEvent(startCs: first, endCs: last, layer: layers.below, text: "{\(tags)}\(stage.lyric)"), false))
     }
 
     /// A line that grows from one point to another, and stays.
@@ -180,13 +203,14 @@ extension KaraokeLineAnimator {
     var hasSungShapes: Bool { particleLimit > 0 && !animation.syllableSungFX.isEmpty }
 
     /// The shapes below and above the text: at most 12 for a syllable, however many effects it has.
-    func sungFXEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
+    func sungFXEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int, escape: (String) -> String = { $0 }) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         let effects = animation.syllableSungFX, sung = pieces.filter { $0.endCs > $0.startCs }
         guard !effects.isEmpty, look.colors != nil, limit > 0, !sung.isEmpty else { return ([], []) }
         let turn = columnTurn, engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0), text = fontSize / 40
         let lengths = sung.map { ($0.endCs - $0.startCs) * 10 }, usual = lengths.sorted()[lengths.count / 2], longest = lengths.max() ?? 0
         let centers = sung.map { turn?.line($0.center) ?? $0.center }
 
+        let bloom = effects.contains { $0.kind == .colorlessToColor } ? firstStrongBeatMs : 0
         let groups = sung.indices.map { place -> [(event: KaraokeAnimatedEvent, isAbove: Bool)] in
             let piece = sung[place], length = lengths[place], isHeld = length >= 400 && length * 5 >= usual * 8
             let isLoud = animation.audioReactive != nil ? level(of: piece).loudness > 0.62 : isHeld || place == sung.count - 1 || length == longest && length * 4 >= usual * 5
@@ -196,11 +220,17 @@ extension KaraokeLineAnimator {
                     guard centers.indices.contains(other), abs(centers[other].y - centers[place].y) < fontSize / 2 else { return nil }
                     return CGPoint(x: (centers[other].x - centers[place].x) / unit, y: 0)
                 }
-                let stage = KaraokeSungStage(
+                var stage = KaraokeSungStage(
                     index: place, key: effect.kind.rawValue, engine: engine, center: centers[place], unit: unit, half: max(piece.length / 2, 10 * text) / unit, high: 17 * text / unit,
                     start: piece.startCs * 10, length: length, lineEnd: durationMs, before: neighbor(place - 1), after: neighbor(place + 1), isLast: place == sung.count - 1, isHeld: isHeld,
                     isLoud: isLoud, density: effect.density * (detail.isThin ? 0.6 : 1), sweeps: fill == .kf
                 )
+                switch effect.kind {
+                case .cloneCrowd, .skippedSecond, .vanishingCamouflage, .outOfStepReflection, .socialMeltdown:
+                    stage.lyric = escape(piece.text)
+                default: break
+                }
+                stage.bloomMs = bloom
                 var pass = KaraokeSungPass(stage, turn: turn, layers: (look.layer - 1, look.layer + 2), pixel: self.unit)
                 effect.kind.drawSyllable(stage, effect.inks, &pass)
                 return pass.shapes
@@ -314,7 +344,7 @@ extension KaraokeLineAnimator {
             case .instantPhoto:
                 let tilt = Self.photoTilt(own, variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0))
                 motion.add(\.angle, course([(start + 30, 0), (start + 70, tilt), (end + 180, tilt), (end + 280, 0)]))
-            default: break
+            default: stylizedMotion(effect, start: start, end: end, piece: piece, px: px, &motion)
             }
         }
     }
@@ -322,5 +352,107 @@ extension KaraokeLineAnimator {
     /// The photo and the letters in it lean by the same angle.
     static func photoTilt(_ index: Int, _ engine: KaraokeEffectVariationEngine) -> Double {
         engine.sample(key: "sung.instantPhoto.tilt", syllable: index, low: 3, high: 6) * (index.isMultiple(of: 2) ? 1 : -1)
+    }
+}
+
+// MARK: - 20k Motion of the actual letters
+
+extension KaraokeLineAnimator {
+    /// When the song has no accents, its last beat opens the palette.
+    var firstStrongBeatMs: Int {
+        let strong = pulses.first { piece in
+            if animation.audioReactive != nil { return level(of: piece).loudness > 0.62 }
+            return piece.endCs - piece.startCs >= 40
+        }
+        return ((strong ?? pulses.last)?.startCs ?? 0) * 10
+    }
+
+    func stylizedMotion(_ fx: KaraokeSungFX, start: Int, end: Int, piece: KaraokeLineLayout.Piece, px: Double, _ motion: inout Motion) {
+        let hit = start + 50, release = end + 100
+        func ink(_ slot: Int) -> String { ASSExporter.assColorCode(fromHex: fx.inks[slot]) ?? "&HFFFFFF&" }
+        func pulse(_ peak: Double) -> KaraokeTrack { course([(start, 0), (hit, peak), (max(end, hit + 10), 0)]) }
+        func color(_ slot: Int, _ track: KaraokeTrack) { motion.tintColor = ink(slot); motion.tint = track }
+        switch fx.kind {
+        case .blackSparkHit:
+            motion.add(\.angle, course([(start, 0), (hit, -9), (hit + 60, 4), (hit + 130, 0)]))
+            motion.stretch(course([(start, 1), (hit, 1.24), (hit + 110, 1)]), course([(start, 1), (hit, 0.78), (hit + 110, 1)]))
+        case .cloneCrowd:
+            motion.grow(course([(start, 1), (hit, 1.1), (hit + 130, 1)]))
+        case .thousandPetalBlades:
+            color(0, pulse(0.94))
+            motion.whiteEdge = pulse(1)
+        case .wantedPoster:
+            motion.grow(course([(max(0, start - 80), 1), (start, 1.42), (hit, 0.88), (hit + 60, 1)]))
+            color(1, pulse(1))
+        case .alreadyOver:
+            motion.grow(course([(end, 1), (end + 50, 1.52), (end + 170, 1)]))
+            motion.flash = course([(end, 0), (end + 40, 1), (end + 170, 0)])
+        case .skippedSecond:
+            motion.add(\.slide, course([(start, 0), (start + 10, 14 * px), (max(start + 20, end), 14 * px), (release, 0)]))
+        case .strangePalette:
+            let loud = animation.audioReactive == nil ? end - start >= 400 || piece == pulses.last : level(of: piece).loudness > 0.62
+            motion.hue = course([(start, 0), (start + 10, loud ? 3 : 1), (max(hit, end), 4)])
+            motion.rim = ink(loud ? 1 : 0)
+            motion.glowEdge = pulse(1)
+        case .petrifySweep:
+            let sweep = max(0, start / 40 * 10 - 180)
+            color(1, course([(sweep, 0), (min(start, sweep + 40), 1), (start + 10, 0)]))
+        case .fallingSeedBurst:
+            motion.add(\.outline, pulse(px * 1.5))
+            motion.rim = ink(2)
+            motion.glowEdge = pulse(1)
+            color(0, pulse(0.88))
+        case .commandEye:
+            var flashes: [(Int, Double)] = []
+            for beat in pulses {
+                let t = beat.startCs * 10, span = (beat.endCs - beat.startCs) * 10
+                guard span >= 30, t >= (flashes.last?.0 ?? 0) else { continue }
+                flashes += [(t, 0), (t + 10, 0.58), (t + min(170, span - 10), 0)]
+            }
+            if !flashes.isEmpty { color(0, course(flashes)) }
+        case .vanishingCamouflage:
+            motion.hollow = course([(start, 0), (hit, 1), (max(hit + 10, end), 1), (release, 0)])
+            motion.show(course([(start, 1), (hit, 0.45), (hit + 60, 0.8), (hit + 120, 0.39), (max(release, hit + 180), 1)]))
+            motion.isOpen = true
+            motion.leastOutline = max(motion.leastOutline, 1.1 * unit)
+            motion.rim = ink(0)
+            motion.glowEdge = motion.hollow
+        case .cloudedHue:
+            motion.rim = ink(0)
+            motion.glowEdge = course([(0, 1), (durationMs, 0)])
+            color(1, course([(0, 0), (durationMs, 0.8)]))
+        case .dataReskin:
+            motion.hollow = pulse(0.94)
+            motion.isOpen = true
+            color(0, course([(start, 0), (end, 0.95)]))
+        case .returnPoint:
+            let t = (pulses.first?.startCs ?? 0) * 10, shift = piece.syllable.isMultiple(of: 2) ? -5.0 : 5.0
+            motion.add(\.hop, course([(t - 30, 0), (t + 20, shift * px), (t + 100, 0)]))
+        case .grayCrowd:
+            color(1, .steps(from: 1, [(start, 0), (end, 1)]))
+        case .stillPatternFabric, .outOfStepReflection:
+            motion.add(\.hop, course([(start, 0), (min(hit, end), px * 6), (release, 0)]))
+        case .colorlessToColor:
+            let t = firstStrongBeatMs
+            color(1, course([(t, 1), (t + 160, 0)]))
+            motion.rim = ink(0)
+            motion.glowEdge = course([(t, 0), (t + 140, 1), (t + 500, 0)])
+        case .deepWaterSilence:
+            motion.add(\.hop, course([(0, 0), (durationMs, -15 * px)]))
+            motion.add(\.blur, course([(0, 0.4 * px), (durationMs, 2.8 * px)]))
+        case .pencilSketchSeconds:
+            color(1, course([(durationMs * 3 / 50 * 10, 0), (durationMs * 4 / 50 * 10, 1)]))
+            motion.blackEdge = motion.tint
+        case .starPupil:
+            motion.whiteEdge = pulse(0.84)
+        case .socialMeltdown:
+            motion.add(\.slide, course([(start, 0), (start + 30, 3 * px), (start + 60, -4 * px), (start + 90, 0)]))
+            motion.add(\.hop, course([(start, 0), (end, -8 * px), (release, -13 * px), (release + 160, 0)]))
+            motion.stretch(course([(end, 1), (release, 1.5), (release + 160, 1)]), course([(end, 1), (release, 0.28), (release + 160, 1)]))
+        case .xRayZap:
+            color(1, pulse(1))
+            motion.whiteEdge = pulse(1)
+        default: break
+        }
     }
 }

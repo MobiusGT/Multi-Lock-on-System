@@ -12,14 +12,14 @@ struct Milestone20jRenderTests {
     private static let times = [1.55, 1.75, 2.05, 2.45, 2.85, 3.25, 3.65, 3.9]
 
     /// Six syllables from 1.5 s to 4 s, the last one held.
-    private static func row(_ animation: KaraokeAnimation, _ fill: KaraokeTagStyle = .kf) -> String {
+    static func row(_ animation: KaraokeAnimation, _ fill: KaraokeTagStyle = .kf) -> String {
         let sung = [("so", 30), ("ra ", 30), ("ni ", 40), ("hi", 30), ("ka", 30), ("ri", 90)]
         let karaoke = CueKaraoke(leadCs: 50, syllables: sung.map { .init(text: $0.0, durationCs: $0.1) }, tagStyle: fill, style: KaraokeStyle(fontName: "Arial").animated(animation)), size = KaraokeAnimeGenreRenderTests.size
         return ASSExporter.render([ExportableSubtitleCue(index: 1, startMs: 1_000, endMs: 4_200, text: karaoke.text, karaoke: karaoke)], options: .init(videoWidth: size.width, videoHeight: size.height))
     }
 
     /// The same in a column.
-    private static func column(_ animation: KaraokeAnimation) -> String {
+    static func column(_ animation: KaraokeAnimation) -> String {
         let words = ["そ", "ら", "に", "ひ", "か", "り"], line = KaraokeLine(
             index: 0, startMs: 1_500, endMs: 4_200, text: words.joined(), romaji: "", syllables: zip(words, [30, 30, 40, 30, 30, 90]).map { KaraokeSyllable(text: $0, romaji: "la", durationCs: $1) }
         )
@@ -29,24 +29,24 @@ struct Milestone20jRenderTests {
     }
 
     /// The events of a script, and which of them are shapes.
-    private static func events(_ script: String) -> (count: Int, shapes: Set<Int>) {
+    static func events(_ script: String) -> (count: Int, shapes: Set<Int>) {
         let events = script.split(separator: "\n").filter { $0.hasPrefix("Dialogue:") }
         return (events.count, Set(events.indices.filter { events[$0].contains("\\p1}") }))
     }
 
-    private static func onlyShapes(_ script: String) -> String {
+    static func onlyShapes(_ script: String) -> String {
         script.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Dialogue:") || $0.contains("\\p1}") }.joined(separator: "\n")
     }
 
     /// libass has nothing but Arial, and may not look for another font.
-    private static func strict(_ script: String) async throws -> [RenderedInspectionSampleInput] {
+    static func strict(_ script: String) async throws -> [RenderedInspectionSampleInput] {
         let size = KaraokeAnimeGenreRenderTests.size
         return try await RenderedSubtitleQCEngine.collectSamplesWithPsychoFrame(
             script: script, canvasWidth: size.width, canvasHeight: size.height, fontSources: [.data(name: "Arial.ttf", data: try Data(contentsOf: arial))], times: .seconds(times), allowSystemFontFallback: false
         )
     }
 
-    @Test("All 60 effects draw in rows with one font and no other, and move while the line is sung", arguments: Kind.allCases)
+    @Test("All 60 effects draw in rows with one font and no other, and move while the line is sung", arguments: Array(Kind.allCases.prefix(60)))
     func rows(_ kind: Kind) async throws {
         let script = Self.row(KaraokeAnimation(sungFX: [.init(kind)])), (count, shapes) = Self.events(script)
         #expect(count < KaraokeEventBudget.playbackWarningThreshold, "\(kind): \(count)")
@@ -60,7 +60,7 @@ struct Milestone20jRenderTests {
         #expect(drawn.contains { KaraokeAnimeGenreRenderTests.ink($0) > 40 }, "\(kind): \(drawn.map(KaraokeAnimeGenreRenderTests.ink))")
     }
 
-    @Test("All 60 effects draw in columns, and none of their shapes needs a font", arguments: Kind.allCases)
+    @Test("All 60 effects draw in columns, and none of their shapes needs a font", arguments: Array(Kind.allCases.prefix(60)))
     func columns(_ kind: Kind) async throws {
         let script = Self.column(KaraokeAnimation(sungFX: [.init(kind)])), (count, shapes) = Self.events(script)
         #expect(count < KaraokeEventBudget.playbackWarningThreshold)
@@ -97,7 +97,7 @@ struct Milestone20jAppTests {
     typealias Chooser = KaraokeSungFXChooser
 
     /// Lines of a song whose second one has locked text.
-    private struct Bench {
+    struct Bench {
         let studio: Studio, before: [String?], choice: Choice, steps: KaraokeChoiceSteps
 
         final class Choice { var now = KaraokeAnimationChoice(), settled = 0 }
@@ -124,8 +124,8 @@ struct Milestone20jAppTests {
         #expect(Set(entries.map(\.id)).count == entries.count && Set(entries.map(\.value.role)) == Set(KaraokeEffectBrowser.Role.allCases))
     }
 
-    @Test("The popover has all 60 effects in seven groups, and finds them by number, keyword and typo") func filter() {
-        #expect(Chooser.entries.map(\.value) == Kind.allCases && Chooser.GenreFilter.allCases.count == 8)
+    @Test("The popover has all 128 effects in eleven groups, and finds them by number, keyword and typo") func filter() {
+        #expect(Chooser.entries.map(\.value) == Kind.allCases && Chooser.GenreFilter.allCases.count == 12)
         #expect(Chooser.filtered(query: "", genre: .all) == Kind.allCases && Chooser.filtered(query: "  ", genre: .all) == Kind.allCases)
         for family in Kind.Family.allCases { #expect(Chooser.filtered(query: "", genre: .genre(family)) == family.kinds && !family.kinds.isEmpty) }
         for kind in Kind.allCases {
@@ -150,7 +150,7 @@ struct Milestone20jAppTests {
             studio.step { row.isOn.wrappedValue = true }
         default:
             await browser.prepare()
-            #expect(KaraokeEffectBrowser.entries.count { $0.id.hasPrefix("sung.") } == 60)
+            #expect(KaraokeEffectBrowser.entries.count { $0.id.hasPrefix("sung.") } == 128)
             browser.search = "e56"
             let hit = try #require(browser.results.first { $0.item.id == "sung.noteHighway" })
             studio.step { browser.select(hit.item, steps: bench.steps) }

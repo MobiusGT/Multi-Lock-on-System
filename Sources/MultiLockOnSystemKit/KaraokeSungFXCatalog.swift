@@ -20,9 +20,30 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
     // Stage, Game & Everyday, E53–E60
     case fanChant, autographFlourish, danceTiles, noteHighway, viewfinder, instantPhoto, metroLine, snowGlobe
 
+    // Shonen & Action, E61–E88
+    case redBlueCollapse, blackSparkHit, untouchableGap, giantFoxBite, ripCordRev, cloneCrowd
+    case handSignChain, paperBomb, blackCrescent, maskCreep, thousandPetalBlades, orbsFromEveryone
+    case wantedPoster, sixStepThunder, sunDanceWheel, stretchyPinkElastic, waterDivination, percentToExplosion
+    case halfFrostHalfFlame, snapIgnition, clapAndTransmute, ninePointStrike, alreadyOver, skippedSecond
+    case strangePalette, riseFromTheShadow, colossalSteam, petrifySweep
+    // Mecha & Sci-Fi, E89–E101
+    case crossShapedBlast, threePanelVote, intuitionFlash, fallingSeedBurst, blazingPalm, spiralDrillBreak
+    case polygonFlames, commandEye, glowingTubeDigits, vanishingCamouflage, cloudedHue, dataReskin
+    case endlessPunch
+    // Magic & Fantasy, E102–E111
+    case fieldOfBlades, goldenArmory, stackedCircleExplosion, flowerFieldSpell, cartridgeLoad, ribbonMuskets
+    case paperCollageLabyrinth, thrownRose, sixteenHitFlurry, returnPoint
+    // Mood, Drama & Comedy, E112–E128
+    case fortySeconds, countingDownBySeven, redSpiderLilies, grayCrowd, stillPatternFabric, medicineSellersScales
+    case outOfStepReflection, hummingWires, colorlessToColor, deepWaterSilence, pencilSketchSeconds, puzzleLock
+    case stoneOnTheBoard, curiosityVines, starPupil, socialMeltdown, xRayZap
+
     public enum Family: String, CaseIterable, Sendable {
         case battle = "Battle", mecha = "Mecha & Cyber", magical = "Magical & Shoujo", comedy = "Comedy", horror = "Horror & Supernatural"
         case oldJapan = "Old Japan", stage = "Stage, Game & Everyday"
+
+        case shonenAction = "Shonen & Action", mechaSciFi = "Mecha & Sci-Fi"
+        case magicFantasy = "Magic & Fantasy", moodDrama = "Mood, Drama & Comedy"
 
         public var title: String { rawValue }
         public var kinds: [KaraokeSungFXKind] { KaraokeSungFXKind.allCases.filter { $0.family == self } }
@@ -39,7 +60,11 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
         case ...40: .comedy
         case ...47: .horror
         case ...52: .oldJapan
-        default: .stage
+        case ...60: .stage
+        case ...88: .shonenAction
+        case ...101: .mechaSciFi
+        case ...111: .magicFantasy
+        default: .moodDrama
         }
     }
 
@@ -48,6 +73,11 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .risingGauge, .toggleLamps, .radarSweep, .stairsOfLight, .charmBracelet, .roseCorners, .eyesInTheDark, .reachingHands, .hundredCandles, .endlessGates, .goldenCloudBands,
              .danceTiles, .noteHighway, .viewfinder, .metroLine, .snowGlobe: true
+        case .orbsFromEveryone, .sixStepThunder, .percentToExplosion, .riseFromTheShadow, .colossalSteam,
+             .crossShapedBlast, .threePanelVote, .endlessPunch, .fieldOfBlades, .goldenArmory,
+             .stackedCircleExplosion, .flowerFieldSpell, .ribbonMuskets, .paperCollageLabyrinth, .fortySeconds,
+             .countingDownBySeven, .redSpiderLilies, .grayCrowd, .hummingWires, .deepWaterSilence,
+             .stoneOnTheBoard: true
         default: false
         }
     }
@@ -57,6 +87,10 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .fistBarrage, .weightlessRubble, .craterPress, .delayedCut, .pressureLean, .droppedWeights, .flashStep, .overheatVent, .armorUp, .cablePurge, .blueprintTrace, .cipherDecode,
              .transformationSilhouette, .angerVeinPop, .dizzyStars, .dustCloudBrawl, .giantSoundLetters, .puppetStrings, .norenSway, .paperScreenShadow, .fanChant, .instantPhoto: true
+        case .blackSparkHit, .cloneCrowd, .thousandPetalBlades, .wantedPoster, .alreadyOver, .skippedSecond,
+             .strangePalette, .petrifySweep, .fallingSeedBurst, .commandEye, .vanishingCamouflage, .cloudedHue,
+             .dataReskin, .returnPoint, .grayCrowd, .stillPatternFabric, .outOfStepReflection, .colorlessToColor,
+             .deepWaterSilence, .pencilSketchSeconds, .starPupil, .socialMeltdown, .xRayZap: true
         default: false
         }
     }
@@ -128,6 +162,74 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
         case .instantPhoto: ("Instant Photo", "A flash, and the syllable is in a tilted instant photo", "camera picture snapshot frame shutter")
         case .metroLine: ("Metro Line", "The map of a train line, whose stations light up one by one", "subway train station route map transit")
         case .snowGlobe: ("Snow Globe", "A dome of glass over the line, with snow that whirls up on held syllables", "glass dome snowflakes winter souvenir christmas")
+        case .redBlueCollapse: ("Red-Blue Collapse", "Two orbs collide in a violet flash", "crimson azure energy blast")
+        case .blackSparkHit: ("Black Spark Hit", "Black lightning kicks the letters back on impact", "crimson electric recoil")
+        case .untouchableGap: ("Untouchable Gap", "Shards stop just short of the letters", "freeze barrier shards")
+        case .giantFoxBite: ("Giant Fox Bite", "Two rows of fox teeth snap shut in a flash", "jaws fang bite")
+        case .ripCordRev: ("Rip-Cord Rev", "A pull cord sets two saws spinning", "saw teeth starter metal")
+        case .cloneCrowd: ("Clone Crowd", "Copies of the letters appear in rings of smoke", "ghost doubles smoke")
+        case .handSignChain: ("Hand-Sign Chain", "A seal flashes on each beat and bursts on the last", "hands ninja seal")
+        case .paperBomb: ("Paper Bomb", "A paper charm spits sparks and bursts into smoke", "talisman embers fuse")
+        case .blackCrescent: ("Black Crescent", "A dark curved blade sweeps through a red glow", "obsidian slash sword")
+        case .maskCreep: ("Mask Creep", "A pale mask closes over the letters and breaks apart", "bone shards crack")
+        case .thousandPetalBlades: ("Thousand Petal Blades", "Pink steel petals drift away from each note", "cherry blossom metallic")
+        case .orbsFromEveryone: ("Orbs from Everyone", "Motes rise from the line to feed one sphere", "energy sky glow")
+        case .wantedPoster: ("Wanted Poster", "The letters stamp down as a bounty rises beneath them", "reward parchment digits")
+        case .sixStepThunder: ("Six-Step Thunder", "One bolt zigzags between syllables", "gold lightning dash")
+        case .sunDanceWheel: ("Sun Dance Wheel", "An ink circle of fire spins behind the note", "flame wheel ring")
+        case .stretchyPinkElastic: ("Stretchy Pink Elastic", "Glossy strands stretch to the next note and recoil", "pink rubber tether")
+        case .waterDivination: ("Water Divination", "A leaf floats on a glass of changing colors", "water ripple leaf")
+        case .percentToExplosion: ("Percent to Explosion", "A rising percentage hits a hundred in rainbow waves", "counter rainbow digits")
+        case .halfFrostHalfFlame: ("Half Frost, Half Flame", "Ice grows on one side and fire on the other", "crystal ice fire")
+        case .snapIgnition: ("Snap Ignition", "A white glint trails sparks into a flare", "fire snap flash")
+        case .clapAndTransmute: ("Clap and Transmute", "Blue arcs pull stone spikes out of the ground", "lightning alchemy earth")
+        case .ninePointStrike: ("Nine-Point Strike", "Nine blades close in from different angles", "sword slashes impact")
+        case .alreadyOver: ("Already Over", "A quiet glint gives way to a burst after the note", "delayed swell sparks")
+        case .skippedSecond: ("Skipped Second", "The letters skip ahead and leave a red echo", "time jump afterimage")
+        case .strangePalette: ("Strange Palette", "Strong beats flip the letters into contrasting colors", "pop art hue shift")
+        case .riseFromTheShadow: ("Rise from the Shadow", "Violet outlines reveal figures rising from the baseline", "sentinel silhouette army")
+        case .colossalSteam: ("Colossal Steam", "A golden strike sends steam rolling off the letters", "lightning clouds giant")
+        case .petrifySweep: ("Petrify Sweep", "Emerald light turns letters to stone until their notes break free", "gray rock crack")
+        case .crossShapedBlast: ("Cross-Shaped Blast", "A cross of amber light rises behind the final note", "rose pillar climax")
+        case .threePanelVote: ("Three-Panel Vote", "Three terminals flash a decision together", "approve deny vote")
+        case .intuitionFlash: ("Intuition Flash", "A sharp spark races past the upper corner", "four point cyan")
+        case .fallingSeedBurst: ("Falling Seed Burst", "A falling seed opens in a flash of color", "metal seed focus")
+        case .blazingPalm: ("Blazing Palm", "A glowing hand closes around the note and flares", "fire grasp hand")
+        case .spiralDrillBreak: ("Spiral Drill Break", "Green spirals bore through the letters", "emerald vortex rings")
+        case .polygonFlames: ("Polygon Flames", "Pink and teal triangles flicker like fire", "neon geometric fire")
+        case .commandEye: ("Command Eye", "A winged eye opens in a wash of ruby light", "sigil wings red")
+        case .glowingTubeDigits: ("Glowing Tube Digits", "Amber numerals flicker into place in glass tubes", "counter display clock")
+        case .vanishingCamouflage: ("Vanishing Camouflage", "The fill disappears between shimmering silver outlines", "invisible cyan ghost")
+        case .cloudedHue: ("Clouded Hue", "Clear blue light clouds over as the line goes on", "cyan slate haze")
+        case .dataReskin: ("Data Reskin", "A mesh peels back to reveal a new color", "wireframe triangles neon")
+        case .endlessPunch: ("Endless Punch", "A metal fist shoots along the line through shock rings", "gauntlet piston stretch")
+        case .fieldOfBlades: ("Field of Blades", "Swords line the ground beneath turning brass gears at dusk", "clockwork swords sunset")
+        case .goldenArmory: ("Golden Armory", "Spears launch from rippling gold portals", "gold blades gates")
+        case .stackedCircleExplosion: ("Stacked-Circle Explosion", "Magic rings stack above the line and erupt", "spell circle column")
+        case .flowerFieldSpell: ("Flower Field Spell", "Meadow flowers spring up with each note", "bloom garden petals")
+        case .cartridgeLoad: ("Cartridge Load", "A brass shell spins free on a held or accented note", "casing spark eject")
+        case .ribbonMuskets: ("Ribbon Muskets", "A fan of ribboned muskets fires in time", "antique volley silk")
+        case .paperCollageLabyrinth: ("Paper-Collage Labyrinth", "Stitched scraps and checks creep behind the line", "paper cutout patchwork")
+        case .thrownRose: ("Thrown Rose", "A red rose streaks in and pins the syllable", "flower sparkle trail")
+        case .sixteenHitFlurry: ("Sixteen-Hit Flurry", "Sixteen silver and blue cuts cross the note", "dual blade diagonal")
+        case .returnPoint: ("Return Point", "Cracks close in violet mist as the line begins", "fracture reset pulse")
+        case .fortySeconds: ("Forty Seconds", "A clock ticks beside handwriting on ruled paper", "notebook ink scrawl")
+        case .countingDownBySeven: ("Counting Down by Seven", "A flickering number drops by seven on each note", "countdown digits counter")
+        case .redSpiderLilies: ("Red Spider Lilies", "Crimson lilies open on curved stems", "flower petals autumn")
+        case .grayCrowd: ("Gray Crowd", "Only the current note keeps its color among gray silhouettes", "monochrome figures people")
+        case .stillPatternFabric: ("Still-Pattern Fabric", "Letters bob over a pattern that stays in place", "damask cloth textile")
+        case .medicineSellersScales: ("Medicine Seller's Scales", "A brass balance tips and rings beside the letters", "gold balance chime")
+        case .outOfStepReflection: ("Out-of-Step Reflection", "A reflection below the line moves a little late", "mirror water delay")
+        case .hummingWires: ("Humming Wires", "Overhead cables sway as shadows flicker below", "power lines static")
+        case .colorlessToColor: ("Colorless to Color", "Muted letters warm up at the first strong note", "grayscale bloom warmth")
+        case .deepWaterSilence: ("Deep-Water Silence", "The line sinks under dark currents and rising bubbles", "underwater ocean drift")
+        case .pencilSketchSeconds: ("Pencil-Sketch Seconds", "The last notes lose their color under pencil hatching", "gray graphite strokes")
+        case .puzzleLock: ("Puzzle Lock", "Four blue pieces fit together around the note", "jigsaw pieces cobalt")
+        case .stoneOnTheBoard: ("Stone on the Board", "A polished stone sends pulses along a grid", "game board grid")
+        case .curiosityVines: ("Curiosity Vines", "Flowering tendrils reach toward the next syllable", "curling stem flowers")
+        case .starPupil: ("Star Pupil", "Stars flash white and black inside an iris", "eye sparkle contrast")
+        case .socialMeltdown: ("Social Meltdown", "The letters jitter and sag into a pastel puddle", "pixel glitch squish")
+        case .xRayZap: ("X-Ray Zap", "A blue jolt reveals a flash of ribs", "electric skeleton bones")
         }
     }
 
@@ -194,6 +296,74 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
         case .instantPhoto: ("#FAF7F0", "#2B2F3A", "#FFFFFF")
         case .metroLine: ("#1FA35C", "#F5F7FA", "#FFD23F")
         case .snowGlobe: ("#CFEAFF", "#8C5A36", "#FFFFFF")
+        case .redBlueCollapse: ("#FF2146", "#2585FF", "#942CFF")
+        case .blackSparkHit: ("#100A12", "#E72641", "#FFFFFF")
+        case .untouchableGap: ("#7CDCFF", "#B497FF", "#FFFFFF")
+        case .giantFoxBite: ("#FF722C", "#351626", "#FFE7BF")
+        case .ripCordRev: ("#CCD4E0", "#FF6026", "#FFFFFF")
+        case .cloneCrowd: ("#B8D6FF", "#759FFF", "#FFFFFF")
+        case .handSignChain: ("#E7B955", "#EE5848", "#FFF5DA")
+        case .paperBomb: ("#FFEEBF", "#DD3926", "#FFAB36")
+        case .blackCrescent: ("#110D1D", "#FF2145", "#FF8D85")
+        case .maskCreep: ("#F6EAD4", "#392530", "#FF4950")
+        case .thousandPetalBlades: ("#FF98CB", "#B882A2", "#FFF0F6")
+        case .orbsFromEveryone: ("#5BBEFF", "#A5FCFF", "#FFFFFF")
+        case .wantedPoster: ("#ECCA85", "#50291B", "#AD421E")
+        case .sixStepThunder: ("#FFD12E", "#FF8328", "#FFF9CD")
+        case .sunDanceWheel: ("#FF6E20", "#431A1A", "#FFD256")
+        case .stretchyPinkElastic: ("#FF48AE", "#9C196F", "#FFDDF5")
+        case .waterDivination: ("#62D4FF", "#8BDC62", "#E8FFF9")
+        case .percentToExplosion: ("#FF406B", "#6DE5FC", "#FFFFFF")
+        case .halfFrostHalfFlame: ("#A5F3FF", "#FF6824", "#FFE689")
+        case .snapIgnition: ("#FF702E", "#FFB430", "#FFFFFF")
+        case .clapAndTransmute: ("#22AEFF", "#83746F", "#CBFBFF")
+        case .ninePointStrike: ("#75DEFF", "#F75244", "#FFFFFF")
+        case .alreadyOver: ("#F33544", "#772038", "#FFD6A4")
+        case .skippedSecond: ("#FA324E", "#7C1744", "#FFA6BC")
+        case .strangePalette: ("#FF37AB", "#29FFCC", "#FFFF53")
+        case .riseFromTheShadow: ("#151029", "#8F44FF", "#DCB8FF")
+        case .colossalSteam: ("#FFD04F", "#D7CDC9", "#FFFFFF")
+        case .petrifySweep: ("#44FFAC", "#878690", "#DCDDDD")
+        case .crossShapedBlast: ("#FFBD52", "#FF6186", "#FFF8CF")
+        case .threePanelVote: ("#28F3A0", "#F93F51", "#E1FFEC")
+        case .intuitionFlash: ("#74ECFF", "#52B5FF", "#FFFFFF")
+        case .fallingSeedBurst: ("#61CBFF", "#BEAEFF", "#FFFFFF")
+        case .blazingPalm: ("#FF9A18", "#F85228", "#FFF36F")
+        case .spiralDrillBreak: ("#00E98F", "#1CA974", "#B1FFED")
+        case .polygonFlames: ("#FF2D9F", "#12FFD9", "#FFFFFF")
+        case .commandEye: ("#E91643", "#6D0524", "#FFA6B6")
+        case .glowingTubeDigits: ("#FF9D36", "#825442", "#FFF3AB")
+        case .vanishingCamouflage: ("#89E5F6", "#B4CADA", "#F2FCFF")
+        case .cloudedHue: ("#3DF3FF", "#444169", "#ABB5DF")
+        case .dataReskin: ("#18FFD0", "#9271FF", "#EAFFFE")
+        case .endlessPunch: ("#E3BB60", "#345990", "#FFF4D2")
+        case .fieldOfBlades: ("#291C29", "#C29250", "#FD8051")
+        case .goldenArmory: ("#FCAA27", "#FFD567", "#FFFCE0")
+        case .stackedCircleExplosion: ("#FF9630", "#FFC348", "#FFF3B2")
+        case .flowerFieldSpell: ("#FF92C7", "#92DD8A", "#FFE077")
+        case .cartridgeLoad: ("#D69D37", "#8E5325", "#FFE790")
+        case .ribbonMuskets: ("#775334", "#F8C244", "#FFECC0")
+        case .paperCollageLabyrinth: ("#B7456A", "#303044", "#FEE6AD")
+        case .thrownRose: ("#ED214E", "#408B63", "#FFD3DC")
+        case .sixteenHitFlurry: ("#64F3FF", "#C8D8F5", "#FFFFFF")
+        case .returnPoint: ("#301B3E", "#A270F3", "#DCCBFF")
+        case .fortySeconds: ("#E2D9C6", "#493B3B", "#C3343F")
+        case .countingDownBySeven: ("#F1F1F1", "#B5193D", "#331729")
+        case .redSpiderLilies: ("#E92543", "#8F2238", "#FF9675")
+        case .grayCrowd: ("#575F71", "#939DB0", "#E1E3EC")
+        case .stillPatternFabric: ("#CE5077", "#493B77", "#F1CA87")
+        case .medicineSellersScales: ("#D7A449", "#754A2B", "#FFF1A3")
+        case .outOfStepReflection: ("#6797C9", "#476892", "#D6F1FF")
+        case .hummingWires: ("#231F32", "#524D61", "#C2BFD3")
+        case .colorlessToColor: ("#FFBE63", "#9897A0", "#FFF8D4")
+        case .deepWaterSilence: ("#09435D", "#137A86", "#94ECFA")
+        case .pencilSketchSeconds: ("#4B4752", "#BFC0C3", "#F1EEEA")
+        case .puzzleLock: ("#2979FA", "#184BB6", "#B7F9FF")
+        case .stoneOnTheBoard: ("#151C36", "#BA9056", "#D8F7FF")
+        case .curiosityVines: ("#5CB77A", "#FF96BA", "#FFE6AC")
+        case .starPupil: ("#A265E2", "#171122", "#FFFFFF")
+        case .socialMeltdown: ("#FFA3C9", "#7EE5EA", "#FFE1AD")
+        case .xRayZap: ("#80D8FF", "#1D2A53", "#FFFFFF")
         }
     }
 
@@ -216,7 +386,10 @@ public enum KaraokeSungFXKind: String, CaseIterable, Codable, Sendable {
             case .comedy: .animals
             case .horror: .magic
             case .oldJapan: .festival
-            case .stage: .iconic
+            case .stage, .moodDrama: .iconic
+            case .shonenAction: .action
+            case .mechaSciFi: .mecha
+            case .magicFantasy: .magic
             }
         }
     }

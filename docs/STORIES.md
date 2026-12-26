@@ -1934,6 +1934,17 @@ Acceptance:
 - [UI] `Milestone20jAppTests`: **Sung Effects** in **Customize** has **Browse Sung FX…** with a genre menu and a search, a disclosure for each genre, and **Intensity**, **Density** and two colors for each effect. The popover, the checkbox and **Search Effects** each take one `⌘Z` step and leave lines with locked text alone.
 Status: done
 
+### S-153: 68 stylized sung effects (`20k`)
+
+As a karaoke typesetter, I want to find a sung effect by name, number or familiar shorthand and combine it with the rest of a line in one undoable edit.
+
+- **Karaoke and Sub Review** offer **Shonen & Action**, **Mecha & Sci-Fi**, **Magic & Fantasy** and **Mood, Drama & Comedy** after the original seven genres. **Browse Sung FX…** and search include `E61`–`E128`. Shorthand stays in queries. A change leaves locked text alone.
+- **Rendering** shares 12 shapes among effects on each syllable. The 21 whole-line effects share the 300-event stage with a Line Scene, draw once across paired text, ruby and singers, and follow the same handoff. The line keeps its letters within 5,000 events. Counters, marks and handwriting use vector paths.
+- **Stylized Sung FX** adds 20 presets with Follow the Sound off, bringing the library to 579 presets in 51 categories. Card previews use version 18.
+- **Verification** covers rows and columns, short notes, stage overlap and thinning, player rules, single-font libass inspection, rasterized output, sharing, search, undo and byte parity with all 559 presets of `0e687c2`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

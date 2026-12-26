@@ -66,10 +66,10 @@ struct Milestone20jKitTests {
     }
 
     @Test("The 60 effects are in seven groups in their order, and 16 of them belong to the whole line") func names() {
-        #expect(Kind.allCases.count == 60 && Kind.allCases.map(\.number) == Array(1...60))
-        #expect(Kind.Family.allCases.map(\.kinds.count) == [11, 10, 9, 10, 7, 5, 8] && Kind.Family.allCases.flatMap(\.kinds) == Kind.allCases)
-        #expect(Sung.lineWide.map(\.number) == [9, 13, 18, 25, 28, 29, 41, 42, 46, 47, 52, 55, 56, 57, 59, 60])
-        #expect(Set(Kind.allCases.map(\.title)).count == 60 && Set(Kind.allCases.map(\.help)).count == 60)
+        #expect(Kind.allCases.count == 128 && Kind.allCases.prefix(60).map(\.number) == Array(1...60))
+        #expect(Kind.Family.allCases.prefix(7).map(\.kinds.count) == [11, 10, 9, 10, 7, 5, 8] && Kind.Family.allCases.flatMap(\.kinds) == Kind.allCases)
+        #expect(Sung.lineWide.filter { $0.number <= 60 }.map(\.number) == [9, 13, 18, 25, 28, 29, 41, 42, 46, 47, 52, 55, 56, 57, 59, 60])
+        #expect(Set(Kind.allCases.map(\.title)).count == 128 && Set(Kind.allCases.map(\.help)).count == 128)
         for text in Kind.allCases.flatMap({ [$0.title, $0.help, $0.tags] }) + Kind.Family.allCases.map(\.title) { #expect(!text.isEmpty && OwnedWords.found(in: text) == [], "\(text)") }
         #expect(Kind.allCases.allSatisfy { !$0.help.hasSuffix(".") })
     }
@@ -126,6 +126,7 @@ struct Milestone20jKitTests {
     func columns(_ kind: Kind) {
         for layout in [KaraokeLayoutMode.verticalRight, .verticalLeft] {
             let events = Sung.page(Sung.animation(kind), layout, isFull: false), shapes = events.filter(\.isShape)
+            #expect(events == Sung.page(Sung.animation(kind), layout, isFull: false), "\(kind) \(layout)")
             let problems = events.flatMap { PlayerRules.problems($0) + Song.problems($0, start: 0, end: 600) } + shapes.flatMap(Sung.problems)
             #expect(problems.isEmpty, "\(kind) \(layout): \(problems.count) such as \(problems.first ?? "")")
             #expect(!shapes.isEmpty || kind.movesText, "\(kind)")
@@ -173,10 +174,10 @@ struct Milestone20jKitTests {
         }
     }
 
-    @Test("All 44 effects of a syllable share its 12 shapes, and the line still has all of its letters") func together() {
+    @Test("All effects of a syllable share its 12 shapes, and the line still has all of its letters") func together() {
         var animation = KaraokeAnimation()
         for kind in Sung.syllable { animation[sung: kind] = KaraokeSungFX(kind, density: 2) }
-        for three in stride(from: 0, to: 42, by: 3).map({ Array(Sung.syllable[$0..<$0 + 3]) }) {
+        for three in stride(from: 0, to: Sung.syllable.count, by: 3).map({ Array(Sung.syllable.dropFirst($0).prefix(3)) }) {
             var some = KaraokeAnimation()
             for kind in three { some[sung: kind] = KaraokeSungFX(kind, density: 2) }
             #expect(Song.events(Song.karaoke(some)).count(where: \.isShape) <= 7 * 12, "\(three)")
@@ -258,7 +259,7 @@ struct Milestone20jKitTests {
         ])
     }
 
-    @Test("In a handoff one effect fades out while the next fades in, and together they are never more than one alone", arguments: zip(Sung.lineWide, Sung.lineWide.dropFirst()))
+    @Test("In a handoff one effect fades out while the next fades in, and together they are never more than one alone", arguments: zip(Sung.lineWide, Sung.lineWide.dropFirst() + Sung.lineWide.prefix(1)))
     func crossfade(_ first: Kind, _ second: Kind) {
         let shapes = Self.handoff(first, second).filter(\.isShape), start = 392, end = 428
         let old = shapes.filter { $0.start < start }, new = shapes.filter { $0.start >= start }
@@ -313,12 +314,12 @@ struct Milestone20jKitTests {
 
     // MARK: 4. Presets
 
-    @Test("20 presets go last, cover all seven groups, are calm enough for players, and belong to nobody else") func presets() throws {
-        #expect(KaraokePresetCategory.allCases.count == 50 && KaraokePresetCategory.allCases.last == .sungEffectsPack && KaraokePresetCategory.sungEffectsPack.title == "Sung FX Pack")
-        #expect(KaraokePreviewSample.version == 17 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 559 && Array(KaraokeAnimationPreset.curated.suffix(20)) == Self.showcases)
-        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 559)
+    @Test("20 presets keep their places, cover the first seven groups, are calm enough for players, and belong to nobody else") func presets() throws {
+        #expect(KaraokePresetCategory.allCases.count == 51 && KaraokePresetCategory.allCases[49] == .sungEffectsPack && KaraokePresetCategory.sungEffectsPack.title == "Sung FX Pack")
+        #expect(KaraokePreviewSample.version == 18 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 579 && Array(KaraokeAnimationPreset.curated[539..<559]) == Self.showcases)
+        #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 579)
         let kinds = Self.showcases.map { $0.animation.sungFX.map(\.kind) }
-        for family in Kind.Family.allCases { #expect(kinds.count { $0.contains { $0.family == family } } >= 2, "\(family)") }
+        for family in Kind.Family.allCases.prefix(7) { #expect(kinds.count { $0.contains { $0.family == family } } >= 2, "\(family)") }
         #expect(kinds.allSatisfy { !$0.isEmpty } && Set(kinds.flatMap(\.self).filter(\.isLineWide)).count >= 10)
         for preset in Self.showcases {
             #expect(OwnedWords.found(in: preset.name) == [] && preset.animation.audioReactive == nil && !preset.animation.needsSound && preset.palette != nil, "\(preset.name)")
@@ -332,9 +333,9 @@ struct Milestone20jKitTests {
 
     // MARK: 5. Search
 
-    @Test("e1 to e60, titles and everyday words find each effect, and no name of others is ever shown") func search() {
+    @Test("e1 to e128, titles and everyday words find each effect, and no name of others is ever shown") func search() {
         let effects = KaraokeSearchIndex(KaraokeSearchCatalog.effects), presets = KaraokeSearchIndex(KaraokeSearchCatalog.presets)
-        #expect(KaraokeSearchCatalog.presets.count == 559 && KaraokeSearchCatalog.effects.count { $0.id.hasPrefix("sung.") } == 60)
+        #expect(KaraokeSearchCatalog.presets.count == 579 && KaraokeSearchCatalog.effects.count { $0.id.hasPrefix("sung.") } == 128)
         for kind in Kind.allCases {
             let id = "sung.\(kind.rawValue)", item = KaraokeSearchCatalog.effects.first { $0.id == id }
             #expect(item?.title == kind.title && item?.groupTitle == (kind.isLineWide ? "Line Scene" : "Sung Syllable FX"), "\(kind)")

@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The way to all sung effects at once, and those that are on. It stores no UI state in `Models.swift`.
 struct KaraokeSungFXBar: View {
-    static let help = "Effects for each sung syllable or the whole line, from battles and robots to comedy and shrine gates"
+    static let help = "Search by name or effect number, then choose effects for each sung syllable or the whole line"
 
     let steps: KaraokeChoiceSteps
     @State private var isBrowsing = false
@@ -41,7 +41,7 @@ struct KaraokeSungFXBar: View {
     func clear() { steps.change { $0.animation.clearSungFX() } }
 }
 
-/// All sung effects in their seven groups, with a search. It stays open, because a line can have several of them.
+/// All sung effects grouped by genre, with a search. It stays open, because a line can have several of them.
 struct KaraokeSungFXChooser: View {
     enum GenreFilter: Hashable, Identifiable {
         case all

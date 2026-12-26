@@ -64,7 +64,7 @@ extension KaraokePresetCategory {
         case .mechaFields, .auraAndInk, .epicSweeps, .cinematicCuts, .asymmetricCinema, .perspective3D: .iconic
         case .creativeSignatures, .gradientsHollow, .flowingGradients: .iconic
         case .lineHandoffs, .guideMovements, .twoLineHandoffs, .guideTrails, .guidePacks, .stylizedGuides: .action
-        case .lineScenes, .sungEffectsPack: .music
+        case .lineScenes, .sungEffectsPack, .stylizedSungFX: .music
         }
     }
 
@@ -112,6 +112,7 @@ extension KaraokePresetCategory {
         case .guidePacks: "bounce guide pack icon warriors mecha magical yokai gothic school summer sports travel"
         case .stylizedGuides: "bounce guide stylized icon music tabletop food treats aquatic wildlife blades masks keepsakes gadgets magic cards vehicles oddities"
         case .sungEffectsPack: "sung syllable effect battle mecha magical comedy horror old Japan stage"
+        case .stylizedSungFX: "sung syllable effect shonen action mecha sci fi magic fantasy mood drama comedy"
         }
     }
 }

@@ -30,7 +30,7 @@ extension KaraokeSungFXKind {
         case .viewfinder: Self.viewfinder(stage, main, accent, light, &pass)
         case .metroLine: Self.metro(stage, main, accent, light, &pass)
         case .snowGlobe: Self.globe(stage, main, accent, light, &pass)
-        default: break
+        default: drawStylizedStage(stage, main, accent, light, &pass)
         }
     }
 
