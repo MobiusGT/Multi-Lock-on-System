@@ -2042,6 +2042,16 @@ As a karaoke typesetter, I want imported OP/ED cue times to survive relaunches a
 
 Status: done
 
+### S-162 Flagged Review keeps cues while I edit and lets me choose an OCR reading (`20n-QA6`)
+
+I can finish editing several cues without losing my place, even when the first correction resolves the last flag.
+
+- **Resolved** keeps the cue in order until **Verify & Next** (`⌘Return`), **Clear Resolved**, a different filter or chip, or another episode. **Flagged Only** counts open cues. Search narrows the results without forgetting edits.
+- Selection continues to the next cue or back one at the end. Undoing verification selects the restored cue. Noise and deletion take effect immediately.
+- When the OCR engines disagree, each reading shows its engine name and the full identifier on hover. Choosing a reading settles the mismatch in one undo step, respects text locks and leaves other flags alone.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

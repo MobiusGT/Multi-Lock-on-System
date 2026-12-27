@@ -420,12 +420,46 @@ final class CueReviewIndex {
     private(set) var revision = 0
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var entries: [Entry] = []
-    /// The text of every line at the last `rebuild`.
-    @ObservationIgnored private var texts: [UUID: String] = [:]
+    /// Flagged Review compares edits in the same pass that indexes the text for both pages.
+    private typealias IndexedText = (text: String, edits: Edits?)
+    @ObservationIgnored private var texts: [UUID: IndexedText] = [:]
     /// STT Compare shows the lines in the order they were dragged into. Neighbors in time stay neighbors.
     @ObservationIgnored private let followsListOrder: Bool
 
-    init(followsListOrder: Bool = false) { self.followsListOrder = followsListOrder }
+    // Only the Flagged Review workspace opts in. Keep IDs across selection and search, even while
+    // verification hides them, so undo can show an already resolved cue again.
+    @ObservationIgnored private let keepsEdits: Bool
+    @ObservationIgnored private var kept: Set<UUID> = []
+    private(set) var resolved: Set<UUID> = []
+
+    init(followsListOrder: Bool = false, keepsEdits: Bool = false) {
+        self.followsListOrder = followsListOrder
+        self.keepsEdits = keepsEdits
+    }
+
+    func keep(_ id: UUID) {
+        if keepsEdits, positions[id] != nil { kept.insert(id) }
+    }
+
+    func clearResolved() { kept.subtract(resolved) }
+    func resetKept() { kept.removeAll() }
+
+    /// Compare just the editable fields, never the findings themselves. A background recheck can
+    /// withdraw a flag without anyone having touched that cue.
+    private struct Edits: Equatable {
+        let start, end: Int
+        let zone, secondary, song: String
+        let italic, dual, sign, typeset, karaoke: Bool
+        let modifiedText, modifiedTiming, approvedText, approvedTiming, bookmarked: Bool
+
+        init(_ cue: SubtitleCue) {
+            (start, end) = (cue.startMs, cue.endMs)
+            (zone, secondary, song) = (cue.zoneRaw, cue.secondaryText, cue.songSectionRaw)
+            (italic, dual, sign, typeset, karaoke) = (cue.isItalic, cue.isDualSpeaker, cue.isTaggedSign, cue.isTypeset, cue.isKaraoke)
+            (modifiedText, modifiedTiming) = (cue.userModifiedText, cue.userModifiedTiming)
+            (approvedText, approvedTiming, bookmarked) = (cue.userApprovedText, cue.userApprovedTiming, cue.isBookmarked)
+        }
+    }
 
     private struct Entry {
         let cue: SubtitleCue
@@ -443,16 +477,22 @@ final class CueReviewIndex {
     func rebuild(_ cues: [SubtitleCue]) {
         generation &+= 1
         let stamp = generation
-        var texts: [UUID: String] = [:], spoken: Set<UUID> = [], known: Set<UUID> = []
+        var texts: [UUID: IndexedText] = [:], spoken: Set<UUID> = [], known: Set<UUID> = []
         var found: [UUID] = []
         var byFilter: [ReviewFilter: Int] = [:]
         var adjacent: [UUID: [WaveformNeighborSpan]] = [:]
         var previous: [UUID: WaveformNeighborSpan] = [:]
+        let wasVisible = positions
         entries = withObservationTracking {
             cues.map { cue in
                 let text = cue.editedText
                 if known.insert(cue.jobUID).inserted { found.append(cue.jobUID) }
-                texts[cue.uid] = text
+                let edits = keepsEdits ? Edits(cue) : nil
+                if keepsEdits, wasVisible[cue.uid] != nil, let previous = self.texts[cue.uid],
+                   previous.text != text || previous.edits != edits {
+                    kept.insert(cue.uid)
+                }
+                texts[cue.uid] = (text, edits)
                 let sign = cue.reviewSignReason != nil
                 if !cue.isNoise, !cue.isSign, cue.sttSpeakerLabel.contains(where: { !$0.isWhitespace }) { spoken.insert(cue.jobUID) }
                 if !cue.isNoise && !sign {
@@ -495,6 +535,7 @@ final class CueReviewIndex {
             if cues != cuesByEpisode { cuesByEpisode = cues }
             entries = episodes.flatMap { CueListOrderEngine.ordered(groups[$0, default: []].compactMap(\.place)) }.compactMap { byID[$0] }
         }
+        if keepsEdits { kept.formIntersection(texts.keys) }
         self.texts = texts
         if spoken != spokenEpisodes { spokenEpisodes = spoken }
         if adjacent != neighbors { neighbors = adjacent }
@@ -502,7 +543,7 @@ final class CueReviewIndex {
     }
 
     /// Whether someone typed in a line since the last `rebuild`.
-    func isBehind(_ cue: SubtitleCue) -> Bool { texts[cue.uid].map { $0 != cue.editedText } ?? false }
+    func isBehind(_ cue: SubtitleCue) -> Bool { texts[cue.uid].map { $0.text != cue.editedText } ?? false }
 
     /// Compares neighboring cues off the main actor. Returns true when the result changed and needs a `refresh`.
     func findNearDuplicates(in cues: [SubtitleCue]) async -> Bool {
@@ -517,24 +558,31 @@ final class CueReviewIndex {
         nearDuplicateIDs = Set(found.flatMap(\.ids))
     }
 
-    /// `keeping` stays in the list although it no longer matches.
-    func refresh(filter: ReviewFilter?, search: String, chip: ReviewChip?, keeping: UUID? = nil) {
+    func refresh(filter: ReviewFilter?, search: String, chip: ReviewChip?) {
         var rows: [SubtitleCue] = []
         var totals: [ReviewChip: Int] = [:]
         var verifiedCount = 0
+        var resolvedIDs: Set<UUID> = []
         let requireSTT = filter == nil && entries.contains(where: \.hasTranscript)
         for entry in entries {
             if filter != nil && entry.verified { verifiedCount += 1 }
-            // A sign has no speech to compare, but it belongs in the list to be tagged and commented.
-            let isKept = keeping != nil && entry.cue.uid == keeping
-            guard isKept || entry.filters.contains(filter ?? .allCues), !requireSTT || entry.hasTranscript || entry.isSign else { continue }
-            if !isKept && !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
+            let matches = entry.filters.contains(filter ?? .allCues)
+            let isKept = keepsEdits && filter != .noise && !entry.verified
+                && !entry.filters.contains(.noise) && kept.contains(entry.cue.uid)
+            guard matches || isKept, !requireSTT || entry.hasTranscript || entry.isSign else { continue }
+            if !search.isEmpty && !entry.fields.contains(where: { $0.localizedStandardContains(search) }) { continue }
             let tags = nearDuplicateIDs.contains(entry.cue.uid) ? entry.tags.union([.nearDuplicate]) : entry.tags
-            for tag in tags { totals[tag, default: 0] += 1 }
-            if let chip, !isKept, !tags.contains(chip) { continue }
+            if matches {
+                for tag in tags { totals[tag, default: 0] += 1 }
+            }
+            if !matches || (chip.map(tags.contains) == false) {
+                guard isKept else { continue }
+                resolvedIDs.insert(entry.cue.uid)
+            }
             if filter == nil && entry.verified { verifiedCount += 1 }
             rows.append(entry.cue)
         }
+        if resolvedIDs != resolved { resolved = resolvedIDs }
         if rows != shown.cues || rows.count != shown.positions.count {
             shown = (rows, Dictionary(rows.enumerated().map { ($0.element.uid, $0.offset) }, uniquingKeysWith: { first, _ in first }))
         }

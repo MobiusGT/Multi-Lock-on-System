@@ -50,7 +50,7 @@ struct FlaggedReviewPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        FlaggedReviewWorkspace(jobID: model.selectedJobUID)
+        FlaggedReviewWorkspace(jobID: model.selectedJobUID, container: model.container)
             .id(model.selectedJobUID)
     }
 }
@@ -59,27 +59,20 @@ private struct FlaggedReviewWorkspace: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openWindow) private var openWindow
-    @Query private var activeJobCues: [SubtitleCue]
-    @State private var index = CueReviewIndex()
+    @State private var lines: EpisodeLines
+    @State private var index = CueReviewIndex(keepsEdits: true)
     @State private var chip: ReviewChip?
-    /// A line whose **Sign** tag just changed. It stays in the list until another line is selected.
-    @State private var keptCueID: UUID?
     @State private var showWaveform = false
     @State private var search = ""
     @State private var qcFixableCount = 0
     @State private var pageWidth: CGFloat = LayoutMetric.windowDefaultWidth
     @State private var speakerAssignmentRequest: EpisodeSpeakerAssignmentRequest?
 
-    private let jobID: UUID?
-
-    init(jobID: UUID?) {
-        self.jobID = jobID
-        if let jobID {
-            _activeJobCues = Query(filter: #Predicate<SubtitleCue> { $0.jobUID == jobID }, sort: \.index)
-        } else {
-            _activeJobCues = Query(sort: \SubtitleCue.index)
-        }
+    init(jobID: UUID?, container: ModelContainer) {
+        _lines = State(initialValue: EpisodeLines(jobUID: jobID, container: container))
     }
+
+    private var activeJobCues: [SubtitleCue] { lines.cues }
 
     @State private var fullFrameImage: CGImage? = nil
     @State private var missingFullFrame: MissingFrame?
@@ -87,27 +80,41 @@ private struct FlaggedReviewWorkspace: View {
     @FocusState private var isEditorFocused: Bool
 
     private var isNarrow: Bool { pageWidth < LayoutMetric.compactPageWidth }
-    /// A line that was just deleted is still in the index until the query reports it. Its fields can’t be read any more.
+    /// A line may be deleted just before the index rebuilds. Its fields can’t be read any more.
     private var filteredCues: [SubtitleCue] { index.visible.filter { $0.modelContext != nil } }
     private var rewrapJobUID: UUID? { selectedCue?.jobUID ?? model.selectedJobUID ?? activeJobCues.first?.jobUID }
     private var selectedCue: SubtitleCue? {
-        let cue = index.selected(model.selectedCueUID)
-        return cue?.modelContext == nil ? filteredCues.first : cue
+        guard let uid = model.selectedCueUID, let position = index.positions[uid] else { return nil }
+        let cue = index.visible[position]
+        return cue.modelContext == nil ? nil : cue
     }
 
     private func refresh(rebuild: Bool = false) {
         if rebuild { index.rebuild(activeJobCues) }
-        index.refresh(filter: model.reviewFilter, search: search, chip: chip, keeping: keptCueID)
-        model.flaggedReviewRows = filteredCues.map(\.uid)
-        guard model.selectedCueUID != selectedCue?.uid, !isWaitingForSelection else { return }
-        model.selectedCueUID = selectedCue?.uid
+        index.refresh(filter: model.reviewFilter, search: search, chip: chip)
+        let previous = model.flaggedReviewRows
+        model.flaggedReviewRows = index.visible.map(\.uid)
+        if let uid = model.selectedCueUID {
+            guard index.positions[uid] == nil else { return }
+            // A new filter can have no rows in common with the old one. Use episode order
+            // while the selected cue exists and the previous row order after a deletion.
+            let order = activeJobCues.contains { $0.uid == uid } ? activeJobCues.map(\.uid) : previous
+            if let place = order.firstIndex(of: uid) {
+                if let neighbor = order.dropFirst(place + 1).first(where: { index.positions[$0] != nil })
+                    ?? order.prefix(place).last(where: { index.positions[$0] != nil }) {
+                    model.selectedCueUID = neighbor
+                    return
+                }
+            }
+        }
+        if model.selectedCueUID != index.visible.first?.uid { model.selectedCueUID = index.visible.first?.uid }
     }
 
-    /// `⌘Z` selects a deleted line as it comes back, a moment before the query has it.
-    private var isWaitingForSelection: Bool {
-        guard let uid = model.selectedCueUID, !activeJobCues.contains(where: { $0.uid == uid }), let cue = model.fetchCue(uid: uid)
-        else { return false }
-        return jobID == nil || cue.jobUID == jobID
+    private func changeFilter() {
+        // Finish any pending typing burst against the previous list before starting a new one.
+        if let cue = selectedCue, index.isBehind(cue) { index.rebuild(activeJobCues) }
+        index.resetKept()
+        refresh()
     }
 
     private var subtitleText: String {
@@ -132,26 +139,12 @@ private struct FlaggedReviewWorkspace: View {
                         .padding(.vertical, Space.sm)
                 }
                 if model.showReviewContextRail {
-                    let railItems = ReviewContextRailCue.neighborhood(
-                        around: selectedCue?.uid,
-                        in: activeJobCues.map {
-                            ReviewContextRailCue(
-                                id: $0.uid, index: $0.index, startMs: $0.startMs, endMs: $0.endMs,
-                                text: $0.editedText, speakerLabel: $0.sttSpeakerLabel,
-                                locks: $0.cueLocks, isSelected: $0.uid == selectedCue?.uid
-                            )
+                    FlaggedContextRail(cues: activeJobCues, selectedID: selectedCue?.uid) { targetUID in
+                        if index.positions[targetUID] == nil {
+                            chip = nil
+                            model.reviewFilter = .allCues
                         }
-                    )
-                    if !railItems.isEmpty {
-                        ReviewContextRailView(items: railItems) { targetUID in
-                            if !filteredCues.contains(where: { $0.uid == targetUID }) {
-                                chip = nil
-                                model.reviewFilter = .allCues
-                            }
-                            model.selectedCueUID = targetUID
-                        }
-                        .padding(.horizontal, Space.margin)
-                        .padding(.vertical, Space.sm)
+                        model.selectedCueUID = targetUID
                     }
                 }
             }
@@ -235,8 +228,11 @@ private struct FlaggedReviewWorkspace: View {
                         )
                         .overlay(alignment: .trailing) { Divider() }
                     if let cue = selectedCue {
-                        activeReviewDetailPane(for: cue)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        FlaggedReviewDetail(
+                            cue: cue, index: index, activeJobCues: activeJobCues, isNarrow: isNarrow,
+                            isEditorFocused: $isEditorFocused, openFullFramePreview: openFullFramePreview
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -256,26 +252,20 @@ private struct FlaggedReviewWorkspace: View {
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .flaggedReview, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
-        .onChange(of: index.revision) { refresh(rebuild: true) }
-        .onChange(of: chip) { refresh() }
-        .onChange(of: model.selectedCueUID) { _, uid in
-            guard keptCueID != nil, uid != keptCueID else { return }
-            keptCueID = nil
-            refresh()
+        .background {
+            FlaggedReviewChanges(index: index, selected: selectedCue) {
+                refresh(rebuild: true)
+            } onSearch: { query in
+                guard search != query else { return }
+                search = query
+                refresh()
+            }
         }
+        .onChange(of: chip) { changeFilter() }
         .task(id: rewrapJobUID) {
             if let uid = rewrapJobUID {
                 model.refreshMediaStatus(for: uid)
             }
-        }
-        .task(id: model.searchText) {
-            let query = model.searchText
-            if !query.isEmpty {
-                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-            }
-            guard search != query else { return }
-            search = query
-            refresh()
         }
         .navigationTitle(SidebarItem.flaggedReview.title)
         .navigationSubtitle(subtitleText)
@@ -307,7 +297,7 @@ private struct FlaggedReviewWorkspace: View {
                         Label("Run Cleanup", systemImage: "wand.and.stars")
                     }
                     .disabled(activeJobCues.isEmpty)
-                    .help("Clean up the text, repeat the A/B cross-check and polish timing. Polishing moves cues: it stretches short ones and closes small gaps")
+                    .help("Clean up the text, compare OCR readings and polish timing by extending short cues and closing small gaps")
                 }
 
                 Button("Export…", systemImage: "square.and.arrow.up") {
@@ -325,7 +315,7 @@ private struct FlaggedReviewWorkspace: View {
         .onChange(of: isEditorFocused) { _, focused in
             if !focused { model.flushPendingCueEdits() }
         }
-        .onChange(of: model.reviewFilter) { refresh() }
+        .onChange(of: model.reviewFilter) { changeFilter() }
         .onKeyPress(.upArrow) {
             guard !isEditorFocused else { return .ignored }
             return triage(.step(-1)) ? .handled : .ignored
@@ -358,7 +348,7 @@ private struct FlaggedReviewWorkspace: View {
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             let jobUID = rewrapJobUID
             guard await index.findNearDuplicates(in: activeJobCues.filter { $0.jobUID == jobUID }) else { return }
-            if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }
+            if index.nearDuplicates.isEmpty, chip == .nearDuplicate, index.visible.isEmpty { chip = nil }
             refresh()
         }
         .sheet(item: $fullFrameCue) { cue in
@@ -519,6 +509,15 @@ private struct FlaggedReviewWorkspace: View {
                 .help("Show \(filter.title.lowercased()) cues (\(count))")
             }
 
+            if !index.resolved.isEmpty {
+                Button("Clear Resolved (\(index.resolved.count))") {
+                    index.clearResolved()
+                    refresh()
+                }
+                .controlSize(.small)
+                .help("Hide resolved cues in these results. Their edits are kept.")
+            }
+
             HonorificsSourceBadge(jobUID: rewrapJobUID)
                 .rowTrailing()
 
@@ -557,7 +556,6 @@ private struct FlaggedReviewWorkspace: View {
     private var cueListPane: some View {
         let selectedID = selectedCue?.uid
         let picked = model.lineSelection.ids
-        let combineIssue = model.combineIssue(in: activeJobCues)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.xs) {
@@ -566,6 +564,7 @@ private struct FlaggedReviewWorkspace: View {
                             cue: cue,
                             isSelected: selectedID == cue.uid || picked.contains(cue.uid),
                             isNearDuplicate: index.nearDuplicateIDs.contains(cue.uid),
+                            isResolved: index.resolved.contains(cue.uid),
                             onSelect: {
                                 model.clickCue(cue.uid, in: filteredCues.map(\.uid))
                             }
@@ -591,7 +590,7 @@ private struct FlaggedReviewWorkspace: View {
                             Button(CombineLinesCopy.title(selected: count)) {
                                 model.combineLines(at: cue.uid, undoManager: undoManager)
                             }
-                            .disabled(count > 1 && combineIssue != nil)
+                            .disabled(count > 1 && model.combineIssue(in: activeJobCues) != nil)
                             MarkSongButtons { model.markSelectionAsSong($0, at: cue.uid, undoManager: undoManager) }
                             Divider()
                             Button("Delete", role: .destructive) {
@@ -607,10 +606,74 @@ private struct FlaggedReviewWorkspace: View {
             }
         }
     }
+}
 
-    // MARK: - Active Review Card Detail Pane
+/// A typing burst invalidates the index once. Wait here for a pause without making the page
+/// observe every character. Selection changes, verification and noise bypass the wait.
+private struct FlaggedReviewChanges: View {
+    @Environment(AppModel.self) private var model
+    let index: CueReviewIndex
+    let selected: SubtitleCue?
+    let refresh: () -> Void
+    let onSearch: (String) -> Void
 
-    private func activeReviewDetailPane(for cue: SubtitleCue) -> some View {
+    var body: some View {
+        Color.clear.task(id: model.searchText) {
+            let query = model.searchText
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            }
+            onSearch(query)
+        }
+        .task(id: index.revision) {
+            guard index.revision > 0 else { return }
+            if let cue = selected, cue.modelContext != nil, model.pendingCueEdit?.uid == cue.uid, index.isBehind(cue) {
+                var text = cue.editedText
+                let uid = cue.uid
+                while model.pendingCueEdit?.uid == uid {
+                    do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                    guard cue.modelContext != nil, cue.editedText != text else { break }
+                    text = cue.editedText
+                }
+            }
+            refresh()
+        }
+    }
+}
+
+private struct FlaggedContextRail: View {
+    let cues: [SubtitleCue]
+    let selectedID: UUID?
+    let select: (UUID) -> Void
+
+    var body: some View {
+        let center = cues.firstIndex { $0.uid == selectedID }
+        let start = max(0, (center ?? 0) - 2)
+        let end = min(cues.count, (center ?? 2) + 3)
+        let items = cues[start..<end].map {
+            ReviewContextRailCue(
+                id: $0.uid, index: $0.index, startMs: $0.startMs, endMs: $0.endMs,
+                text: $0.editedText, speakerLabel: $0.sttSpeakerLabel,
+                locks: $0.cueLocks, isSelected: $0.uid == selectedID
+            )
+        }
+        ReviewContextRailView(items: items, onSelect: select)
+            .padding(.horizontal, Space.margin)
+            .padding(.vertical, Space.sm)
+    }
+}
+
+private struct FlaggedReviewDetail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    let index: CueReviewIndex
+    let activeJobCues: [SubtitleCue]
+    let isNarrow: Bool
+    let isEditorFocused: FocusState<Bool>.Binding
+    let openFullFramePreview: (SubtitleCue) -> Void
+
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 // Header: Cue index, timestamps, confidence, Verify & Next primary CTA
@@ -675,7 +738,7 @@ private struct FlaggedReviewWorkspace: View {
                     Button {
                         model.verifyCueAndAdvance(
                             uid: cue.uid,
-                            visibleCueUIDs: filteredCues.map(\.uid),
+                            visibleCueUIDs: model.flaggedReviewRows,
                             undoManager: undoManager
                         )
                     } label: {
@@ -743,7 +806,7 @@ private struct FlaggedReviewWorkspace: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
-                                openFullFramePreview(for: cue)
+                                openFullFramePreview(cue)
                             } label: {
                                 Label("Full Frame", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption)
@@ -767,7 +830,7 @@ private struct FlaggedReviewWorkspace: View {
                         )
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            openFullFramePreview(for: cue)
+                            openFullFramePreview(cue)
                         }
                         .help("Click to inspect the full frame at \(SubtitleCue.formatMs(cue.startMs))")
                     }
@@ -812,7 +875,10 @@ private struct FlaggedReviewWorkspace: View {
                             text: Binding(
                                 get: { cue.editedText },
                                 set: { newValue in
-                                    model.updateCueText(uid: cue.uid, newText: newValue, undoManager: undoManager)
+                                    model.updateText(
+                                        of: cue, newText: newValue, logReleaseNoteIfTracked: false,
+                                        rationale: "Manual translation edit", undoManager: undoManager
+                                    )
                                 }
                             ),
                             axis: .vertical
@@ -820,7 +886,7 @@ private struct FlaggedReviewWorkspace: View {
                         .textFieldStyle(.roundedBorder)
                         .font(cue.isItalic ? .body.italic() : .body)
                         .lineLimit(2...5)
-                        .focused($isEditorFocused)
+                        .focused(isEditorFocused)
                         .onSubmit { model.flushPendingCueEdits() }
                         .help("Edit final subtitle text directly (supports multi-line text and ⌘Z undo)")
 
@@ -873,7 +939,6 @@ private struct FlaggedReviewWorkspace: View {
                                 help: !cue.cueLocks.canMutateText ? "Unlock the text to change the sign tag"
                                     : cue.isTaggedSign ? "Remove Sign Tag" : "Mark as Sign — onscreen text / typesetting"
                             ) {
-                                keptCueID = cue.uid
                                 model.setCueSign(!cue.isTaggedSign, uid: cue.uid, undoManager: undoManager)
                             }
                             .disabled(!cue.cueLocks.canMutateText)
@@ -978,11 +1043,9 @@ private struct FlaggedReviewWorkspace: View {
                     )
                 }
 
-                // 3. Inline A/B OCR Diff Strip (`DesignKit`)
-                OCRDiffStrip(
-                    engineAText: cue.engineAText,
-                    engineBText: cue.engineBText.isEmpty ? cue.editedText : cue.engineBText
-                )
+                if !cue.engineBText.isEmpty || cue.flagReasons.contains(CueFlagReason.ocrMismatch.rawValue) {
+                    FlaggedOCRPicker(cue: cue, index: index)
+                }
 
                 // 4. Optional Stage 3.5 AI QA Suggestion Card (Advisory Only — explicit Accept Revision)
                 if !cue.qaSuggestion.isEmpty || !cue.qaNote.isEmpty {
@@ -1039,6 +1102,49 @@ private struct FlaggedReviewWorkspace: View {
         }
     }
 
+    // MARK: - Helpers
+
+    private func quickToggleButton(
+        title: String,
+        symbol: String,
+        isActive: Bool,
+        tone: StatusTone? = nil,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? tone?.foreground ?? Palette.accentText : .primary)
+                .padding(.horizontal, Space.sm)
+                .padding(.vertical, Space.xs)
+                .background(isActive ? tone?.fill ?? Palette.accentSoft : Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                        .strokeBorder(isActive ? tone?.foreground ?? Palette.accent : Surface.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .help(help)
+    }
+
+    private func badgeTone(for reason: CueFlagReason?) -> StatusTone {
+        switch reason {
+        case .sourceHardsubOrNoise, .clippedText: .error
+        case .missedLineProbe, .translationQA, .typeset: .info
+        default: .warning
+        }
+    }
+
+    private func computeCPS(text: String, startMs: Int, endMs: Int) -> Double {
+        let sec = max(0.25, Double(max(1, endMs - startMs)) / 1000.0)
+        let visibleChars = text.replacingOccurrences(of: "\n", with: "").count
+        return Double(visibleChars) / sec
+    }
+}
+
+extension FlaggedReviewWorkspace {
     // MARK: - Empty States & Full-Frame Sheet
 
     private var emptyNoCuesView: some View {
@@ -1129,47 +1235,6 @@ private struct FlaggedReviewWorkspace: View {
         .padding(Space.lg)
     }
 
-    // MARK: - Helpers
-
-    private func quickToggleButton(
-        title: String,
-        symbol: String,
-        isActive: Bool,
-        tone: StatusTone? = nil,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.caption.weight(isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? tone?.foreground ?? Palette.accentText : .primary)
-                .padding(.horizontal, Space.sm)
-                .padding(.vertical, Space.xs)
-                .background(isActive ? tone?.fill ?? Palette.accentSoft : Surface.card, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                        .strokeBorder(isActive ? tone?.foreground ?? Palette.accent : Surface.hairline, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .help(help)
-    }
-
-    private func badgeTone(for reason: CueFlagReason?) -> StatusTone {
-        switch reason {
-        case .sourceHardsubOrNoise, .clippedText: .error
-        case .missedLineProbe, .translationQA, .typeset: .info
-        default: .warning
-        }
-    }
-
-    private func computeCPS(text: String, startMs: Int, endMs: Int) -> Double {
-        let sec = max(0.25, Double(max(1, endMs - startMs)) / 1000.0)
-        let visibleChars = text.replacingOccurrences(of: "\n", with: "").count
-        return Double(visibleChars) / sec
-    }
-
     private func triage(_ key: ReviewKey) -> Bool {
         guard let cue = selectedCue else { return false }
         switch key {
@@ -1195,11 +1260,37 @@ private struct FlaggedReviewWorkspace: View {
     }
 }
 
+private struct FlaggedOCRPicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    let index: CueReviewIndex
+
+    var body: some View {
+        let engines = model.engines.configuration
+        // Bitmap capture always uses Vision. Older cues have no per-run model ID except for escalation.
+        let bitmap = model.fetchJob(uid: cue.jobUID)?.inputSourceKind.isBitmapSubtitle == true
+        let first = bitmap ? Stage1Engine.appleVision : engines.stage1Engine
+        let second = [cue.escalatedByModel, engines.stage2Model].compactMap { $0 }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? engines.stage2Engine.title
+        OCRDiffStrip(
+            engineAText: cue.engineAText, engineBText: cue.engineBText,
+            first: EngineDisplayName(first.title), second: EngineDisplayName(second),
+            canChoose: cue.cueLocks.canMutateText
+        ) { text in
+            if model.adoptOCRText(text, for: cue.uid, undoManager: undoManager) {
+                index.keep(cue.uid)
+            }
+        }
+    }
+}
+
 private struct ReviewCueRow: View {
     @Environment(\.appearsActive) private var appearsActive
     let cue: SubtitleCue
     let isSelected: Bool
     let isNearDuplicate: Bool
+    let isResolved: Bool
     let onSelect: () -> Void
 
     var body: some View {
@@ -1221,7 +1312,9 @@ private struct ReviewCueRow: View {
                     Spacer()
                     if isNearDuplicate { NearDuplicateMark() }
                     if cue.isBookmarked { Image(systemName: "bookmark.fill").foregroundStyle(Palette.accentText) }
-                    if cue.isVerified {
+                    if isResolved {
+                        Image(systemName: "checkmark.circle").foregroundStyle(Surface.quietText)
+                    } else if cue.isVerified {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Surface.success)
@@ -1238,7 +1331,11 @@ private struct ReviewCueRow: View {
                     .foregroundStyle(cue.isNoise ? .secondary : .primary)
                     .lineLimit(2)
 
-                if let primaryReason = reasons.first {
+                if isResolved {
+                    Text("Resolved")
+                        .font(.caption)
+                        .foregroundStyle(Surface.quietText)
+                } else if let primaryReason = reasons.first {
                     Text(reasons.count > 1 ? "\(primaryReason) +\(reasons.count - 1)" : primaryReason)
                         .font(.caption2)
                         .foregroundStyle(.secondary)

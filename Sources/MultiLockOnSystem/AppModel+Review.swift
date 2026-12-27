@@ -106,7 +106,11 @@ extension AppModel {
     func nextReviewRow(after cue: SubtitleCue, in rows: [UUID], isDeleted: Bool = false) -> UUID? {
         // Fast keys come before Flagged Review has taken the last line out of its list.
         func isOpen(_ uid: UUID) -> Bool {
-            sidebar != .flaggedReview || fetchCue(uid: uid).map(reviewFilter.matches) ?? false
+            guard sidebar == .flaggedReview else { return true }
+            guard let row = fetchCue(uid: uid) else { return false }
+            // The visible list includes resolved neighbors. Only skip rows already taken out by a fast key.
+            if reviewFilter == .noise { return row.isNoise }
+            return !row.isNoise && (!row.isVerified || reviewFilter.matches(row))
         }
         guard let place = rows.firstIndex(of: cue.uid) else { return rows.first(where: isOpen) }
         if let next = rows.dropFirst(place + 1).first(where: isOpen) { return next }
@@ -165,6 +169,19 @@ extension AppModel {
         if !cue.engineAText.isEmpty && cue.engineAText != cue.editedText {
             observeManualOCREdit(before: cue.engineAText, after: cue.editedText, for: cue)
         }
+    }
+
+    /// Choosing even the current reading settles an OCR mismatch. Preserve the engine evidence
+    /// and all other review reasons. changeCues checks the text lock and snapshots the entire step.
+    @discardableResult
+    func adoptOCRText(_ text: String, for uid: UUID, undoManager: UndoManager?) -> Bool {
+        changeCues([uid], name: "Choose OCR Text", undoManager: undoManager) { cue in
+            guard !text.isEmpty, text == cue.engineAText || text == cue.engineBText else { return }
+            cue.editedText = text
+            cue.userModifiedText = true
+            cue.flagReasonsRaw = cue.flagReasonsRaw.split(separator: "|")
+                .filter { $0 != CueFlagReason.ocrMismatch.rawValue }.joined(separator: "|")
+        }.changed > 0
     }
 
     func toggleCueTypeset(uid: UUID, undoManager: UndoManager? = nil) {
