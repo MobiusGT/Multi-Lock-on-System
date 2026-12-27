@@ -89,7 +89,9 @@ public struct HonorificsExportAnalysis: Sendable {
             let cues = SubtitleExporter.preparedCues(track.cues, cleanup: options.cleanup)
             try Task.checkCancellation()
             guard !cues.isEmpty else { throw SubtitleExportError.noExportableCues }
-            return (track, ASSExporter.render(cues, options: options))
+            var effectiveOptions = options
+            effectiveOptions.reviewTrack = .init(title: track.title, language: track.languageCode, isDefault: track.isDefault)
+            return (track, ASSExporter.render(cues, options: effectiveOptions))
         }
     }
 

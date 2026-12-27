@@ -2189,6 +2189,17 @@ I can keep editing while a job runs, see what it is doing from any page, and sto
 
 Status: done
 
+### S-175 Keep review details in ASS exports (`21k`)
+
+I can keep my review work in the subtitle file or choose **Clean Copy** before sharing it.
+
+- The Export sheet includes hidden `Comment:` lines by default. **Clean Copy** is off initially and remembered for each Show Preset. It leaves existing quality, sign and Romaji notes alone.
+- `mls:file` records the format and app versions, source language and track. `mls:stt`, `mls:romaji` and `mls:ai` hold nonempty text. The Name field links each comment to its cue UUID, even when several lines share a start time.
+- `mls:data` keeps tags, sign notes, locks, approvals, edits, bookmarks, speakers, frame edges and karaoke timing and style. The Kit reader matches every emitted dialogue event by time, style and text hash, counting duplicates even after reordering. It rejects malformed, oversized and incomplete records.
+- Kit callers opt in explicitly. SRT and WebVTT carry no review comments. Save a `.zgmfx` project for those formats.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

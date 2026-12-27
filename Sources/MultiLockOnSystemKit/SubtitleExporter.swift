@@ -35,8 +35,13 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var frameTiming: FrameTiming?
     /// 19d: timed syllables with their look. `.ass` writes them while they belong to `text`; other formats have only the text.
     public var karaoke: CueKaraoke?
-    /// 20b: the line of Sub Review that it is, so a Song Block still knows it when its times change. Nothing of it goes into a file.
+    /// 20b: the line of Sub Review that it is, so a Song Block still knows it when its times change. Written only in opt-in review comments.
     public var cueID: UUID?
+    public var sttOriginal: String
+    public var sttRomanized: String
+    public var sttEnglish: String
+    public var cueLocks: CueLockFlags
+    public var isBookmarked: Bool
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -74,7 +79,12 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         song: SongTag = SongTag(),
         frameTiming: FrameTiming? = nil,
         karaoke: CueKaraoke? = nil,
-        cueID: UUID? = nil
+        cueID: UUID? = nil,
+        sttOriginal: String = "",
+        sttRomanized: String = "",
+        sttEnglish: String = "",
+        cueLocks: CueLockFlags = [],
+        isBookmarked: Bool = false
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -105,6 +115,11 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.frameTiming = frameTiming
         self.karaoke = karaoke
         self.cueID = cueID
+        self.sttOriginal = sttOriginal
+        self.sttRomanized = sttRomanized
+        self.sttEnglish = sttEnglish
+        self.cueLocks = cueLocks
+        self.isBookmarked = isBookmarked
     }
 }
 
@@ -146,6 +161,9 @@ public struct ASSStyleOptions: Equatable, Codable, Sendable {
 public struct SubtitleExportOptions: Equatable, Sendable {
     public var exportSRT: Bool
     public var exportASS: Bool
+    /// Only the Export sheet opts in, when writing an ASS sidecar.
+    public var includeReviewMetadata: Bool
+    public var reviewTrack = ASSReviewMetadata.Track()
     public var exportVTT: Bool
     public var protectedInputURLs: [URL] = []
     public var exportPGSSUP: Bool
@@ -206,10 +224,12 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         extraASSBundles: [ASSNonDialogueBundle] = [],
         isAIDraft: Bool = false,
         cleanup: SubtitleCleanupOptions = .init(),
-        translatorNotes: [TranslatorNoteRecord] = []
+        translatorNotes: [TranslatorNoteRecord] = [],
+        includeReviewMetadata: Bool = false
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
+        self.includeReviewMetadata = includeReviewMetadata
         self.exportVTT = exportVTT
         self.exportPGSSUP = exportPGSSUP
         self.exportReleaseNotes = exportReleaseNotes
@@ -760,6 +780,9 @@ public enum ASSExporter: Sendable {
             let times = times(of: cue)
             return (KaraokeEngine.centiseconds(times.startMs) * 10, KaraokeEngine.centiseconds(times.endMs) * 10)
         }
+        if options.includeReviewMetadata {
+            lines.append(ASSReviewMetadata.header(options))
+        }
         let firstEvent = lines.count
         // 20e: lines that are above the scene of their own already.
         var staged: Set<Int> = []
@@ -768,6 +791,15 @@ public enum ASSExporter: Sendable {
             cue.shownKaraoke?.animation.drawsParticles(at: staging?.entries[offset]?.place ?? .alone) == true
         }
         for (cueOffset, cue) in valid.enumerated() {
+            // All branches, including signs and animated lines, finish here. Layer shifts below
+            // never affect the identity of an event.
+            let first = lines.count
+            defer {
+                if options.includeReviewMetadata {
+                    let comments = ASSReviewMetadata.comments(for: cue, ordinal: cueOffset, lines: lines[first...])
+                    lines += comments
+                }
+            }
             let (startMs, shiftedStart, shiftedEnd) = times(of: cue)
             let start = formatTimestamp(shiftedStart)
             let end = formatTimestamp(shiftedEnd)

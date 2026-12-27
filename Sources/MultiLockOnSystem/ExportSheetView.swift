@@ -33,6 +33,14 @@ struct ExportedSubtitleFile: Identifiable, Hashable, Sendable, Transferable {
 
 // MARK: - Export Sheet View
 
+extension SubtitleExportOptions {
+    /// Called only for the final file write. Preview, preflight and batch contexts stay clean.
+    mutating func configureReviewComments(exportsASS: Bool, cleanCopy: Bool, track: ASSReviewMetadata.Track) {
+        includeReviewMetadata = exportsASS && !cleanCopy
+        reviewTrack = track
+    }
+}
+
 /// S-026 Export sheet (`⌘E` or toolbar Export…) supporting `.srt`, styled Aegisub `.ass`,
 /// optional `<filename>_release_notes.md`, actionable read-only error recovery, Finder reveal,
 /// and `Transferable` drag-out file badges.
@@ -49,6 +57,7 @@ struct ExportSheetView: View {
     @State private var format: SubtitleExportFormat = .ass
     @State private var includeSRT: Bool = true
     @State private var includeASS: Bool = true
+    @State private var cleanCopyWithoutPreset = false
     @State private var includeVTT: Bool = false
     @State private var includePGSSUP: Bool = false
     @State private var includeReleaseNotes: Bool = false
@@ -698,6 +707,7 @@ struct ExportSheetView: View {
             prepared.karaoke = model.karaokeMergeSnapshot()
             honorificsPreset = prepared.presetUID.flatMap { uid in model.fetchPresets().first { $0.uid == uid } }
             if context?.id != prepared.id || context?.isComparison != prepared.isComparison {
+                cleanCopyWithoutPreset = false
                 dualHonorifics = false
                 honorificAnalysis = nil
                 honorificCandidates = []
@@ -742,6 +752,39 @@ struct ExportSheetView: View {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
             && isDirectory.boolValue && FileManager.default.isWritableFile(atPath: url.path)
+    }
+
+    private var cleanCopy: Binding<Bool> {
+        Binding {
+            honorificsPreset?.cleanCopy ?? cleanCopyWithoutPreset
+        } set: { value in
+            guard let preset = honorificsPreset else {
+                cleanCopyWithoutPreset = value
+                return
+            }
+            preset.cleanCopy = value
+            do {
+                try model.container.mainContext.save()
+            } catch {
+                errorMessage = "Couldn’t save Clean Copy for this Show Preset. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @ViewBuilder private var reviewOptions: some View {
+        if exportsASS {
+            Toggle("Clean Copy", isOn: cleanCopy)
+                .toggleStyle(.checkbox)
+                .help("Omit hidden review comments from the .ass file. Keep existing sign, Romaji and quality notes.")
+            Text("Hidden Comment: lines store transcripts, Romaji, AI translations, review marks, speakers and karaoke timing. Choose Clean Copy to leave them out.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if exportsSRT || exportsVTT {
+            Text("SRT and WebVTT omit review details. Save a .zgmfx project to keep them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: - Header
@@ -858,6 +901,8 @@ struct ExportSheetView: View {
                         help: "Export Blu-ray PGS (.sup) bitmap subtitles (supports Dual eng/enm and Track Builder outputs)"
                     )
                 }
+
+                reviewOptions
 
                 if exportsSUP {
                     pgsOptionsSection
@@ -3000,6 +3045,10 @@ struct ExportSheetView: View {
               preExportGate.allowsExport(of: gateKey), var request = context else { return }
         request.options.exportSRT = includeSRT
         request.options.exportASS = includeASS
+        request.options.configureReviewComments(
+            exportsASS: exportsASS, cleanCopy: cleanCopy.wrappedValue,
+            track: .init(title: muxTrackTitle, language: muxLanguageCode, isDefault: muxIsDefault, isForced: muxIsForced)
+        )
         request.options.exportVTT = includeVTT
         request.options.exportPGSSUP = includePGSSUP
         request.options.exportReleaseNotes = includeReleaseNotes

@@ -231,5 +231,6 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Install / Update | Install or upgrade a dependency (`uv`, `ffmpeg`, worker `.venv`, or local model) | Setup, Download Tool, Fetch |
 | Locate… | Choose a custom binary path for `uv` or `ffmpeg` | Browse, Pick Binary |
 | Clear … | Empty one workspace after a confirmation: **Clear Queue**, **Clear Bitmap Session**, **Clear Cues**, **Clear STT Results**, **Clear Drafts**, **Clear Comparison**, **Clear Timing Queue**, **Clear Karaoke**, **Clear Custom Entries**, **Clear QC Notes**. The button always names what it clears. **Clear All** in Sub Review offers two: the entire workspace for a new project, or the STT audio results only. It says how many lines go, how many of them are locked, and how many belong to episodes that are no longer in the Queue | Reset, Wipe, Empty |
+| Clean Copy | Leave hidden review comments out of an `.ass` export. Each Show Preset remembers this choice. Existing quality, sign and Romaji notes stay | Strip All Comments |
 | Export… | Write `.srt`, styled `.ass`, and optional `_release_notes.md` beside the source video or chosen folder | Save As, Generate Subs |
 | Delete | Permanently remove a cue, preset, or cached model (undoable for cues/presets; confirmed for cached files) | Erase, Clear, Remove |

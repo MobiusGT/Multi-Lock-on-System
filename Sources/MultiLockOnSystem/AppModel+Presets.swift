@@ -64,6 +64,7 @@ extension AppModel {
         let snapshotASSStyleProfileJSON = preset.assStyleProfileJSON
         let snapshotStaffCreditsJSON = preset.staffCreditsJSON
         let snapshotExportFilenameTemplate = preset.exportFilenameTemplate
+        let snapshotCleanCopy = preset.cleanCopy
         let snapshotTranslationMemoryJSON = preset.translationMemoryJSON
         let snapshotOCRCorrectionMemoryJSON = preset.ocrCorrectionMemoryJSON
         let snapshotSeasonSongMarksJSON = preset.seasonSongMarksJSON
@@ -111,6 +112,7 @@ extension AppModel {
             restored.assStyleProfileJSON = snapshotASSStyleProfileJSON
             restored.staffCreditsJSON = snapshotStaffCreditsJSON
             restored.exportFilenameTemplate = snapshotExportFilenameTemplate
+            restored.cleanCopy = snapshotCleanCopy
             restored.translationMemoryJSON = snapshotTranslationMemoryJSON
             restored.ocrCorrectionMemoryJSON = snapshotOCRCorrectionMemoryJSON
             restored.seasonSongMarksJSON = snapshotSeasonSongMarksJSON
@@ -194,6 +196,7 @@ extension AppModel {
         duplicate.assStyleProfileJSON = source.assStyleProfileJSON
         duplicate.staffCreditsJSON = source.staffCreditsJSON
         duplicate.exportFilenameTemplate = source.exportFilenameTemplate
+        duplicate.cleanCopy = source.cleanCopy
         duplicate.translationMemoryJSON = source.translationMemoryJSON
         duplicate.ocrCorrectionMemoryJSON = source.ocrCorrectionMemoryJSON
         duplicate.seasonSongMarksJSON = source.seasonSongMarksJSON

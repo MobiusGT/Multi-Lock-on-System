@@ -229,6 +229,7 @@ extension ExportContext {
 
         let pgsASSOptions: SubtitleExportOptions = {
             var opts = request.options
+            opts.includeReviewMetadata = false
             opts.videoWidth = mastering.pgsOptions.resolution.width
             opts.videoHeight = mastering.pgsOptions.resolution.height
             return opts

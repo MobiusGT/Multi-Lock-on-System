@@ -114,7 +114,12 @@ nonisolated struct ExportCueTable: Sendable {
         checkpointCues.reserveCapacity(records.count)
         for cue in records {
             if Task.isCancelled { break }
-            let value = ExportableSubtitleCue(record: cue)
+            var value = ExportableSubtitleCue(record: cue)
+            value.sttOriginal = cue.sttOriginal
+            value.sttRomanized = cue.sttRomanized
+            value.sttEnglish = cue.sttEnglish
+            value.cueLocks = cue.cueLocks
+            value.isBookmarked = cue.isBookmarked
             cues.append(value)
             let honCue = CueHonorificEvidence.exportCue(value, id: cue.uid.uuidString, json: cue.sttHonorificsJSON)
             honorifics.append(honCue)
@@ -187,10 +192,18 @@ nonisolated struct ExportCueTable: Sendable {
     }
 
     init(rows: [SubCompareRow], cues: [ExportableSubtitleCue]) {
-        self.cues = cues
+        var cues = cues
         // 12-13: `makeSubCompareExportableCues` keeps rows with visible Master text, in order.
         let exported = rows.filter { !$0.masterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if exported.count == cues.count {
+            for (index, row) in exported.enumerated() {
+                cues[index].cueID = row.id
+                cues[index].sttOriginal = row.originalCC
+                cues[index].sttRomanized = row.romaji
+                cues[index].sttEnglish = row.aiTranslation
+                cues[index].cueLocks = row.cueLocks
+                cues[index].isBookmarked = row.isBookmarked
+            }
             honorifics = zip(exported, cues).map { row, cue in
                 guard let evidence = row.applicableHonorificEvidence else {
                     return HonorificsExportCue(cue, id: row.id.uuidString)
@@ -213,6 +226,7 @@ nonisolated struct ExportCueTable: Sendable {
             honorifics = cues.map { HonorificsExportCue($0) }
             trackBuilderInputs = cues.map { TrackBuilderCueInput(cue: $0) }
         }
+        self.cues = cues
         exportable = cues.count
         inputs = Self.qcInputs(rows: rows)
         checkpointCues = rows.map { row in
@@ -443,6 +457,7 @@ nonisolated struct ExportContext: Sendable {
             visibleTranslatorNotes: options.translatorNotes
         )
         var renderContext = self
+        renderContext.options.includeReviewMetadata = false
         if injectedTemplates == nil {
             renderContext.options.extraASSBundles += templates.compactMap {
                 ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)

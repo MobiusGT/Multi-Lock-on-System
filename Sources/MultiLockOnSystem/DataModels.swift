@@ -785,6 +785,8 @@ final class ShowPreset {
     var staffCreditsJSON: String? = nil
     /// 12-15b-1 optional `ExportFilenameTemplate` pattern. Nil uses legacy MLS filenames; excluded from Stage 1–3.5 caches.
     var exportFilenameTemplate: String? = nil
+    /// Local export preference only. Leave the extraction and mastering fingerprints alone.
+    var cleanCopy: Bool = false
     /// 12-20a-2 JSON `SeasonTranslationMemory`. Optional with nil default for transparent SwiftData migration;
     /// excluded from Stage 1–3.5 extraction caches and `MasteringFingerprint`.
     var translationMemoryJSON: String? = nil

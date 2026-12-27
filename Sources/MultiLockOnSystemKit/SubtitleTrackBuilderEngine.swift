@@ -260,6 +260,7 @@ public struct BuiltSubtitleTrack: Identifiable, Equatable, Sendable {
         try Task.checkCancellation()
         guard !prepared.isEmpty else { throw SubtitleExportError.noExportableCues }
         var effectiveOptions = options
+        effectiveOptions.reviewTrack = .init(title: title, language: languageCode, isDefault: isDefault, isForced: isForced)
         if !kind.includesSongAndKaraokeBundles {
             effectiveOptions.extraASSBundles = []
         }
