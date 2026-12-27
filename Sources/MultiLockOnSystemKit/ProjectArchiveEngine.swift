@@ -147,6 +147,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var localLyrics: [String: ThemeLyrics]?
     /// 19s optional persisted MOSS `[Sxx]` speaker-to-character mappings (nil for older archives).
     public var mossSpeakerMappings: [MOSSSpeakerMappingEntry]?
+    /// 21l (S-176): optional imported subtitle document metadata for lossless round-trip export (nil for older archives).
+    public var importedSubtitleDocument: ImportedSubtitleDocument?
     public var createdAtMs: Int64
 
     public init(
@@ -200,6 +202,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         trackCueInclusionOverrides: [TrackCueInclusionOverride] = [],
         localLyrics: [String: ThemeLyrics]? = nil,
         mossSpeakerMappings: [MOSSSpeakerMappingEntry]? = nil,
+        importedSubtitleDocument: ImportedSubtitleDocument? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -252,6 +255,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.trackCueInclusionOverrides = trackCueInclusionOverrides
         self.localLyrics = localLyrics
         self.mossSpeakerMappings = mossSpeakerMappings
+        self.importedSubtitleDocument = importedSubtitleDocument
         self.createdAtMs = createdAtMs
     }
 }
@@ -326,6 +330,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var karaokeRaw: String?
     /// 19s: preserved canonical MOSS `[Sxx]` source speaker tag. Nil without one.
     public var sttRawSpeakerTag: String?
+    /// 21l (S-176): lossless snapshot of imported `.ass` / `.ssa` event(s). Nil for non-imported cues.
+    public var importedASSState: ImportedASSCueState?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -391,7 +397,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         song: SongTag = SongTag(),
         frameTiming: FrameTiming? = nil,
         karaokeRaw: String = "",
-        sttRawSpeakerTag: String = ""
+        sttRawSpeakerTag: String = "",
+        importedASSState: ImportedASSCueState? = nil
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -453,6 +460,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.frameTiming = frameTiming
         self.karaokeRaw = karaokeRaw.isEmpty ? nil : karaokeRaw
         self.sttRawSpeakerTag = sttRawSpeakerTag.isEmpty ? nil : sttRawSpeakerTag
+        self.importedASSState = importedASSState
     }
 }
 

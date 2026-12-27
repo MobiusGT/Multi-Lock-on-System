@@ -274,6 +274,7 @@ struct ContentView: View {
                 .sheetCanvas()
         }
         .modifier(OnboardingSheetsModifier(windowSize: windowSize, onboarding: model.onboarding))
+        .modifier(SubtitleImportSheetsModifier(undoManager: undoManager, subtitleImport: model.subReviewTools.subtitleImport))
         .sheet(
             item: Binding(
                 get: { model.bdmvPickerRequest },
@@ -447,6 +448,55 @@ private struct OnboardingSheetsModifier: ViewModifier {
                     .frame(width: LayoutMetric.sheetSeries, height: fieldGuideSheetHeight)
                     .presentationSizing(.fitted)
                     .sheetCanvas()
+            }
+    }
+}
+
+/// Presents S-176 Sub Review subtitle import prompt, Stage 1/2 overwrite guard, and import error alerts
+/// outside `ContentView.body` so observing `SubReviewSubtitleImportState` never invalidates the whole window.
+private struct SubtitleImportSheetsModifier: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let undoManager: UndoManager?
+    @Bindable var subtitleImport: SubReviewSubtitleImportState
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $subtitleImport.pendingPrompt) { prompt in
+                SubtitleImportPromptSheet(prompt: prompt, undoManager: undoManager)
+                    .environment(model)
+                    .presentationSizing(.fitted)
+                    .sheetCanvas()
+            }
+            .alert(
+                subtitleImport.pendingStageOverwrite?.alertTitle ?? "Overwrite Imported Lines?",
+                isPresented: Binding(
+                    get: { subtitleImport.pendingStageOverwrite != nil },
+                    set: { shown in if !shown { subtitleImport.pendingStageOverwrite = nil } }
+                ),
+                presenting: subtitleImport.pendingStageOverwrite
+            ) { pending in
+                Button("Overwrite Imported Lines", role: .destructive) {
+                    subtitleImport.pendingStageOverwrite = nil
+                    pending.proceed()
+                }
+                Button("Cancel", role: .cancel) {
+                    subtitleImport.pendingStageOverwrite = nil
+                }
+            } message: { pending in
+                Text(pending.alertMessage)
+            }
+            .alert(
+                "Could Not Import Subtitles",
+                isPresented: Binding(
+                    get: { subtitleImport.errorMessage != nil },
+                    set: { shown in if !shown { subtitleImport.errorMessage = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {
+                    subtitleImport.errorMessage = nil
+                }
+            } message: {
+                Text(subtitleImport.errorMessage ?? "")
             }
     }
 }

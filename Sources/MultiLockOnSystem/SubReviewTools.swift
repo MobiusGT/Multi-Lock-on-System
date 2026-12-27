@@ -98,6 +98,8 @@ final class SubReviewTools {
     let pipeline: KaraokePipelineSettings
     /// 19k: what karaoke hears.
     let sound: KaraokeSoundShelf
+    /// 21l (S-176): Sub Review subtitle import prompts, stage overwrite guards, and summaries (kept out of `Models.swift`).
+    let subtitleImport = SubReviewSubtitleImportState()
 
     /// Keeps a style under its name. One with the same name goes.
     func save(_ style: KaraokeStyle) {
@@ -170,6 +172,7 @@ final class SubReviewTools {
         task?.cancel()
         stopProcess?()
         (activity, task, stopProcess) = (nil, nil, nil)
+        subtitleImport.cancel()
     }
 
     /// For tests.

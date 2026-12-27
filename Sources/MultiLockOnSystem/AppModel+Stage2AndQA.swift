@@ -12,8 +12,26 @@ extension AppModel {
         forceRerun: Bool = false,
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockBatchResponses: [String]? = nil,
-        mockRecropResponses: [String]? = nil
+        mockRecropResponses: [String]? = nil,
+        allowOverwriteImportedLines: Bool = false
     ) {
+        if guardStageAgainstOverwritingImportedLines(
+            stage: .stage2VisionOCR,
+            jobUID: jobUID,
+            allowOverwriteImportedLines: allowOverwriteImportedLines,
+            proceed: { [weak self] in
+                self?.startStage2Extraction(
+                    for: jobUID,
+                    forceRerun: forceRerun,
+                    launchOverride: launchOverride,
+                    mockBatchResponses: mockBatchResponses,
+                    mockRecropResponses: mockRecropResponses,
+                    allowOverwriteImportedLines: true
+                )
+            }
+        ) {
+            return
+        }
         prepareStage(.stage2VisionOCR, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
             model.launchStage2(jobUID: jobUID, prepared: prepared,
                 launchOverride: launchOverride, mockBatchResponses: mockBatchResponses, mockRecropResponses: mockRecropResponses)

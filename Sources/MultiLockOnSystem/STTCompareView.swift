@@ -240,6 +240,15 @@ private struct STTCompareWorkspace: View {
     /// What the season did to the episode, and what it asks about it.
     private func seriesNotices(for jobUID: UUID) -> [EpisodeNotice] {
         var notices: [EpisodeNotice] = []
+        if let importSummary = model.subReviewTools.subtitleImport.summaries[jobUID] {
+            let needsVideo = model.fetchJob(uid: jobUID).map { !$0.hasAudioMedia } ?? false
+            notices.append(.subtitleImportSummary(
+                importSummary,
+                needsVideo: needsVideo,
+                attachVideo: { model.presentAttachVideoToImportedEpisodePanel(for: jobUID, undoManager: undoManager) },
+                dismiss: { model.subReviewTools.subtitleImport.dismissSummary(for: jobUID) }
+            ))
+        }
         if let outdated = model.transcriptNotice(for: jobUID) { notices.append(outdated) }
         if let applied = model.themeLyricsNotices[jobUID] {
             notices.append(EpisodeNotice(
@@ -714,13 +723,20 @@ private struct STTCompareWorkspace: View {
         ContentUnavailableView {
             Label("No Transcript Loaded", systemImage: SidebarItem.sttCompare.symbol)
         } description: {
-            Text("Enable an Audio STT engine and extract a job to compare spoken transcripts beside OCR cues.")
+            Text("Enable an Audio STT engine and extract a job, or drop an .ass, .ssa, .srt, or .vtt file here to start reviewing.")
         } actions: {
-            Button("Go to Capture & Queue") {
-                model.sidebar = .captureQueue
+            HStack(spacing: Space.sm) {
+                Button("Import Subtitles…") {
+                    model.requestImportSubtitlesPanel(undoManager: undoManager)
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Open an existing .ass, .ssa, .srt, or .vtt file in Sub Review")
+
+                Button("Go to Capture & Queue") {
+                    model.sidebar = .captureQueue
+                }
+                .help("Switch to Capture & Queue to add media and run extraction (⌘1)")
             }
-            .buttonStyle(.borderedProminent)
-            .help("Switch to Capture & Queue to add media and run extraction (⌘1)")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .gridProbe("empty", area: "page")

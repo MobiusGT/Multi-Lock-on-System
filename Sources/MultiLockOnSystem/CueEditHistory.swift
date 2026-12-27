@@ -38,24 +38,33 @@ struct CueEditState: Equatable {
 }
 
 struct CueBatchState {
+    struct ImportedDocumentSnapshot: Equatable {
+        let json: String?
+        let summary: String
+    }
+
     let jobID: UUID
     /// Deleted episodes whose lines are part of the change. `jobID` can be one of them.
     let leftovers: Set<UUID>
     var cues: [UUID: CueEditState]
     let chapters: String?
     let draft: Bool?
+    let importedDocument: ImportedDocumentSnapshot?
     let selection: UUID?
     let insertedJob: ArchivedExtractionJob?
     let count: Int
     let flagged: Int
 
     init(_ job: ExtractionJob, cues: [SubtitleCue], selection: UUID? = nil, chapters: Bool = false,
-         draft: Bool = false, inserted: Bool = false, leftovers: Set<UUID> = []) {
+         draft: Bool = false, importedDocument: Bool = false, inserted: Bool = false, leftovers: Set<UUID> = []) {
         jobID = job.uid
         self.leftovers = leftovers
         self.cues = Dictionary(cues.map { ($0.uid, CueEditState($0)) }, uniquingKeysWith: { first, _ in first })
         self.chapters = chapters ? job.probedChaptersJSON : nil
         self.draft = draft ? job.isAIDraft : nil
+        self.importedDocument = importedDocument
+            ? ImportedDocumentSnapshot(json: job.importedSubtitleDocumentJSON, summary: job.activeStageSummary)
+            : nil
         self.selection = selection
         insertedJob = inserted ? ArchivedExtractionJob(record: job) : nil
         count = job.cueCount
@@ -68,7 +77,7 @@ struct CueBatchState {
         leftovers = others.union([jobID])
         self.cues = Dictionary(cues.map { ($0.uid, CueEditState($0)) }, uniquingKeysWith: { first, _ in first })
         self.selection = selection
-        (chapters, draft, insertedJob, count, flagged) = (nil, nil, nil, 0, 0)
+        (chapters, draft, importedDocument, insertedJob, count, flagged) = (nil, nil, nil, nil, 0, 0)
     }
 
     var isWithoutJob: Bool { leftovers.contains(jobID) }
@@ -118,14 +127,16 @@ extension AppModel {
         }
         var next = job.map {
             CueBatchState($0, cues: cues, selection: selectedCueUID, chapters: previous.chapters != nil,
-                          draft: previous.draft != nil, inserted: created, leftovers: previous.leftovers)
+                          draft: previous.draft != nil, importedDocument: previous.importedDocument != nil,
+                          inserted: created, leftovers: previous.leftovers)
         } ?? CueBatchState(leftoversOf: previous.jobID, and: previous.leftovers, cues: cues, selection: selectedCueUID)
         var before = previous
         for (id, state) in previous.cues where state == next.cues[id] {
             before.cues[id] = nil
             next.cues[id] = nil
         }
-        if !before.cues.isEmpty || !next.cues.isEmpty || previous.chapters != next.chapters || previous.draft != next.draft {
+        if !before.cues.isEmpty || !next.cues.isEmpty || previous.chapters != next.chapters
+            || previous.draft != next.draft || previous.importedDocument != next.importedDocument {
             registerCueBatch(before, inverse: next, name: name, manager: manager)
         }
         invalidateExportContext()
@@ -157,6 +168,10 @@ extension AppModel {
             if let job {
                 if let chapters = target.chapters { job.probedChaptersJSON = chapters }
                 if let draft = target.draft { job.isAIDraft = draft }
+                if let importedDoc = target.importedDocument {
+                    job.importedSubtitleDocumentJSON = importedDoc.json
+                    job.activeStageSummary = importedDoc.summary
+                }
                 job.cueCount = target.count
                 job.flaggedCount = target.flagged
                 if inverse.insertedJob != nil { context.delete(job) }

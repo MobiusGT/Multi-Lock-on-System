@@ -1593,6 +1593,15 @@ extension AppModel {
                     _ = self.addSubCompareTrack(from: subtitleURL)
                     return
                 }
+                // 21l (S-176): scope single-subtitle drop import strictly to Sub Review so Timing Fixer drops keep working everywhere else.
+                if currentPage == .sttCompare {
+                    _ = self.beginSubtitleImport(
+                        subtitleURL: subtitleURL,
+                        companionVideoURL: videoURL,
+                        undoManager: undoManager
+                    )
+                    return
+                }
                 self.sidebar = .timingFixer
                 self.loadTimingFixerSession(subtitleURL: subtitleURL, videoURL: videoURL)
 
@@ -1616,6 +1625,18 @@ extension AppModel {
                     }
                     if currentPage == .bitmapSubs {
                         _ = await self.importBitmapSources(urls: [singleVideo], undoManager: undoManager)
+                        return
+                    }
+                    if currentPage == .sttCompare,
+                       let openJob = self.openSubReviewEpisode(),
+                       !openJob.hasAudioMedia,
+                       !openJob.isOfflineSample
+                    {
+                        _ = await self.attachVideoToImportedEpisode(
+                            url: singleVideo,
+                            jobUID: openJob.uid,
+                            undoManager: undoManager
+                        )
                         return
                     }
                 }

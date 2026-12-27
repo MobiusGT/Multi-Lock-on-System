@@ -29,8 +29,28 @@ extension AppModel {
     func startStage1Extraction(
         for jobUID: UUID,
         forceRerun: Bool = false,
-        launchOverride: WorkerLaunchConfiguration? = nil
+        launchOverride: WorkerLaunchConfiguration? = nil,
+        allowOverwriteImportedLines: Bool = false
     ) {
+        if let job = fetchJob(uid: jobUID), job.hasImportedSubtitleSource, !job.hasAudioMedia {
+            extractionErrorMessage = "Attach a video file before running Stage 1 extraction."
+            return
+        }
+        if guardStageAgainstOverwritingImportedLines(
+            stage: .stage1CueDetection,
+            jobUID: jobUID,
+            allowOverwriteImportedLines: allowOverwriteImportedLines,
+            proceed: { [weak self] in
+                self?.startStage1Extraction(
+                    for: jobUID,
+                    forceRerun: forceRerun,
+                    launchOverride: launchOverride,
+                    allowOverwriteImportedLines: true
+                )
+            }
+        ) {
+            return
+        }
         prepareStage(.stage1CueDetection, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
             model.launchStage1(jobUID: jobUID, prepared: prepared,
                 launchOverride: launchOverride)
@@ -374,6 +394,7 @@ extension AppModel {
         for cue in existing {
             container.mainContext.delete(cue)
         }
+        job.importedSubtitleDocument = nil
         for item in cached {
             let edges = item.clippedEdges.compactMap { CropEdge(rawValue: $0) }
             let cue = SubtitleCue(

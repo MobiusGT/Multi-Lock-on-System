@@ -437,6 +437,7 @@ extension ArchivedExtractionJob {
             trackCueInclusionOverrides: job.trackCueInclusionOverrides,
             localLyrics: job.localLyricsJSON == nil ? nil : job.localLyrics,
             mossSpeakerMappings: job.mossSpeakerMappings.isEmpty ? nil : job.mossSpeakerMappings,
+            importedSubtitleDocument: job.importedSubtitleDocument,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -493,6 +494,7 @@ extension ArchivedExtractionJob {
         job.trackCueInclusionOverrides = trackCueInclusionOverrides
         job.localLyrics = localLyrics ?? [:]
         job.mossSpeakerMappings = mossSpeakerMappings ?? []
+        job.importedSubtitleDocument = importedSubtitleDocument
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }
@@ -567,7 +569,8 @@ extension ArchivedSubtitleCue {
             song: cue.song,
             frameTiming: cue.frameTiming,
             karaokeRaw: cue.karaokeRaw,
-            sttRawSpeakerTag: cue.sttRawSpeakerTag
+            sttRawSpeakerTag: cue.sttRawSpeakerTag,
+            importedASSState: cue.importedASSState
         )
     }
 }
@@ -638,6 +641,7 @@ extension SubtitleCue {
         frameTiming = cue.frameTiming
         karaokeRaw = cue.karaokeRaw ?? ""
         sttRawSpeakerTag = cue.sttRawSpeakerTag ?? ""
+        importedASSState = cue.importedASSState
     }
 }
 

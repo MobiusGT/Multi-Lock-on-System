@@ -95,6 +95,17 @@ struct InspectorPanel: View {
                         .help("Inspect IFO tables and choose DVD PGC title(s), subtitle stream, and audio stream")
                     }
                     LabeledContent("Audio Track", value: job.selectedAudioTrackLabel)
+                    if job.hasImportedSubtitleSource && !job.hasAudioMedia {
+                        Button {
+                            model.presentAttachVideoToImportedEpisodePanel(for: job.uid, undoManager: undoManager)
+                        } label: {
+                            Label("Attach Video…", systemImage: "film.badge.plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Bind a video file to this imported subtitle episode for playback and Audio STT cross-checking")
+                    }
                     if job.inputSourceKind == .vobSubPair || job.inputSourceKind == .pgsSup {
                         VStack(alignment: .leading, spacing: Space.xs) {
                             let companionName = job.companionVideoPath.isEmpty

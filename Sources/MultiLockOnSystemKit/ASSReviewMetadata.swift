@@ -208,6 +208,106 @@ public struct ASSReviewMetadata: Equatable, Sendable {
 }
 
 extension ASSReviewMetadata {
+    /// Raw validated `mls:` review entries extracted for import without requiring every dialogue event to be unchanged.
+    public struct RawEntry: Equatable, Sendable {
+        public let cue: Cue
+        public let stt: String
+        public let romaji: String
+        public let ai: String
+    }
+
+    public struct RawImport: Equatable, Sendable {
+        public let file: File
+        public let entries: [RawEntry]
+    }
+
+    /// Reads and validates `mls:` review comments with strict bounds without rejecting externally edited dialogue events.
+    /// Returns `nil` when no `mls:` comments are present. Throws `.oversized` or `.malformed` on invalid metadata comments.
+    public static func readForImport(
+        _ script: String,
+        maxScriptBytes: Int = 32 * 1024 * 1024,
+        maxPayloadBytes: Int = 2 * 1024 * 1024,
+        maxEventCount: Int = 100_000
+    ) throws -> RawImport? {
+        let effectiveScriptLimit = min(scriptLimit, max(1, maxScriptBytes))
+        let effectivePayloadLimit = min(payloadLimit, max(1, maxPayloadBytes))
+        guard script.utf8.count <= effectiveScriptLimit else { throw ReadError.oversized }
+        guard script.contains("mls:") else { return nil }
+        var file: File?
+        var cues: [Cue] = []
+        var ids = Set<UUID>()
+        var transcripts: [UUID: [String: String]] = [:]
+        var eventCount = 0
+        var inEvents = false
+        var eventColumns = KaraokeScriptEvent.columns
+        var remaining = script[...]
+        while !remaining.isEmpty {
+            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
+            var line = remaining[..<end]
+            remaining = remaining[end...].dropFirst()
+            if line.last == "\r" { line = line.dropLast() }
+            let trimmed = line.drop { $0 == " " || $0 == "\t" || $0 == "\u{FEFF}" }
+            if trimmed.first == "[" {
+                inEvents = trimmed.trimmingCharacters(in: .whitespaces).lowercased() == "[events]"
+                continue
+            }
+            guard inEvents else { continue }
+            if trimmed.lowercased().hasPrefix("format:") {
+                if let colon = trimmed.firstIndex(of: ":") {
+                    let named = trimmed[trimmed.index(after: colon)...]
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                    if named.last == "text" { eventColumns = named }
+                }
+                continue
+            }
+            let lowerPrefix = trimmed.prefix(9).lowercased()
+            guard lowerPrefix.hasPrefix("comment:") || lowerPrefix.hasPrefix("dialogue:") else { continue }
+            eventCount += 1
+            if eventCount & 511 == 0 { try Task.checkCancellation() }
+            guard eventCount <= maxEventCount else { throw ReadError.oversized }
+            guard trimmed.utf8.count <= effectivePayloadLimit + 256 else { throw ReadError.oversized }
+            guard let event = KaraokeScriptEvent(line: trimmed, columns: eventColumns) else {
+                if lowerPrefix.hasPrefix("comment:") && trimmed.contains("mls:") {
+                    throw ReadError.malformed
+                }
+                continue
+            }
+            guard event.isComment, event.effect.hasPrefix("mls:") else { continue }
+            if event.effect == "mls:file" {
+                guard file == nil else { throw ReadError.malformed }
+                let header = try decode(File.self, event.text, maxBytes: effectivePayloadLimit)
+                guard header.version == version, !header.appVersion.isEmpty else { throw ReadError.malformed }
+                file = header
+                continue
+            }
+            guard let id = UUID(uuidString: event.actor) else { throw ReadError.malformed }
+            switch event.effect {
+            case "mls:data":
+                let cue = try decode(Cue.self, event.text, maxBytes: effectivePayloadLimit)
+                guard cue.cueID == id, ids.insert(id).inserted, cue.isValid else { throw ReadError.malformed }
+                cues.append(cue)
+            case "mls:stt", "mls:romaji", "mls:ai":
+                guard !event.text.isEmpty, transcripts[id]?[event.effect] == nil else { throw ReadError.malformed }
+                transcripts[id, default: [:]][event.effect] = try unescape(event.text)
+            default:
+                throw ReadError.malformed
+            }
+        }
+        guard file != nil || !cues.isEmpty || !transcripts.isEmpty else { return nil }
+        guard let file, transcripts.keys.allSatisfy(ids.contains) else { throw ReadError.malformed }
+        let entries = cues.map { cue in
+            let text = transcripts[cue.cueID]
+            return RawEntry(
+                cue: cue,
+                stt: text?["mls:stt"] ?? "",
+                romaji: text?["mls:romaji"] ?? "",
+                ai: text?["mls:ai"] ?? ""
+            )
+        }
+        return RawImport(file: file, entries: entries)
+    }
+
     /// Returns nil for ordinary ASS. Never attach a partial record or use the same event twice.
     public static func read(_ script: String) throws -> Self? {
         guard script.utf8.count <= scriptLimit else { throw ReadError.oversized }
@@ -271,11 +371,12 @@ extension ASSReviewMetadata {
         return Self(file: file, records: records)
     }
 
-    private static func decode<T: Codable>(_ type: T.Type, _ text: String) throws -> T {
-        guard text.utf8.count <= payloadLimit else { throw ReadError.oversized }
+    private static func decode<T: Codable>(_ type: T.Type, _ text: String, maxBytes: Int = payloadLimit) throws -> T {
+        guard text.utf8.count <= maxBytes else { throw ReadError.oversized }
         // The v1 writer uses canonical sorted JSON. Re-encoding catches duplicate fields,
         // lossy fallback decoders in legacy styles, unknown keys and noncanonical Base64.
-        guard let bytes = Data(base64Encoded: text), bytes.first == UInt8(ascii: "{"), bytes.last == UInt8(ascii: "}"),
+        guard let bytes = Data(base64Encoded: text), bytes.count <= maxBytes,
+              bytes.first == UInt8(ascii: "{"), bytes.last == UInt8(ascii: "}"),
               bytes.base64EncodedString() == text,
               let value = try? JSONDecoder().decode(type, from: bytes), encode(value) == bytes
         else { throw ReadError.malformed }

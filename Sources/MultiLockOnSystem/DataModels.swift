@@ -106,6 +106,26 @@ final class ExtractionJob {
     var trackCueInclusionOverridesJSON: String? = nil
     /// Until a Show Preset is linked, the episode has one opening and one ending.
     var localLyricsJSON: String? = nil
+    /// 21l (S-176): optional imported subtitle document JSON for lossless round-trip export (`nil` for non-imported jobs).
+    var importedSubtitleDocumentJSON: String? = nil
+
+    var importedSubtitleDocument: ImportedSubtitleDocument? {
+        get {
+            guard let json = importedSubtitleDocumentJSON else { return nil }
+            return try? JSONDecoder().decode(ImportedSubtitleDocument.self, from: Data(json.utf8))
+        }
+        set {
+            guard let newValue, let data = try? JSONEncoder().encode(newValue) else {
+                importedSubtitleDocumentJSON = nil
+                return
+            }
+            importedSubtitleDocumentJSON = String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    var hasImportedSubtitleSource: Bool {
+        importedSubtitleDocumentJSON != nil
+    }
 
     var localLyrics: [String: ThemeLyrics] {
         get {
@@ -544,6 +564,22 @@ nonisolated final class SubtitleCue {
     var frameTimingRaw: String = ""
     /// 19d: `CueKaraoke`, empty for a line without timed syllables.
     var karaokeRaw: String = ""
+    /// 21l (S-176): optional lossless snapshot of imported `.ass` / `.ssa` event(s) (`nil` for non-imported cues).
+    var importedASSStateJSON: String? = nil
+
+    var importedASSState: ImportedASSCueState? {
+        get {
+            guard let json = importedASSStateJSON else { return nil }
+            return try? JSONDecoder().decode(ImportedASSCueState.self, from: Data(json.utf8))
+        }
+        set {
+            guard let newValue, let data = try? JSONEncoder().encode(newValue) else {
+                importedASSStateJSON = nil
+                return
+            }
+            importedASSStateJSON = String(decoding: data, as: UTF8.self)
+        }
+    }
 
     var cueLocks: CueLockFlags {
         get { CueLockFlags(intRawValue: cueLocksRawValue) }

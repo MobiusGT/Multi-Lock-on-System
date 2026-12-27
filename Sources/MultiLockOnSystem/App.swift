@@ -140,6 +140,10 @@ struct AppCommandSet: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
+            Button("Import Subtitles…") {
+                model.requestImportSubtitlesPanel(undoManager: NSApp.keyWindow?.undoManager)
+            }
+
             Button("New Series…") {
                 model.openSeriesSetup()
             }

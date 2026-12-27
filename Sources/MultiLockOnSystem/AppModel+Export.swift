@@ -36,7 +36,7 @@ extension ExportableSubtitleCue {
             userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
             userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, frameTiming: cue.frameTiming,
-            karaoke: cue.karaoke, cueID: cue.uid
+            karaoke: cue.karaoke, cueID: cue.uid, importedASS: cue.importedASSState
         )
     }
 }
@@ -894,6 +894,12 @@ extension AppModel {
         context.sourceVideoInfo = job.probedMediaInfo
         context.customHonorifics = preset?.customHonorifics ?? []
         context.trackCueOverrides = job.trackCueInclusionOverrides
+        if let importedDoc = job.importedSubtitleDocument {
+            context.options.importedASSHeader = importedDoc.assHeader
+            if let pkg = importedDoc.nonDialoguePackage, !pkg.isEmpty {
+                context.options.assStyleMerge = ASSMergeInput(package: pkg)
+            }
+        }
         if subReviewTools.songs.isLoaded(job.uid) {
             context.options.importedKaraoke = karaokeSongs(of: job.uid)
         } else {

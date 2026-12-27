@@ -81,6 +81,38 @@ extension EpisodeNotice {
         )
     }
 
+    /// 21l (S-176): clear report of what came in from an imported subtitle file, what review data was restored,
+    /// and what could not be matched.
+    static func subtitleImportSummary(
+        _ summary: SubtitleImportSummary,
+        needsVideo: Bool,
+        attachVideo: @escaping @MainActor () -> Void,
+        dismiss: @escaping @MainActor () -> Void
+    ) -> EpisodeNotice {
+        let hasWarnings = summary.unmatchedMetadataCount > 0 || summary.modifiedAnimatedKaraokeCount > 0
+            || summary.droppedStaleTextApprovalsCount > 0 || summary.droppedStaleTimingApprovalsCount > 0
+        var actions: [Action] = [
+            Action("Dismiss", help: "Hide this import summary", run: dismiss)
+        ]
+        if needsVideo {
+            actions.append(Action(
+                "Attach Video…",
+                short: "Attach Video",
+                help: "Bind a video file to this episode for playback and Audio STT cross-checking",
+                run: attachVideo
+            ))
+        }
+        return EpisodeNotice(
+            id: "subtitle-import-summary",
+            symbol: hasWarnings ? "exclamationmark.bubble.fill" : "checkmark.circle.fill",
+            title: summary.title,
+            shortTitle: summary.shortTitle,
+            detail: summary.detail,
+            tone: hasWarnings ? .warning : .ready,
+            actions: actions
+        )
+    }
+
     /// 20n-QA8: the speech on screen does not belong to the settings or the cues of now. It stays until somebody runs Stage 1.5 again.
     static func outdatedTranscript(retimedCues count: Int, failure: String? = nil, rerun: @escaping @MainActor () -> Void) -> EpisodeNotice {
         let moved = "\(count) \(count == 1 ? "cue was" : "cues were") moved, added, split or merged since."

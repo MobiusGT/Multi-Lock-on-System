@@ -50,11 +50,15 @@ extension AppModel {
             rateLimitPausedJobUID = nil
         }
 
-        // S-028: Standalone VobSub (no companion audio/video) or disabled audio cross-check skips Stage 1.5 cleanly without warnings.
+        // S-028 / S-176: Standalone VobSub, video-optional imported subtitles, or disabled audio cross-check skip Stage 1.5 cleanly.
         guard job.enableAudioCrossCheck, let effectiveAudioPath = prepared.audioPath else {
-            job.activeStageSummary = prepared.audioPath == nil
-                ? "Skipped Stage 1.5 (Standalone Bitmap)"
-                : "Skipped Stage 1.5 (Audio Cross-Check Off)"
+            if prepared.audioPath == nil {
+                job.activeStageSummary = job.hasImportedSubtitleSource
+                    ? "Skipped Stage 1.5 (No Video Attached)"
+                    : "Skipped Stage 1.5 (Standalone Bitmap)"
+            } else {
+                job.activeStageSummary = "Skipped Stage 1.5 (Audio Cross-Check Off)"
+            }
             try? container.mainContext.save()
             cacheRevision &+= 1
             return
@@ -362,7 +366,9 @@ extension AppModel {
         }
 
         if !job.enableAudioCrossCheck || prepared.audioPath == nil {
-            job.activeStageSummary = "Skipped Stage 2.5 (Standalone Bitmap)"
+            job.activeStageSummary = (prepared.audioPath == nil && job.hasImportedSubtitleSource)
+                ? "Skipped Stage 2.5 (No Video Attached)"
+                : "Skipped Stage 2.5 (Standalone Bitmap)"
             try? container.mainContext.save()
             cacheRevision &+= 1
             return

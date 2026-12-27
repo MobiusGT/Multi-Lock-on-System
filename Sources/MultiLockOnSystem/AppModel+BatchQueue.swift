@@ -630,6 +630,10 @@ extension AppModel {
         if job.isOfflineSample {
             return .skippedOfflineSample
         }
+        let hasImportedLines = job.hasImportedSubtitleSource && hasCues(for: jobUID)
+        if hasImportedLines && !job.hasAudioMedia {
+            return .completed
+        }
         let sourcePath = job.sourcePath
 
         // Verify primary source exists before spawning tools so bad paths fail fast without stalling the batch.
@@ -643,8 +647,8 @@ extension AppModel {
                   let current = PipelineStage.allCases.firstIndex(of: stage) else { return true }
             return current >= start
         }
-        // 1. Stage 1 (video scan or bitmap subtitle decode)
-        if needs(.stage1CueDetection) {
+        // 1. Stage 1 (video scan or bitmap subtitle decode; never silently overwrites imported subtitle lines)
+        if !hasImportedLines && needs(.stage1CueDetection) {
             extractionErrorMessage = nil
             startStage1Extraction(for: jobUID, forceRerun: false)
             await waitForExtraction()
@@ -682,8 +686,8 @@ extension AppModel {
             }
         }
 
-        // 3. Stage 2 Vision OCR (optional per job; defaults ON)
-        if needs(.stage2VisionOCR), fetchJob(uid: jobUID)?.enableStage2VLM == true {
+        // 3. Stage 2 Vision OCR (optional per job; defaults ON; never silently overwrites imported subtitle lines)
+        if !hasImportedLines && needs(.stage2VisionOCR), fetchJob(uid: jobUID)?.enableStage2VLM == true {
             let hasStage1Cues = await BackgroundIO.run { [stageCache] in
                 stageCache.loadStage1Cues(jobUID: jobUID)?.isEmpty == false
             }

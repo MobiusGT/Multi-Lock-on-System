@@ -2200,6 +2200,19 @@ I can keep my review work in the subtitle file or choose **Clean Copy** before s
 
 Status: done
 
+### S-176 Start or replace work in Sub Review from an existing subtitle file (`21l`)
+
+I can drop or open an existing `.ass`, `.ssa`, `.srt`, or `.vtt` file directly in Sub Review to start a video-optional episode or replace lines in the open episode without losing styles, signs, `\k` tags, override/fx rows, headers, or `21k` `mls:` review data.
+
+- Dropping a single subtitle file onto Sub Review (or choosing **File ▸ Import Subtitles…**) opens it in Sub Review instead of Timing Fixer, while Timing Fixer drop routing stays intact everywhere else.
+- When no episode is open, import creates a video-optional episode directly; a companion video dropped alongside or attached later binds cleanly for playback and Audio STT cross-checking.
+- When an episode is already open, a confirmation sheet offers **Replace Lines** (one atomic `⌘Z` step displaying exact locked and approved line counts before confirming), **New Episode**, or **Compare** (Sub Compare).
+- `SubtitleImportEngine` parses `.ass`/`.ssa` losslessly via `KaraokeScriptEvent`, `ImportedASSHeader`, `ImportedASSCueState`, and `ASSNonDialoguePackage` (`assStyleMerge`), with strict off-main-thread bounds on file size, line length, event count, and metadata payloads. Unedited imported lines export back without loss.
+- `ASSReviewMetadata.readForImport` restores `mls:` review metadata by exact `(start, end, style, textHash)` first and timestamp overlap + text similarity second: external text or timing edits win and drop stale approval flags per dimension; intact animated karaoke cues restore as one line (including `leadCs`, independent `hasGuide`, and `PopOffFallConfig`) while externally modified ones stay raw lines and are noted in the dismissible Sub Review import summary; unmatched `mls:` entries are counted and never guessed onto unrelated cues.
+- Imported lines feed Stage 1.5 and Stage 2.5 (`Stage15TranscriptCoverage`), Stage 1 and Stage 2 never overwrite imported lines without confirmation, async progress routes through `ActivityCenter` with zero progress state on `AppModel`, and all new SwiftData retention properties are optional with `nil` defaults.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

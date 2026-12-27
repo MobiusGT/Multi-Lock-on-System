@@ -104,10 +104,17 @@ extension AppModel {
         let preset = resolvedPreset(for: job), speakers = preset?.characterSheet.speakerDialogueStyleOverrides ?? [:]
         var style = preset?.assStyleOptions ?? .default
         style.globalTimingOffsetMs = 0
-        return SubtitleExportOptions(
+        var options = SubtitleExportOptions(
             videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title, assStyle: style,
             assStyleProfile: preset?.assStyleProfile, speakerStyleOverrides: speakers.isEmpty ? nil : speakers
         )
+        if let importedDoc = job.importedSubtitleDocument {
+            options.importedASSHeader = importedDoc.assHeader
+            if let pkg = importedDoc.nonDialoguePackage, !pkg.isEmpty {
+                options.assStyleMerge = ASSMergeInput(package: pkg)
+            }
+        }
+        return options
     }
 
     /// The karaoke of the video of an episode, if it was aligned.
@@ -218,6 +225,8 @@ struct LineSubtitles: View {
                 (look.karaoke, look.package) = (karaoke, package.isEmpty ? nil : ASSMergeInput(package: package, trackOffsetMs: -offset))
             }
         }
-        look.options?.assStyleMerge = look.package
+        if let package = look.package {
+            look.options?.assStyleMerge = package
+        }
     }
 }
