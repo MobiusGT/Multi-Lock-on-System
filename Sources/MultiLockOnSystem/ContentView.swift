@@ -77,6 +77,7 @@ struct ContentView: View {
                     .workspaceCanvas()
                     .overlay(alignment: .bottom) {
                         VStack(spacing: 0) {
+                            ShowSongDetectionNoticeBar()
                             SeasonSongNotice()
                             NoiseNoticeBar()
                         }

@@ -63,26 +63,49 @@ public struct AnimeTheme: Codable, Hashable, Sendable {
     public var japaneseLyrics: String
     public var romajiLyrics: String
     public var englishLyrics: String
+    /// 21n (S-178): Optional per-song karaoke auto-apply toggle. Nil/false by default and omitted on encode when false
+    /// so legacy JSON stays byte-identical and migrations decode safely.
+    public var applyAutomatically: Bool?
 
     public var lyrics: ThemeLyrics {
         get { ThemeLyrics(japaneseLyrics: japaneseLyrics, romajiLyrics: romajiLyrics, englishLyrics: englishLyrics) }
         set { (japaneseLyrics, romajiLyrics, englishLyrics) = (newValue.japaneseLyrics, newValue.romajiLyrics, newValue.englishLyrics) }
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case title, artist, episodes, japaneseLyrics, romajiLyrics, englishLyrics, applyAutomatically
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let autoApply = (try? c.decodeIfPresent(Bool.self, forKey: .applyAutomatically)).flatMap { $0 ? true : nil }
         try self.init(
             title: c.decode(String.self, forKey: .title), artist: c.decodeIfPresent(String.self, forKey: .artist),
             episodes: c.decodeIfPresent([EpisodeSpan].self, forKey: .episodes) ?? [],
             japaneseLyrics: c.decodeIfPresent(String.self, forKey: .japaneseLyrics) ?? "",
             romajiLyrics: c.decodeIfPresent(String.self, forKey: .romajiLyrics) ?? "",
-            englishLyrics: c.decodeIfPresent(String.self, forKey: .englishLyrics) ?? ""
+            englishLyrics: c.decodeIfPresent(String.self, forKey: .englishLyrics) ?? "",
+            applyAutomatically: autoApply
         )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(artist, forKey: .artist)
+        try c.encode(episodes, forKey: .episodes)
+        try c.encode(japaneseLyrics, forKey: .japaneseLyrics)
+        try c.encode(romajiLyrics, forKey: .romajiLyrics)
+        try c.encode(englishLyrics, forKey: .englishLyrics)
+        if applyAutomatically == true {
+            try c.encode(true, forKey: .applyAutomatically)
+        }
     }
 
     public init(
         title: String, artist: String? = nil, episodes: [EpisodeSpan] = [],
-        japaneseLyrics: String = "", romajiLyrics: String = "", englishLyrics: String = ""
+        japaneseLyrics: String = "", romajiLyrics: String = "", englishLyrics: String = "",
+        applyAutomatically: Bool? = nil
     ) {
         self.japaneseLyrics = japaneseLyrics
         self.romajiLyrics = romajiLyrics
@@ -90,6 +113,7 @@ public struct AnimeTheme: Codable, Hashable, Sendable {
         self.title = title
         self.artist = artist
         self.episodes = episodes
+        self.applyAutomatically = applyAutomatically == true ? true : nil
     }
 
     /// Reads one line such as `1: "Sample Song" by Sample Singer (eps 1-13)`. The number, the artist and the episodes can all be
@@ -161,17 +185,37 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
         if slot.section == .op { openings = list } else { endings = list }
     }
 
+    /// 21n (S-178): Sets or clears the per-song **Apply Automatically** karaoke switch.
+    /// Turning OFF stores `nil` (omitted on encode) and never grows empty theme arrays.
+    public mutating func setApplyAutomatically(_ enabled: Bool, for slot: ThemeSlot) {
+        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        var list = themes(slot.section)
+        if !enabled {
+            guard list.indices.contains(slot.number - 1) else { return }
+            list[slot.number - 1].applyAutomatically = nil
+        } else {
+            while list.count < slot.number { list.append(AnimeTheme(title: ThemeSlot(slot.section, list.count + 1).title)) }
+            list[slot.number - 1].applyAutomatically = true
+        }
+        if slot.section == .op { openings = list } else { endings = list }
+    }
+
     /// A refreshed listing can reorder songs. Only unnamed, manually created slots follow their number.
     func keepingLyrics(from saved: AnimeThemes) -> AnimeThemes {
         var result = self
         for section in [SongSection.op, .ed] {
-            for (index, song) in saved.themes(section).enumerated() where !song.lyrics.isEmpty {
+            for (index, song) in saved.themes(section).enumerated() where !song.lyrics.isEmpty || song.applyAutomatically == true {
                 let old = ThemeSlot(section, index + 1)
                 let matches = themes(section).indices.filter { themes(section)[$0].title == song.title && themes(section)[$0].artist == song.artist }
                 let slot = matches.count == 1 ? ThemeSlot(section, matches[0] + 1) : old
-                guard let current = result[slot], current.lyrics.isEmpty,
+                guard let current = result[slot],
                       song.title == old.title || (current.title == song.title && current.artist == song.artist) else { continue }
-                result.setLyrics(song.lyrics, for: slot)
+                if !song.lyrics.isEmpty, current.lyrics.isEmpty {
+                    result.setLyrics(song.lyrics, for: slot)
+                }
+                if song.applyAutomatically == true {
+                    result.setApplyAutomatically(true, for: slot)
+                }
             }
         }
         return result
@@ -407,11 +451,36 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         audioSignatures.first { $0.slot == slot }?.signature
     }
 
-    /// 21m: Stores or clears the audio signature for one slot.
+    /// 21n: Full saved `ShowSongAudioSignature` (coarse + fine reference + lyric origin offset) for one slot.
+    public func audioSignatureRecord(_ slot: ThemeSlot) -> ShowSongAudioSignature? {
+        audioSignatures.first { $0.slot == slot }
+    }
+
+    /// 21m: Stores or clears the coarse audio signature for one slot.
     public mutating func setAudioSignature(_ signature: AcousticThemeSignature?, for slot: ThemeSlot) {
         audioSignatures.removeAll { $0.slot == slot }
         if let signature { audioSignatures.append(ShowSongAudioSignature(slot: slot, signature: signature)) }
         audioSignatures.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
+    }
+
+    /// 21n: Stores or clears a full `ShowSongAudioSignature` (preserving fine reference and lyric origin offset) for one slot.
+    public mutating func setAudioSignatureRecord(_ record: ShowSongAudioSignature?, for slot: ThemeSlot) {
+        audioSignatures.removeAll { $0.slot == slot }
+        if var record {
+            record.slot = slot
+            audioSignatures.append(record)
+        }
+        audioSignatures.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
+    }
+
+    /// 21n (S-178): Whether the user turned on the per-song **Apply Automatically** switch for karaoke on `slot`.
+    public func applyAutomatically(for slot: ThemeSlot) -> Bool {
+        themes[slot]?.applyAutomatically == true
+    }
+
+    /// 21n (S-178): Updates the per-song **Apply Automatically** karaoke switch for `slot` (default `false`, omitted when false).
+    public mutating func setApplyAutomatically(_ enabled: Bool, for slot: ThemeSlot) {
+        themes.setApplyAutomatically(enabled, for: slot)
     }
 
     /// Saves the lines of a song. Lines that are the same keep the date they were saved.
@@ -510,7 +579,15 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         merged.slotChoices.merge(other.slotChoices) { mine, _ in mine }
         for template in other.templates where merged.template(template.slot) == nil { merged.setTemplate(template, for: template.slot) }
         for bundle in other.karaokeBundles where merged.karaokeBundle(bundle.slot) == nil { merged.setKaraokeBundle(bundle, for: bundle.slot) }
-        for sig in other.audioSignatures where merged.audioSignature(sig.slot) == nil { merged.setAudioSignature(sig.signature, for: sig.slot) }
+        for sig in other.audioSignatures where merged.audioSignatureRecord(sig.slot) == nil { merged.setAudioSignatureRecord(sig, for: sig.slot) }
+        for section in [SongSection.op, .ed] {
+            for (idx, theme) in other.themes.themes(section).enumerated() where theme.applyAutomatically == true {
+                let slot = ThemeSlot(section, idx + 1)
+                if !merged.applyAutomatically(for: slot) {
+                    merged.setApplyAutomatically(true, for: slot)
+                }
+            }
+        }
         let known = Set(merged.nameChoices.map { $0.spelling.lowercased() })
         merged.nameChoices += other.nameChoices.filter { !known.contains($0.spelling.lowercased()) }
         return merged

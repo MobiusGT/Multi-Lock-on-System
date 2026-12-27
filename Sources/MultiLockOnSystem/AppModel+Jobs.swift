@@ -135,6 +135,7 @@ extension AppModel {
         seasonThemeNotices[uid] = nil
         themeLyricsNotices[uid] = nil
         ignoredNoiseCounts[uid] = nil
+        subReviewTools.showSongs.clearJob(uid)
         // STT Compare and Flagged Review list every line while no episode is selected, so none may stay behind.
         for cue in fetchCues(for: uid) { container.mainContext.delete(cue) }
         container.mainContext.delete(job)

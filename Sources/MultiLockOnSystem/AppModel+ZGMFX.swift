@@ -511,15 +511,34 @@ extension AppModel {
             endMs: endMs
         )
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        let signature = try await AcousticThemeFingerprint.makeSignature(
-            label: trimmed.isEmpty ? "Theme" : trimmed, samples: samples
-        )
+        let resolvedLabel = trimmed.isEmpty ? "Theme" : trimmed
+        let parsedSlot = ThemeSlot.parse(label: resolvedLabel)
+        let fullRecord: ShowSongAudioSignature? = if let parsedSlot {
+            try await ShowSongAudioMatcher.makeSignature(
+                slot: parsedSlot,
+                label: resolvedLabel,
+                samples: samples,
+                lyricOriginOffsetMs: 0
+            )
+        } else {
+            nil
+        }
+        let signature: AcousticThemeSignature
+        if let fullRecord {
+            signature = fullRecord.signature
+        } else {
+            signature = try await AcousticThemeFingerprint.makeSignature(label: resolvedLabel, samples: samples)
+        }
         if let presetUID = job.presetUID {
             let store = zgmfxStore
             _ = try await BackgroundIO.run { try store.mergeSignatures([signature], presetUID: presetUID) }
-            if let slot = ThemeSlot.parse(label: signature.label), let preset = preset(uid: presetUID) {
+            if let slot = parsedSlot, let preset = preset(uid: presetUID) {
                 var series = preset.series
-                series.setAudioSignature(signature, for: slot)
+                if let fullRecord {
+                    series.setAudioSignatureRecord(fullRecord, for: slot)
+                } else {
+                    series.setAudioSignature(signature, for: slot)
+                }
                 preset.series = series
                 try? container.mainContext.save()
                 seasonMemoryRevision &+= 1

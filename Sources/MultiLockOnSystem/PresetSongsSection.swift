@@ -133,7 +133,19 @@ struct PresetSongsSection: View {
                 }
 
                 Divider()
-                HStack(spacing: Space.sm) {
+                WrappingRow(spacing: Space.md) {
+                    Toggle(
+                        "Auto-Apply Season OP/ED",
+                        isOn: Binding(
+                            get: { preset.series.appliesThemes },
+                            set: { enabled in
+                                model.setShowAutoApplySeasonThemes(enabled, for: preset.uid, undoManager: undoManager)
+                            }
+                        )
+                    )
+                    .toggleStyle(.checkbox)
+                    .help("Master switch: automatically apply high-confidence Exact song matches after extraction. Turning this off disables automatic apply for all songs in this show, including per-song karaoke.")
+
                     Toggle(
                         "Skip OP / ED chapters during OCR",
                         isOn: Binding(
@@ -151,7 +163,6 @@ struct PresetSongsSection: View {
                     )
                     .toggleStyle(.checkbox)
                     .help("Skip Stage 1 & Stage 2 OCR across detected MKV Opening and Ending chapters (45–150 s)")
-                    Spacer(minLength: 0)
                 }
             }
         }
@@ -207,9 +218,8 @@ private struct PresetSongRow: View {
                 if let bundle = song.karaokeBundle, !bundle.isEmpty {
                     savedKaraokeSection(bundle)
                 }
-                if let sig = song.audioSignature {
-                    audioSignatureRow(sig)
-                }
+                applyAutomaticallyRow
+                audioSignatureSection
                 if !song.legacyMarks.isEmpty {
                     legacyMarksSection
                 }
@@ -260,9 +270,21 @@ private struct PresetSongRow: View {
                     .fixedSize()
                     .help(song.karaokeBundle.map(ShowSongSaveDiff.karaokeSummary) ?? "Saved karaoke timing and effects")
             }
-            if song.hasAudioSignature {
-                StatusBadge(title: "Audio Sig", symbol: "waveform", tone: .info)
+            if song.applyAutomatically && preset.series.appliesThemes {
+                StatusBadge(title: "Auto", symbol: "bolt.fill", tone: .ready)
                     .fixedSize()
+                    .help("Applies saved karaoke automatically on high-confidence Exact matches")
+            }
+            if song.hasAudioSignature {
+                StatusBadge(
+                    title: song.hasFineAudioAlignment ? "Audio · Exact" : "Audio Sig",
+                    symbol: "waveform",
+                    tone: .info
+                )
+                .fixedSize()
+                .help(song.hasFineAudioAlignment
+                    ? "Audio fingerprint with fine sub-frame alignment reference"
+                    : "Coarse audio fingerprint (re-capture audio to add <= 10 ms fine alignment)")
             }
             if song.hasASSTemplate {
                 StatusBadge(title: ".ass", symbol: "doc.text", tone: .ready)
@@ -305,6 +327,10 @@ private struct PresetSongRow: View {
                     : song.hasTimedLines
                         ? "Choose an episode to preview and fix \(song.slot.title) in one ⌘Z step"
                         : "Save timed OP/ED lines from an episode first")
+            }
+
+            if !song.hasAudioSignature {
+                addAudioControl(label: "Add Audio")
             }
 
             if song.hasSavedKaraoke {
@@ -463,19 +489,156 @@ private struct PresetSongRow: View {
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
     }
 
-    private func audioSignatureRow(_ signature: AcousticThemeSignature) -> some View {
-        HStack(spacing: Space.sm) {
-            Label("Audio Signature", systemImage: "waveform")
-                .font(.caption.weight(.semibold))
-            Text("\(signature.label) · \(signature.durationMs / 1_000) s · \(signature.frameCount) frames")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            if song.audioSignatureIsLegacy {
-                StatusBadge(title: "Legacy", symbol: "tray.full", tone: .neutral)
-                    .help("Surfaced from saved theme signatures")
-            }
-            Spacer(minLength: 0)
+    private var activeEpisodeForAudio: ExtractionJob? {
+        if let selected = model.selectedJobUID, let job = model.fetchJob(uid: selected) {
+            return job
         }
+        return jobs.first
+    }
+
+    private var applyAutomaticallyRow: some View {
+        let masterOn = preset.series.appliesThemes
+        return VStack(alignment: .leading, spacing: 2) { // grid: ok tight toggle/caption stack
+            HStack(spacing: Space.sm) {
+                Toggle(
+                    "Apply Automatically",
+                    isOn: Binding(
+                        get: { song.applyAutomatically },
+                        set: { enabled in
+                            model.setShowSongApplyAutomatically(enabled, for: song.slot, in: preset.uid, undoManager: undoManager)
+                        }
+                    )
+                )
+                .toggleStyle(.checkbox)
+                .help("When on (and Auto-Apply Season OP/ED is on), high-confidence Exact audio matches automatically apply this song's saved karaoke timing, effects, and Song Block. When off, the post-apply banner offers a one-click Add Karaoke button instead.")
+                Spacer(minLength: 0)
+            }
+            Text(applyAutomaticallyCaption(masterOn: masterOn))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func applyAutomaticallyCaption(masterOn: Bool) -> String {
+        if !masterOn {
+            return "Master Auto-Apply Season OP/ED is off — this per-song karaoke switch does nothing until you turn it on."
+        }
+        if !song.hasSavedKaraoke {
+            return "Saves this song's preference; once karaoke is saved, high-confidence Exact matches will apply it automatically."
+        }
+        if song.applyAutomatically {
+            return "Applies saved syllable timings, animations, and Song Block automatically on high-confidence Exact matches."
+        }
+        return "Off by default — after auto-applying lyrics, the banner offers a one-click Add Karaoke button."
+    }
+
+    @ViewBuilder
+    private var audioSignatureSection: some View {
+        if let signature = song.audioSignature {
+            HStack(spacing: Space.sm) {
+                Label("Audio Signature", systemImage: "waveform")
+                    .font(.caption.weight(.semibold))
+                Text("\(signature.label) · \(signature.durationMs / 1_000) s · \(signature.frameCount) frames")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                StatusBadge(
+                    title: song.hasFineAudioAlignment ? "Exact Ref" : "Coarse Only",
+                    symbol: song.hasFineAudioAlignment ? "checkmark.seal" : "exclamationmark.circle",
+                    tone: song.hasFineAudioAlignment ? .ready : .warning
+                )
+                .fixedSize()
+                if song.audioSignatureIsLegacy {
+                    StatusBadge(title: "Legacy", symbol: "tray.full", tone: .neutral)
+                        .help("Surfaced from saved theme signatures")
+                }
+                Spacer(minLength: Space.xs)
+                if !song.hasFineAudioAlignment {
+                    addAudioControl(label: "Capture Fine Audio")
+                }
+            }
+        } else {
+            HStack(spacing: Space.sm) {
+                Label("Audio Signature", systemImage: "waveform.slash")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("None — add audio to recognize \(song.slot.title) automatically across episodes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: Space.xs)
+                addAudioControl(label: "Add Audio")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func addAudioControl(label: String) -> some View {
+        let activeJob = activeEpisodeForAudio
+        let otherJobs = jobs.filter { $0.uid != activeJob?.uid }
+        Menu {
+            if let activeJob {
+                Button("From Active Episode (\(activeJob.title))") {
+                    Task {
+                        _ = await model.addAudioSignatureFromEpisode(
+                            jobUID: activeJob.uid,
+                            for: song.slot,
+                            in: preset.uid,
+                            undoManager: undoManager
+                        )
+                    }
+                }
+            }
+            if !otherJobs.isEmpty {
+                Menu("From Show Episode") {
+                    ForEach(otherJobs, id: \.uid) { ep in
+                        Button(ep.title) {
+                            Task {
+                                _ = await model.addAudioSignatureFromEpisode(
+                                    jobUID: ep.uid,
+                                    for: song.slot,
+                                    in: preset.uid,
+                                    undoManager: undoManager
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("From Media or Audio File…") {
+                if let url = pickAudioOrMediaFile() {
+                    Task {
+                        _ = await model.addAudioSignatureFromFile(
+                            url,
+                            for: song.slot,
+                            in: preset.uid,
+                            undoManager: undoManager
+                        )
+                    }
+                }
+            }
+        } label: {
+            Label(label, systemImage: "waveform.badge.plus")
+        }
+        .menuStyle(.borderedButton)
+        .controlSize(.small)
+        .fixedSize()
+        .help("Capture \(song.slot.title)'s audio signature (coarse + fine <= 10 ms reference) from an episode or audio/media file")
+    }
+
+    private func pickAudioOrMediaFile() -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Audio or Media File for \(song.slot.title)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var types: [UTType] = [.audio, .movie, .mpeg4Movie, .quickTimeMovie, .wav, .mp3, .mpeg4Audio]
+        for ext in ["mkv", "flac", "ogg", "opus", "m4a", "aac", "webm", "ts"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        panel.allowedContentTypes = types
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private var legacyMarksSection: some View {

@@ -383,13 +383,14 @@ extension AppModel {
         cacheRevision &+= 1
         syncMenuState()
         // With Stage 2, its text decides.
-        if !isBatchRunning, job.status == .completed, !job.enableStage2VLM { autoApplySeasonThemes(to: jobUID) }
+        if !isBatchRunning, job.status == .completed, !job.enableStage2VLM { handlePostExtractionSongDetection(for: jobUID) }
     }
 
     func syncSubtitleCues(from cached: [CachedStage1Cue], for job: ExtractionJob) {
         flushPendingCueEdits()
         seasonThemeNotices[job.uid] = nil
         themeLyricsNotices[job.uid] = nil
+        subReviewTools.showSongs.clearJob(job.uid)
         let existing = fetchCues(for: job.uid)
         for cue in existing {
             container.mainContext.delete(cue)

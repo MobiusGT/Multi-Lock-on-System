@@ -39,16 +39,55 @@ extension ThemeSlot {
     }
 }
 
-/// Optional acoustic fingerprint attached to one `ThemeSlot` inside `ShowSeries`.
+/// Optional acoustic fingerprint + compact fine-alignment reference attached to one `ThemeSlot` inside `ShowSeries`.
 public struct ShowSongAudioSignature: Codable, Hashable, Identifiable, Sendable {
     public var slot: ThemeSlot
     public var signature: AcousticThemeSignature
+    /// 21n (S-178): Compact 8 kHz anchor snippets per section for `<= 10 ms` sample-level fine alignment.
+    /// Omitted on encode when `nil` so legacy `21m` JSON remains byte-identical.
+    public var fineReference: ShowSongFineAudioReference?
+    /// 21n (S-178): Signed offset in ms from audio signature `0 ms` to the first saved lyric line (`SeasonThemeTemplate` `0 ms`).
+    /// Omitted on encode when `nil` or `0`.
+    public var lyricOriginOffsetMs: Int?
 
     public var id: ThemeSlot { slot }
+    public var hasFineAlignment: Bool { !(fineReference?.anchors.isEmpty ?? true) }
 
-    public init(slot: ThemeSlot, signature: AcousticThemeSignature) {
+    private enum CodingKeys: String, CodingKey {
+        case slot, signature, fineReference, lyricOriginOffsetMs
+    }
+
+    public init(
+        slot: ThemeSlot,
+        signature: AcousticThemeSignature,
+        fineReference: ShowSongFineAudioReference? = nil,
+        lyricOriginOffsetMs: Int? = nil
+    ) {
         self.slot = slot
         self.signature = signature
+        self.fineReference = fineReference
+        self.lyricOriginOffsetMs = (lyricOriginOffsetMs == 0) ? nil : lyricOriginOffsetMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slot = try c.decode(ThemeSlot.self, forKey: .slot)
+        signature = try c.decode(AcousticThemeSignature.self, forKey: .signature)
+        fineReference = try? c.decodeIfPresent(ShowSongFineAudioReference.self, forKey: .fineReference)
+        let offset = try? c.decodeIfPresent(Int.self, forKey: .lyricOriginOffsetMs)
+        lyricOriginOffsetMs = (offset == 0) ? nil : offset
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(slot, forKey: .slot)
+        try c.encode(signature, forKey: .signature)
+        if let fineReference {
+            try c.encode(fineReference, forKey: .fineReference)
+        }
+        if let lyricOriginOffsetMs, lyricOriginOffsetMs != 0 {
+            try c.encode(lyricOriginOffsetMs, forKey: .lyricOriginOffsetMs)
+        }
     }
 }
 
@@ -409,6 +448,115 @@ public struct ShowSongKaraokeBundle: Codable, Equatable, Identifiable, Sendable 
             lines: lines
         )
     }
+
+    /// 21n (S-178): Shifts ONLY the Karaoke-page lines belonging to matched sections of a shortened or extended
+    /// `ShowSongAudioMatch`, snapping cleanly to whole centiseconds while preserving `leadCs` and syllable durations.
+    public func shiftedPageLines(matching audioMatch: ShowSongAudioMatch, startOffsetMs: Int = 0) -> [KaraokeLine] {
+        guard audioMatch.isPartialMatch || audioMatch.isExtendedVersion else {
+            return shiftedPageLines(toStartMs: audioMatch.lyricStartMs, offsetMs: startOffsetMs)
+        }
+        var placed: [KaraokeLine] = []
+        for entry in pageLines {
+            let relMidMs = (entry.relativeStartCs + entry.relativeEndCs) * 5
+            guard let sectionOrigin = audioMatch.templateOriginMs(forTemplateMidpointMs: relMidMs, startOffsetMs: startOffsetMs) else {
+                continue
+            }
+            let originCs = ShowSongTiming.snapMsToCs(sectionOrigin)
+            var copy = entry.line
+            copy.index = placed.count
+            copy.startMs = (originCs + entry.relativeStartCs) * 10
+            copy.endMs = (originCs + entry.relativeEndCs) * 10
+            copy.leadCs = entry.line.leadCs.flatMap { $0 > 0 ? $0 : nil }
+            placed.append(copy)
+        }
+        return placed
+    }
+
+    /// 21n (S-178): Reconstructs a `KaraokeDocument` containing ONLY matched-section lines for shortened/extended audio matches.
+    public func shiftedDocument(matching audioMatch: ShowSongAudioMatch, startOffsetMs: Int = 0) -> KaraokeDocument? {
+        guard audioMatch.isPartialMatch || audioMatch.isExtendedVersion else {
+            return shiftedDocument(toStartMs: audioMatch.lyricStartMs, offsetMs: startOffsetMs)
+        }
+        let lines = shiftedPageLines(matching: audioMatch, startOffsetMs: startOffsetMs)
+        guard !lines.isEmpty else { return nil }
+        let firstMs = lines.map(\.startMs).min() ?? ShowSongTiming.snapMs(max(0, audioMatch.lyricStartMs + startOffsetMs))
+        let lastMs = lines.map(\.endMs).max() ?? firstMs
+        return KaraokeDocument(
+            requestedCutMode: .tvSize,
+            detectedCutMode: .tvSize,
+            resolvedCutMode: .tvSize,
+            lyricsCoverage: .tvSize,
+            detectionConfidence: audioMatch.confidence,
+            detectionReason: "Matched by audio (\(audioMatch.matchedSectionCount)/\(audioMatch.totalSections) sections)",
+            songStartMs: firstMs,
+            songEndMs: lastMs,
+            sourceLineCount: lines.count,
+            selectedLineIndices: lines.map(\.sourceIndex),
+            asrAnchoredLineCount: lines.count { $0.timingSource == .aligned || $0.timingSource == .asrSegment || $0.timingSource == .asrWords },
+            romanizationBackend: "saved",
+            warnings: [],
+            lines: lines
+        )
+    }
+
+    /// 21n (S-178): Shifts a saved Song Block for a shortened or extended `ShowSongAudioMatch`, keeping ONLY
+    /// lines and `fx` rows belonging to matched sections with whole-centisecond snapping.
+    public func shiftedSongBlock(matching audioMatch: ShowSongAudioMatch, startOffsetMs: Int = 0) -> ImportedKaraokeBlock? {
+        guard audioMatch.isPartialMatch || audioMatch.isExtendedVersion else {
+            return shiftedSongBlock(toStartMs: audioMatch.lyricStartMs, offsetMs: startOffsetMs)
+        }
+        guard let block = songBlock else { return nil }
+        let blockOrigin = ShowSongTiming.snapMs(SeasonThemeTemplateEngine.start(of: block))
+
+        var newLines: [ImportedKaraokeLine] = []
+        var newOverrides: [UUID: KaraokeLineChoreography] = [:]
+        var newAssignments: [UUID: KaraokeVocalistAssignment] = [:]
+
+        for line in block.lines {
+            let relMidMs = ((line.startMs + line.endMs) / 2) - blockOrigin
+            guard let targetOrigin = audioMatch.templateOriginMs(forTemplateMidpointMs: relMidMs, startOffsetMs: startOffsetMs) else {
+                continue
+            }
+            let deltaMs = ShowSongTiming.snapMs(targetOrigin) - blockOrigin
+            var copy = line
+            copy.id = UUID()
+            copy.event.startMs = ShowSongTiming.snapMs(max(0, line.startMs + deltaMs))
+            copy.event.endMs = max(copy.event.startMs + 10, ShowSongTiming.snapMs(max(0, line.endMs + deltaMs)))
+            if let override = block.lineChoreographyOverrides[line.id] {
+                newOverrides[copy.id] = override
+            }
+            if let singer = block.cast?.assignments[line.id] {
+                newAssignments[copy.id] = singer
+            }
+            newLines.append(copy)
+        }
+
+        var newEffects: [KaraokeScriptEvent] = []
+        for fx in block.effects {
+            let relMidMs = ((fx.startMs + fx.endMs) / 2) - blockOrigin
+            guard let targetOrigin = audioMatch.templateOriginMs(forTemplateMidpointMs: relMidMs, startOffsetMs: startOffsetMs) else {
+                continue
+            }
+            let deltaMs = ShowSongTiming.snapMs(targetOrigin) - blockOrigin
+            var copy = fx
+            copy.startMs = ShowSongTiming.snapMs(max(0, fx.startMs + deltaMs))
+            copy.endMs = max(copy.startMs + 10, ShowSongTiming.snapMs(max(0, fx.endMs + deltaMs)))
+            newEffects.append(copy)
+        }
+
+        guard !newLines.isEmpty || !newEffects.isEmpty else { return nil }
+        var copy = block
+        copy.id = UUID()
+        copy.lines = newLines
+        copy.effects = newEffects
+        copy.lineChoreographyOverrides = newOverrides
+        if var cast = block.cast {
+            cast.assignments = newAssignments
+            copy.cast = cast
+        }
+        copy.needsReapply = block.needsReapply
+        return copy
+    }
 }
 
 // MARK: - Unified Show Song Projection & Lossless Migration
@@ -464,8 +612,12 @@ public struct ShowSong: Equatable, Identifiable, Sendable {
     public var karaokeBundle: ShowSongKaraokeBundle?
     /// Acoustic audio signature (from `ShowSeries.audioSignatures` or surfaced from legacy `ZGMFXLocalStore`).
     public var audioSignature: AcousticThemeSignature?
+    /// 21n (S-178): Full audio signature record including compact fine-alignment reference and lyric origin offset.
+    public var fullAudioSignature: ShowSongAudioSignature?
     /// True when `audioSignature` was surfaced from legacy `signatures.json` rather than `ShowSeries`.
     public var audioSignatureIsLegacy: Bool
+    /// 21n (S-178): Per-song **Apply Automatically** karaoke switch (default `false`; requires master **Auto-Apply Season OP/ED**).
+    public var applyAutomatically: Bool
     /// Local chapter automation `.ass` template path (`openingTemplateASSPath`, `endingTemplateASSPath`, or per-slot).
     public var assTemplatePath: String?
     /// Legacy `SeasonSongMark` records surfaced from `ShowPreset.seasonSongMarks`.
@@ -477,7 +629,8 @@ public struct ShowSong: Equatable, Identifiable, Sendable {
 
     public var hasLyrics: Bool { !lyrics.isEmpty }
     public var hasSavedKaraoke: Bool { karaokeBundle.map { !$0.isEmpty } ?? false }
-    public var hasAudioSignature: Bool { audioSignature != nil }
+    public var hasAudioSignature: Bool { audioSignature != nil || fullAudioSignature != nil }
+    public var hasFineAudioAlignment: Bool { fullAudioSignature?.hasFineAlignment == true }
     public var hasASSTemplate: Bool { !(assTemplatePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
 
     /// The best available timed template for Fix OP/ED: direct `SeasonThemeTemplate`, else losslessly migrated
@@ -524,7 +677,9 @@ public struct ShowSong: Equatable, Identifiable, Sendable {
         template: SeasonThemeTemplate? = nil,
         karaokeBundle: ShowSongKaraokeBundle? = nil,
         audioSignature: AcousticThemeSignature? = nil,
+        fullAudioSignature: ShowSongAudioSignature? = nil,
         audioSignatureIsLegacy: Bool = false,
+        applyAutomatically: Bool = false,
         assTemplatePath: String? = nil,
         legacyMarks: [SeasonSongMark] = [],
         episodeSongBlocks: [ShowSongEpisodeBlockRef] = []
@@ -537,8 +692,10 @@ public struct ShowSong: Equatable, Identifiable, Sendable {
         self.lyrics = lyrics
         self.template = template
         self.karaokeBundle = karaokeBundle
-        self.audioSignature = audioSignature
+        self.audioSignature = audioSignature ?? fullAudioSignature?.signature
+        self.fullAudioSignature = fullAudioSignature ?? audioSignature.map { ShowSongAudioSignature(slot: slot, signature: $0) }
         self.audioSignatureIsLegacy = audioSignatureIsLegacy
+        self.applyAutomatically = applyAutomatically
         self.assTemplatePath = assTemplatePath
         self.legacyMarks = legacyMarks
         self.episodeSongBlocks = episodeSongBlocks
@@ -801,8 +958,9 @@ public enum ShowSongCatalog: Sendable {
             let theme = series.themes[slot]
             let template = series.template(slot)
             let karaoke = series.karaokeBundle(slot)
-            let seriesSig = series.audioSignature(slot)
+            let seriesSigRecord = series.audioSignatureRecord(slot)
             let legacySig = legacySigBySlot[slot]
+            let resolvedFullSig = seriesSigRecord ?? legacySig.map { ShowSongAudioSignature(slot: slot, signature: $0) }
             let assPath: String? = {
                 if slot == ThemeSlot(.op, 1) { return openingTemplatePath ?? perSlotTemplatePaths[slot.title] }
                 if slot == ThemeSlot(.ed, 1) { return endingTemplatePath ?? perSlotTemplatePaths[slot.title] }
@@ -819,8 +977,10 @@ public enum ShowSongCatalog: Sendable {
                 lyrics: theme?.lyrics ?? ThemeLyrics(),
                 template: template,
                 karaokeBundle: karaoke,
-                audioSignature: seriesSig ?? legacySig,
-                audioSignatureIsLegacy: seriesSig == nil && legacySig != nil,
+                audioSignature: resolvedFullSig?.signature,
+                fullAudioSignature: resolvedFullSig,
+                audioSignatureIsLegacy: seriesSigRecord == nil && legacySig != nil,
+                applyAutomatically: series.applyAutomatically(for: slot),
                 assTemplatePath: assPath,
                 legacyMarks: marksBySlot[slot] ?? [],
                 episodeSongBlocks: blocksBySlot[slot] ?? []
@@ -843,6 +1003,8 @@ public struct ShowSongSaveCandidate: Equatable, Sendable {
     public var template: SeasonThemeTemplate?
     public var karaokeBundle: ShowSongKaraokeBundle?
     public var audioSignature: AcousticThemeSignature?
+    /// 21n (S-178): Full audio signature record including fine alignment reference and lyric origin offset.
+    public var fullAudioSignature: ShowSongAudioSignature?
     public var sourceSummary: String
 
     public init(
@@ -854,6 +1016,7 @@ public struct ShowSongSaveCandidate: Equatable, Sendable {
         template: SeasonThemeTemplate? = nil,
         karaokeBundle: ShowSongKaraokeBundle? = nil,
         audioSignature: AcousticThemeSignature? = nil,
+        fullAudioSignature: ShowSongAudioSignature? = nil,
         sourceSummary: String = ""
     ) {
         self.slot = slot
@@ -863,7 +1026,8 @@ public struct ShowSongSaveCandidate: Equatable, Sendable {
         self.lyrics = lyrics
         self.template = template
         self.karaokeBundle = karaokeBundle
-        self.audioSignature = audioSignature
+        self.audioSignature = audioSignature ?? fullAudioSignature?.signature
+        self.fullAudioSignature = fullAudioSignature ?? audioSignature.map { ShowSongAudioSignature(slot: slot, signature: $0) }
         self.sourceSummary = sourceSummary
     }
 }
@@ -991,11 +1155,16 @@ public struct ShowSongSaveDiff: Equatable, Sendable {
             ))
         }
 
-        if let incomingSig = incoming.audioSignature, existing.audioSignature != incomingSig {
+        let incomingFullSig = incoming.fullAudioSignature ?? incoming.audioSignature.map { ShowSongAudioSignature(slot: incoming.slot, signature: $0) }
+        if let incomingFullSig, existing.fullAudioSignature != incomingFullSig {
+            let oldDesc = existing.fullAudioSignature.map {
+                "\($0.signature.label) (\($0.signature.durationMs / 1_000) s\($0.hasFineAlignment ? " · Exact" : ""))"
+            } ?? "None"
+            let newDesc = "\(incomingFullSig.signature.label) (\(incomingFullSig.signature.durationMs / 1_000) s\(incomingFullSig.hasFineAlignment ? " · Exact" : ""))"
             fields.append(.init(
                 field: "Audio Signature",
-                existingSummary: existing.audioSignature.map { "\($0.label) (\($0.durationMs / 1_000) s)" } ?? "None",
-                incomingSummary: "\(incomingSig.label) (\(incomingSig.durationMs / 1_000) s)"
+                existingSummary: oldDesc,
+                incomingSummary: newDesc
             ))
         }
 
@@ -1103,9 +1272,69 @@ public struct ShowSongFixCue: Equatable, Identifiable, Sendable {
 /// Complete, deterministic preview and execution plan for **Fix OP/ED**.
 public struct ShowSongFixPreview: Equatable, Sendable {
     public enum MatchBasis: Equatable, Sendable {
+        /// 21n (S-178): Audio-first match with coarse confidence, optional fine correlation, and Explicit Exact/Approximate precision.
+        case audio(
+            confidence: Double,
+            fineConfidence: Double?,
+            precision: ShowSongMatchPrecision,
+            matchedSections: Int,
+            totalSections: Int,
+            isExtended: Bool
+        )
         case lyrics(confidence: Double, matchedLines: Int, isCertain: Bool)
         case chapter(title: String)
         case manual
+
+        public var precision: ShowSongMatchPrecision {
+            switch self {
+            case .audio(_, _, let precision, _, _, _): precision
+            case .lyrics, .chapter, .manual: .approximate
+            }
+        }
+
+        public var confidence: Double? {
+            switch self {
+            case .audio(let confidence, _, _, _, _, _): confidence
+            case .lyrics(let confidence, _, _): confidence
+            case .chapter, .manual: nil
+            }
+        }
+
+        public var methodName: String {
+            switch self {
+            case .audio: "Audio"
+            case .lyrics: "Lyrics"
+            case .chapter: "Chapter"
+            case .manual: "Manual"
+            }
+        }
+    }
+
+    /// 21n (S-178): One section of a saved song omitted in a shortened/TV-cut episode.
+    public struct OmittedSection: Equatable, Identifiable, Sendable {
+        public var id: Int { sectionIndex }
+        public var sectionIndex: Int
+        public var totalSections: Int
+        public var startMs: Int
+        public var endMs: Int
+        public var omittedLineCount: Int
+        public var omittedLineTexts: [String]
+
+        public init(
+            sectionIndex: Int,
+            totalSections: Int,
+            startMs: Int,
+            endMs: Int,
+            omittedLineCount: Int,
+            omittedLineTexts: [String]
+        ) {
+            self.sectionIndex = sectionIndex
+            self.totalSections = totalSections
+            self.startMs = startMs
+            self.endMs = endMs
+            self.omittedLineCount = omittedLineCount
+            self.omittedLineTexts = omittedLineTexts
+        }
     }
 
     public struct Correction: Equatable, Identifiable, Sendable {
@@ -1175,8 +1404,12 @@ public struct ShowSongFixPreview: Equatable, Sendable {
     public var additions: [Addition]
     public var removals: [Removal]
     public var untouched: [Untouched]
+    /// 21n (S-178): Sections of the saved song absent in a shortened/TV-cut episode.
+    public var omittedSections: [OmittedSection] = []
+    /// 21n (S-178): Audio match record when Fix OP/ED matched by audio.
+    public var audioMatch: ShowSongAudioMatch? = nil
 
-    /// Shifted Song Block via `SeasonThemeTemplateEngine.carried(_:toStartMs:offsetMs:)` when `includeKaraoke` is ON.
+    /// Shifted Song Block via `SeasonThemeTemplateEngine.carried(_:toStartMs:offsetMs:)` (or matched-section shift) when `includeKaraoke` is ON.
     public var shiftedSongBlock: ImportedKaraokeBlock?
     public var songBlockReplacesExisting: Bool
     /// Shifted Karaoke-page lines (whole-centisecond `leadCs` & syllable durations) when `includeKaraoke` is ON.
@@ -1184,6 +1417,8 @@ public struct ShowSongFixPreview: Equatable, Sendable {
     public var shiftedDocument: KaraokeDocument?
     public var shiftedRenderConfig: KaraokeRenderConfig?
     public var shiftedBeatGrid: KaraokeBeatGrid?
+
+    public var precision: ShowSongMatchPrecision { matchBasis.precision }
 
     public var skippedLockedCount: Int {
         untouched.count { if case .locked = $0.reason { true } else { false } }
@@ -1204,16 +1439,31 @@ public struct ShowSongFixPreview: Equatable, Sendable {
 }
 
 /// Pure Fix OP/ED matching and preview engine.
-/// Matches by lyrics first, then by chapter (audio matching arrives in `21n`).
-/// Reuses `SeasonThemeTemplateEngine.plan` and `SeasonThemeTemplateEngine.carried(_:toStartMs:offsetMs:)`.
+/// Matches by **audio first**, then lyrics, then chapter, then manual.
+/// Reuses `SeasonThemeTemplateEngine.plan` and `SeasonThemeTemplateEngine.carried(_:toStartMs:offsetMs:)`,
+/// and supports section-verified shortened/extended audio matches (`21n`).
 public enum ShowSongFixEngine: Sendable {
-    /// Detects where `song` starts in an episode: lyrics first, then chapter, else manual (`0 ms`).
+    /// Detects where `song` starts in an episode: audio first, then lyrics, then chapter, else manual (`0 ms`).
     public static func detectMatch(
         for song: ShowSong,
         cues: [ShowSongFixCue],
         chapters: [MediaChapter],
-        durationMs: Int = 0
+        durationMs: Int = 0,
+        audioMatch: ShowSongAudioMatch? = nil
     ) -> (basis: ShowSongFixPreview.MatchBasis, startMs: Int) {
+        if let audioMatch {
+            return (
+                .audio(
+                    confidence: audioMatch.confidence,
+                    fineConfidence: audioMatch.fineConfidence,
+                    precision: audioMatch.precision,
+                    matchedSections: audioMatch.matchedSectionCount,
+                    totalSections: audioMatch.totalSections,
+                    isExtended: audioMatch.isExtendedVersion
+                ),
+                audioMatch.lyricStartMs
+            )
+        }
         if let template = song.effectiveTemplate {
             let nonSignCues = cues.filter { !$0.isSign }.map(\.themeCue)
             if let anchor = SeasonThemeTemplateEngine.anchor(of: template, in: nonSignCues, durationMs: durationMs) {
@@ -1239,11 +1489,12 @@ public enum ShowSongFixEngine: Sendable {
         startOffsetMs: Int = 0,
         customStartMs: Int? = nil,
         includeKaraoke: Bool = false,
+        audioMatch: ShowSongAudioMatch? = nil,
         existingSongBlockNames: Set<String> = [],
         splitsMorae: Bool = true,
         isKnownWord: (String) -> Bool
     ) -> ShowSongFixPreview {
-        let detected = detectMatch(for: song, cues: cues, chapters: chapters, durationMs: durationMs)
+        let detected = detectMatch(for: song, cues: cues, chapters: chapters, durationMs: durationMs, audioMatch: audioMatch)
         let baseStartMs = customStartMs ?? detected.startMs
         let rawStartMs = max(0, baseStartMs + startOffsetMs)
         let bundle = song.karaokeBundle.flatMap { $0.isEmpty ? nil : $0 }
@@ -1269,12 +1520,32 @@ public enum ShowSongFixEngine: Sendable {
                 additions: [],
                 removals: [],
                 untouched: [],
+                omittedSections: [],
+                audioMatch: audioMatch,
                 shiftedSongBlock: nil,
                 songBlockReplacesExisting: false,
                 shiftedPageLines: [],
                 shiftedDocument: nil,
                 shiftedRenderConfig: nil,
                 shiftedBeatGrid: nil
+            )
+        }
+
+        // Section-aware planning for shortened/TV-cut or extended audio matches (when user hasn't set a manual custom start).
+        if let audioMatch, customStartMs == nil, (audioMatch.isPartialMatch || audioMatch.isExtendedVersion) {
+            return sectionAwarePreview(
+                song: song,
+                template: template,
+                audioMatch: audioMatch,
+                detected: detected,
+                cues: cues,
+                durationMs: durationMs,
+                startOffsetMs: startOffsetMs,
+                includeKaraoke: includeKaraoke,
+                bundle: bundle,
+                existingSongBlockNames: existingSongBlockNames,
+                splitsMorae: splitsMorae,
+                isKnownWord: isKnownWord
             )
         }
 
@@ -1445,6 +1716,259 @@ public enum ShowSongFixEngine: Sendable {
             additions: additions.sorted { ($0.startMs, $0.line.zone == .top ? 0 : 1) < ($1.startMs, $1.line.zone == .top ? 0 : 1) },
             removals: removals.sorted { $0.startMs < $1.startMs },
             untouched: untouched,
+            omittedSections: [],
+            audioMatch: audioMatch,
+            shiftedSongBlock: shiftedBlock,
+            songBlockReplacesExisting: shiftedBlock.map { existingSongBlockNames.contains($0.name) } ?? false,
+            shiftedPageLines: shiftedPages,
+            shiftedDocument: shiftedDoc,
+            shiftedRenderConfig: shiftedConfig,
+            shiftedBeatGrid: shiftedBeats
+        )
+    }
+
+    /// 21n (S-178): Places ONLY lines belonging to matched sections (supporting shortened/TV-cut and extended
+    /// versions) while listing every unmatched/omitted section clearly in `preview.omittedSections`.
+    private static func sectionAwarePreview(
+        song: ShowSong,
+        template: SeasonThemeTemplate,
+        audioMatch: ShowSongAudioMatch,
+        detected: (basis: ShowSongFixPreview.MatchBasis, startMs: Int),
+        cues: [ShowSongFixCue],
+        durationMs: Int,
+        startOffsetMs: Int,
+        includeKaraoke: Bool,
+        bundle: ShowSongKaraokeBundle?,
+        existingSongBlockNames: Set<String>,
+        splitsMorae: Bool,
+        isKnownWord: (String) -> Bool
+    ) -> ShowSongFixPreview {
+        let applyKaraoke = includeKaraoke && bundle != nil
+        let limit = durationMs > 0 ? durationMs : Int.max
+        let cuesByID = Dictionary(cues.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let nonSignCues = cues.filter { !$0.isSign }
+
+        // Bucket every template line into either its matched section's origin group or its omitted section.
+        struct PlacedGroup {
+            let originMs: Int // episode template origin (`section.originMs + lyricOriginOffsetMs + startOffsetMs`)
+            var items: [(templateIndex: Int, line: SeasonThemeLine)]
+        }
+
+        var originGroups: [PlacedGroup] = []
+        var omittedLinesBySection: [Int: [String]] = [:]
+
+        for (idx, line) in template.lines.enumerated() {
+            let relMidMs = (line.relativeStart + line.relativeEnd) / 2
+            let audioRelMs = audioMatch.lyricOriginOffsetMs + relMidMs
+            if let section = audioMatch.matchedSection(forAudioRelativeMs: audioRelMs) {
+                let rawOrigin = max(0, section.originMs + audioMatch.lyricOriginOffsetMs + startOffsetMs)
+                let origin = applyKaraoke ? ShowSongTiming.snapMs(rawOrigin) : rawOrigin
+                if let gIdx = originGroups.firstIndex(where: { abs($0.originMs - origin) <= 20 }) {
+                    originGroups[gIdx].items.append((idx, line))
+                } else {
+                    originGroups.append(PlacedGroup(originMs: origin, items: [(idx, line)]))
+                }
+            } else if let omitted = audioMatch.omittedSections.first(where: { audioRelMs >= $0.sectionStartMs && audioRelMs < $0.sectionEndMs })
+                ?? audioMatch.omittedSections.min(by: {
+                    min(abs(audioRelMs - $0.sectionStartMs), abs(audioRelMs - $0.sectionEndMs))
+                        < min(abs(audioRelMs - $1.sectionStartMs), abs(audioRelMs - $1.sectionEndMs))
+                }) {
+                omittedLinesBySection[omitted.sectionIndex, default: []].append(line.text)
+            }
+        }
+
+        let omittedSections: [ShowSongFixPreview.OmittedSection] = audioMatch.omittedSections.map { sec in
+            let texts = omittedLinesBySection[sec.sectionIndex] ?? []
+            return ShowSongFixPreview.OmittedSection(
+                sectionIndex: sec.sectionIndex,
+                totalSections: audioMatch.totalSections,
+                startMs: sec.sectionStartMs,
+                endMs: sec.sectionEndMs,
+                omittedLineCount: texts.count,
+                omittedLineTexts: texts
+            )
+        }
+
+        var corrections: [ShowSongFixPreview.Correction] = []
+        var additions: [ShowSongFixPreview.Addition] = []
+        var removals: [ShowSongFixPreview.Removal] = []
+        var untouched: [ShowSongFixPreview.Untouched] = []
+        var touchedCueIDs = Set<UUID>()
+        var untouchedCueIDs = Set<UUID>()
+        var minPlacedStart = Int.max
+        var maxPlacedEnd = 0
+
+        for group in originGroups where !group.items.isEmpty {
+            let baseRelStart = group.items.map(\.line.relativeStart).min() ?? 0
+            let subOriginMs = max(0, group.originMs + baseRelStart)
+            let subLines: [SeasonThemeLine] = group.items.map { item in
+                var copy = item.line
+                copy.relativeStart = max(0, item.line.relativeStart - baseRelStart)
+                copy.relativeEnd = max(copy.relativeStart + 10, item.line.relativeEnd - baseRelStart)
+                return copy
+            }
+            let subTemplate = SeasonThemeTemplate(
+                slot: template.slot,
+                episodeID: template.episodeID,
+                episodeTitle: template.episodeTitle,
+                episodeNumber: template.episodeNumber,
+                lines: subLines,
+                savedAt: template.savedAt,
+                isExplicitlySaved: template.isExplicitlySaved
+            )
+            let plan = SeasonThemeTemplateEngine.plan(
+                subTemplate,
+                startMs: subOriginMs,
+                cues: nonSignCues.map(\.themeCue),
+                durationMs: durationMs,
+                isKnownWord: isKnownWord
+            )
+
+            var usedSub = Set<Int>()
+            func originalIndex(for placed: SeasonThemePlan.Line) -> Int {
+                if let matchPos = subLines.indices.first(where: { !usedSub.contains($0) && subLines[$0] == placed.line }) {
+                    usedSub.insert(matchPos)
+                    return group.items[matchPos].templateIndex
+                }
+                return group.items.first?.templateIndex ?? 0
+            }
+
+            for placed in plan.lines {
+                let origIdx = originalIndex(for: placed)
+                let origLine = template.lines[origIdx]
+                let snappedStart = applyKaraoke ? ShowSongTiming.snapMs(placed.startMs) : placed.startMs
+                let snappedEnd = applyKaraoke ? min(limit, max(snappedStart + 10, ShowSongTiming.snapMs(placed.endMs))) : placed.endMs
+                minPlacedStart = min(minPlacedStart, snappedStart)
+                maxPlacedEnd = max(maxPlacedEnd, snappedEnd)
+
+                let resolvedKaraoke: CueKaraoke? = applyKaraoke
+                    ? bundle?.cueKaraoke(
+                        forLineIndex: origIdx,
+                        text: origLine.text,
+                        placedStartMs: snappedStart,
+                        placedEndMs: snappedEnd,
+                        songStartMs: group.originMs,
+                        offsetMs: 0,
+                        splitsMorae: splitsMorae
+                    )
+                    : nil
+
+                if let cueID = placed.cueID, let existing = cuesByID[cueID], !touchedCueIDs.contains(cueID) {
+                    guard !existing.isSign, existing.locks.permits(structural: true) else { continue }
+                    touchedCueIDs.insert(cueID)
+                    corrections.append(.init(
+                        cueID: cueID,
+                        templateLineIndex: origIdx,
+                        beforeText: existing.text,
+                        afterText: origLine.text,
+                        beforeStartMs: existing.startMs,
+                        beforeEndMs: existing.endMs,
+                        afterStartMs: snappedStart,
+                        afterEndMs: snappedEnd,
+                        line: origLine,
+                        karaoke: resolvedKaraoke
+                    ))
+                } else if placed.cueID == nil {
+                    additions.append(.init(
+                        templateLineIndex: origIdx,
+                        startMs: snappedStart,
+                        endMs: snappedEnd,
+                        line: origLine,
+                        karaoke: resolvedKaraoke
+                    ))
+                }
+            }
+
+            let removalSet = Set(plan.removals)
+            for id in plan.removals {
+                guard !touchedCueIDs.contains(id), let existing = cuesByID[id], !existing.isSign, existing.locks.permits(structural: true) else { continue }
+                touchedCueIDs.insert(id)
+                removals.append(.init(cueID: id, text: existing.text, startMs: existing.startMs, endMs: existing.endMs))
+            }
+
+            let tolerance = SeasonThemeTemplateEngine.toleranceMs
+            let window = (subOriginMs - tolerance)...(subOriginMs + subTemplate.durationMs + tolerance)
+            for cue in cues where cue.endMs > cue.startMs && window.contains(cue.middle) {
+                if touchedCueIDs.contains(cue.id) || removalSet.contains(cue.id) || untouchedCueIDs.contains(cue.id) { continue }
+                if cue.isSign {
+                    untouchedCueIDs.insert(cue.id)
+                    untouched.append(.init(cueID: cue.id, text: cue.text, startMs: cue.startMs, endMs: cue.endMs, reason: .sign))
+                } else if !cue.locks.permits(structural: true) {
+                    untouchedCueIDs.insert(cue.id)
+                    untouched.append(.init(cueID: cue.id, text: cue.text, startMs: cue.startMs, endMs: cue.endMs, reason: .locked(cue.locks)))
+                } else if let matchingPos = group.items.firstIndex(where: { item in
+                    let expectedStart = max(0, group.originMs + item.line.relativeStart)
+                    let expectedEnd = min(limit, group.originMs + item.line.relativeEnd)
+                    return cue.startMs == expectedStart && cue.endMs == expectedEnd && cue.text == item.line.text
+                        && cue.secondaryText == item.line.secondaryText && cue.song == item.line.song
+                        && cue.zone == item.line.zone && cue.isItalic == item.line.isItalic
+                }) {
+                    let matched = group.items[matchingPos]
+                    if applyKaraoke,
+                       let resolvedKaraoke = bundle?.cueKaraoke(
+                           forLineIndex: matched.templateIndex,
+                           text: matched.line.text,
+                           placedStartMs: cue.startMs,
+                           placedEndMs: cue.endMs,
+                           songStartMs: group.originMs,
+                           offsetMs: 0,
+                           splitsMorae: splitsMorae
+                       ),
+                       cue.karaoke != resolvedKaraoke {
+                        let snappedStart = ShowSongTiming.snapMs(cue.startMs)
+                        let snappedEnd = min(limit, max(snappedStart + 10, ShowSongTiming.snapMs(cue.endMs)))
+                        touchedCueIDs.insert(cue.id)
+                        corrections.append(.init(
+                            cueID: cue.id,
+                            templateLineIndex: matched.templateIndex,
+                            beforeText: cue.text,
+                            afterText: matched.line.text,
+                            beforeStartMs: cue.startMs,
+                            beforeEndMs: cue.endMs,
+                            afterStartMs: snappedStart,
+                            afterEndMs: snappedEnd,
+                            line: matched.line,
+                            karaoke: resolvedKaraoke
+                        ))
+                    } else {
+                        untouchedCueIDs.insert(cue.id)
+                        untouched.append(.init(cueID: cue.id, text: cue.text, startMs: cue.startMs, endMs: cue.endMs, reason: .alreadyMatches))
+                    }
+                } else {
+                    untouchedCueIDs.insert(cue.id)
+                    untouched.append(.init(cueID: cue.id, text: cue.text, startMs: cue.startMs, endMs: cue.endMs, reason: .dialogue))
+                }
+            }
+        }
+
+        let rawEffectiveStart = max(0, detected.startMs + startOffsetMs)
+        let effectiveStartMs = applyKaraoke ? ShowSongTiming.snapMs(rawEffectiveStart) : rawEffectiveStart
+        let resolvedEndMs = maxPlacedEnd > 0 ? maxPlacedEnd : effectiveStartMs
+
+        let shiftedBlock = applyKaraoke ? bundle?.shiftedSongBlock(matching: audioMatch, startOffsetMs: startOffsetMs) : nil
+        let shiftedPages = applyKaraoke ? (bundle?.shiftedPageLines(matching: audioMatch, startOffsetMs: startOffsetMs) ?? []) : []
+        let shiftedDoc = applyKaraoke ? bundle?.shiftedDocument(matching: audioMatch, startOffsetMs: startOffsetMs) : nil
+        let shiftedConfig = applyKaraoke ? bundle?.renderConfig : nil
+        let shiftedBeats = applyKaraoke ? bundle?.shiftedBeatGrid(toStartMs: effectiveStartMs, offsetMs: 0) : nil
+
+        return ShowSongFixPreview(
+            slot: song.slot,
+            songLabel: song.label,
+            songTitle: song.displayTitle,
+            matchBasis: detected.basis,
+            detectedStartMs: detected.startMs,
+            startOffsetMs: startOffsetMs,
+            effectiveStartMs: effectiveStartMs,
+            effectiveEndMs: resolvedEndMs,
+            includeKaraoke: includeKaraoke,
+            hasSavedKaraoke: bundle != nil,
+            hasTimedTemplate: true,
+            corrections: corrections.sorted { ($0.afterStartMs, $0.line.zone == .top ? 0 : 1) < ($1.afterStartMs, $1.line.zone == .top ? 0 : 1) },
+            additions: additions.sorted { ($0.startMs, $0.line.zone == .top ? 0 : 1) < ($1.startMs, $1.line.zone == .top ? 0 : 1) },
+            removals: removals.sorted { $0.startMs < $1.startMs },
+            untouched: untouched.sorted { ($0.startMs, $0.text) < ($1.startMs, $1.text) },
+            omittedSections: omittedSections,
+            audioMatch: audioMatch,
             shiftedSongBlock: shiftedBlock,
             songBlockReplacesExisting: shiftedBlock.map { existingSongBlockNames.contains($0.name) } ?? false,
             shiftedPageLines: shiftedPages,

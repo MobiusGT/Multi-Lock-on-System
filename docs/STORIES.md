@@ -2224,6 +2224,18 @@ I can manage every opening and ending of a show in one **Songs** section under *
 
 Status: done
 
+### S-178 Recognize saved songs by audio (~10 ms fine alignment), match shortened/extended versions, and support per-song Apply Automatically (`21n`)
+
+I can automatically recognize saved openings and endings by audio after extraction with sub-frame (`<= 10 ms`) fine alignment, repair shortened/TV-cut or extended openings by matched sections, and opt specific songs into automatic karaoke apply.
+
+- **Save to Songs** automatically captures and stores the full `ShowSongAudioSignature` (coarse `AcousticThemeFingerprint` + compact 8 kHz bandlimited `ShowSongFineAudioReference` anchor snippets + `lyricOriginOffsetMs`) off the main thread when episode audio is available; songs in **Presets & Glossary → Songs** without an audio signature show an inline **Add Audio** menu to capture from the active episode or a chosen media/audio file in one `⌘Z` step.
+- `ShowSongAudioMatcher` and `ShowSongFixEngine` upgrade **Fix OP/ED** to match by **audio first**, then lyrics, then chapter, displaying the matching method, confidence, and explicit **Exact** vs. **Approximate** precision. Second-pass `vDSP_conv` normalized cross-correlation around each coarse 64 ms hit targets `<= 10 ms` accuracy across shifted starts, gain differences, and speech overlays, falling back to the coarse offset labeled **Approximate** whenever fine correlation is low-confidence, ambiguous, or absent.
+- Shortened/TV-cut and extended openings match in sections with monotonic section-offset consistency (`AcousticEpisodeIndex` single-pass episode indexing); **Fix OP/ED** places only lines belonging to matched sections (with whole-centisecond snapping for karaoke timings and `leadCs`) and lists unmatched/omitted sections clearly in the preview.
+- Post-extraction background detection scans eligible show songs off `@MainActor` with cooperative cancellation, decoding episode audio at most once and reporting strictly through `ActivityCenter` (`21j`) with zero progress state on `Models.swift`. Master **Auto-Apply Season OP/ED** gates automatic apply: high-confidence **Exact** matches auto-apply lyrics/translation/timings (plus saved karaoke when the song's migration-safe optional default-`false` **Apply Automatically** switch is ON; otherwise offering a one-click **Add Karaoke** button on the confirmation banner), while weaker/Approximate matches or master-OFF runs surface a non-intrusive **Review / Dismiss** banner stacked above `ActivityBar` alongside `SeasonSongNotice` and `NoiseNoticeBar`.
+- Locked lines (`CueLockFlags.text`/`.timing`), signs, overlapping dialogue, and manually tagged/timed song spans are never touched; every auto-apply, banner **Add Karaoke**, and banner **Undo** runs atomically via `inOneUndoStep` (capturing pre-apply `ZGMFXKaraokeState` before `setKaraokeSongs`), restoring cues, Song Blocks, and `ZGMFXKaraokeState`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

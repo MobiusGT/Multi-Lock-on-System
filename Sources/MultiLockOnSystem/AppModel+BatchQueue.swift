@@ -733,7 +733,15 @@ extension AppModel {
         // 5. Stage 3 Deterministic Cleanup & Multi-Signal Cross-Check, then the season's opening and ending
         if paused != .stage35TranslationQA {
             runStage3Cleanup(for: jobUID)
-            autoApplySeasonThemes(to: jobUID)
+            if let batchJob = fetchJob(uid: jobUID), let batchPreset = seriesPreset(for: batchJob),
+               !batchPreset.series.audioSignatures.isEmpty
+               || !zgmfxStore.loadSignatures(presetUID: batchPreset.uid).isEmpty
+               || batchPreset.series.karaokeBundles.contains(where: { batchPreset.series.applyAutomatically(for: $0.slot) }) {
+                _ = await runPostExtractionSongScan(for: jobUID, undoManager: mainUndoManager)
+                if Task.isCancelled { return .cancelled }
+            } else {
+                autoApplySeasonThemes(to: jobUID)
+            }
         }
 
         // 6. Optional Stage 3.5 Translation QA (only when opted in per job AND audio STT exists)

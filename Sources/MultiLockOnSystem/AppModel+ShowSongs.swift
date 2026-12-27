@@ -27,6 +27,7 @@ struct FixOPEDSheetRequest: Identifiable, Equatable {
     let presetUID: UUID
     let initialSlot: ThemeSlot?
     let sourcePage: SidebarItem
+    var initialAudioMatch: ShowSongAudioMatch? = nil
 }
 
 struct ShowSongStatusNotice: Equatable {
@@ -35,24 +36,72 @@ struct ShowSongStatusNotice: Equatable {
     let isError: Bool
 }
 
-/// Owned by `SubReviewTools` so UI-only sheet/task state stays completely out of `Models.swift`.
+/// Owned by `SubReviewTools` so UI-only sheet/task/banner state stays completely out of `Models.swift`.
 @MainActor
 @Observable
 final class ShowSongsUIState {
     var saveSheet: SaveToSongsSheetRequest?
     var fixSheet: FixOPEDSheetRequest?
     var notice: ShowSongStatusNotice?
+    /// 21n (S-178): Non-intrusive post-extraction detection banners keyed by episode `jobUID`.
+    private(set) var banners: [UUID: [ShowSongAutoBanner]] = [:]
+    /// Most recently updated episode with an active banner (shown when another page/episode is active).
+    private(set) var latestBannerJobUID: UUID?
     /// Incremented after Songs mutations so Songs cards refresh signatures and episode Song Blocks.
     private(set) var revision: UInt64 = 0
     @ObservationIgnored var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var scanTasks: [UUID: Task<Void, Never>] = [:]
 
     func bumpRevision() {
         revision &+= 1
     }
 
+    func setBanners(_ list: [ShowSongAutoBanner], for jobUID: UUID) {
+        if list.isEmpty {
+            banners.removeValue(forKey: jobUID)
+            if latestBannerJobUID == jobUID {
+                latestBannerJobUID = banners.keys.first
+            }
+        } else {
+            banners[jobUID] = list
+            latestBannerJobUID = jobUID
+        }
+    }
+
+    func activeBanners(for selectedJobUID: UUID?) -> [ShowSongAutoBanner] {
+        if let selectedJobUID, let list = banners[selectedJobUID], !list.isEmpty {
+            return list
+        }
+        if let latest = latestBannerJobUID, let list = banners[latest], !list.isEmpty {
+            return list
+        }
+        return []
+    }
+
+    func setScanTask(_ task: Task<Void, Never>, for jobUID: UUID) {
+        scanTasks[jobUID]?.cancel()
+        scanTasks[jobUID] = task
+    }
+
+    func clearScanTask(for jobUID: UUID) {
+        scanTasks.removeValue(forKey: jobUID)
+    }
+
+    func cancelScan(for jobUID: UUID) {
+        scanTasks[jobUID]?.cancel()
+        scanTasks.removeValue(forKey: jobUID)
+    }
+
+    func clearJob(_ jobUID: UUID) {
+        cancelScan(for: jobUID)
+        setBanners([], for: jobUID)
+    }
+
     func cancel() {
         activeTask?.cancel()
         activeTask = nil
+        for task in scanTasks.values { task.cancel() }
+        scanTasks.removeAll()
     }
 }
 
@@ -333,7 +382,8 @@ extension AppModel {
         artist: String? = nil,
         episodes: [EpisodeSpan] = [],
         includeKaraoke: Bool = true,
-        audioSignature: AcousticThemeSignature? = nil
+        audioSignature: AcousticThemeSignature? = nil,
+        fullAudioSignature: ShowSongAudioSignature? = nil
     ) -> ShowSongSaveCandidate? {
         guard let job = fetchJob(uid: jobUID) else { return nil }
         let preset = seriesPreset(for: job)
@@ -435,6 +485,7 @@ extension AppModel {
                 template: template,
                 karaokeBundle: bundle,
                 audioSignature: audioSignature,
+                fullAudioSignature: fullAudioSignature,
                 sourceSummary: summaryParts.joined(separator: " · ")
             )
 
@@ -469,6 +520,7 @@ extension AppModel {
                 template: template,
                 karaokeBundle: bundle,
                 audioSignature: audioSignature,
+                fullAudioSignature: fullAudioSignature,
                 sourceSummary: "Song Block “\(block.name)” · \(block.lines.count) lines · \(block.effects.count) fx rows"
             )
 
@@ -571,6 +623,7 @@ extension AppModel {
                 template: template,
                 karaokeBundle: bundle,
                 audioSignature: audioSignature,
+                fullAudioSignature: fullAudioSignature,
                 sourceSummary: summaryParts.joined(separator: " · ")
             )
         }
@@ -615,8 +668,10 @@ extension AppModel {
             series.setKaraokeBundle(nil, for: slot)
         }
 
-        if let signature = candidate.audioSignature {
-            series.setAudioSignature(signature, for: slot)
+        let resolvedSigRecord = candidate.fullAudioSignature
+            ?? candidate.audioSignature.map { ShowSongAudioSignature(slot: slot, signature: $0) }
+        if let sigRecord = resolvedSigRecord {
+            series.setAudioSignatureRecord(sigRecord, for: slot)
         }
 
         let actionName = "Save \(slot.title) to Songs"
@@ -628,10 +683,11 @@ extension AppModel {
             undoManager?.setActionName(actionName)
         }
 
-        if let signature = candidate.audioSignature {
+        if let sigRecord = resolvedSigRecord {
             let store = zgmfxStore
+            let coarse = sigRecord.signature
             Task {
-                _ = await BackgroundIO.run { try? store.mergeSignatures([signature], presetUID: presetUID) }
+                _ = await BackgroundIO.run { try? store.mergeSignatures([coarse], presetUID: presetUID) }
             }
         }
         subReviewTools.showSongs.bumpRevision()
@@ -640,6 +696,44 @@ extension AppModel {
             isError: false
         )
         return true
+    }
+
+    /// 21n (S-178): Automatically captures the song's `ShowSongAudioSignature` (coarse + compact fine-alignment
+    /// reference) off `@MainActor` when episode audio is available, then commits everything in ONE `⌘Z` step.
+    @discardableResult
+    func saveSongCandidateCapturingAudio(
+        _ candidate: ShowSongSaveCandidate,
+        source: SaveToSongsSource,
+        from jobUID: UUID,
+        to presetUID: UUID,
+        keepExistingKaraoke: Bool = true,
+        undoManager: UndoManager?,
+        pcmLoader: (@Sendable (_ startMs: Int, _ endMs: Int) async throws -> [Float]?)? = nil
+    ) async -> Bool {
+        var enriched = candidate
+        if let span = resolveSongSpan(for: candidate.slot, source: source, in: jobUID, template: candidate.template) {
+            let run = activity("Save to Songs", page: source == .subReview ? .sttCompare : .karaoke, jobUID: jobUID, step: "Capturing \(candidate.slot.title) audio signature…")
+            defer { run.finish() }
+            if let captured = await captureSongAudioSignature(
+                for: jobUID,
+                slot: candidate.slot,
+                linesStartMs: span.linesStartMs,
+                linesEndMs: span.linesEndMs,
+                preferredChapter: span.chapter,
+                pcmLoader: pcmLoader
+            ) {
+                enriched.fullAudioSignature = captured
+                enriched.audioSignature = captured.signature
+            }
+        }
+        guard !Task.isCancelled else { return false }
+        return saveSongCandidate(
+            enriched,
+            to: presetUID,
+            keepExistingKaraoke: keepExistingKaraoke,
+            assignPresetToJob: jobUID,
+            undoManager: undoManager
+        )
     }
 
     // MARK: - Fix OP/ED Preview & Atomic Apply (Requirements 4 & 5)
@@ -657,7 +751,7 @@ extension AppModel {
 
     /// Collects the dictionary of known words (macOS spellchecker + Show Preset glossary & character names)
     /// on `@MainActor` so off-main `ShowSongFixEngine.preview` calls stay strictly `Sendable`.
-    private func knownDialogueWords(for cues: [SubtitleCue], preset: ShowPreset?) -> Set<String> {
+    func knownDialogueWords(for cues: [SubtitleCue], preset: ShowPreset?) -> Set<String> {
         let texts = cues.map(\.editedText)
         let isKnown = dictionaryCheck(for: texts)
         var words = Set<String>()
@@ -683,7 +777,7 @@ extension AppModel {
         return words
     }
 
-    private func fixCues(for jobUID: UUID) -> [ShowSongFixCue] {
+    func fixCues(for jobUID: UUID) -> [ShowSongFixCue] {
         fetchCues(for: jobUID).filter { !$0.isNoise }.map { cue in
             ShowSongFixCue(
                 id: cue.uid,
@@ -710,7 +804,8 @@ extension AppModel {
         for jobUID: UUID,
         startOffsetMs: Int = 0,
         customStartMs: Int? = nil,
-        includeKaraoke: Bool = false
+        includeKaraoke: Bool = false,
+        audioMatch: ShowSongAudioMatch? = nil
     ) -> ShowSongFixPreview? {
         guard let job = fetchJob(uid: jobUID) else { return nil }
         let preset = seriesPreset(for: job)
@@ -726,22 +821,26 @@ extension AppModel {
             startOffsetMs: startOffsetMs,
             customStartMs: customStartMs,
             includeKaraoke: includeKaraoke,
+            audioMatch: audioMatch,
             existingSongBlockNames: existingBlockNames,
             splitsMorae: karaokePipeline.splitsMorae,
             isKnownWord: { knownWords.contains($0.lowercased()) }
         )
     }
 
-    /// Computes a **Fix OP/ED** preview off `@MainActor`, routing progress strictly through `ActivityCenter`
-    /// with zero live progress state on `AppModel`.
+    /// Computes a **Fix OP/ED** preview off `@MainActor` (audio first, then lyrics, then chapter),
+    /// routing progress strictly through `ActivityCenter` with zero live progress state on `AppModel`.
     func computeFixOPEDPreview(
         song: ShowSong,
         for jobUID: UUID,
         startOffsetMs: Int = 0,
         customStartMs: Int? = nil,
         includeKaraoke: Bool = false,
+        precomputedAudioMatch: ShowSongAudioMatch? = nil,
+        episodeIndex: AcousticEpisodeIndex? = nil,
+        resolveAudio: Bool = true,
         sourcePage: SidebarItem = .sttCompare
-    ) async -> ShowSongFixPreview? {
+    ) async -> (preview: ShowSongFixPreview, episodeIndex: AcousticEpisodeIndex?)? {
         guard let job = fetchJob(uid: jobUID) else { return nil }
         await loadKaraokeSongs(of: jobUID)
         guard !Task.isCancelled else { return nil }
@@ -758,10 +857,33 @@ extension AppModel {
             "Fix OP/ED",
             page: sourcePage,
             jobUID: jobUID,
-            step: "Matching \(song.label)…"
+            step: song.hasAudioSignature && precomputedAudioMatch == nil && resolveAudio
+                ? "Matching \(song.label) by audio…"
+                : "Matching \(song.label)…"
         )
         defer { run.finish() }
 
+        var cachedIndex = episodeIndex
+        var resolvedAudioMatch = precomputedAudioMatch
+        if resolvedAudioMatch == nil, resolveAudio, let sigRecord = song.fullAudioSignature {
+            do {
+                if cachedIndex == nil, let pcm = try await decodeEpisodePCM16k(for: jobUID), !pcm.isEmpty {
+                    run.report("Indexing episode audio…", fraction: 0.35)
+                    cachedIndex = try await AcousticEpisodeIndex.make(samples: pcm)
+                }
+                if let index = cachedIndex {
+                    run.report("Aligning \(song.label) audio…", fraction: 0.70)
+                    resolvedAudioMatch = try await ShowSongAudioMatcher.match(songSignature: sigRecord, in: index)
+                }
+            } catch is CancellationError {
+                return nil
+            } catch {
+                // Fall back gracefully to lyrics / chapter matching if audio decoding fails.
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+
+        let finalAudioMatch = resolvedAudioMatch
         let preview: ShowSongFixPreview? = await BackgroundIO.run {
             guard !Task.isCancelled else { return nil }
             return ShowSongFixEngine.preview(
@@ -772,13 +894,36 @@ extension AppModel {
                 startOffsetMs: startOffsetMs,
                 customStartMs: customStartMs,
                 includeKaraoke: includeKaraoke,
+                audioMatch: finalAudioMatch,
                 existingSongBlockNames: existingBlockNames,
                 splitsMorae: splitsMorae,
                 isKnownWord: { knownWords.contains($0.lowercased()) }
             )
         }
-        guard !Task.isCancelled else { return nil }
-        return preview
+        guard !Task.isCancelled, let preview else { return nil }
+        return (preview, cachedIndex)
+    }
+
+    /// Convenience overload preserving `21m` call sites returning `ShowSongFixPreview?`.
+    func computeFixOPEDPreview(
+        song: ShowSong,
+        for jobUID: UUID,
+        startOffsetMs: Int = 0,
+        customStartMs: Int? = nil,
+        includeKaraoke: Bool = false,
+        sourcePage: SidebarItem = .sttCompare
+    ) async -> ShowSongFixPreview? {
+        await computeFixOPEDPreview(
+            song: song,
+            for: jobUID,
+            startOffsetMs: startOffsetMs,
+            customStartMs: customStartMs,
+            includeKaraoke: includeKaraoke,
+            precomputedAudioMatch: nil,
+            episodeIndex: nil,
+            resolveAudio: true,
+            sourcePage: sourcePage
+        )?.preview
     }
 
     /// Applies a **Fix OP/ED** preview in ONE atomic `⌘Z` step:
@@ -927,7 +1072,7 @@ extension AppModel {
     }
 
     /// Replaces one episode's `ZGMFXKaraokeState` (page document/config/beats) with full undo support.
-    private func applyEpisodeKaraokeState(
+    func applyEpisodeKaraokeState(
         _ next: ZGMFXKaraokeState?,
         restoring previous: ZGMFXKaraokeState?,
         for jobUID: UUID,

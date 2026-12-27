@@ -25,6 +25,9 @@ struct FixOPEDSheetView: View {
     @State private var preview: ShowSongFixPreview?
     @State private var isLoading: Bool = true
     @State private var offsetText: String = "0"
+    @State private var cachedEpisodeIndex: AcousticEpisodeIndex?
+    @State private var cachedAudioMatches: [ThemeSlot: ShowSongAudioMatch] = [:]
+    @State private var resolvedAudioSlots: Set<ThemeSlot> = []
 
     private struct PreviewKey: Equatable {
         let slot: ThemeSlot?
@@ -90,7 +93,7 @@ struct FixOPEDSheetView: View {
             }
             InfoPopoverButton(
                 title: "Fix OP/ED",
-                message: "Matches the song by lyrics first, then by the episode's OP/ED chapter. Review every line to correct, add, remove, and leave untouched before applying.\n\nLocked lines (text or timing), signs, and dialogue overlapping the song are never modified. Turn on With Karaoke to also carry saved syllable timings, animations, and Song Blocks snapped cleanly to centiseconds. Everything applies in one ⌘Z step."
+                message: "Matches the song by audio first (targeting <= 10 ms fine alignment), then by lyrics, then by the episode's OP/ED chapter. Shortened or extended versions match in sections and list any omitted sections clearly.\n\nLocked lines (text or timing), signs, and dialogue overlapping the song are never modified. Turn on With Karaoke to also carry saved syllable timings, animations, and Song Blocks snapped cleanly to centiseconds. Everything applies in one ⌘Z step."
             )
         }
         .gridProbe("fix-oped-header", area: "fix-oped-sheet")
@@ -234,28 +237,64 @@ struct FixOPEDSheetView: View {
 
     @ViewBuilder
     private func matchBadge(_ basis: ShowSongFixPreview.MatchBasis) -> some View {
-        switch basis {
-        case .lyrics(_, let matched, let isCertain):
-            StatusBadge(
-                title: isCertain ? "Matched by Lyrics (\(matched))" : "Check Start · Lyrics (\(matched))",
-                symbol: isCertain ? "checkmark.circle" : "questionmark.circle",
-                tone: isCertain ? .ready : .warning
-            )
-            .help(isCertain ? "Song start matched by lyrics and line rhythm" : "Partial lyric match — check the song start offset before applying")
-        case .chapter(let title):
-            StatusBadge(
-                title: title.isEmpty ? "Matched by Chapter" : "Matched by Chapter · \(title)",
-                symbol: "bookmark.circle",
-                tone: .info
-            )
-            .help("Lyrics did not match, so Fix OP/ED fell back to the episode's OP/ED chapter")
-        case .manual:
-            StatusBadge(
-                title: "Manual Start",
-                symbol: "exclamationmark.triangle",
-                tone: .warning
-            )
-            .help("Neither lyrics nor a chapter matched. Set the start offset or click Selected Line before applying")
+        WrappingRow(spacing: Space.xs) {
+            switch basis {
+            case .audio(let confidence, let fineConfidence, let precision, let matchedSections, let totalSections, let isExtended):
+                let pct = Int((confidence * 100).rounded())
+                let fineNote = fineConfidence.map { " · fine \(Int(($0 * 100).rounded()))%" } ?? ""
+                StatusBadge(
+                    title: "Matched by Audio · \(pct)% · \(precision.label)",
+                    symbol: precision == .exact ? "waveform.circle.fill" : "waveform.circle",
+                    tone: precision == .exact ? .ready : .warning
+                )
+                .help(precision == .exact
+                    ? "Matched by audio (\(pct)%\(fineNote)) with sample-level Exact fine alignment (<= 10 ms)."
+                    : "Matched by audio (\(pct)%\(fineNote)), but fine alignment was low-confidence, ambiguous, or unavailable — using coarse Approximate timing. Check the start offset before applying.")
+
+                if matchedSections < totalSections {
+                    StatusBadge(
+                        title: "\(matchedSections) of \(totalSections) sections",
+                        symbol: "scissors",
+                        tone: .warning
+                    )
+                    .help("Shortened or cut version detected — only lines in the matched sections will be placed.")
+                }
+                if isExtended {
+                    StatusBadge(
+                        title: "Extended",
+                        symbol: "arrow.left.and.right",
+                        tone: .info
+                    )
+                    .help("Extended version detected — sections are aligned independently around the inserted bridge.")
+                }
+
+            case .lyrics(let confidence, let matched, let isCertain):
+                let pct = Int((confidence * 100).rounded())
+                StatusBadge(
+                    title: isCertain ? "Matched by Lyrics · \(pct)% · Approximate" : "Check Start · Lyrics (\(matched)) · Approximate",
+                    symbol: isCertain ? "checkmark.circle" : "questionmark.circle",
+                    tone: isCertain ? .info : .warning
+                )
+                .help(isCertain
+                    ? "Matched by lyrics and line rhythm (\(matched) lines, \(pct)%). Timing precision is Approximate; add an audio signature in Songs for <= 10 ms Exact alignment."
+                    : "Partial lyric match (\(matched) lines, \(pct)%) — check the song start offset before applying.")
+
+            case .chapter(let title):
+                StatusBadge(
+                    title: title.isEmpty ? "Matched by Chapter · Approximate" : "Matched by Chapter · \(title) · Approximate",
+                    symbol: "bookmark.circle",
+                    tone: .info
+                )
+                .help("Audio and lyrics did not match, so Fix OP/ED fell back to the episode's OP/ED chapter (Approximate timing).")
+
+            case .manual:
+                StatusBadge(
+                    title: "Manual Start · Approximate",
+                    symbol: "exclamationmark.triangle",
+                    tone: .warning
+                )
+                .help("Neither audio, lyrics, nor a chapter matched. Set the start offset or click Selected Line before applying.")
+            }
         }
     }
 
@@ -283,6 +322,13 @@ struct FixOPEDSheetView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.md) {
+                            if !preview.omittedSections.isEmpty {
+                                changeGroup("Omitted Sections (\(preview.omittedSections.count))", symbol: "scissors", tone: .warning) {
+                                    ForEach(preview.omittedSections) { sec in
+                                        omittedSectionRow(sec)
+                                    }
+                                }
+                            }
                             if !preview.corrections.isEmpty {
                                 changeGroup("Correct (\(preview.corrections.count))", symbol: "pencil.circle", tone: .warning) {
                                     ForEach(preview.corrections) { item in
@@ -331,6 +377,13 @@ struct FixOPEDSheetView: View {
             StatusBadge(title: "\(preview.additions.count) add", symbol: "plus", tone: preview.additions.isEmpty ? .neutral : .ready)
             StatusBadge(title: "\(preview.removals.count) remove", symbol: "minus", tone: preview.removals.isEmpty ? .neutral : .error)
             StatusBadge(title: "\(preview.untouched.count) untouched", symbol: "shield", tone: .neutral)
+            if !preview.omittedSections.isEmpty {
+                StatusBadge(
+                    title: "\(preview.omittedSections.count) omitted \(preview.omittedSections.count == 1 ? "section" : "sections")",
+                    symbol: "scissors",
+                    tone: .warning
+                )
+            }
             if preview.includeKaraoke {
                 StatusBadge(title: "With Karaoke (cs-snapped)", symbol: "music.mic", tone: .karaoke)
             }
@@ -354,6 +407,30 @@ struct FixOPEDSheetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Surface.logBackground, in: shape)
         .overlay(shape.strokeBorder(Surface.hairline, lineWidth: 1))
+    }
+
+    private func omittedSectionRow(_ sec: ShowSongFixPreview.OmittedSection) -> some View {
+        VStack(alignment: .leading, spacing: 2) { // grid: ok tight section summary row
+            HStack(spacing: Space.sm) {
+                Text("Section \(sec.sectionIndex + 1) of \(sec.totalSections)")
+                    .font(.caption.weight(.semibold))
+                Text("\(ChapterMetadataEngine.formatTimestampMs(sec.startMs))–\(ChapterMetadataEngine.formatTimestampMs(sec.endMs))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Space.xs)
+                Text("\(sec.omittedLineCount) \(sec.omittedLineCount == 1 ? "line" : "lines") not placed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let first = sec.omittedLineTexts.first {
+                let extra = sec.omittedLineTexts.count > 1 ? " (+\(sec.omittedLineTexts.count - 1) more)" : ""
+                Text("\(first)\(extra)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
     }
 
     private func correctionRow(_ item: ShowSongFixPreview.Correction) -> some View {
@@ -506,6 +583,10 @@ struct FixOPEDSheetView: View {
         guard let preset = model.fetchPresets().first(where: { $0.uid == request.presetUID }) else { return }
         let catalog = await model.loadShowSongCatalog(for: preset)
         guard !Task.isCancelled else { return }
+        if let initialMatch = request.initialAudioMatch {
+            cachedAudioMatches[initialMatch.slot] = initialMatch
+            resolvedAudioSlots.insert(initialMatch.slot)
+        }
         let usable = catalog.songs.filter { $0.hasTimedLines || $0.hasLyrics || $0.hasSavedKaraoke }
         songs = usable
         if let requested = request.initialSlot, usable.contains(where: { $0.slot == requested }) {
@@ -529,16 +610,33 @@ struct FixOPEDSheetView: View {
         }
         isLoading = true
         defer { isLoading = false }
-        let computed = await model.computeFixOPEDPreview(
+        let alreadyResolved = resolvedAudioSlots.contains(song.slot)
+        let result = await model.computeFixOPEDPreview(
             song: song,
             for: request.jobUID,
             startOffsetMs: startOffsetMs,
             customStartMs: customStartMs,
             includeKaraoke: includeKaraoke,
+            precomputedAudioMatch: cachedAudioMatches[song.slot],
+            episodeIndex: cachedEpisodeIndex,
+            resolveAudio: !alreadyResolved,
             sourcePage: request.sourcePage
         )
         guard !Task.isCancelled else { return }
-        preview = computed
+        if let result {
+            if let index = result.episodeIndex {
+                cachedEpisodeIndex = index
+            }
+            if !alreadyResolved {
+                resolvedAudioSlots.insert(song.slot)
+                if let audioMatch = result.preview.audioMatch {
+                    cachedAudioMatches[song.slot] = audioMatch
+                }
+            }
+            preview = result.preview
+        } else {
+            preview = nil
+        }
     }
 
     private func apply() {

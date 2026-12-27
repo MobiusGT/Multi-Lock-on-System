@@ -46,6 +46,8 @@ struct SaveToSongsSheetView: View {
     @State private var keepExistingKaraoke = true
     @State private var catalog = ShowSongCatalog.Result()
     @State private var hasInitializedFields = false
+    @State private var hasEpisodeAudio = false
+    @State private var isSaving = false
 
     init(request: SaveToSongsSheetRequest, undoManager: UndoManager?) {
         self.request = request
@@ -82,7 +84,8 @@ struct SaveToSongsSheetView: View {
             artist: existingSong?.artist,
             episodes: EpisodeSpan.parse(episodesText),
             includeKaraoke: includeKaraoke,
-            audioSignature: existingSong?.audioSignature
+            audioSignature: existingSong?.audioSignature,
+            fullAudioSignature: existingSong?.fullAudioSignature
         )
     }
 
@@ -139,6 +142,9 @@ struct SaveToSongsSheetView: View {
         .padding(Space.xl)
         .frame(width: LayoutMetric.sheetWide)
         .gridArea("save-songs-sheet")
+        .task(id: request.jobUID) {
+            hasEpisodeAudio = await model.hasReadableAudio(for: request.jobUID)
+        }
         .task(id: activePreset?.uid) {
             if selectedPresetUID == nil { selectedPresetUID = presets.first?.uid }
             guard let preset = activePreset else { return }
@@ -238,6 +244,15 @@ struct SaveToSongsSheetView: View {
             Toggle("Include saved karaoke timing, style, and Song Block", isOn: $includeKaraoke)
                 .toggleStyle(.checkbox)
                 .help("Store syllable timings, lead-in offsets, 21g Bouncing Guide and Pop-Off settings, and any matching Song Block")
+            Label(
+                hasEpisodeAudio
+                    ? "Audio signature (coarse + fine <= 10 ms alignment) will be captured from episode audio."
+                    : "Episode audio unavailable — you can capture audio later via Add Audio in Songs.",
+                systemImage: hasEpisodeAudio ? "waveform" : "waveform.slash"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -350,7 +365,7 @@ struct SaveToSongsSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(activePreset == nil || candidate == nil)
+            .disabled(activePreset == nil || candidate == nil || isSaving)
             .help(isOccupied
                 ? "Replace \(slot.title) with the changes shown above in one ⌘Z step"
                 : "Store \(slot.title) in this show's Songs library in one ⌘Z step")
@@ -365,15 +380,25 @@ struct SaveToSongsSheetView: View {
     }
 
     private func save() {
-        guard let preset = activePreset, let candidate else { return }
-        if model.saveSongCandidate(
-            candidate,
-            to: preset.uid,
-            keepExistingKaraoke: keepExistingKaraoke,
-            assignPresetToJob: request.jobUID,
-            undoManager: undoManager
-        ) {
-            dismiss()
+        guard !isSaving, let preset = activePreset, let candidate else { return }
+        isSaving = true
+        let source = request.source
+        let jobUID = request.jobUID
+        let presetUID = preset.uid
+        let keepKaraoke = keepExistingKaraoke
+        Task {
+            let ok = await model.saveSongCandidateCapturingAudio(
+                candidate,
+                source: source,
+                from: jobUID,
+                to: presetUID,
+                keepExistingKaraoke: keepKaraoke,
+                undoManager: undoManager
+            )
+            isSaving = false
+            if ok {
+                dismiss()
+            }
         }
     }
 }

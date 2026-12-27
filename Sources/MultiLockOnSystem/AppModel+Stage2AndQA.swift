@@ -56,7 +56,7 @@ extension AppModel {
 
         if let cachedOCR = prepared.ocr {
             applyStage2Outputs(cachedOCR, to: job, stage1Cues: prepared.stage1 ?? [])
-            if !isBatchRunning { autoApplySeasonThemes(to: jobUID) }
+            if !isBatchRunning { handlePostExtractionSongDetection(for: jobUID) }
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2 cache (\(cachedOCR.count) cues)"
             try? container.mainContext.save()
@@ -345,7 +345,7 @@ extension AppModel {
         try? container.mainContext.save()
         cacheRevision &+= 1
         syncMenuState()
-        if !isBatchRunning, job.status == .completed { autoApplySeasonThemes(to: jobUID) }
+        if !isBatchRunning, job.status == .completed { handlePostExtractionSongDetection(for: jobUID) }
     }
 
     /// Publish only the rows in this checkpoint. Coalescing, classification
