@@ -1054,3 +1054,93 @@ def test_stage3_moss_speaker_tag_normalization_and_pipeline_injection(tmp_path: 
         or json.dumps({"verdicts": [{"row_id": "r1", "recommended_track": 1, "confidence": "high", "mistranslation_tracks": [2], "rationale": "Matches iku zo."}]}),
     )
     assert '"speaker": "[S01]"' in judge_prompts[0]
+
+
+# MARK: - 20n-QA4 True Variable Per-Syllable Alignment & Zero Silent Uniform Fallback
+
+
+def test_qa4_romaji_to_hiragana_and_qwen3_japanese_romaji_alignment() -> None:
+    assert karaoke.romaji_syllable_to_hiragana("sora") == "そら"
+    assert karaoke.romaji_syllable_to_hiragana("shi") == "し"
+    assert karaoke.romaji_syllable_to_hiragana("tsu") == "つ"
+    assert karaoke.romaji_syllable_to_hiragana("kya") == "きゃ"
+    assert karaoke.romaji_syllable_to_hiragana("matte") == "まって"
+    assert karaoke.romaji_syllable_to_hiragana("matchi") == "まっち"
+    assert karaoke.romaji_syllable_to_hiragana("shin'ai") == "しんあい"
+    assert karaoke.romaji_syllable_to_hiragana("tōkyō") == "とうきょう"
+    assert karaoke.romaji_syllable_to_hiragana("hello") == "hello"
+
+    # Capture exact prompt text fed into Qwen3-ForcedAligner for Japanese Romaji syllables
+    seen_texts: list[str] = []
+
+    class _CapturingTokenizer(_FakeQwen3Tokenizer):
+        def encode(self, text: str, return_tensors: str = "np", add_special_tokens: bool = False) -> np.ndarray:
+            seen_texts.append(text)
+            return super().encode(text, return_tensors=return_tensors, add_special_tokens=add_special_tokens)
+
+    # Non-uniform syllable grid (80 ms classes):
+    # "so" = 2..4 (160 ms), "ra" = 4..6 (160 ms), "ni" = 10..26 (1280 ms held note + rest!), "to" = 26..29 (240 ms)
+    model = _FakeQwen3Aligner([2, 4, 4, 6, 10, 26, 26, 29], peak_logit=10.0)
+    model._tokenizer = _CapturingTokenizer()
+
+    spans, warnings = align_slice_with_qwen3(
+        model,
+        np.zeros(64_000, dtype=np.float32),
+        ["so", "ra", "ni", "to"],
+        slice_start_seconds=10.0,
+        line_start_seconds=10.0,
+        line_end_seconds=13.0,
+        language="ja",
+    )
+    assert not warnings
+    # Internal aligner prompt received native Hiragana targets instead of raw split Romaji!
+    assert len(seen_texts) == 1
+    assert "そ<timestamp><timestamp>ら<timestamp><timestamp>に<timestamp><timestamp>と" in seen_texts[0]
+    # Returned display text stays verbatim Romaji, with genuinely variable durations (NOT constant rate!)
+    assert [s["text"] for s in spans] == ["so", "ra", "ni", "to"]
+    durations = [round(s["endSeconds"] - s["startSeconds"], 3) for s in spans]
+    assert durations == [0.16, 0.16, 1.28, 0.24]
+    assert durations[2] > durations[0] * 5.0, "Held syllable must be much longer than rapid cluster"
+
+
+def test_qa4_ctc_aligner_refuses_silent_uniform_fallback_and_missing_model_fails_loudly(tmp_path: Path) -> None:
+    # 1. Zero alignable characters raises KaraokeError (never silently fabricates uniform timing!)
+    lp = _synthetic_ctc_log_probs(60, [(5, 10, MMS_VOCAB["a"])])
+    with pytest.raises(karaoke.KaraokeError, match="no alignable Romaji"):
+        ctc_forced_align_syllables(
+            lp,
+            ["♪", "…"],
+            [[], []],
+            slice_start_seconds=0.0,
+            line_start_seconds=0.0,
+            line_end_seconds=2.0,
+            blank_id=MMS_BLANK_TOKEN_ID,
+        )
+
+    # 2. Audio slice too short for target tokens raises KaraokeError (never silently distributes uniformly!)
+    short_lp = _synthetic_ctc_log_probs(3, [(0, 1, MMS_VOCAB["k"])])
+    with pytest.raises(karaoke.KaraokeError, match="too short"):
+        ctc_forced_align_syllables(
+            short_lp,
+            ["so", "ra", "ni", "hi", "bi", "ku"],
+            [syllable_to_mms_tokens(s) for s in ["so", "ra", "ni", "hi", "bi", "ku"]],
+            slice_start_seconds=0.0,
+            line_start_seconds=0.0,
+            line_end_seconds=2.0,
+            blank_id=MMS_BLANK_TOKEN_ID,
+        )
+
+    # 3. Missing aligner model on disk fails loudly instead of falling back silently
+    audio_wav = _make_stereo_wav(tmp_path / "song.wav", duration_s=3.0)
+    with pytest.raises(karaoke.KaraokeError, match="Download it in Settings > Dependencies"):
+        run_align_karaoke_syllables(
+            {
+                "audioPath": str(audio_wav),
+                "startMs": 500,
+                "endMs": 2_500,
+                "text": "sora ni",
+                "syllables": ["so", "ra", "ni"],
+                "model": str(tmp_path / "nonexistent-aligner-model"),
+                "language": "ja",
+            }
+        )

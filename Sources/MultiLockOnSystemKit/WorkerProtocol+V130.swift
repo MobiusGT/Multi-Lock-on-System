@@ -45,12 +45,16 @@ public enum KaraokeAlignerModel: String, CaseIterable, Codable, Identifiable, Se
         }
     }
 
-    /// - Parameter language: Of the song, as in `ja` or `jpn`. Nil goes by the text alone.
+    /// - Parameter language: Of the song, as in `ja` or `jpn`. Nil or `"auto"` goes by the text alone.
     public static func recommended(for text: String, language: String? = nil) -> Self {
-        let code = language.map { AudioTrackExtractor.whisperLanguageCode(for: $0).lowercased() }
-        if let code, !code.isEmpty, code != "ja", code != "auto" { return .qwen3 }
-        let isKana = text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
-        return isKana || code == "ja" ? .mmsKaraokeJapanese : .qwen3
+        let rawLang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let isAutoOrEmpty = rawLang.isEmpty || rawLang == "auto" || rawLang == "und"
+        let code = isAutoOrEmpty ? "" : AudioTrackExtractor.whisperLanguageCode(for: rawLang).lowercased()
+        if !code.isEmpty, code != "ja" { return .qwen3 }
+        let isJapaneseScript = text.unicodeScalars.contains {
+            (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value)
+        }
+        return isJapaneseScript || code == "ja" || KaraokeCueImport.isRomaji(text) ? .mmsKaraokeJapanese : .qwen3
     }
 }
 
@@ -173,12 +177,26 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     /// How long each syllable is on, in hundredths of a second, and how long the line waits for the first one. A pause after a
     /// syllable counts as part of it, so the next one starts when it is sung.
     ///
+    /// Rejects silent uniform-fallback or all-zero-confidence degenerate responses rather than presenting fake timings as aligned.
+    ///
     /// - Parameters:
     ///   - count: How many syllables were asked for.
     ///   - startMs: Of the line, in the time of the audio file.
     public func timing(of count: Int, startMs: Int, endMs: Int) throws -> (leadCs: Int, durations: [Int]) {
         guard count > 0, syllables.count == count, syllables.enumerated().allSatisfy({ $1.index == nil || $1.index == $0 }) else {
             throw KaraokeSyllableAlignmentError.unusable("The aligner returned \(syllables.count) of \(count) syllables.")
+        }
+        if let fallbackWarning = warnings?.first(where: {
+            $0.localizedCaseInsensitiveContains("uniformly")
+                || $0.localizedCaseInsensitiveContains("fallback")
+                || $0.localizedCaseInsensitiveContains("failed")
+        }) {
+            throw KaraokeSyllableAlignmentError.unusable(fallbackWarning)
+        }
+        let ratedSpans = syllables.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let explicitConfidences = ratedSpans.compactMap(\.confidence).filter(\.isFinite)
+        if !explicitConfidences.isEmpty, explicitConfidences.count == ratedSpans.count, explicitConfidences.allSatisfy({ $0 <= 0.0 }) {
+            throw KaraokeSyllableAlignmentError.unusable("The forced aligner returned zero-confidence timings for every syllable.")
         }
         let first = max(0, startMs) / 10, last = max(first, endMs / 10)
         var starts: [Int] = []

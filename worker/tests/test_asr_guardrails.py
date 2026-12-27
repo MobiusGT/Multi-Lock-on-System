@@ -17,7 +17,7 @@ from multi_lock_on_system_worker.stage15_stt import (
     JAPANESE_DEFAULT_MLX_MODEL,
     KOTOBA_V22_REPO,
     MOSS_DIARIZE_REPO,
-    QWEN3_ASR_ANIME_REPO,
+    QWEN3_ASR_MLX_REPO,
     Stage15ProviderError,
     normalize_moss_output_headers,
     parse_moss_transcript,
@@ -65,11 +65,17 @@ def test_japanese_default_is_kotoba_v22_and_guardrails_match_model_cards() -> No
     assert anime["no_repeat_ngram_size"] is None
     assert anime["condition_on_previous_text"] is False
 
-    qwen3 = resolve_model_guardrails(QWEN3_ASR_ANIME_REPO, "mlxWhisper")
-    assert qwen3["backend"] == "qwen3_asr_hf"
+    qwen3 = resolve_model_guardrails(QWEN3_ASR_MLX_REPO, "mlxWhisper")
+    assert qwen3["backend"] == "qwen3_asr_mlx"
     assert qwen3["forces_vad"] is True
     assert qwen3["max_vad_seconds"] == 28
-    assert qwen3["requires_trust_remote_code"] is True
+    assert qwen3["requires_trust_remote_code"] is False
+    assert qwen3["per_cue_slicing"] is True
+
+    # Retired non-MLX HF ID migrates seamlessly to MLX without trust_remote_code
+    qwen3_legacy = resolve_model_guardrails("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "mlxWhisper")
+    assert qwen3_legacy["backend"] == "qwen3_asr_mlx"
+    assert qwen3_legacy["requires_trust_remote_code"] is False
 
     haas_mlx = resolve_model_guardrails(HAAS_MLX_REPO, "mlxWhisper")
     assert haas_mlx["backend"] == "haas_mlx"

@@ -18,7 +18,11 @@ struct DependenciesSettings: View {
     @State private var showsOverBudgetModels = false
     @State private var collapsedRoles: Set<LocalModelRole> = []
     static let overBudgetModelsID = "over-budget-models"
-    static let sectionIDs = Set(LocalModelRole.allCases.map(\.sectionID) + [WiredLimitPanel.id])
+    static let sectionIDs = Set(
+        LocalModelRole.allCases.map(\.sectionID)
+            + KaraokeModelStep.allCases.map(\.sectionID)
+            + [WiredLimitPanel.id]
+    )
 
     var body: some View {
         @Bindable var deps = model.dependencies
@@ -375,7 +379,32 @@ struct DependenciesSettings: View {
                     get: { !collapsedRoles.contains(group.role) },
                     set: { if $0 { collapsedRoles.remove(group.role) } else { collapsedRoles.insert(group.role) } }
                 )) {
-                    ForEach(group.models) { modelRow($0) }
+                    if group.role == .karaokeAndVocalAudio {
+                        ForEach(group.karaokeSubgroups) { subgroup in
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                HStack(spacing: Space.sm) {
+                                    Text(subgroup.step.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(subgroup.downloadedCount) of \(subgroup.models.count) downloaded")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(subgroup.step.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Surface.quietText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.top, Space.xs)
+                            .id(subgroup.step.sectionID)
+
+                            ForEach(subgroup.models) { modelRow($0) }
+                        }
+                    } else {
+                        ForEach(group.models) { modelRow($0) }
+                    }
                     if let footer = footer(for: group.role) {
                         Text(footer).font(.caption).foregroundStyle(.secondary)
                     }
@@ -391,7 +420,9 @@ struct DependenciesSettings: View {
                 }
                 .id(group.role.sectionID)
                 .onChange(of: model.settingsScrollTarget) { _, target in
-                    if target == group.role.sectionID || group.models.contains(where: { $0.id == target }) {
+                    let matchesKaraokeStep = group.role == .karaokeAndVocalAudio
+                        && KaraokeModelStep.allCases.contains { $0.sectionID == target }
+                    if target == group.role.sectionID || matchesKaraokeStep || group.models.contains(where: { $0.id == target }) {
                         collapsedRoles.remove(group.role)
                     }
                 }
@@ -597,7 +628,7 @@ struct DependenciesSettings: View {
 
     private func workerExtraHelp(_ extra: WorkerExtra) -> String {
         switch extra {
-        case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba and the Transformers version of Qwen3-ASR"
+        case .audioHF: "Install Transformers, PyTorch and Accelerate for Kotoba Whisper"
         case .audioHaas: "Install haas-mlx for local Haas transcription with Python 3.12 or later"
         case .diarization: "Install PyTorch and Transformers, then download WavLM Base Plus SV in Local Model Cache"
         case .audio: "Install mlx-whisper and mlx-audio for Stage 1.5 with Whisper, Anime Whisper, Qwen3-ASR and MOSS on the GPU"

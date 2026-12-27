@@ -118,4 +118,223 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         payload.compareRawAndDry = activelyComparesRawAndDry ? true : nil
         payload.vocalCacheDir = isolatesVocals ? vocalCacheDirectory?.path : nil
     }
+
+    /// Evaluates every active step in this Karaoke Pipeline against downloaded local models and tools
+    /// so Settings → Karaoke Pipeline and Auto-Time Syllables can surface exact missing-item warnings.
+    public func readiness(
+        statuses: [LocalModelStatus],
+        downloadingModelID: String? = nil,
+        hasWorkerVenv: Bool = true,
+        installedExtras: Set<WorkerExtra> = [.audio],
+        hasFFmpeg: Bool = true
+    ) -> KaraokePipelineReadiness {
+        func lookup(_ repoID: String) -> (spec: LocalModelSpec?, status: LocalModelStatus?) {
+            let status = statuses.first { $0.spec.repoID.caseInsensitiveCompare(repoID) == .orderedSame }
+            let spec = status?.spec ?? LocalModelSpec.catalog.first { $0.repoID.caseInsensitiveCompare(repoID) == .orderedSame }
+            return (spec, status)
+        }
+
+        func checkModel(
+            repoID: String,
+            fallbackName: String,
+            step: KaraokeModelStep,
+            impact: String
+        ) -> (KaraokePipelineStepStatus, KaraokePipelineMissingItem?) {
+            let (spec, status) = lookup(repoID)
+            let name = spec?.displayName ?? fallbackName
+            let isDownloading = spec != nil && spec?.id == downloadingModelID
+            if let status, status.presence == .verified, !isDownloading {
+                return (.ready("Downloaded"), nil)
+            }
+            let isIncomplete = isDownloading || status?.presence == .incomplete
+            let badgeText = isDownloading ? "Downloading…" : (isIncomplete ? "Incomplete" : "Not Downloaded")
+            let item = KaraokePipelineMissingItem(
+                id: "model-\(spec?.id ?? repoID)",
+                stepTitle: step.title,
+                name: name,
+                repoID: repoID,
+                specID: spec?.id,
+                isIncomplete: isIncomplete,
+                impact: impact,
+                requiresWorkerExtra: nil,
+                requiresFFmpeg: false,
+                scrollTarget: spec?.id ?? step.sectionID
+            )
+            return (isIncomplete ? .incomplete(badgeText) : .missing(badgeText), item)
+        }
+
+        var missing: [KaraokePipelineMissingItem] = []
+
+        let vocalStatus: KaraokePipelineStepStatus
+        if let repo = vocalIsolation.repository {
+            let (status, item) = checkModel(
+                repoID: repo,
+                fallbackName: vocalIsolation.title,
+                step: .vocalSeparation,
+                impact: "Vocal Isolation cannot run without \(vocalIsolation.title); switch to Off / Raw Mix or download it first."
+            )
+            vocalStatus = status
+            if let item { missing.append(item) }
+        } else {
+            vocalStatus = .notUsed
+        }
+
+        let dereverbStatus: KaraokePipelineStepStatus
+        if let dereverb = activeDereverb {
+            let (status, item) = checkModel(
+                repoID: dereverb.rawValue,
+                fallbackName: dereverb.title,
+                step: .dereverb,
+                impact: "Vocal De-Reverb cannot run without \(dereverb.title); turn off De-Reverb or download it first."
+            )
+            dereverbStatus = status
+            if let item { missing.append(item) }
+        } else {
+            dereverbStatus = .notUsed
+        }
+
+        let alignerName = LocalModelSpec.catalog.first { $0.repoID == aligner.rawValue }?.displayName ?? aligner.title
+        let (alignerStatus, alignerItem) = checkModel(
+            repoID: aligner.rawValue,
+            fallbackName: alignerName,
+            step: .forcedAlignment,
+            impact: "Syllable forced alignment cannot run without \(alignerName); Auto-Time Syllables cannot time lyrics."
+        )
+        if let alignerItem { missing.append(alignerItem) }
+
+        var runtimeMissing: [KaraokePipelineMissingItem] = []
+        if !hasWorkerVenv || !installedExtras.contains(.audio) {
+            runtimeMissing.append(
+                KaraokePipelineMissingItem(
+                    id: "runtime-audio-extra",
+                    stepTitle: "Python Worker Runtime",
+                    name: "Python Worker + Audio STT extra (mlx-audio)",
+                    repoID: nil,
+                    specID: nil,
+                    isIncomplete: false,
+                    impact: "Forced alignment and MLX vocal separation require the Python worker with the Audio extra installed.",
+                    requiresWorkerExtra: .audio,
+                    requiresFFmpeg: false,
+                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID
+                )
+            )
+        }
+        if !hasFFmpeg {
+            runtimeMissing.append(
+                KaraokePipelineMissingItem(
+                    id: "runtime-ffmpeg",
+                    stepTitle: "External Tool",
+                    name: "FFmpeg",
+                    repoID: nil,
+                    specID: nil,
+                    isIncomplete: false,
+                    impact: "FFmpeg is required to extract audio clips from video files when no cached WAV exists.",
+                    requiresWorkerExtra: nil,
+                    requiresFFmpeg: true,
+                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID
+                )
+            )
+        }
+        missing.append(contentsOf: runtimeMissing)
+
+        let runtimeStatus: KaraokePipelineStepStatus = runtimeMissing.isEmpty
+            ? .ready("Ready")
+            : .missing(runtimeMissing.map(\.name).joined(separator: ", "))
+
+        return KaraokePipelineReadiness(
+            vocalIsolation: vocalStatus,
+            dereverb: dereverbStatus,
+            aligner: alignerStatus,
+            runtime: runtimeStatus,
+            missingItems: missing
+        )
+    }
+}
+
+/// Availability status for one Karaoke Pipeline step.
+public enum KaraokePipelineStepStatus: Equatable, Sendable {
+    case notUsed
+    case ready(String)
+    case incomplete(String)
+    case missing(String)
+
+    public var isReady: Bool {
+        switch self {
+        case .notUsed, .ready: true
+        case .incomplete, .missing: false
+        }
+    }
+
+    public var badgeTitle: String? {
+        switch self {
+        case .notUsed: nil
+        case .ready(let title), .incomplete(let title), .missing(let title): title
+        }
+    }
+}
+
+/// One missing or incomplete model, worker extra, or tool required by the active Karaoke Pipeline.
+public struct KaraokePipelineMissingItem: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var stepTitle: String
+    public var name: String
+    public var repoID: String?
+    public var specID: String?
+    public var isIncomplete: Bool
+    public var impact: String
+    public var requiresWorkerExtra: WorkerExtra?
+    public var requiresFFmpeg: Bool
+    public var scrollTarget: String
+
+    public init(
+        id: String,
+        stepTitle: String,
+        name: String,
+        repoID: String? = nil,
+        specID: String? = nil,
+        isIncomplete: Bool = false,
+        impact: String,
+        requiresWorkerExtra: WorkerExtra? = nil,
+        requiresFFmpeg: Bool = false,
+        scrollTarget: String
+    ) {
+        self.id = id
+        self.stepTitle = stepTitle
+        self.name = name
+        self.repoID = repoID
+        self.specID = specID
+        self.isIncomplete = isIncomplete
+        self.impact = impact
+        self.requiresWorkerExtra = requiresWorkerExtra
+        self.requiresFFmpeg = requiresFFmpeg
+        self.scrollTarget = scrollTarget
+    }
+}
+
+/// Aggregated readiness snapshot across all selected Karaoke Pipeline steps.
+public struct KaraokePipelineReadiness: Equatable, Sendable {
+    public var vocalIsolation: KaraokePipelineStepStatus
+    public var dereverb: KaraokePipelineStepStatus
+    public var aligner: KaraokePipelineStepStatus
+    public var runtime: KaraokePipelineStepStatus
+    public var missingItems: [KaraokePipelineMissingItem]
+
+    public var isReady: Bool { missingItems.isEmpty }
+    public var missingModels: [KaraokePipelineMissingItem] { missingItems.filter { $0.repoID != nil } }
+
+    public var summaryHeadline: String {
+        let count = missingItems.count
+        if count == 0 { return "All Karaoke Pipeline components are ready" }
+        return count == 1
+            ? "1 Karaoke Pipeline component is missing"
+            : "\(count) Karaoke Pipeline components are missing"
+    }
+
+    /// Plain-text error explanation when Auto-Time Syllables cannot run due to missing models or tools.
+    public var blockingErrorDescription: String? {
+        guard !missingItems.isEmpty else { return nil }
+        let names = missingItems.map(\.name).joined(separator: ", ")
+        let firstImpact = missingItems[0].impact
+        return "Missing Karaoke Pipeline requirement(s): \(names). \(firstImpact) Download or install them in Settings → Dependencies → Karaoke Models."
+    }
 }

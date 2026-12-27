@@ -132,7 +132,14 @@ extension AppModel {
 
         let jobCues = fetchCues(for: job.uid).filter { !$0.isNoise && $0.endMs > $0.startMs }
         let subtitleCues: [WorkerSubtitleCueSpan] = if !jobCues.isEmpty {
-            jobCues.map { WorkerSubtitleCueSpan(cueID: $0.uid.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
+            jobCues.map {
+                WorkerSubtitleCueSpan(
+                    cueID: $0.uid.uuidString,
+                    startMs: $0.startMs,
+                    endMs: $0.endMs,
+                    isMusic: ($0.song.section != .none || $0.song.isKaraoke) ? true : nil
+                )
+            }
         } else if let stage1 = prepared.stage1, !stage1.isEmpty {
             stage1.filter { $0.endMs > $0.startMs }.map { WorkerSubtitleCueSpan(cueID: $0.id.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
         } else {
@@ -294,7 +301,14 @@ extension AppModel {
         guard !cues.isEmpty else { return }
         let activeSpans = cues
             .filter { !$0.isNoise && $0.endMs > $0.startMs }
-            .map { WorkerSubtitleCueSpan(cueID: $0.uid.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
+            .map {
+                WorkerSubtitleCueSpan(
+                    cueID: $0.uid.uuidString,
+                    startMs: $0.startMs,
+                    endMs: $0.endMs,
+                    isMusic: ($0.song.section != .none || $0.song.isKaraoke) ? true : nil
+                )
+            }
         let durationMs = job.durationSeconds > 0 ? Int((job.durationSeconds * 1_000.0).rounded()) : nil
         let alignedByID = Stage15SubtitleWindowAligner.align(
             cues: activeSpans,

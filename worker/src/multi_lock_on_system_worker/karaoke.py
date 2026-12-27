@@ -21,7 +21,7 @@ import unicodedata
 
 import numpy as np
 
-from multi_lock_on_system_worker.hepburn import SegmentedLine, romanization_backend, segment_syllables
+from multi_lock_on_system_worker.hepburn import SegmentedLine, normalize_ascii_hepburn, romanization_backend, segment_syllables
 from multi_lock_on_system_worker.memory import (
     MemoryReleaseReport,
     reclaim_mlx_memory,
@@ -588,12 +588,98 @@ MMS_VOCAB: dict[str, int] = {
 QWEN3_TIMESTAMP_TOKEN_ID = 151705
 QWEN3_TIMESTAMP_SEGMENT_MS = 80.0
 QWEN3_MAX_WINDOW_SECONDS = 300.0
-ALIGN_SLICE_PAD_MS = 1_500
+# Tight 350 ms onset/release pad prevents neighboring anime OP/ED lines (often 200-500 ms away)
+# from bleeding into the current line's acoustic forced-alignment window.
+ALIGN_SLICE_PAD_MS = 350
 COMPARE_TIE_EPSILON = 0.02
 
 _HAS_JAPANESE_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]")
 _NON_MMS_CHARS_RE = re.compile(r"[^a-z']")
 _MULTI_SPACE_RE = re.compile(r" +")
+_LATIN_ONLY_RE = re.compile(r"^[a-zA-Z'’\-]+$")
+
+_ROMAJI_TO_HIRAGANA: tuple[tuple[str, str], ...] = (
+    # 3-letter palatalized / special Hepburn syllables first (longest match)
+    ("kya", "きゃ"), ("kyu", "きゅ"), ("kyo", "きょ"),
+    ("gya", "ぎゃ"), ("gyu", "ぎゅ"), ("gyo", "ぎょ"),
+    ("sha", "しゃ"), ("shu", "しゅ"), ("sho", "しょ"),
+    ("sya", "しゃ"), ("syu", "しゅ"), ("syo", "しょ"),
+    ("cha", "ちゃ"), ("chu", "ちゅ"), ("cho", "ちょ"),
+    ("tya", "ちゃ"), ("tyu", "ちゅ"), ("tyo", "ちょ"),
+    ("nya", "にゃ"), ("nyu", "にゅ"), ("nyo", "にょ"),
+    ("hya", "ひゃ"), ("hyu", "ひゅ"), ("hyo", "ひょ"),
+    ("bya", "びゃ"), ("byu", "びゅ"), ("byo", "びょ"),
+    ("pya", "ぴゃ"), ("pyu", "ぴゅ"), ("pyo", "ぴょ"),
+    ("mya", "みゃ"), ("myu", "みゅ"), ("myo", "みょ"),
+    ("rya", "りゃ"), ("ryu", "りゅ"), ("ryo", "りょ"),
+    ("jya", "じゃ"), ("jyu", "じゅ"), ("jyo", "じょ"),
+    ("dya", "ぢゃ"), ("dyu", "ぢゅ"), ("dyo", "ぢょ"),
+    ("shi", "し"), ("chi", "ち"), ("tsu", "つ"),
+    ("she", "しぇ"), ("che", "ちぇ"), ("tsa", "つぁ"), ("tsi", "つぃ"), ("tse", "つぇ"), ("tso", "つぉ"),
+    # 2-letter syllables
+    ("ja", "じゃ"), ("ju", "じゅ"), ("jo", "じょ"), ("je", "じぇ"),
+    ("fa", "ふぁ"), ("fi", "ふぃ"), ("fe", "ふぇ"), ("fo", "ふぉ"), ("fu", "ふ"),
+    ("va", "ゔぁ"), ("vi", "ゔぃ"), ("vu", "ゔ"), ("ve", "ゔぇ"), ("vo", "ゔぉ"),
+    ("wi", "うぃ"), ("we", "うぇ"), ("wo", "を"), ("wa", "わ"),
+    ("ka", "か"), ("ki", "き"), ("ku", "く"), ("ke", "け"), ("ko", "こ"),
+    ("ga", "が"), ("gi", "ぎ"), ("gu", "ぐ"), ("ge", "げ"), ("go", "ご"),
+    ("sa", "さ"), ("si", "し"), ("su", "す"), ("se", "せ"), ("so", "そ"),
+    ("za", "ざ"), ("zi", "じ"), ("ji", "じ"), ("zu", "ず"), ("ze", "ぜ"), ("zo", "ぞ"),
+    ("ta", "た"), ("ti", "ち"), ("tu", "つ"), ("te", "て"), ("to", "と"),
+    ("da", "だ"), ("di", "ぢ"), ("du", "づ"), ("de", "で"), ("do", "ど"),
+    ("na", "な"), ("ni", "に"), ("nu", "ぬ"), ("ne", "ね"), ("no", "の"),
+    ("ha", "は"), ("hi", "ひ"), ("hu", "ふ"), ("he", "へ"), ("ho", "ほ"),
+    ("ba", "ば"), ("bi", "び"), ("bu", "ぶ"), ("be", "べ"), ("bo", "ぼ"),
+    ("pa", "ぱ"), ("pi", "ぴ"), ("pu", "ぷ"), ("pe", "ぺ"), ("po", "ぽ"),
+    ("ma", "ま"), ("mi", "み"), ("mu", "む"), ("me", "め"), ("mo", "も"),
+    ("ya", "や"), ("yu", "ゆ"), ("yo", "よ"),
+    ("ra", "ら"), ("ri", "り"), ("ru", "る"), ("re", "れ"), ("ro", "ろ"),
+    # 1-letter vowels & syllabic n
+    ("a", "あ"), ("i", "い"), ("u", "う"), ("e", "え"), ("o", "お"),
+    ("n'", "ん"), ("n", "ん"),
+)
+
+
+def romaji_syllable_to_hiragana(text: str) -> str:
+    """Deterministically converts a Latin Hepburn Romaji syllable/word into Hiragana for
+    script-native aligners (`Qwen3-ForcedAligner`), returning the original string unchanged
+    if any part is not valid Japanese Romaji (e.g. English words)."""
+    raw = str(text or "").strip()
+    if not raw or _HAS_JAPANESE_SCRIPT_RE.search(raw):
+        return raw
+    folded = normalize_ascii_hepburn(raw).lower().replace("\u2019", "'").replace("\u2018", "'")
+    if not folded or not _LATIN_ONLY_RE.match(folded):
+        return raw
+
+    out: list[str] = []
+    i = 0
+    n = len(folded)
+    while i < n:
+        ch = folded[i]
+        if ch in ("'", "-"):
+            i += 1
+            continue
+        # Handle Hepburn `tch` -> `っち` geminate
+        if folded.startswith("tch", i):
+            out.append("っ")
+            i += 1
+            continue
+        # Handle doubled consonants (kk, ss, tt, pp, etc., excluding nn/aa/ii/uu/ee/oo)
+        if i + 1 < n and ch == folded[i + 1] and ch not in "aeioun'-":
+            out.append("っ")
+            i += 1
+            continue
+        matched = False
+        for rom, hira in _ROMAJI_TO_HIRAGANA:
+            if folded.startswith(rom, i):
+                # Do not swallow `n` as `ん` if followed by a vowel or `y` without apostrophe (let `na`/`nya` match first, which precedes `n`)
+                out.append(hira)
+                i += len(rom)
+                matched = True
+                break
+        if not matched:
+            return raw
+    return "".join(out) or raw
 
 
 def feat_extract_output_length(num_samples: int) -> int:
@@ -841,40 +927,14 @@ def ctc_forced_align_syllables(
     repeats = sum(1 for a, b in zip(tokens, tokens[1:]) if a == b)
     min_required_frames = num_tokens + repeats
 
-    if num_tokens == 0 or num_frames < min_required_frames:
-        warnings.append(
-            "Audio slice was too short for all target characters; distributed syllable timing uniformly."
-            if num_tokens > 0
-            else "No alignable Romaji characters were found; distributed syllable timing uniformly."
+    if num_tokens == 0:
+        raise KaraokeError(
+            "MMS-300M forced alignment failed: no alignable Romaji or Japanese kana characters were found in this line."
         )
-        non_empty = [i for i, rng in enumerate(syl_ranges) if rng is not None]
-        step = (line_end - line_start) / max(1, len(non_empty) if non_empty else len(syllables))
-        spans: list[dict[str, Any]] = []
-        cursor = line_start
-        for idx, text in enumerate(syllables):
-            if syl_ranges[idx] is None and non_empty:
-                spans.append(
-                    {
-                        "index": idx,
-                        "text": str(text),
-                        "startSeconds": round(cursor, 4),
-                        "endSeconds": round(cursor, 4),
-                        "confidence": 0.0,
-                    }
-                )
-            else:
-                nxt = min(line_end, cursor + step)
-                spans.append(
-                    {
-                        "index": idx,
-                        "text": str(text),
-                        "startSeconds": round(cursor, 4),
-                        "endSeconds": round(nxt, 4),
-                        "confidence": 0.0,
-                    }
-                )
-                cursor = nxt
-        return spans, warnings
+    if num_frames < min_required_frames:
+        raise KaraokeError(
+            f"MMS-300M forced alignment failed: audio slice ({num_frames} frames) is too short for {num_tokens} target characters."
+        )
 
     # Expanded CTC state sequence: even = blank_id (29), odd = tokens[k]
     num_states = 2 * num_tokens + 1
@@ -983,6 +1043,10 @@ def ctc_forced_align_syllables(
         )
         prev_end = clamped_end
 
+    if not any(float(s["endSeconds"]) > float(s["startSeconds"]) for s in spans):
+        raise KaraokeError(
+            "MMS-300M forced alignment failed: could not locate any syllables inside the line's audio span."
+        )
     return spans, warnings
 
 
@@ -1142,12 +1206,14 @@ def align_slice_with_qwen3(
     slice_start_seconds: float,
     line_start_seconds: float,
     line_end_seconds: float,
+    language: str | None = None,
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Direct `Qwen3-ForcedAligner` forward pass bypassing `ForceAlignProcessor.encode_timestamp()`.
 
-    Eliminates uninstalled `nagisa`/`soynlp` imports, preserves 1:1 `payload.syllables` parity,
-    and extracts per-boundary softmax confidence for `compareRawAndDry`.
+    Eliminates uninstalled `nagisa`/`soynlp` imports, converts Japanese Romaji tokens to native
+    Hiragana targets internally (preserving verbatim `payload.syllables` display text), and
+    extracts per-boundary softmax confidence for `compareRawAndDry`.
     """
     warnings: list[str] = []
     line_start = max(0.0, float(line_start_seconds))
@@ -1158,6 +1224,9 @@ def align_slice_with_qwen3(
     if audio_np.shape[0] > max_samples:
         audio_np = audio_np[:max_samples]
         warnings.append("Audio slice exceeded 300 s Qwen3 window limit and was clamped.")
+
+    lang_norm = str(language or "").strip().lower()
+    is_japanese_target = lang_norm in ("ja", "jp", "jpn", "japanese")
 
     non_empty_indices: list[int] = []
     non_empty_units: list[str] = []
@@ -1171,20 +1240,12 @@ def align_slice_with_qwen3(
             .strip()
         )
         if cleaned:
+            unit = romaji_syllable_to_hiragana(cleaned) if is_japanese_target else cleaned
             non_empty_indices.append(idx)
-            non_empty_units.append(cleaned)
+            non_empty_units.append(unit)
 
     if not non_empty_units:
-        return [
-            {
-                "index": idx,
-                "text": str(syl),
-                "startSeconds": round(line_start, 4),
-                "endSeconds": round(line_start, 4),
-                "confidence": 0.0,
-            }
-            for idx, syl in enumerate(syllables)
-        ], warnings
+        raise KaraokeError("Qwen3-ForcedAligner failed: no alignable syllables were provided.")
 
     input_features, feature_attention_mask, num_audio_tokens = model._preprocess_audio(audio_np)
     aligner_input_text = (
@@ -1281,6 +1342,10 @@ def align_slice_with_qwen3(
         )
         prev_end = clamped_e
 
+    if not any(float(s["endSeconds"]) > float(s["startSeconds"]) for s in spans):
+        raise KaraokeError(
+            "Qwen3-ForcedAligner failed: could not locate any syllables inside the line's audio span."
+        )
     return spans, warnings
 
 
@@ -1413,6 +1478,7 @@ def run_align_karaoke_syllables(
                         slice_start_seconds=slice_start_s,
                         line_start_seconds=line_start_s,
                         line_end_seconds=line_end_s,
+                        language=str(payload.get("language") or "") or None,
                         reclaim_fn=reclaim_fn,
                     )
                 return align_slice_with_mms(

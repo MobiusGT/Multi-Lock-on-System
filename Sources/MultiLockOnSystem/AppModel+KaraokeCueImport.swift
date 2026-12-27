@@ -151,11 +151,11 @@ extension AppModel {
     /// Gives the opening or ending in Sub Review the `\k` times of the Karaoke page, in one `⌘Z` step. Locked lines keep theirs.
     @discardableResult
     func writeKaraokeTimingsToCues(undoManager: UndoManager?) -> CueToolResult {
-        let targets = karaokeCueTargets, (tag, style) = newKaraokeLook
+        let targets = karaokeCueTargets, (tag, style) = newKaraokeLook, splitsMorae = karaokePipeline.splitsMorae
         let found = targets.keys.compactMap { fetchCue(uid: $0) }, open = found.filter { $0.cueLocks.canMutateText && !$0.cueLocks.isTimingLocked }
         let changed = changeCues(Set(open.map(\.uid)), name: "Write Karaoke Timings", undoManager: undoManager) { cue in
             guard !cue.isNoise, !cue.isDualSpeaker, let line = targets[cue.uid], let timed = KaraokeCueImport.karaoke(
-                for: cue.editedText, startMs: cue.startMs, endMs: cue.endMs, from: line, tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
+                for: cue.editedText, startMs: cue.startMs, endMs: cue.endMs, from: line, tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style, splitsMorae: splitsMorae
             ) else { return }
             cue.karaoke = timed.following(cue.karaoke?.sound ?? knownKaraokeSound(of: cue))
         }.changed

@@ -6,7 +6,6 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
     case mlxWhisper = "mlx_whisper"
     case transformersWhisper = "transformers_whisper"
     case qwen3ASRMLX = "qwen3_asr_mlx"
-    case qwen3ASRHF = "qwen3_asr_hf"
     case haasMLX = "haas_mlx"
     case mossDiarizeMLX = "moss_diarize_mlx"
     case whisperCpp = "whisper_cpp"
@@ -21,7 +20,6 @@ public enum ASRWorkerBackend: String, CaseIterable, Codable, Sendable {
         case .mlxWhisper: "MLX Whisper"
         case .transformersWhisper: "Transformers Whisper (MPS)"
         case .qwen3ASRMLX: "MLX Qwen3-ASR"
-        case .qwen3ASRHF: "Transformers Qwen3-ASR (MPS)"
         case .haasMLX: "haas-mlx (Apple Silicon)"
         case .mossDiarizeMLX: "MLX MOSS Diarize"
         case .whisperCpp: "whisper.cpp"
@@ -97,6 +95,15 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
         default: false
         }
     }
+    /// True for chunk-level / non-word-timestamped local ASR backends (Qwen3-ASR MLX, Anime Whisper MLX, Haas MLX)
+    /// that must slice Stage 1.5 audio strictly per subtitle cue (1:1) rather than merging multi-cue windows.
+    public var requiresPerCueSlicing: Bool {
+        switch preferredBackend {
+        case .qwen3ASRMLX, .haasMLX: true
+        case .mlxWhisper: modelFamilyID == "anime-whisper"
+        default: false
+        }
+    }
     public var forbidsInitialPrompt: Bool { blocksInitialPrompt }
     private var descriptor: HostedModelDescriptor {
         HostedModelDescriptor(id: modelFamilyID, local: preferredBackend != .geminiTranscribe && preferredBackend != .openAITranscribe)
@@ -156,12 +163,27 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
     public static let whisperLargeV3TurboRepoID = "mlx-community/whisper-large-v3-turbo"
     public static let animeWhisperRepoID = "mobiusNT/anime-whisper-mlx"
     public static let qwen3ASRMLXRepoID = "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"
-    public static let qwen3ASRAnimeRepoID = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
+    /// Retired non-MLX Transformers repo ID kept internal solely for automatic preference migration.
+    package static let retiredQwen3ASRHFRepoID = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
     public static let haasMLXRepoID = "mrjnzzz/Haas-ja-v1.0-mlx"
     public static let haasOfficialCUDARepoID = "third-intelligence/Haas-ja-v1.0"
     public static let mossDiarizeRepoID = "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"
     /// What a server on the network serves. It runs the PyTorch or GGUF weights, not those for MLX.
     public static let mossDiarizeServerModelID = "jaykwok/MOSS-Transcribe-Diarize-JA-Anime"
+
+    /// Migrates retired local speech model IDs (such as the removed non-MLX Transformers Qwen3-ASR HF repo)
+    /// to their canonical Apple Silicon MLX equivalents while leaving Remote LAN server IDs untouched.
+    public static func canonicalModelID(
+        _ rawModelID: String,
+        engine: Stage15STTEngine = .mlxWhisper
+    ) -> String {
+        let trimmed = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard engine != .remoteLAN else { return trimmed }
+        if trimmed.caseInsensitiveCompare(retiredQwen3ASRHFRepoID) == .orderedSame {
+            return qwen3ASRMLXRepoID
+        }
+        return trimmed
+    }
 
     // MARK: - Resolution & Guardrail Enforcement
 
@@ -170,7 +192,7 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
         forModelID rawModelID: String,
         engine: Stage15STTEngine = .mlxWhisper
     ) -> ASRModelCapabilities {
-        let lower = rawModelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lower = canonicalModelID(rawModelID, engine: engine).lowercased()
 
         if engine == .appleSpeechAnalyzer {
             return ASRModelCapabilities(modelFamilyID: engine.rawValue, preferredBackend: .appleSpeechAnalyzer,
@@ -238,34 +260,21 @@ public struct ASRModelCapabilities: Equatable, Codable, Sendable {
             )
         }
 
-        // The catalog ID and its local directory slug share the same final component.
-        if engine == .mlxWhisper, let name = qwen3ASRMLXRepoID.split(separator: "/").last,
-           lower.trimmingCharacters(in: CharacterSet(charactersIn: "/")).hasSuffix(name.lowercased()) {
-            return ASRModelCapabilities(
-                modelFamilyID: "qwen3-asr-ja-anime-mlx",
-                preferredBackend: .qwen3ASRMLX,
-                forcesVADPreSegmentation: true,
-                uiWarningTitle: "Qwen3-ASR 1.7B Japanese Anime (MLX)",
-                uiWarningSummary: "Japanese only · Speech detection sets the start and end of each line.",
-                uiGuardrailDetails: "Transcribes up to 28 seconds of speech at a time. There are no word timestamps. With custom vocabulary enabled, names from the Character Sheet and Show Glossary can help the model recognize dialogue."
-            )
-        }
-
-        // 3. jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf
+        // 3. mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16 (native MLX; retired HF ID maps here automatically)
         if lower.contains("qwen3-asr") {
             return ASRModelCapabilities(
-                modelFamilyID: "qwen3-asr-ja-anime",
-                preferredBackend: engine == .remoteLAN ? .remoteLAN : .qwen3ASRHF,
+                modelFamilyID: "qwen3-asr-ja-anime-mlx",
+                preferredBackend: engine == .remoteLAN ? .remoteLAN : .qwen3ASRMLX,
                 blocksInitialPrompt: false,
                 forcesVADPreSegmentation: true,
                 maxVADSegmentSeconds: 28,
                 conditionOnPreviousText: false,
                 noRepeatNgramSize: nil,
                 defaultSilencePaddingSeconds: 0.0,
-                requiresTrustRemoteCode: true,
-                uiWarningTitle: "Qwen3-ASR 1.7B Japanese Anime Guardrails",
-                uiWarningSummary: "Transformers + Accelerate on MPS/CPU · VAD ≤ 28 s forced · Pair with MOSS 2nd pass for crisp timing.",
-                uiGuardrailDetails: "Loads natively via transformers + accelerate on Apple Silicon MPS/CPU with forced VAD pre-segmentation (≤ 28 s) to prevent BGM hallucinations and produce clean utterance bounds.\n\nStandalone segment timestamps are coarse compared to word-aligned models — pair with MOSS 2nd-Pass Diarization for speaker labels and tight timestamps.",
+                requiresTrustRemoteCode: false,
+                uiWarningTitle: "Qwen3-ASR 1.7B Japanese Anime (MLX)",
+                uiWarningSummary: "Japanese only · Transcribes each subtitle cue 1:1 on MLX with repetition guardrails.",
+                uiGuardrailDetails: "Slices each subtitle cue tightly (±200 ms, clamped to neighbor midpoints) so consecutive lines never merge into one transcript, scales max_tokens to clip duration, and retries or drops degenerate repetition loops on BGM/noise. With custom vocabulary enabled, names from the Character Sheet and Show Glossary help recognize dialogue.",
                 isWarningTone: false
             )
         }

@@ -220,8 +220,9 @@ enum Stage15Runner {
             )
         }
 
-        // Resolve model (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR).
-        let rawModel = request.engines.stage15Model.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Resolve model (Japanese defaults to kotoba-tech/kotoba-whisper-v2.2 for local Apple Silicon ASR;
+        // retired non-MLX Qwen3 HF ID maps automatically to its MLX equivalent).
+        let rawModel = ASRModelCapabilities.canonicalModelID(request.engines.stage15Model, engine: request.engines.stage15Engine)
         let resolvedModel: String
         if request.engines.stage15Engine == .mlxWhisper && (rawModel.isEmpty || rawModel.lowercased() == "auto") {
             resolvedModel = AudioTrackExtractor.recommendedMLXWhisperModel(for: request.preset.sourceLanguage)
@@ -442,7 +443,8 @@ enum Stage15Runner {
                 mossDialogueText: seg.mossDialogueText,
                 reconciliationSource: seg.reconciliationSource,
                 reconciliationNote: seg.reconciliationNote,
-                windowIndex: seg.windowIndex
+                windowIndex: seg.windowIndex,
+                cueID: seg.cueID
             )
         }
 

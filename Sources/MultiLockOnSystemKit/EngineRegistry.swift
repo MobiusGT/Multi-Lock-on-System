@@ -593,13 +593,17 @@ public struct EngineConfiguration: Equatable, Codable, Sendable {
             if !migrations.contains(note) { migrations.append(note) }
             return replacement
         }
-        /// 18i: a server on the network keeps the model that it has.
+        /// 18i / 20n-QA4: a server on the network keeps the model that it has.
         func migratedSpeech(_ model: String, engine: Stage15STTEngine) -> String {
-            guard engine == .mlxWhisper, let replacement = LocalModelSpec.retiredRepositories[model] else {
-                return migrated(model, hosted: engine == .cloudSTT)
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if engine == .mlxWhisper,
+               let replacement = LocalModelSpec.retiredRepositories[trimmed]
+                ?? LocalModelSpec.retiredRepositories.first(where: { $0.key.caseInsensitiveCompare(trimmed) == .orderedSame })?.value
+            {
+                migrations.append("\(trimmed) → \(replacement)")
+                return replacement
             }
-            migrations.append("\(model) → \(replacement)")
-            return replacement
+            return migrated(trimmed, hosted: engine == .cloudSTT)
         }
         stage1Engine = try c.decodeIfPresent(Stage1Engine.self, forKey: .stage1Engine) ?? .appleVision
         stage1ScanFPS = try c.decodeIfPresent(Double.self, forKey: .stage1ScanFPS) ?? 4.0

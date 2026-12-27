@@ -49,10 +49,10 @@ extension KaraokeRubyKind {
 extension KaraokeTimingSource {
     var title: String {
         switch self {
-        case .provided: "Pre-timed"
+        case .provided: "Estimated (Unaligned)"
         case .asrWords: "ASR Words"
         case .asrSegment: "ASR Segment"
-        case .estimated: "Estimated"
+        case .estimated: "Estimated (Unaligned)"
         case .aligned: "Aligned"
         }
     }
@@ -451,11 +451,62 @@ extension AppModel {
                     }
                 }
                 guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
-                document.lines = document.lines.map { cueRows[$0.sourceIndex]?.lane == .romaji ? $0.splittingRomaji : $0 }
+                if self.karaokePipeline.splitsMorae {
+                    document.lines = document.lines.map {
+                        (cueRows[$0.sourceIndex]?.lane == .romaji || KaraokeCueImport.isRomaji($0.text))
+                            ? $0.splittingRomaji : $0
+                    }
+                }
                 if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
-                let notes = anchors.isEmpty && !isFromEpisode
-                    ? ["No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone."]
-                    : []
+                var notes: [String] = []
+                if anchors.isEmpty && !isFromEpisode {
+                    notes.append("No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone.")
+                }
+
+                // 20n-QA4: Drive syllable timings off the true forced aligner whenever audio and the chosen
+                // Karaoke Pipeline aligner are ready; otherwise warn visibly rather than hiding uniform timing.
+                let audioSource: AudioPCMSource? = if let jobUID {
+                    await self.episodeSound(of: jobUID)
+                } else {
+                    self.karaokePCMSource
+                }
+                let hasAudio = audioSource.map { $0.cachedWavURL != nil || ($0.videoURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) } ?? false
+                if hasAudio, let audioSource, launchOverride == nil {
+                    let readiness = self.karaokePipelineReadiness(requiresFFmpeg: audioSource.cachedWavURL == nil)
+                    if readiness.isReady {
+                        let (timings, alignWarnings) = try await self.alignSyllablesForSynthesis(
+                            lines: document.lines,
+                            language: "ja",
+                            episode: jobUID,
+                            source: audioSource,
+                            launch: workerLaunch,
+                            box: box
+                        ) { [weak self] done, total in
+                            self?.karaokeProgressText = "Forced-aligning syllables (\(done) / \(total))…"
+                        }
+                        guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
+                        for idx in document.lines.indices {
+                            let lineID = document.lines[idx].index
+                            guard let timing = timings[lineID], timing.durations.count == document.lines[idx].syllables.count else { continue }
+                            document.lines[idx].startMs += timing.leadCs * 10
+                            document.lines[idx].endMs = max(
+                                document.lines[idx].startMs + 10,
+                                document.lines[idx].startMs + timing.durations.reduce(0, +) * 10
+                            )
+                            for (place, duration) in timing.durations.enumerated() {
+                                document.lines[idx].syllables[place].durationCs = duration
+                            }
+                            document.lines[idx].timingSource = .aligned
+                        }
+                        notes.append(contentsOf: alignWarnings)
+                    } else {
+                        let missingNames = readiness.missingItems.map(\.name).joined(separator: ", ")
+                        notes.append("Syllable timings are estimated uniformly because \(missingNames) is not ready. Download or install it in Settings → Dependencies → Karaoke Models and click Auto-Time Syllables for true per-syllable timing.")
+                    }
+                } else if !hasAudio {
+                    notes.append("No audio file is attached, so syllable timings are estimated uniformly. Attach video/audio and click Auto-Time Syllables for true per-syllable timing.")
+                }
+
                 self.applyKaraokeDocument(document, mediaPath: mediaPath, notes: notes)
             } catch is CancellationError {
                 guard self.karaokeProcessBox === box else { return }
@@ -482,8 +533,13 @@ extension AppModel {
         karaokeDocumentMediaPath = mediaPath
         karaokeSelectedLineIndex = document.lines.first?.index
         karaokeDocument = document
+        let alignedCount = document.lines.count { $0.timingSource == .aligned }
         let anchors = document.asrAnchoredLineCount
-        karaokeStatusMessage = "Synthesized \(document.lines.count) karaoke lines (\(document.resolvedCutMode.title), \(anchors) ASR-anchored)."
+        if alignedCount > 0 {
+            karaokeStatusMessage = "Synthesized \(document.lines.count) karaoke lines (\(document.resolvedCutMode.title), \(alignedCount) syllable-aligned)."
+        } else {
+            karaokeStatusMessage = "Synthesized \(document.lines.count) karaoke lines (\(document.resolvedCutMode.title), \(anchors) ASR-anchored — syllable timing estimated)."
+        }
     }
 
     private struct KaraokeResult {
@@ -767,11 +823,14 @@ extension AppModel {
         karaokeDocument = document
 
         let epoch = karaokeUndoEpoch
+        let needsGroup = undoManager.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+        if needsGroup { undoManager?.beginUndoGrouping() }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             guard model.karaokeUndoEpoch == epoch else { return }
             model.replaceKaraokeLines(previous, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
+        if needsGroup { undoManager?.endUndoGrouping() }
     }
 
     var karaokePCMSource: AudioPCMSource {

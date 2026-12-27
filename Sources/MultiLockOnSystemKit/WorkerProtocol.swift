@@ -243,16 +243,19 @@ public struct WorkerStage1Payload: Equatable, Codable, Sendable {
 }
 
 /// Subtitle cue span passed to Stage 1.5 STT so audio is transcribed in independent
-/// buffered subtitle windows (`<= 26 s`) instead of continuously across the full episode.
+/// buffered subtitle windows (`<= 26 s`) or 1:1 per-cue slices instead of continuously across the full episode.
 public struct WorkerSubtitleCueSpan: Equatable, Codable, Hashable, Sendable {
     public var cueID: String?
     public var startMs: Int
     public var endMs: Int
+    /// 20n-QA4: True for OP/ED or karaoke singing cues so loud music windows never merge with nearby dialogue cues.
+    public var isMusic: Bool?
 
-    public init(cueID: String? = nil, startMs: Int, endMs: Int) {
+    public init(cueID: String? = nil, startMs: Int, endMs: Int, isMusic: Bool? = nil) {
         self.cueID = cueID
         self.startMs = startMs
         self.endMs = endMs
+        self.isMusic = isMusic
     }
 }
 
@@ -2434,6 +2437,8 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
     public var reconciliationNote: String?
     /// 20n-QA3: Subtitle window index when produced by subtitle-windowed Stage 1.5 STT.
     public var windowIndex: Int?
+    /// 20n-QA4: Strict 1:1 cue identifier when produced by per-cue sliced Stage 1.5 STT (e.g. Qwen3-ASR MLX).
+    public var cueID: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -2447,7 +2452,8 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
         reconciliationNote: String? = nil,
-        windowIndex: Int? = nil
+        windowIndex: Int? = nil,
+        cueID: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -2461,6 +2467,7 @@ public struct WorkerStage15STTSegmentOutput: Equatable, Codable, Sendable {
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
         self.windowIndex = windowIndex
+        self.cueID = cueID
     }
 }
 

@@ -1289,12 +1289,18 @@ private struct KaraokeLineRow: View {
                 .help("Lyric line \(line.sourceIndex + 1) of your pasted lyrics, included in the song cut")
             StatusBadge(
                 title: line.timingSource.title,
-                symbol: line.timingSource == .estimated ? "questionmark.circle" : "waveform",
-                tone: line.timingSource == .estimated ? .warning : .neutral
+                symbol: line.timingSource == .aligned
+                    ? "checkmark.circle.fill"
+                    : ((line.timingSource == .estimated || line.timingSource == .provided) ? "exclamationmark.triangle" : "waveform"),
+                tone: line.timingSource == .aligned
+                    ? .ready
+                    : ((line.timingSource == .estimated || line.timingSource == .provided) ? .warning : .neutral)
             )
-            .help(line.timingSource == .estimated
-                ? "No transcript anchor matched this line, so its timing was estimated. Check it in the preview."
-                : "Line timing source")
+            .help(line.timingSource == .aligned
+                ? "Syllables were aligned to the singing voice by the forced aligner."
+                : (line.timingSource == .estimated || line.timingSource == .provided)
+                    ? "Syllable durations are estimated uniformly. Click Auto-Time Syllables with a forced aligner installed for true per-syllable timing."
+                    : "Line timing source")
             if let score = line.anchorScore {
                 Text("Anchor \(Int((score * 100).rounded()))%")
                     .font(.caption.monospacedDigit())

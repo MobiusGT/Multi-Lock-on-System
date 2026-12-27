@@ -10,7 +10,8 @@ struct ASRModelCapabilitiesTests {
         #expect(audioRepos.contains(ASRModelCapabilities.kotobaV22RepoID))
         #expect(audioRepos.contains(ASRModelCapabilities.whisperLargeV3TurboRepoID))
         #expect(audioRepos.contains(ASRModelCapabilities.animeWhisperRepoID))
-        #expect(audioRepos.contains(ASRModelCapabilities.qwen3ASRAnimeRepoID))
+        #expect(audioRepos.contains(ASRModelCapabilities.qwen3ASRMLXRepoID))
+        #expect(!audioRepos.contains(ASRModelCapabilities.retiredQwen3ASRHFRepoID))
         #expect(audioRepos.contains(ASRModelCapabilities.haasMLXRepoID))
         #expect(audioRepos.contains(ASRModelCapabilities.mossDiarizeRepoID))
         #expect(!audioRepos.contains { $0.lowercased().contains("parakeet") })
@@ -38,12 +39,16 @@ struct ASRModelCapabilitiesTests {
         #expect(ASRModelCapabilities.sanitizedInitialPrompt("Veda, Celestial Being", forModelID: ASRModelCapabilities.animeWhisperRepoID) == nil)
         #expect(ASRModelCapabilities.sanitizedInitialPrompt("Veda, Celestial Being", forModelID: ASRModelCapabilities.kotobaV22RepoID) == "Veda, Celestial Being")
 
-        // 3. Qwen3-ASR 1.7B JA Anime
-        let qwen3 = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.qwen3ASRAnimeRepoID)
-        #expect(qwen3.preferredBackend == .qwen3ASRHF)
+        // 3. Qwen3-ASR 1.7B JA Anime (MLX; retired HF ID resolves to MLX with zero trust_remote_code)
+        let qwen3 = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.qwen3ASRMLXRepoID)
+        #expect(qwen3.preferredBackend == .qwen3ASRMLX)
         #expect(qwen3.forcesVADPreSegmentation)
         #expect(qwen3.maxVADSegmentSeconds == 28)
-        #expect(qwen3.requiresTrustRemoteCode)
+        #expect(!qwen3.requiresTrustRemoteCode)
+        #expect(qwen3.requiresPerCueSlicing)
+        let qwen3Migrated = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.retiredQwen3ASRHFRepoID)
+        #expect(qwen3Migrated.preferredBackend == .qwen3ASRMLX)
+        #expect(!qwen3Migrated.requiresTrustRemoteCode)
 
         // 4. Haas-ja v1.0 MLX vs Linux/CUDA official repo
         let haasMLX = ASRModelCapabilities.resolve(forModelID: ASRModelCapabilities.haasMLXRepoID, engine: .mlxWhisper)
@@ -89,9 +94,10 @@ struct ASRModelCapabilitiesTests {
         #expect(decoded.stage15KotobaSilencePadding)
     }
 
-    @Test("18i: a saved PyTorch speech model becomes the one for MLX, but a server keeps its own", arguments: [
+    @Test("18i/20n-QA4: a saved PyTorch speech model becomes the one for MLX, but a server keeps its own", arguments: [
         ("litagin/anime-whisper", "mobiusNT/anime-whisper-mlx"),
         ("jaykwok/MOSS-Transcribe-Diarize-JA-Anime", "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"),
+        ("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"),
     ])
     func legacySpeechModels(old: String, new: String) throws {
         func load(_ engine: Stage15STTEngine) throws -> EngineConfiguration {
@@ -114,9 +120,10 @@ struct ASRModelCapabilitiesTests {
         let missing = choices(installed: [ASRModelCapabilities.kotobaV22RepoID])
         #expect(missing.state == .savedIsMissing && missing.installedIDs == [ASRModelCapabilities.kotobaV22RepoID])
         #expect(missing.missingTitle.hasSuffix("(MLX) (Not Installed)"))
-        // Both are offered once they are there, the one that needs less memory first.
-        let both = [ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID]
-        #expect(choices(installed: Set(both)).installedIDs == both && choices(installed: Set(both)).state == .ready)
+        // All migrated MLX models are offered once installed, ordered by RAM.
+        let installedSet = Set([ASRModelCapabilities.animeWhisperRepoID, ASRModelCapabilities.mossDiarizeRepoID, new])
+        let readyChoices = choices(installed: installedSet)
+        #expect(Set(readyChoices.installedIDs) == installedSet && readyChoices.state == .ready)
         var remote = try load(.remoteLAN)
         #expect(remote.stage15Model == old)
         #expect(remote.takeModelMigrationNotice() == nil)

@@ -321,19 +321,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             peakRAMGB: 4.4,
             estimatedStorageGB: 4.1,
             offloadRAMNote: "BF16",
-            note: "Japanese anime and visual novels. Transcribes up to 28 seconds of speech at a time.",
+            note: "Japanese anime and visual novels. Transcribes each subtitle cue on Apple Silicon MLX.",
             requiredExtra: .audio
-        ),
-        LocalModelSpec(
-            id: "qwen3-asr-ja-anime",
-            repoID: ASRModelCapabilities.qwen3ASRAnimeRepoID,
-            displayName: "Qwen3-ASR 1.7B JA Anime",
-            kind: .audioSTT,
-            approximateDownloadSize: "~4.1 GB Storage",
-            peakRAMGB: 4.5,
-            estimatedStorageGB: 4.1,
-            note: "Native Transformers Audio-LLM Japanese Anime/Galgame ASR (VAD ≤ 28 s forced)",
-            requiredExtra: .audioHF
         ),
         LocalModelSpec(
             id: "haas-ja-v10-mlx",
@@ -673,9 +662,10 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-5bit",
         "mobiusNT/Gemma-4-31B-JP-EN-Translator-MLX-6bit":
             "mobiusNT/gemma-4-31B-it-uncensored-heretic-Japanese-to-English-Translator-MLX-6bit",
-        // 18i: the same speech models, converted for MLX.
+        // 18i / 20n-QA4: the same speech models, converted for MLX.
         "litagin/anime-whisper": ASRModelCapabilities.animeWhisperRepoID,
         ASRModelCapabilities.mossDiarizeServerModelID: ASRModelCapabilities.mossDiarizeRepoID,
+        ASRModelCapabilities.retiredQwen3ASRHFRepoID: ASRModelCapabilities.qwen3ASRMLXRepoID,
     ]
 
     public static var audioCatalog: [LocalModelSpec] {

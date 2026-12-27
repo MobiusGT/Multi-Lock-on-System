@@ -59,14 +59,79 @@ extension LocalModelSpec {
     }
 }
 
+/// Ordered pipeline-step subcategories inside Settings → Dependencies → Karaoke Models,
+/// matching the exact stages configured in Settings → Engines & Pipeline → Karaoke Pipeline.
+public enum KaraokeModelStep: String, CaseIterable, Identifiable, Sendable {
+    case vocalSeparation = "step1-vocal-separation"
+    case dereverb = "step2-dereverb"
+    case forcedAlignment = "step3-forced-alignment"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .vocalSeparation: "Step 1 — Vocal Separation"
+        case .dereverb: "Step 2 — De-Reverb / Stem Cleanup"
+        case .forcedAlignment: "Step 3 — Forced Alignment & Syllable Timing"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .vocalSeparation: "Separates vocals from backing instruments (optional; start with Raw Mix first)."
+        case .dereverb: "Removes hall echo and reverb tails from an isolated vocal stem."
+        case .forcedAlignment: "Aligns lyrics to sung audio for true per-syllable timings."
+        }
+    }
+
+    /// Scroll anchor inside Settings → Dependencies → Karaoke Models.
+    public var sectionID: String { "models-karaoke-\(rawValue)" }
+
+    /// Classifies a Karaoke model spec into its exact pipeline step, or `nil` for non-Karaoke models.
+    public static func classify(_ spec: LocalModelSpec) -> KaraokeModelStep? {
+        switch spec.kind {
+        case .forcedAlignment:
+            return .forcedAlignment
+        case .vocalSeparation:
+            let lowerRepo = spec.repoID.lowercased()
+            let lowerID = spec.id.lowercased()
+            if KaraokeDereverbModel.allCases.contains(where: { $0.rawValue.caseInsensitiveCompare(spec.repoID) == .orderedSame })
+                || lowerRepo.contains("dereverb")
+                || lowerID.contains("dereverb")
+            {
+                return .dereverb
+            }
+            return .vocalSeparation
+        case .audioSTT, .speakerStitching, .visionLLM:
+            return nil
+        }
+    }
+}
+
 /// 18c: the models that this Mac's memory budget allows, by role, and apart from them the ones that need more.
 /// Every model is in exactly one place, in the order of `LocalModelSpec.precedes`.
 public struct LocalModelSections: Equatable, Sendable {
+    public struct KaraokeSubgroup: Equatable, Identifiable, Sendable {
+        public let step: KaraokeModelStep
+        public let models: [LocalModelStatus]
+        public var id: KaraokeModelStep { step }
+        public var downloadedCount: Int { models.count { $0.presence == .verified } }
+    }
+
     public struct Group: Equatable, Identifiable, Sendable {
         public let role: LocalModelRole
         public let models: [LocalModelStatus]
         public var id: LocalModelRole { role }
         public var downloadedCount: Int { models.count { $0.presence == .verified } }
+
+        /// Ordered pipeline-step subcategories when `role == .karaokeAndVocalAudio`; empty for other roles.
+        public var karaokeSubgroups: [KaraokeSubgroup] {
+            guard role == .karaokeAndVocalAudio else { return [] }
+            return KaraokeModelStep.allCases.compactMap { step in
+                let stepModels = models.filter { KaraokeModelStep.classify($0.spec) == step }
+                return stepModels.isEmpty ? nil : KaraokeSubgroup(step: step, models: stepModels)
+            }
+        }
     }
 
     /// Roles without a model are left out.

@@ -80,7 +80,7 @@ public enum AudioTrackExtractor: Sendable {
     }
 
     public static func sourceID(videoPath: String, track: Int) -> String {
-        "\(track)\n\(videoPath)"
+        "v2\n\(track)\n\(videoPath)"
     }
 
     public static let vocalStemDirectoryMarkerFileName = "vocal_stem.source"
@@ -283,7 +283,10 @@ public enum AudioTrackExtractor: Sendable {
         }
 
         let frameBytes = Int(blockAlign)
-        guard foundFmt, foundData, sampleRate > 0, channels > 0, frameBytes > 0, dataSize >= frameBytes else { return nil }
+        let expectedBlockAlign = Int(channels) * Int(bitsPerSample / 8)
+        guard foundFmt, foundData, sampleRate > 0, channels > 0, bitsPerSample >= 8, bitsPerSample % 8 == 0,
+              frameBytes > 0, frameBytes == expectedBlockAlign, dataSize >= frameBytes
+        else { return nil }
         let totalFrames = dataSize / frameBytes
         let clampedStartMs = max(0, startMs)
         let clampedEndMs = max(clampedStartMs, endMs)
@@ -293,7 +296,10 @@ public enum AudioTrackExtractor: Sendable {
 
         let byteCount = (endFrame - startFrame) * frameBytes
         try handle.seek(toOffset: UInt64(dataOffset + startFrame * frameBytes))
-        guard let pcm = try handle.read(upToCount: byteCount), !pcm.isEmpty else { return nil }
+        guard let rawPCM = try handle.read(upToCount: byteCount), !rawPCM.isEmpty else { return nil }
+        let alignedFrames = rawPCM.count / frameBytes
+        guard alignedFrames > 0 else { return nil }
+        let pcm = alignedFrames * frameBytes == rawPCM.count ? rawPCM : rawPCM.prefix(alignedFrames * frameBytes)
 
         var wav = Data()
         wav.reserveCapacity(44 + pcm.count)
@@ -327,7 +333,7 @@ public enum AudioTrackExtractor: Sendable {
         try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try wav.write(to: outputURL, options: .atomic)
         let actualStartMs = Int((Double(startFrame) * 1_000.0 / Double(sampleRate)).rounded())
-        let actualEndMs = Int((Double(endFrame) * 1_000.0 / Double(sampleRate)).rounded())
+        let actualEndMs = Int((Double(startFrame + alignedFrames) * 1_000.0 / Double(sampleRate)).rounded())
         return (actualStartMs, actualEndMs)
     }
 

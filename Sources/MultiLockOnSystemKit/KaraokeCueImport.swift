@@ -228,7 +228,7 @@ public enum KaraokeCueImport {
     }
 
     /// Whether a line can be sung aloud as Japanese. `You are here to see me` nearly can, so its words count against it.
-    static func isRomaji(_ text: String) -> Bool {
+    public static func isRomaji(_ text: String) -> Bool {
         let words = text.lowercased().split { !($0.isLetter || $0 == "'" || $0 == "’") }.map(String.init).filter { $0.contains(where: \.isLetter) }
         guard !words.isEmpty else { return false }
         let sung = words.count { KaraokeSyllabifier.morae(of: $0) != nil }
@@ -272,8 +272,16 @@ public enum KaraokeCueImport {
     }
 
     /// The syllables of a subtitle line, timed as the line of the Karaoke page is. Nil for a line without any, or one that was moved away.
-    public static func karaoke(for text: String, startMs: Int, endMs: Int, from line: KaraokeLine, tagStyle: KaraokeTagStyle, style: KaraokeStyle) -> CueKaraoke? {
-        let parts = KaraokeSyllabifier.split(text), sung = line.syllables.filter { !$0.attaches }.map(\.durationCs)
+    public static func karaoke(
+        for text: String,
+        startMs: Int,
+        endMs: Int,
+        from line: KaraokeLine,
+        tagStyle: KaraokeTagStyle,
+        style: KaraokeStyle,
+        splitsMorae: Bool = true
+    ) -> CueKaraoke? {
+        let parts = KaraokeSyllabifier.split(text, splitsMorae: splitsMorae), sung = line.syllables.filter { !$0.attaches }.map(\.durationCs)
         guard !parts.isEmpty, sung.reduce(0, +) > 0, line.startMs < endMs, line.endMs > startMs else { return nil }
         let shift = (line.startMs - startMs) / 10, room = (endMs - startMs) / 10
         // The words never start before their line and never end after it.

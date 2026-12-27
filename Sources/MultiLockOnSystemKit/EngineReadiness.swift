@@ -272,7 +272,7 @@ public struct EngineReadinessContext: Sendable {
                 return .configure(reason)
             }
             switch caps.preferredBackend {
-            case .transformersWhisper, .qwen3ASRHF: return .local(.audioHF, model: model)
+            case .transformersWhisper: return .local(.audioHF, model: model)
             case .haasMLX: return .local(.audioHaas, model: model)
             default: return .local(.audio, model: model)
             }

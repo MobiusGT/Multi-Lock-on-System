@@ -146,6 +146,8 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
     public var reconciliationNote: String?
     /// 20n-QA3: Subtitle window index when produced by subtitle-windowed Stage 1.5 STT.
     public var windowIndex: Int?
+    /// 20n-QA4: Strict 1:1 cue identifier when produced by per-cue sliced Stage 1.5 STT (e.g. Qwen3-ASR MLX).
+    public var cueID: String?
 
     public init(
         id: UUID = UUID(),
@@ -160,7 +162,8 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
         reconciliationNote: String? = nil,
-        windowIndex: Int? = nil
+        windowIndex: Int? = nil,
+        cueID: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -175,6 +178,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
         self.windowIndex = windowIndex
+        self.cueID = cueID
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,6 +196,7 @@ public struct CachedSTTSegment: Identifiable, Equatable, Codable, Sendable {
         reconciliationSource = try c.decodeIfPresent(String.self, forKey: .reconciliationSource)
         reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
         windowIndex = try c.decodeIfPresent(Int.self, forKey: .windowIndex)
+        cueID = try c.decodeIfPresent(String.self, forKey: .cueID)
     }
 }
 
@@ -539,7 +544,7 @@ public struct StageCacheManager: Sendable {
             ? e.sttVocabulary(preset: inputs.preset, model: ASRModelCapabilities.mossDiarizeRepoID) : []
         let bias = (try? JSONEncoder().encode([hints, vocabulary, mossVocabulary]))?.base64EncodedString() ?? ""
         var fp15Parts = [
-            "v2",
+            "v3",
             "bias=\(bias)",
             "mode=\(e.geminiTranscribeMode)",
             "diarization=\(e.geminiTranscribeEnableDiarization)",

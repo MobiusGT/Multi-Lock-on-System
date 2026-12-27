@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 import wave
+import zlib
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -69,7 +70,8 @@ JAPANESE_DEFAULT_MLX_MODEL = KOTOBA_V22_REPO
 MULTILINGUAL_FALLBACK_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
 ANIME_WHISPER_REPO = "mobiusNT/anime-whisper-mlx"
 QWEN3_ASR_MLX_REPO = "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"
-QWEN3_ASR_ANIME_REPO = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
+# Retired non-MLX Transformers repo ID kept internal solely for backwards-compatible migration to MLX.
+_LEGACY_QWEN3_ASR_HF_REPO = "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"
 HAAS_MLX_REPO = "mrjnzzz/Haas-ja-v1.0-mlx"
 HAAS_CUDA_REPO = "third-intelligence/Haas-ja-v1.0"
 MOSS_DIARIZE_REPO = "mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"
@@ -129,8 +131,12 @@ _MOSS_DOUBLE_CLOSE_RE = re.compile(r"\[(S\d{1,8})\]{2,8}")
 _MOSS_TURN_RE = re.compile(r"\[([0-9:.]{1,24})\]\s{0,32}\[(S\d{1,8})\]")
 _MOSS_END_RE = re.compile(r"\[([0-9:.]{1,24})\]$")
 _REPEATED_RUN_RE = re.compile(r"(.{1,30}?)\1{3,}", re.DOTALL)
+_DEGENERATE_CHAR_RUN_RE = re.compile(r"(\S)\1{9,}")
+_DEGENERATE_NGRAM_RUN_RE = re.compile(r"(.{1,24}?)\1{4,}", re.DOTALL)
 WHISPER_COMPRESSION_LIMIT = 2.4
+QWEN_DEGENERATE_COMPRESSION_LIMIT = 2.6
 SUBTITLE_WINDOW_PAD_MS = 300
+PER_CUE_WINDOW_PAD_MS = 200
 SUBTITLE_WINDOW_MERGE_GAP_MS = 800
 SUBTITLE_WINDOW_MAX_MS = 26_000
 
@@ -148,6 +154,7 @@ class AudioChunkSpec:
     pad_ms: int = 0
     window_index: int | None = None
     cue_ids: tuple[str, ...] = ()
+    cue_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +163,7 @@ class SubtitleWindowSpec:
     start_ms: int
     end_ms: int
     cue_ids: tuple[str, ...] = ()
+    cue_id: str | None = None
 
     @property
     def duration_ms(self) -> int:
@@ -167,7 +175,7 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
     lower = (model_id or "").strip().lower()
 
     explicit = (family or "").strip().lower()
-    if lower.rstrip("/").endswith(QWEN3_ASR_MLX_REPO.split("/")[-1].lower()):
+    if lower.rstrip("/").endswith(QWEN3_ASR_MLX_REPO.split("/")[-1].lower()) or lower == _LEGACY_QWEN3_ASR_HF_REPO.lower():
         explicit = "qwen3-asr-ja-anime-mlx"
     if engine == "mlxWhisper" and Path(model_id).is_dir():
         config_path = Path(model_id) / "config.json"
@@ -179,7 +187,7 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             elif config.get("model_type") == "moss_transcribe_diarize":
                 explicit = "moss-transcribe-diarize-ja-anime"
     if "anime-whisper" not in lower and explicit in {
-        "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime", "qwen3-asr-ja-anime-mlx",
+        "anime-whisper", "kotoba-whisper-v2.2", "qwen3-asr-ja-anime-mlx",
         "moss-transcribe-diarize-ja-anime", "haas-ja-v1.0-mlx", "haas-ja-v1.0",
     }:
         lower = explicit + ("-mlx" if "mlx" in lower and "whisper" in explicit else "")
@@ -208,6 +216,7 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             "do_sample": False,
             "supports_diarization": False,
             "is_linux_cuda_only": False,
+            "per_cue_slicing": backend == "mlx_whisper",
         }
 
     if "kotoba-whisper" in lower:
@@ -238,27 +247,28 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             "do_sample": False,
             "supports_diarization": False,
             "is_linux_cuda_only": False,
+            "per_cue_slicing": False,
         }
 
     if "qwen3-asr" in lower:
-        native = explicit == "qwen3-asr-ja-anime-mlx" and engine == "mlxWhisper"
         return {
-            "family": "qwen3-asr-ja-anime-mlx" if native else "qwen3-asr-ja-anime",
-            "backend": "remote_lan" if engine == "remoteLAN" else ("qwen3_asr_mlx" if native else "qwen3_asr_hf"),
+            "family": "qwen3-asr-ja-anime-mlx",
+            "backend": "remote_lan" if engine == "remoteLAN" else "qwen3_asr_mlx",
             "blocks_initial_prompt": False,
             "forces_vad": True,
             "max_vad_seconds": 28,
             "condition_on_previous_text": False,
             "no_repeat_ngram_size": None,
             "default_silence_padding_seconds": 0.0,
-            "requires_trust_remote_code": not native,
+            "requires_trust_remote_code": False,
             "recommended_chunk_seconds": None,
             "min_chunk_seconds": None,
             "max_chunk_seconds": None,
-            "repetition_penalty": None,
+            "repetition_penalty": 1.08,
             "do_sample": False,
             "supports_diarization": False,
             "is_linux_cuda_only": False,
+            "per_cue_slicing": engine != "remoteLAN",
         }
 
     if "haas-ja" in lower or "haas_ja" in lower or "haas-asr" in lower or "haas-mlx" in lower:
@@ -281,6 +291,7 @@ def resolve_model_guardrails(model_id: str, engine: str = "mlxWhisper", family: 
             "do_sample": False,
             "supports_diarization": False,
             "is_linux_cuda_only": is_official_cuda and engine != "remoteLAN",
+            "per_cue_slicing": engine != "remoteLAN",
         }
 
     if "moss-transcribe-diarize" in lower or "moss_transcribe_diarize" in lower:
@@ -417,6 +428,8 @@ def whisper_iso639_1(language: str) -> str:
 def resolve_stt_model(engine: str, model: str, source_language: str) -> str:
     trimmed = (model or "").strip()
     if trimmed and trimmed.lower() != "auto":
+        if engine != "remoteLAN" and trimmed.lower() == _LEGACY_QWEN3_ASR_HF_REPO.lower():
+            return QWEN3_ASR_MLX_REPO
         return trimmed
     if engine == "mlxWhisper":
         return (
@@ -567,6 +580,9 @@ def normalize_stt_segments(
         win_idx = item.get("windowIndex")
         if isinstance(win_idx, int) and not isinstance(win_idx, bool) and win_idx >= 0:
             record["windowIndex"] = win_idx
+        cue_id = item.get("cueID")
+        if isinstance(cue_id, str) and cue_id.strip():
+            record["cueID"] = cue_id.strip()
         normalized.append(record)
 
     normalized.sort(key=lambda s: (s["startMs"], s["endMs"]))
@@ -578,24 +594,12 @@ def _check_wav(path: Path) -> None:
         raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB.")
 
 
-def build_subtitle_windows(
+def _normalize_subtitle_cue_spans(
     subtitle_cues: list[dict[str, Any]],
     *,
-    media_duration_ms: int | None = None,
-    pad_ms: int = SUBTITLE_WINDOW_PAD_MS,
-    merge_gap_ms: int = SUBTITLE_WINDOW_MERGE_GAP_MS,
-    max_window_ms: int = SUBTITLE_WINDOW_MAX_MS,
-) -> list[SubtitleWindowSpec]:
-    """Pads subtitle cue spans (`±pad_ms`, clamped to `[0, media_duration_ms]`), merges
-    overlapping or closely spaced padded spans (`gap <= merge_gap_ms`), and caps every
-    window strictly at `<= max_window_ms` (26 s) so every window fits inside a single
-    30-second ASR encoder frame with zero cumulative drift."""
-    safe_pad = max(0, int(pad_ms))
-    safe_gap = max(0, int(merge_gap_ms))
-    safe_max = max(1000, int(max_window_ms))
-    dur_cap = int(media_duration_ms) if isinstance(media_duration_ms, (int, float)) and media_duration_ms > 0 else None
-
-    normalized: list[tuple[int, int, str]] = []
+    dur_cap: int | None,
+) -> list[tuple[int, int, str, bool]]:
+    normalized: list[tuple[int, int, str, bool]] = []
     for cue in subtitle_cues:
         if not isinstance(cue, dict):
             continue
@@ -611,40 +615,145 @@ def build_subtitle_windows(
         if end <= start:
             continue
         cue_id = str(cue.get("cueID") or cue.get("cue_id") or "").strip()
-        normalized.append((start, end, cue_id))
+        is_music = bool(cue.get("isMusic") or cue.get("is_music"))
+        normalized.append((start, end, cue_id, is_music))
+    normalized.sort(key=lambda item: (item[0], item[1], item[2]))
+    return normalized
 
+
+def build_per_cue_windows(
+    subtitle_cues: list[dict[str, Any]],
+    *,
+    media_duration_ms: int | None = None,
+    pad_ms: int = PER_CUE_WINDOW_PAD_MS,
+    max_window_ms: int = SUBTITLE_WINDOW_MAX_MS,
+) -> list[SubtitleWindowSpec]:
+    """Builds strictly 1:1 per-cue audio spans (`±200 ms`, clamped to neighbor midpoints and
+    media bounds, chunked only if a single cue exceeds `max_window_ms`) for chunk-level /
+    non-word-timestamped ASR backends such as Qwen3-ASR MLX."""
+    safe_pad = max(0, int(pad_ms))
+    safe_max = max(1000, int(max_window_ms))
+    dur_cap = int(media_duration_ms) if isinstance(media_duration_ms, (int, float)) and media_duration_ms > 0 else None
+    normalized = _normalize_subtitle_cue_spans(subtitle_cues, dur_cap=dur_cap)
     if not normalized:
         return []
 
-    normalized.sort(key=lambda item: (item[0], item[1], item[2]))
-
-    atoms: list[tuple[int, int, str]] = []
-    for start, end, cue_id in normalized:
+    windows: list[SubtitleWindowSpec] = []
+    total = len(normalized)
+    for idx, (start, end, cue_id, _is_music) in enumerate(normalized):
         pad_start = max(0, start - safe_pad)
-        pad_end = end + safe_pad
+        pad_end = min(dur_cap, end + safe_pad) if dur_cap is not None else (end + safe_pad)
+
+        if idx > 0:
+            prev_end = normalized[idx - 1][1]
+            if prev_end <= start:
+                pad_start = max(pad_start, prev_end + (start - prev_end) // 2)
+            else:
+                pad_start = max(pad_start, start)
+        if idx + 1 < total:
+            next_start = normalized[idx + 1][0]
+            if end <= next_start:
+                pad_end = min(pad_end, end + (next_start - end) // 2)
+            else:
+                pad_end = min(pad_end, end)
+
+        pad_start = min(pad_start, start)
+        pad_end = max(pad_end, end)
         if dur_cap is not None:
-            pad_end = min(dur_cap, pad_end)
+            pad_start = min(pad_start, dur_cap)
+            pad_end = min(pad_end, dur_cap)
         if pad_end <= pad_start:
             continue
+
+        cue_ids = (cue_id,) if cue_id else ()
+        direct_id = cue_id or None
         if pad_end - pad_start <= safe_max:
-            atoms.append((pad_start, pad_end, cue_id))
+            windows.append(
+                SubtitleWindowSpec(
+                    window_index=len(windows),
+                    start_ms=pad_start,
+                    end_ms=pad_end,
+                    cue_ids=cue_ids,
+                    cue_id=direct_id,
+                )
+            )
         else:
             cursor = pad_start
             while cursor < pad_end:
                 piece_end = min(pad_end, cursor + safe_max)
-                atoms.append((cursor, piece_end, cue_id))
+                windows.append(
+                    SubtitleWindowSpec(
+                        window_index=len(windows),
+                        start_ms=cursor,
+                        end_ms=piece_end,
+                        cue_ids=cue_ids,
+                        cue_id=direct_id,
+                    )
+                )
+                cursor = piece_end
+    return windows
+
+
+def build_subtitle_windows(
+    subtitle_cues: list[dict[str, Any]],
+    *,
+    media_duration_ms: int | None = None,
+    pad_ms: int = SUBTITLE_WINDOW_PAD_MS,
+    merge_gap_ms: int = SUBTITLE_WINDOW_MERGE_GAP_MS,
+    max_window_ms: int = SUBTITLE_WINDOW_MAX_MS,
+) -> list[SubtitleWindowSpec]:
+    """Pads subtitle cue spans (`±pad_ms`, clamped to `[0, media_duration_ms]`), merges
+    overlapping or closely spaced padded spans (`gap <= merge_gap_ms`) ONLY within the same
+    dialogue vs. OP/ED music domain, and caps every window strictly at `<= max_window_ms` (26 s)
+    so every window fits inside a single 30-second ASR encoder frame with zero cumulative drift."""
+    safe_pad = max(0, int(pad_ms))
+    safe_gap = max(0, int(merge_gap_ms))
+    safe_max = max(1000, int(max_window_ms))
+    dur_cap = int(media_duration_ms) if isinstance(media_duration_ms, (int, float)) and media_duration_ms > 0 else None
+
+    normalized = _normalize_subtitle_cue_spans(subtitle_cues, dur_cap=dur_cap)
+    if not normalized:
+        return []
+
+    atoms: list[tuple[int, int, str, bool]] = []
+    total = len(normalized)
+    for idx, (start, end, cue_id, is_music) in enumerate(normalized):
+        pad_start = max(0, start - safe_pad)
+        pad_end = end + safe_pad
+        if dur_cap is not None:
+            pad_end = min(dur_cap, pad_end)
+
+        # Keep OP/ED singing audio isolated from adjacent dialogue pads.
+        if idx > 0 and normalized[idx - 1][3] != is_music:
+            prev_end = normalized[idx - 1][1]
+            bound = prev_end + (start - prev_end) // 2 if prev_end <= start else start
+            pad_start = min(start, max(pad_start, bound))
+        if idx + 1 < total and normalized[idx + 1][3] != is_music:
+            next_start = normalized[idx + 1][0]
+            bound = end + (next_start - end) // 2 if end <= next_start else end
+            pad_end = max(end, min(pad_end, bound))
+
+        if pad_end <= pad_start:
+            continue
+        if pad_end - pad_start <= safe_max:
+            atoms.append((pad_start, pad_end, cue_id, is_music))
+        else:
+            cursor = pad_start
+            while cursor < pad_end:
+                piece_end = min(pad_end, cursor + safe_max)
+                atoms.append((cursor, piece_end, cue_id, is_music))
                 cursor = piece_end
 
     if not atoms:
         return []
 
     windows: list[SubtitleWindowSpec] = []
-    cur_start, cur_end, first_id = atoms[0]
+    cur_start, cur_end, first_id, cur_is_music = atoms[0]
     cur_ids: list[str] = [first_id] if first_id else []
 
-    for atom_start, atom_end, cue_id in atoms[1:]:
+    for atom_start, atom_end, cue_id, is_music in atoms[1:]:
         merged_end = max(cur_end, atom_end)
-        if atom_start <= cur_end + safe_gap and (merged_end - cur_start) <= safe_max:
+        if cur_is_music == is_music and atom_start <= cur_end + safe_gap and (merged_end - cur_start) <= safe_max:
             cur_end = merged_end
             if cue_id and cue_id not in cur_ids:
                 cur_ids.append(cue_id)
@@ -657,7 +766,7 @@ def build_subtitle_windows(
                     cue_ids=tuple(cur_ids),
                 )
             )
-            cur_start, cur_end = atom_start, atom_end
+            cur_start, cur_end, cur_is_music = atom_start, atom_end, is_music
             cur_ids = [cue_id] if cue_id else []
 
     windows.append(
@@ -687,9 +796,10 @@ def slice_subtitle_windows(
         framerate = wf.getframerate()
         total_frames = wf.getnframes()
 
-        if framerate <= 0 or total_frames <= 0:
+        if framerate <= 0 or total_frames <= 0 or n_channels <= 0 or sampwidth not in (1, 2, 3, 4):
             return []
 
+        frame_stride = n_channels * sampwidth
         windows_dir.mkdir(parents=True, exist_ok=True)
         specs: list[AudioChunkSpec] = []
 
@@ -700,15 +810,19 @@ def slice_subtitle_windows(
                 continue
             wf.setpos(start_frame)
             pcm_bytes = wf.readframes(end_frame - start_frame)
+            actual_frames = len(pcm_bytes) // frame_stride
+            if actual_frames <= 0:
+                continue
+            aligned_pcm = pcm_bytes[: actual_frames * frame_stride]
             out_file = windows_dir / f"window_{window.window_index + 1:04d}.wav"
             with wave.open(str(out_file), "wb") as out_wf:
                 out_wf.setnchannels(n_channels)
                 out_wf.setsampwidth(sampwidth)
                 out_wf.setframerate(framerate)
-                out_wf.writeframes(pcm_bytes)
+                out_wf.writeframes(aligned_pcm)
 
             actual_start_ms = int(round((start_frame * 1000.0) / framerate))
-            actual_end_ms = int(round((end_frame * 1000.0) / framerate))
+            actual_end_ms = int(round(((start_frame + actual_frames) * 1000.0) / framerate))
             specs.append(
                 AudioChunkSpec(
                     chunk_index=len(specs),
@@ -717,6 +831,7 @@ def slice_subtitle_windows(
                     path=str(out_file),
                     window_index=window.window_index,
                     cue_ids=window.cue_ids,
+                    cue_id=window.cue_id,
                 )
             )
         return specs
@@ -727,7 +842,7 @@ def _clamp_window_segments(
     spec: AudioChunkSpec,
 ) -> list[dict[str, Any]]:
     """Locks mapped window segments and word timestamps inside `[spec.start_offset_ms, spec.end_offset_ms]`
-    and tags each segment with its `windowIndex` for window-scoped cue attachment."""
+    and tags each segment with its `windowIndex` (and strict `cueID` when per-cue sliced)."""
     low = max(0, spec.start_offset_ms)
     high = max(low, spec.end_offset_ms)
     clamped: list[dict[str, Any]] = []
@@ -744,6 +859,8 @@ def _clamp_window_segments(
         rec["endMs"] = e
         if spec.window_index is not None:
             rec["windowIndex"] = spec.window_index
+        if spec.cue_id:
+            rec["cueID"] = spec.cue_id
         words = rec.get("words")
         if isinstance(words, list) and words:
             norm_words = []
@@ -1425,41 +1542,6 @@ def _require_remote_code(model: str, approved: str, allow_custom: bool) -> None:
         raise Stage15ProviderError("Custom ASR repository code requires explicit opt-in in Advanced Parameters.")
 
 
-def _call_qwen3_asr_hf(
-    wav_path: str, *, model: str, source_language: str, output_dir: Path, vocabulary: str | None = None,
-    allow_custom: bool = False,
-) -> list[dict[str, Any]]:
-    _require_remote_code(model, QWEN3_ASR_ANIME_REPO, allow_custom)
-    try:
-        import torch
-        from transformers import AutoModelForMultimodalLM, AutoProcessor
-    except ImportError as exc:
-        raise Stage15ProviderError("Qwen3-ASR requires Transformers with native Qwen3 ASR support and torch.") from exc
-
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = torch.float16 if device == "mps" else torch.float32
-    specs = segment_audio_with_vad(Path(wav_path), output_dir / "vad_segments_qwen3", max_segment_seconds=28)
-    processor = AutoProcessor.from_pretrained(model, trust_remote_code=True)
-    hf_model = AutoModelForMultimodalLM.from_pretrained(model, torch_dtype=dtype, trust_remote_code=True, low_cpu_mem_usage=True)
-    try:
-        hf_model.to(device).eval()
-        kwargs = {"language": whisper_iso639_1(source_language) if source_language else None}
-        if vocabulary:
-            kwargs["prompt"] = f"Vocabulary: {vocabulary[:900]}"
-        items = []
-        with torch.inference_mode():
-            for spec in specs:
-                inputs = processor.apply_transcription_request(audio=spec.path, **kwargs).to(device, dtype)
-                output = hf_model.generate(**inputs, max_new_tokens=256)
-                tokens = output[:, inputs["input_ids"].shape[1]:]
-                text = processor.decode(tokens, return_format="transcription_only")[0].strip()
-                if text:
-                    items.append({"startMs": spec.start_offset_ms, "endMs": spec.end_offset_ms, "text": text})
-        return items
-    finally:
-        del hf_model, processor
-
-
 def _call_haas_mlx(wav_path: str, *, model: str, source_language: str) -> list[dict[str, Any]]:
     """Runs Apple Silicon `haas-mlx` (`mrjnzzz/Haas-ja-v1.0-mlx`).
     Explicitly refuses Linux/CUDA-only `third-intelligence/Haas-ja-v1.0` locally on macOS and
@@ -1541,11 +1623,62 @@ def _load_mlx_audio(model: str, name: str) -> Any:
         ) from exc
 
 
-def _qwen_options(generate: Callable[..., Any], terms: list[str]) -> dict[str, Any]:
+def qwen_max_tokens_for_duration(duration_ms: int) -> int:
+    """Scales Qwen3-ASR MLX `max_tokens` proportionally to clip duration (generous Japanese
+    speech ceiling per second, bounded to `[24, 512]`) so noisy/BGM clips cannot spiral into
+    hundreds of repeated katakana tokens."""
+    clip_seconds = max(0.25, float(max(0, int(duration_ms))) / 1000.0)
+    return max(24, min(512, int(math.ceil(clip_seconds * 16.0)) + 16))
+
+
+def is_degenerate_asr_repetition(text: str) -> bool:
+    """Detects runaway ASR decoding loops (e.g. `ァァァァ...`, `ーーーー...`, repeated n-grams,
+    or abnormally high zlib compression ratio) so Qwen3-ASR MLX retries cleanly or drops pure BGM noise."""
+    compact = re.sub(r"\s+", "", str(text or ""))
+    if not compact:
+        return False
+    # 10+ consecutive identical non-whitespace characters (e.g. `ァァァァァァァァァァ`).
+    if _DEGENERATE_CHAR_RUN_RE.search(compact):
+        return True
+    # Repeated substring of 1..24 characters appearing 5+ times in a row.
+    for match in _DEGENERATE_NGRAM_RUN_RE.finditer(compact):
+        run_len = len(match.group(0))
+        if run_len >= 16 or (len(compact) >= 12 and run_len * 2 >= len(compact)):
+            return True
+    raw_bytes = compact.encode("utf-8")
+    if len(raw_bytes) >= 36:
+        compressed = zlib.compress(raw_bytes, level=6)
+        if compressed and (len(raw_bytes) / float(len(compressed))) > QWEN_DEGENERATE_COMPRESSION_LIMIT:
+            return True
+    return False
+
+
+def _qwen_options(
+    generate: Callable[..., Any],
+    terms: list[str],
+    *,
+    duration_ms: int | None = None,
+    retry: bool = False,
+) -> dict[str, Any]:
     accepted = inspect.signature(generate).parameters
-    options: dict[str, Any] = {"max_tokens": 512} if "max_tokens" in accepted else {}
-    if "prefill_step_size" in accepted and (step := mlx_memory_policy().prefill_step_size):
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted.values())
+
+    def supports(name: str) -> bool:
+        return name in accepted or accepts_var_kw
+
+    options: dict[str, Any] = {}
+    if supports("max_tokens"):
+        options["max_tokens"] = qwen_max_tokens_for_duration(duration_ms) if duration_ms is not None else 512
+    if supports("prefill_step_size") and (step := mlx_memory_policy().prefill_step_size):
         options["prefill_step_size"] = step
+    if supports("repetition_penalty"):
+        options["repetition_penalty"] = 1.25 if retry else 1.08
+    if supports("repetition_context_size"):
+        options["repetition_context_size"] = 64
+    if supports("temperature"):
+        options["temperature"] = 0.2 if retry else 0.0
+    if retry and supports("top_p"):
+        options["top_p"] = 0.9
     hotwords: list[str] = []
     remaining = 900
     for term in terms:
@@ -1561,21 +1694,65 @@ def _qwen_options(generate: Callable[..., Any], terms: list[str]) -> dict[str, A
     return options
 
 
-def _qwen_window(spec: AudioChunkSpec, loaded: Any, options: dict[str, Any]) -> dict[str, Any] | None:
-    """Qwen recognizes text only. The speech window owns both endpoints, even if a backend returns segments."""
-    import numpy as np
-
-    audio = _pcm_samples(spec.path, "Qwen3-ASR")
-    if spec.end_offset_ms <= spec.start_offset_ms or not audio.size or not np.isfinite(audio).all() or not audio.any():
-        return None
-    result = loaded.generate(audio, language="Japanese", **options)
+def _qwen_extract_clean_text(result: Any) -> str | None:
     language = getattr(result, "language", "Japanese")
     if not language or (isinstance(language, list) and not any(language)):
         return None
     text = (getattr(result, "text", None) or "").strip()
     if not text or text.startswith("language None<asr_text>"):
         return None
-    return {"startMs": spec.start_offset_ms, "endMs": spec.end_offset_ms, "text": text, "language": "jpn"}
+    return text
+
+
+def _qwen_window(
+    spec: AudioChunkSpec,
+    loaded: Any,
+    options: dict[str, Any],
+    *,
+    terms: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Qwen recognizes text only. The speech window owns both endpoints, even if a backend returns segments.
+    Scales `max_tokens` to clip duration and retries/drops degenerate repetition loops cleanly."""
+    import numpy as np
+
+    audio = _pcm_samples(spec.path, "Qwen3-ASR")
+    duration_ms = spec.end_offset_ms - spec.start_offset_ms
+    if duration_ms <= 0 or not audio.size or not np.isfinite(audio).all() or not audio.any():
+        return None
+
+    accepted = inspect.signature(loaded.generate).parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in accepted.values())
+    call_options = dict(options)
+    if "max_tokens" in accepted or accepts_var_kw:
+        call_options["max_tokens"] = qwen_max_tokens_for_duration(duration_ms)
+
+    result = loaded.generate(audio, language="Japanese", **call_options)
+    text = _qwen_extract_clean_text(result)
+    if not text:
+        return None
+
+    if is_degenerate_asr_repetition(text):
+        logging.warning("qwen3_degenerate_repetition_detected retrying with stronger penalty/temperature")
+        retry_options = _qwen_options(loaded.generate, terms or [], duration_ms=duration_ms, retry=True)
+        for key in ("hotwords", "context", "system_prompt", "prompt", "prefill_step_size"):
+            if key in call_options and key not in retry_options:
+                retry_options[key] = call_options[key]
+        retry_result = loaded.generate(audio, language="Japanese", **retry_options)
+        retry_text = _qwen_extract_clean_text(retry_result)
+        if not retry_text or is_degenerate_asr_repetition(retry_text):
+            logging.warning("qwen3_degenerate_repetition_dropped pure BGM/noise loop rejected")
+            return None
+        text = retry_text
+
+    item: dict[str, Any] = {
+        "startMs": spec.start_offset_ms,
+        "endMs": spec.end_offset_ms,
+        "text": text,
+        "language": "jpn",
+    }
+    if spec.cue_id:
+        item["cueID"] = spec.cue_id
+    return item
 
 
 def _call_moss_diarize_mlx(
@@ -2139,16 +2316,22 @@ def _run_stage15_stt(
         raw_subtitle_cues = payload.get("subtitle_cues")
     is_windowed = False
 
-    # Build chunk schedule: subtitle-windowed (<= 26 s padded/merged spans) when subtitle cues exist,
-    # falling back cleanly to full-audio chunking only when zero subtitle cues are supplied.
+    use_per_cue = bool(primary_guardrails.get("per_cue_slicing"))
+
+    # Build chunk schedule:
+    # - Per-cue tight spans (<= 26 s, clamped to neighbor midpoints) for chunk-level / non-timestamped
+    #   ASR backends (Qwen3-ASR MLX, Anime Whisper MLX, Haas MLX) so consecutive cues attach strictly 1:1.
+    # - Bounded merged subtitle windows (<= 26 s, isolating OP/ED music) for timestamped ASR backends.
+    # - Full-audio fallback only when zero subtitle cues are supplied.
     chunks: list[AudioChunkSpec] = []
     if effective_wav_file is not None and effective_wav_file.is_file():
         with wave.open(str(effective_wav_file), "rb") as wf:
             media_duration_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
         if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
-            subtitle_windows = build_subtitle_windows(
-                raw_subtitle_cues,
-                media_duration_ms=media_duration_ms,
+            subtitle_windows = (
+                build_per_cue_windows(raw_subtitle_cues, media_duration_ms=media_duration_ms)
+                if use_per_cue
+                else build_subtitle_windows(raw_subtitle_cues, media_duration_ms=media_duration_ms)
             )
             if subtitle_windows:
                 chunks = slice_subtitle_windows(
@@ -2184,9 +2367,10 @@ def _run_stage15_stt(
                 ]
     elif mock_responses is not None or provider_call is not None:
         if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
-            subtitle_windows = build_subtitle_windows(
-                raw_subtitle_cues,
-                media_duration_ms=payload.get("mediaDurationMs"),
+            subtitle_windows = (
+                build_per_cue_windows(raw_subtitle_cues, media_duration_ms=payload.get("mediaDurationMs"))
+                if use_per_cue
+                else build_subtitle_windows(raw_subtitle_cues, media_duration_ms=payload.get("mediaDurationMs"))
             )
             if subtitle_windows:
                 is_windowed = True
@@ -2199,6 +2383,7 @@ def _run_stage15_stt(
                         path=audio_wav_path or f"/tmp/virtual_window_{i + 1:04d}.wav",
                         window_index=w.window_index,
                         cue_ids=w.cue_ids,
+                        cue_id=w.cue_id,
                     )
                     for i, w in enumerate(subtitle_windows)
                 ]
@@ -2232,10 +2417,10 @@ def _run_stage15_stt(
 
     vocabulary = _vocabulary(payload, model, primary=True)
     moss_terms = _vocabulary(payload, moss_model, primary=False) if enable_moss_second_pass else []
-    # VAD boundaries can change after an optional backend is installed, even for the same chunk count.
-    material = [checkpoint_fp, engine, model, canon_lang, hints, vocabulary, moss_terms, mode,
-                diarization, word_timestamp, payload.get("prompt"),
-                [(c.start_offset_ms, c.end_offset_ms) for c in chunks]]
+    # 20n-QA4: version tag + per-cue IDs invalidate stale 20n-QA3 worker checkpoints cleanly.
+    material = ["qa4_v3", checkpoint_fp, engine, model, canon_lang, hints, vocabulary, moss_terms, mode,
+                diarization, word_timestamp, payload.get("prompt"), use_per_cue,
+                [(c.start_offset_ms, c.end_offset_ms, c.cue_id) for c in chunks]]
     checkpoint_fp = hashlib.sha256(json.dumps(material, allow_nan=False).encode()).hexdigest()
     checkpoint_store = BatchCheckpointStore(
         output_dir,
@@ -2329,10 +2514,28 @@ def _run_stage15_stt(
                     loaded=hf_whisper_cache[cache_key],
                 )
             elif backend == "qwen3_asr_mlx":
-                # Slice here as well for quota fallback, where the outer spec can be a long cloud chunk.
                 _local_model_folder(cur_model)
-                windows = segment_audio_with_vad(Path(spec.path), scratch / f"vad_segments_qwen3_{spec.chunk_index}",
-                                                 max_segment_seconds=guardrails["max_vad_seconds"], skip_silence=True)
+                if is_windowed and use_per_cue and (spec.end_offset_ms - spec.start_offset_ms) <= guardrails["max_vad_seconds"] * 1000:
+                    # Per-cue tightly sliced window: transcribe directly 1:1 without merging or dropping quiet dialogue.
+                    windows = [
+                        AudioChunkSpec(
+                            chunk_index=0,
+                            start_offset_ms=0,
+                            end_offset_ms=spec.end_offset_ms - spec.start_offset_ms,
+                            path=spec.path,
+                            window_index=spec.window_index,
+                            cue_ids=spec.cue_ids,
+                            cue_id=spec.cue_id,
+                        )
+                    ]
+                else:
+                    # Full-audio fallback or long unwindowed chunk: VAD pre-segmentation <= 28 s.
+                    windows = segment_audio_with_vad(
+                        Path(spec.path),
+                        scratch / f"vad_segments_qwen3_{spec.chunk_index}",
+                        max_segment_seconds=guardrails["max_vad_seconds"],
+                        skip_silence=True,
+                    )
                 raw_items = []
                 for window in windows:
                     if cancelled and cancelled():
@@ -2340,12 +2543,8 @@ def _run_stage15_stt(
                     if qwen is None:
                         qwen = _load_mlx_audio(cur_model, "Qwen3-ASR")
                         qwen_options = _qwen_options(qwen.generate, terms)
-                    if item := _qwen_window(window, qwen, qwen_options):
+                    if item := _qwen_window(window, qwen, qwen_options, terms=terms):
                         raw_items.append(item)
-            elif backend == "qwen3_asr_hf":
-                raw_items = _call_qwen3_asr_hf(
-                    spec.path, model=cur_model, source_language=language, output_dir=scratch, vocabulary=safe_prompt, allow_custom=allow_custom,
-                )
             elif backend == "haas_mlx":
                 raw_items = _call_haas_mlx(spec.path, model=cur_model, source_language=language)
             elif backend == "moss_diarize_mlx":

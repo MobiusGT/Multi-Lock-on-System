@@ -1,7 +1,7 @@
 import MultiLockOnSystemKit
 import SwiftUI
 
-// MARK: - 19d-3b Settings > Engines & Pipeline > Karaoke Pipeline
+// MARK: - 19d-3b / 20n-QA4 Settings > Engines & Pipeline > Karaoke Pipeline
 
 /// The steps between the sound of a song and timed syllables, in the order that they run. **Auto-Time Syllables** uses them in Sub
 /// Review and on the Karaoke page.
@@ -11,9 +11,20 @@ struct KaraokePipelineCard: View {
 
     var body: some View {
         let pipeline = model.karaokePipeline
+        let readiness = pipeline.readiness(
+            statuses: model.modelCache.statuses,
+            downloadingModelID: model.modelCache.downloadingModelID,
+            hasWorkerVenv: model.workerSync.hasVirtualEnvironment,
+            installedExtras: model.workerSync.installedExtras,
+            hasFFmpeg: model.dependencies.probes[.ffmpeg]?.isInstalled == true
+        )
+
         Section {
-            voice(pipeline)
-            syllables(pipeline)
+            if !readiness.isReady {
+                missingRequirementsBanner(readiness)
+            }
+            voice(pipeline, readiness: readiness)
+            syllables(pipeline, readiness: readiness)
             Toggle("Dry Vocals in Waveform and Spectrogram", isOn: setting(\.showsDryStem, "Dry Vocals in Strips"))
                 .help("Show the voice alone in Sub Review once the episode has a file of it. Without one, the strips show the whole sound")
             look(pipeline)
@@ -24,6 +35,16 @@ struct KaraokePipelineCard: View {
                     title: "Karaoke Pipeline",
                     message: "How Auto-Time Syllables listens to a song. It is apart from the stages above, so a pipeline preset never changes it.\n\nStart with the raw mix: MMS 300M Karaoke was trained on whole songs. If a line is timed badly, take the voice out first, and take off its echo if there is a lot of it. Every step runs on this Mac."
                 )
+                Spacer()
+                if readiness.isReady {
+                    StatusBadge(title: "Ready", symbol: "checkmark.circle.fill", tone: .ready)
+                } else {
+                    StatusBadge(
+                        title: "\(readiness.missingItems.count) Missing",
+                        symbol: "exclamationmark.triangle.fill",
+                        tone: .warning
+                    )
+                }
             }
         } footer: {
             Text("For Auto-Time Syllables in Sub Review and Karaoke. Everything runs on this Mac.")
@@ -31,23 +52,98 @@ struct KaraokePipelineCard: View {
         .id("engines-karaoke")
     }
 
+    // MARK: Missing-Model Warning Banner
+
+    @ViewBuilder
+    private func missingRequirementsBanner(_ readiness: KaraokePipelineReadiness) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Surface.warning)
+                    .accessibilityHidden(true)
+                Text(readiness.summaryHeadline)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: Space.sm)
+                Button("Open Karaoke Models") {
+                    let target = readiness.missingItems.first?.scrollTarget ?? LocalModelRole.karaokeAndVocalAudio.sectionID
+                    model.showDependencies(at: target)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Jump straight to Settings → Dependencies → Karaoke Models")
+            }
+
+            ForEach(readiness.missingItems) { item in
+                HStack(alignment: .top, spacing: Space.sm) {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text("\(item.stepTitle): \(item.name)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(item.impact)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: Space.sm)
+                    if let repoID = item.repoID, let spec = model.modelCache.spec(forRepoID: repoID) {
+                        let isDownloading = model.modelCache.downloadingModelID == spec.id
+                        Button(isDownloading ? "Downloading…" : "Download") {
+                            Task {
+                                await model.modelCache.download(
+                                    spec: spec,
+                                    dependencies: model.dependencies,
+                                    workerSync: model.workerSync
+                                )
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isDownloading || model.dependencies.isBusy)
+                        .help("Download \(spec.displayName) (\(spec.approximateDownloadSize)) into the local model cache")
+                    } else {
+                        Button("Open Dependencies") {
+                            model.showDependencies(at: item.scrollTarget)
+                        }
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                        .help("Install \(item.name) in Settings → Dependencies")
+                    }
+                }
+            }
+        }
+        .padding(Space.md)
+        .background(Surface.warningFill, in: shape)
+        .overlay(shape.strokeBorder(Surface.warning.opacity(0.4), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(readiness.summaryHeadline)
+    }
+
     // MARK: The steps
 
     @ViewBuilder
-    private func voice(_ pipeline: KaraokePipelineConfiguration) -> some View {
-        AdaptiveOptionPicker(
-            "Vocal Isolation", options: KaraokeVocalIsolationModel.allCases, selection: setting(\.vocalIsolation, "Vocal Isolation"),
-            help: pipeline.vocalIsolation.repository ?? "The aligner hears the whole song"
-        ) { $0.title }
+    private func voice(_ pipeline: KaraokePipelineConfiguration, readiness: KaraokePipelineReadiness) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            AdaptiveOptionPicker(
+                "Vocal Isolation", options: KaraokeVocalIsolationModel.allCases, selection: setting(\.vocalIsolation, "Vocal Isolation"),
+                help: pipeline.vocalIsolation.repository ?? "The aligner hears the whole song"
+            ) { $0.title }
+            stepBadge(readiness.vocalIsolation, target: KaraokeModelStep.vocalSeparation.sectionID)
+        }
         note(pipeline.vocalIsolation.detail)
 
-        Toggle("Vocal De-Reverb", isOn: Binding(
-            get: { pipeline.activeDereverb != nil },
-            set: { isOn in update("Vocal De-Reverb") { $0.dereverb = isOn ? .bsRoformer : nil } }
-        ))
-        .disabled(!pipeline.isolatesVocals)
-        .help(pipeline.isolatesVocals
-            ? "Take the echo off the isolated voice with \(KaraokeDereverbModel.bsRoformer.rawValue)" : "Turn on Vocal Isolation first")
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Toggle("Vocal De-Reverb", isOn: Binding(
+                get: { pipeline.activeDereverb != nil },
+                set: { isOn in update("Vocal De-Reverb") { $0.dereverb = isOn ? .bsRoformer : nil } }
+            ))
+            .disabled(!pipeline.isolatesVocals)
+            .help(pipeline.isolatesVocals
+                ? "Take the echo off the isolated voice with \(KaraokeDereverbModel.bsRoformer.rawValue)" : "Turn on Vocal Isolation first")
+            Spacer(minLength: Space.sm)
+            stepBadge(readiness.dereverb, target: KaraokeModelStep.dereverb.sectionID)
+        }
 
         let shootoutJob = model.selectedJobUID.flatMap { model.fetchJob(uid: $0) } ?? model.firstJob()
         HStack(spacing: Space.sm) {
@@ -65,14 +161,17 @@ struct KaraokePipelineCard: View {
     }
 
     @ViewBuilder
-    private func syllables(_ pipeline: KaraokePipelineConfiguration) -> some View {
+    private func syllables(_ pipeline: KaraokePipelineConfiguration, readiness: KaraokePipelineReadiness) -> some View {
         Toggle("Split Romaji into Morae", isOn: setting(\.splitsMorae, "Split Romaji into Morae"))
             .help("kimi becomes ki and mi, and tōkyō becomes tō and kyō. Off keeps each word in one piece. Kana is always divided")
 
-        AdaptiveOptionPicker(
-            "Syllable Aligner", options: KaraokeAlignerModel.allCases, selection: setting(\.aligner, "Syllable Aligner"),
-            help: pipeline.aligner.rawValue
-        ) { $0.title }
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            AdaptiveOptionPicker(
+                "Syllable Aligner", options: KaraokeAlignerModel.allCases, selection: setting(\.aligner, "Syllable Aligner"),
+                help: pipeline.aligner.rawValue
+            ) { $0.title }
+            stepBadge(readiness.aligner, target: KaraokeModelStep.forcedAlignment.sectionID)
+        }
         note(pipeline.aligner == .mmsKaraokeJapanese
             ? "For Japanese songs, with the raw mix first. Songs in other languages go to Qwen3 ForcedAligner."
             : "For songs in many languages, in their own scripts.")
@@ -82,6 +181,32 @@ struct KaraokePipelineCard: View {
         ))
         .disabled(!pipeline.isolatesVocals)
         .help(pipeline.isolatesVocals ? "Align each line with both sounds and keep the surer one. Takes twice as long" : "Turn on Vocal Isolation first")
+    }
+
+    @ViewBuilder
+    private func stepBadge(_ status: KaraokePipelineStepStatus, target: String) -> some View {
+        switch status {
+        case .notUsed:
+            EmptyView()
+        case .ready(let title):
+            StatusBadge(title: title, symbol: "checkmark.circle.fill", tone: .ready)
+        case .incomplete(let title):
+            Button {
+                model.showDependencies(at: target)
+            } label: {
+                StatusBadge(title: title, symbol: "exclamationmark.triangle.fill", tone: .warning)
+            }
+            .buttonStyle(.plain)
+            .help("Finish downloading this model in Settings → Dependencies → Karaoke Models")
+        case .missing(let title):
+            Button {
+                model.showDependencies(at: target)
+            } label: {
+                StatusBadge(title: title, symbol: "arrow.down.circle", tone: .error)
+            }
+            .buttonStyle(.plain)
+            .help("Download this missing model in Settings → Dependencies → Karaoke Models")
+        }
     }
 
     @ViewBuilder

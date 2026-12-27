@@ -543,7 +543,7 @@ private struct Stage15Card: View {
                     .help("Minimum spoken segment duration without an overlapping OCR cue before triggering a Missing-Line Probe")
 
                     Toggle("Allow custom ASR repository code", isOn: $allowCustomRemoteCode)
-                        .help("Allow Qwen3-ASR repositories you choose to run Python code on this Mac. Enable only for repositories you trust.")
+                        .help("Allow custom Hugging Face ASR repositories you choose to run Python code on this Mac. Enable only for repositories you trust.")
 
                     if caps.modelFamilyID == "kotoba-whisper-v2.2" {
                         HStack(spacing: Space.xs) {

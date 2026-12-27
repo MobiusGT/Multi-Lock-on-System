@@ -18,7 +18,7 @@ struct ModelCacheScannerTests {
         #expect(repoIDs.contains("mlx-community/whisper-large-v3-turbo"))
         #expect(repoIDs.contains("mobiusNT/anime-whisper-mlx"))
         #expect(repoIDs.contains("mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"))
-        #expect(repoIDs.contains("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"))
+        #expect(!repoIDs.contains("jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf"))
         #expect(repoIDs.contains("mrjnzzz/Haas-ja-v1.0-mlx"))
         #expect(repoIDs.contains("mobiusNT/MOSS-Transcribe-Diarize-JA-Anime-MLX-bf16"))
         #expect(repoIDs.contains("mlx-community/PaddleOCR-VL-1.8-8bit"))

@@ -413,3 +413,161 @@ def test_subtitle_windowed_stt_pause_resume_and_monotonic_progress(tmp_path: Pat
     assert [s["text"] for s in res["segments"]] == ["Win 0", "Win 1", "Win 2"]
     assert [s["windowIndex"] for s in res["segments"]] == [0, 1, 2]
     assert [s["startMs"] for s in res["segments"]] == [1_000, 30_000, 60_000]
+
+
+# MARK: - 20n-QA4 Per-Cue Qwen3-ASR MLX Slicing, Repetition Guardrails & HF Removal
+
+
+def test_qa4_per_cue_windows_clamp_to_neighbor_midpoints_and_isolate_oped_music() -> None:
+    cues = [
+        {"cueID": "c11", "startMs": 107_482, "endMs": 109_500},
+        {"cueID": "c12", "startMs": 109_600, "endMs": 111_800},
+        {"cueID": "c13", "startMs": 111_700, "endMs": 113_000},
+    ]
+    per_cue = stage15_stt.build_per_cue_windows(cues, media_duration_ms=200_000)
+    assert len(per_cue) == 3
+    assert (per_cue[0].cue_id, per_cue[0].start_ms, per_cue[0].end_ms) == ("c11", 107_282, 109_550)
+    assert (per_cue[1].cue_id, per_cue[1].start_ms, per_cue[1].end_ms) == ("c12", 109_550, 111_800)
+    assert (per_cue[2].cue_id, per_cue[2].start_ms, per_cue[2].end_ms) == ("c13", 111_700, 113_200)
+
+    # OP/ED music isolation in timestamped merged windows
+    mixed = [
+        {"cueID": "dlg1", "startMs": 88_000, "endMs": 89_800, "isMusic": False},
+        {"cueID": "op1", "startMs": 90_000, "endMs": 93_000, "isMusic": True},
+        {"cueID": "op2", "startMs": 93_300, "endMs": 96_000, "isMusic": True},
+        {"cueID": "dlg2", "startMs": 96_200, "endMs": 98_000, "isMusic": False},
+    ]
+    merged = stage15_stt.build_subtitle_windows(mixed, media_duration_ms=200_000)
+    assert [w.cue_ids for w in merged] == [("dlg1",), ("op1", "op2"), ("dlg2",)]
+    assert merged[0].end_ms <= 89_900 and merged[1].start_ms >= 89_900
+    assert merged[1].end_ms <= 96_100 and merged[2].start_ms >= 96_100
+
+
+def test_qa4_qwen3_mlx_transcribes_per_cue_1_to_1_with_scaled_max_tokens_and_exact_wav_offsets(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import struct
+    import types
+
+    # Write a 12 s 16 kHz mono WAV with distinct amplitude encoded per second so sliced audio is verifiable
+    wav_path = tmp_path / "episode.wav"
+    sr = 16_000
+    samples = bytearray()
+    for sec in range(12):
+        amp = (sec + 1) * 1_500
+        samples.extend(struct.pack("<h", amp) * sr)
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(bytes(samples))
+
+    model_dir = tmp_path / "mobiusNT--Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16"
+    model_dir.mkdir(parents=True)
+    (model_dir / "config.json").write_text('{"model_type": "qwen3_asr"}', encoding="utf-8")
+    (model_dir / "model.safetensors").write_bytes(b"weights")
+
+    calls: list[dict] = []
+
+    def fake_generate(audio, *, language, max_tokens=512, repetition_penalty=None, repetition_context_size=100, temperature=0.0, top_p=1.0):
+        # Recover which second this audio slice came from using mean amplitude
+        mean_val = float(audio.mean()) * 32768.0
+        calls.append({
+            "samples": len(audio),
+            "max_tokens": max_tokens,
+            "rep_pen": repetition_penalty,
+            "temp": temperature,
+            "mean_amp": mean_val,
+        })
+        idx = len(calls)
+        return types.SimpleNamespace(text=f"セリフ{idx}", language="Japanese")
+
+    monkeypatch.setattr(stage15_stt, "_load_mlx_audio", lambda _p, _n: types.SimpleNamespace(generate=fake_generate))
+
+    cues = [
+        {"cueID": "cue-011", "startMs": 2_000, "endMs": 4_000},
+        {"cueID": "cue-012", "startMs": 4_100, "endMs": 6_000},
+    ]
+    res = run_stage15_stt(
+        {
+            "jobID": "qa4-qwen3-per-cue",
+            "audioWavPath": str(wav_path),
+            "sourceLanguage": "jpn",
+            "engine": "mlxWhisper",
+            "model": str(model_dir),
+            "asrFamily": "qwen3-asr-ja-anime-mlx",
+            "outputDir": str(tmp_path / "stage15"),
+            "subtitleCues": cues,
+        }
+    )
+
+    # Strictly 2 independent per-cue calls (NOT merged into one multi-cue window!)
+    assert len(calls) == 2
+    assert calls[0]["max_tokens"] < 100 and calls[1]["max_tokens"] < 100
+    assert calls[0]["rep_pen"] == 1.08 and calls[0]["temp"] == 0.0
+    # Cue 1 covers ~[1.80, 4.05] s -> mean amplitude around seconds 2..4 (much lower than Cue 2 at seconds 4..6)
+    assert calls[1]["mean_amp"] > calls[0]["mean_amp"] + 1500.0
+
+    segs = res["segments"]
+    assert len(segs) == 2
+    assert (segs[0]["cueID"], segs[0]["text"], segs[0]["startMs"], segs[0]["endMs"]) == ("cue-011", "セリフ1", 1_800, 4_050)
+    assert (segs[1]["cueID"], segs[1]["text"], segs[1]["startMs"], segs[1]["endMs"]) == ("cue-012", "セリフ2", 4_050, 6_200)
+
+
+def test_qa4_qwen3_degenerate_repetition_detector_retry_and_drop(tmp_path: Path) -> None:
+    import types
+
+    assert stage15_stt.is_degenerate_asr_repetition("ァ" * 40) is True
+    assert stage15_stt.is_degenerate_asr_repetition("ー" * 15) is True
+    assert stage15_stt.is_degenerate_asr_repetition("たたた" * 10) is True
+    assert stage15_stt.is_degenerate_asr_repetition("待って、待ってよ！行かないで！") is False
+    assert stage15_stt.qwen_max_tokens_for_duration(2_000) == 48
+    assert stage15_stt.qwen_max_tokens_for_duration(26_000) == 432
+
+    wav_path = _write_pcm_wav(tmp_path / "clip.wav", duration_seconds=2)
+    # Write non-zero PCM so silence filter does not skip it
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16_000)
+        wf.writeframes(b"\x00\x10" * 32_000)
+
+    spec = stage15_stt.AudioChunkSpec(0, 10_000, 12_000, str(wav_path), cue_id="cue-bgm")
+
+    # Case 1: First pass loops katakana, retry with stronger penalty & temperature recovers clean line
+    seen_kwargs: list[dict] = []
+
+    def recover_generate(audio, *, language, max_tokens=512, repetition_penalty=None, repetition_context_size=100, temperature=0.0, top_p=1.0):
+        seen_kwargs.append({"max_tokens": max_tokens, "rep": repetition_penalty, "temp": temperature, "top_p": top_p})
+        if len(seen_kwargs) == 1:
+            return types.SimpleNamespace(text="ァ" * 60, language="Japanese")
+        return types.SimpleNamespace(text="本当に行くの？", language="Japanese")
+
+    recovered = stage15_stt._qwen_window(
+        spec,
+        types.SimpleNamespace(generate=recover_generate),
+        stage15_stt._qwen_options(recover_generate, []),
+    )
+    assert recovered is not None and recovered["text"] == "本当に行くの？" and recovered["cueID"] == "cue-bgm"
+    assert len(seen_kwargs) == 2
+    assert seen_kwargs[0]["max_tokens"] == 48
+    assert seen_kwargs[1]["rep"] == 1.25 and seen_kwargs[1]["temp"] == 0.2 and seen_kwargs[1]["top_p"] == 0.9
+
+    # Case 2: Both passes still loop on pure BGM/noise -> dropped cleanly (returns None, zero katakana spam)
+    def always_loop(audio, *, language, max_tokens=512, repetition_penalty=None, temperature=0.0, top_p=1.0):
+        return types.SimpleNamespace(text="ァ" * 80, language="Japanese")
+
+    dropped = stage15_stt._qwen_window(
+        spec,
+        types.SimpleNamespace(generate=always_loop),
+        stage15_stt._qwen_options(always_loop, []),
+    )
+    assert dropped is None
+
+    # Zero HF Qwen3 model references remain, and legacy HF ID migrates cleanly to MLX
+    assert not hasattr(stage15_stt, "QWEN3_ASR_ANIME_REPO")
+    assert not hasattr(stage15_stt, "_call_qwen3_asr_hf")
+    assert (
+        stage15_stt.resolve_stt_model("mlxWhisper", "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "jpn")
+        == stage15_stt.QWEN3_ASR_MLX_REPO
+    )
