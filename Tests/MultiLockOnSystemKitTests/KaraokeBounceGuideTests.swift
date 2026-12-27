@@ -107,17 +107,15 @@ struct KaraokeBounceGuideTests {
 
     // MARK: Choosing the guide
 
-    @Test("A guide that someone just chose lands on the ink, and it takes nothing along when it goes") func choosing() {
-        var animation = KaraokeAnimation.none
-        animation.fillEffect = .bouncingBallGuide
-        animation.guideChanged(from: nil)
-        #expect(animation.guideMotion == .init())
-        animation.fillEffect = nil
-        animation.guideChanged(from: .bouncingBallGuide)
-        #expect(animation == .none)
-        // A line of before is not changed by a look at its fill.
+    @Test("A guide that someone just chose lands on the ink, takes nothing along when it goes, and leaves Syllable Fill untouched") func choosing() {
+        var animation = KaraokeAnimation(fillEffect: .verticalGradient)
+        animation.setGuideEnabled(true)
+        #expect(animation.hasGuide && animation.fillEffect == .verticalGradient && animation.guideMotion == .init())
+        animation.setGuideEnabled(false)
+        #expect(!animation.hasGuide && animation.fillEffect == .verticalGradient && animation.guideMotion == nil && animation.guideIcon == nil)
+        // A legacy line that already has a guide keeps its untouched motion when enabled again.
         animation = KaraokeAnimation(fillEffect: .bouncingBallGuide)
-        animation.guideChanged(from: .bouncingBallGuide)
-        #expect(animation.guideMotion == nil)
+        animation.setGuideEnabled(true)
+        #expect(animation.hasGuide && animation.fillEffect == nil && animation.guideMotion == nil)
     }
 }

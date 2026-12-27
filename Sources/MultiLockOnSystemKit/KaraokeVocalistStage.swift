@@ -259,7 +259,7 @@ struct KaraokeSungLook {
             KaraokeLineAnimator.Look(colors: look.colors, outline: look.outline * KaraokeRubyLayout.scale, shadow: look.shadow * KaraokeRubyLayout.scale, blur: look.blur, layer: look.layer)
         }
         copy.styles = [style]
-        if copy.animation.fillEffect == .bouncingBallGuide { copy.animation.fillEffect = nil }
+        if copy.animation.hasGuide { copy.animation.setGuideEnabled(false) }
         return copy
     }
 }

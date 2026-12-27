@@ -130,11 +130,29 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
 
 extension KaraokeAnimation {
     /// Whether the syllables move below the guide, so each needs events of its own.
-    var pushesDown: Bool { fillEffect == .bouncingBallGuide && guideMotion?.pushesDown == true }
+    var pushesDown: Bool { hasGuide && guideMotion?.pushesDown == true }
     /// 19q: whether the ink of the letters counts.
-    var needsInk: Bool { fillEffect == .bouncingBallGuide && guideMotion?.opticalHitboxEnabled == true }
+    var needsInk: Bool { hasGuide && guideMotion?.opticalHitboxEnabled == true }
     /// 19q: the icon of the guide in the colors that were chosen for its parts.
     public var paintedGuide: CompositeVectorIcon? { guideIcon?.painted(guideMotion?.guidePartColorOverrides ?? [:]) }
+
+    // MARK: 21g Independent bouncing guide
+
+    /// Enables or disables the bouncing guide independently of Syllable Fill (`fillEffect`).
+    /// A freshly enabled guide lands on the ink of each syllable by default (`Optical Hitbox`).
+    /// Disabling the guide turns it off completely and clears unused guide icon/motion settings without touching Syllable Fill.
+    public mutating func setGuideEnabled(_ enabled: Bool) {
+        if enabled {
+            if !hasGuide {
+                hasGuide = true
+                if guideMotion == nil { guideMotion = KaraokeGuideMotion() }
+            }
+        } else {
+            hasGuide = false
+            guideIcon = nil
+            guideMotion = nil
+        }
+    }
 
     // MARK: 19q Changes
 
@@ -173,12 +191,6 @@ extension KaraokeAnimation {
             motion.trackWidthPx = KaraokeGuideMotion.defaultTrackWidthPx
         }
         guideMotion = motion.isEmpty ? nil : motion
-    }
-
-    /// A guide that someone just chose lands on the ink of the letters. One that nobody changed goes away with its fill.
-    public mutating func guideChanged(from before: KaraokeFillEffect?) {
-        if fillEffect == .bouncingBallGuide, before != .bouncingBallGuide, guideMotion == nil { guideMotion = KaraokeGuideMotion() }
-        if fillEffect != .bouncingBallGuide, before == .bouncingBallGuide, guideMotion == KaraokeGuideMotion() { guideMotion = nil }
     }
 }
 
@@ -234,7 +246,7 @@ extension KaraokeLineAnimator {
 extension KaraokeLineAnimator {
     /// 19h: a ball that lands on each syllable when it is sung: up in one move and down in the next.
     func ball(_ pieces: [KaraokeLineLayout.Piece], look: Look) -> [KaraokeAnimatedEvent] {
-        guard animation.fillEffect == .bouncingBallGuide, let colors = look.colors else { return [] }
+        guard animation.hasGuide, let colors = look.colors else { return [] }
         let sung = pieces.filter { $0.endCs > $0.startCs }
         if let guide = animation.guideMotion, !guide.isEmpty { return bounces(sung, guide, look: look, sungColor: colors.sung) }
         let size = Self.pixels(60 * unit)

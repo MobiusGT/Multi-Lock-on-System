@@ -117,7 +117,7 @@ struct Milestone20gAppTests {
         studio.cues[1].cueLocks = .text
         let ids = Set(studio.cues.map(\.uid)), before = studio.cues.map(\.karaokeRaw)
         var choice = KaraokeAnimationChoice(), settled = 0
-        choice.selectFill(.bouncingBallGuide)
+        choice.animation.setGuideEnabled(true)
         choice.animation.setGuideIcon(.catPaw)
         choice.animation.setGuide(\.movement, .skateboard)
         choice.animation.setBounceImpact(.starburstSparks)
@@ -141,7 +141,7 @@ struct Milestone20gAppTests {
         }
 
         let applied = try #require(studio.cues[0].karaoke?.animation)
-        #expect(settled == 1 && applied.fillEffect == .bouncingBallGuide)
+        #expect(settled == 1 && applied.hasGuide)
         #expect(applied.guideMotion?.trackKind == .splittingComet)
         #expect(applied.guideMotion?.movement == .skateboard)
         #expect(applied.guideMotion?.impact.kind == .starburstSparks)

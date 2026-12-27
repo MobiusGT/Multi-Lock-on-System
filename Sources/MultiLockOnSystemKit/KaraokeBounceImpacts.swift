@@ -298,11 +298,11 @@ public struct KaraokeBounceImpact: Codable, Equatable, Hashable, Sendable {
 extension KaraokeAnimation {
     /// What its guide sets off, or nil without a guide.
     var bounceImpact: KaraokeBounceImpact? {
-        guard fillEffect == .bouncingBallGuide, let impact = guideMotion?.impact, impact.isActive else { return nil }
+        guard hasGuide, let impact = guideMotion?.impact, impact.isActive else { return nil }
         return impact
     }
 
-    public var needsPitch: Bool { fillEffect == .bouncingBallGuide && guideMotion?.movement == .staircase }
+    public var needsPitch: Bool { hasGuide && guideMotion?.movement == .staircase }
 
     /// Staircase uses the stored pitch independently of Follow the Sound.
     public var needsSound: Bool { audioReactive != nil || bounceImpact?.trigger == .beatPeaks || needsPitch }

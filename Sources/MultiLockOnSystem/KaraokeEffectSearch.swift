@@ -70,11 +70,22 @@ extension KaraokeEffectBrowser {
             }
         }
         for mode in KaraokeFillMode.allCases {
-            add(mode.title, mode == .bouncingBallGuide ? .guide : .sung, .fill, .fill(mode.category), mode.help, resetTo: KaraokeAnimationChoice.defaultFill.title,
+            add(mode.title, .sung, .fill, .fill(mode.category), mode.help, resetTo: KaraokeAnimationChoice.defaultFill.title,
                 clear: { choice, _ in choice.selectFill(KaraokeAnimationChoice.defaultFill) }) { choice, _ in
                 choice.selectFill(mode)
             }
         }
+        let classicBall = Destination(role: .guide, row: .part(.fill), group: .fill(.guides), hasExit: false, apply: { choice, _ in
+            choice.animation.setGuideEnabled(true)
+            choice.animation.setGuideIcon(nil)
+        }, clear: { choice, _ in
+            choice.animation.setGuideEnabled(false)
+        })
+        entries.append(.init(
+            id: "guide.classicBall", title: "Classic Ball", subtitle: "Bounce Guide", groupTitle: "Guide Icon",
+            themeBucket: .packs, keywords: ["Bouncing Ball", "bounce", "guide", "hop", "ball", KaraokeFillMode.bouncingBallGuide.help, Role.guide.rawValue],
+            value: classicBall
+        ))
         for mode in GradientMode.allCases {
             let usual = KaraokeGradientConfig(stops: []).mode
             add(mode.title, .sung, .fill, .fill(.gradients), mode.help, resetTo: usual.title, clear: { choice, _ in choice.animation.gradient?.mode = usual }) { choice, _ in
@@ -101,34 +112,34 @@ extension KaraokeEffectBrowser {
         }
         for kind in PopOffStructure.allCases {
             add(kind.title, .sung, .beat, .beat(.popOff), kind.help, clear: { choice, _ in choice.animation.popOff = nil }) { choice, _ in
-                if choice.animation.popOff == nil { choice.animation.popOff = .init() }
-                choice.animation.popOff?.structure = kind
+                if choice.animation.popOff == nil { choice.animation.popOff = PopOffFallConfig(structure: kind) }
+                else { choice.animation.popOff?.structure = kind }
             }
         }
         for kind in PopOffPhysics.allCases {
             let usual = PopOffFallConfig().physics
             add(kind.title, .sung, .beat, .beat(.popOff), kind.help, resetTo: usual.title, clear: { choice, _ in choice.animation.popOff?.physics = usual }) { choice, _ in
-                if choice.animation.popOff == nil { choice.animation.popOff = .init() }
-                choice.animation.popOff?.physics = kind
+                if choice.animation.popOff == nil { choice.animation.popOff = PopOffFallConfig(structure: .detachOnly, physics: kind) }
+                else { choice.animation.popOff?.physics = kind }
             }
         }
         for icon in KaraokeSearchCatalog.icons {
             let target = Destination(role: .guide, row: .part(.fill), group: .fill(.guides), hasExit: false, apply: { choice, _ in
-                choice.selectFill(.bouncingBallGuide)
+                choice.animation.setGuideEnabled(true)
                 if choice.animation.guideIcon != icon.value { choice.animation.setGuideIcon(icon.value) }
-            }, clear: { choice, _ in choice.animation.setGuideIcon(nil) })
+            }, clear: { choice, _ in choice.animation.setGuideEnabled(false) })
             entries.append(.init(id: icon.id, title: icon.title, subtitle: "Bounce Guide", groupTitle: icon.groupTitle,
                                  themeBucket: icon.themeBucket, keywords: icon.keywords, value: target))
         }
         for motion in KaraokeGuideMotionRow.parts {
             add(motion.title, .guide, .fill, .fill(.guides), motion.help, clear: { choice, _ in choice.animation.setGuide(motion.path, false) }) { choice, _ in
-                choice.selectFill(.bouncingBallGuide)
+                choice.animation.setGuideEnabled(true)
                 choice.animation.setGuide(motion.path, true)
             }
         }
         add(KaraokeFlutterDropEditor.title, .guide, .fill, .fill(.guides), KaraokeFlutterDropEditor.options.map(\.title).joined(separator: " "),
             clear: { choice, _ in choice.animation.setFlutterDrop(nil) }) { choice, _ in
-            choice.selectFill(.bouncingBallGuide)
+            choice.animation.setGuideEnabled(true)
             if choice.animation.guideMotion?.flutterDrop == nil { choice.animation.setFlutterDrop(.init()) }
         }
         for shape in KaraokeParticleShape.allCases {
@@ -212,9 +223,11 @@ extension KaraokeAnimationChoice {
     }
 
     mutating func selectFill(_ mode: KaraokeFillMode) {
-        let before = animation.fillEffect
+        if mode == .bouncingBallGuide {
+            animation.setGuideEnabled(true)
+            return
+        }
         fillMode = mode
-        animation.guideChanged(from: before)
     }
 
     /// Transitions and pairs are kept with the choreography but have tabs of their own, so they stay.
@@ -270,13 +283,13 @@ extension KaraokeAnimationChoice {
         case .sung(let kind):
             if animation[sung: kind] == nil { animation[sung: kind] = .init(kind) }
         case .movement(let movement):
-            selectFill(.bouncingBallGuide)
+            animation.setGuideEnabled(true)
             animation.setGuide(\.movement, movement)
         case .track(let track):
-            selectFill(.bouncingBallGuide)
+            animation.setGuideEnabled(true)
             animation.setGuideTrack(track)
         case .impact(let impact):
-            selectFill(.bouncingBallGuide)
+            animation.setGuideEnabled(true)
             if animation.guideMotion?.impact.kind != impact { animation.setBounceImpact(impact) }
         case .handoff(let mode):
             var line = animation.lineTransition ?? .init()

@@ -252,7 +252,7 @@ extension KaraokeAnimation {
     public var canVary: Bool {
         if let particles, particles.icon == nil, KaraokeSilhouetteDeck(particles.shape) != nil { return true }
         if let backdrop, backdrop.shownIcon == nil, KaraokeSilhouetteDeck(backdrop) != nil { return true }
-        if fillEffect == .bouncingBallGuide, guideMotion?.trackKind.usesVariation == true || guideMotion?.impact.isActive == true { return true }
+        if hasGuide, guideMotion?.trackKind.usesVariation == true || guideMotion?.impact.isActive == true { return true }
         let variedSignature = signatures.contains { fx in
             KaraokeSilhouetteDeck(fx) != nil || fx.kind == .seraphPlume || fx.kind == .powerAura || fx.option == .asymmetricSurge || fx.kind.dealsDrawings
         }

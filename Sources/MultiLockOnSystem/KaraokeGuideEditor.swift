@@ -28,7 +28,7 @@ struct KaraokeGuideMovementRow: View {
                 title: "Guide Movement", options: KaraokeGuideMovement.Category.allCases.flatMap(\.movements), selection: selection, example: .classicHop, name: \.title, help: \.help
             ) { movement in
                 steps.look(movement.title) {
-                    $0.selectFill(.bouncingBallGuide)
+                    $0.animation.setGuideEnabled(true)
                     $0.animation.setGuide(\.movement, movement)
                 }
             }
@@ -120,7 +120,7 @@ struct KaraokeGuideTrackRow: View {
 
     static func look(_ kind: KaraokeGuideTrackKind, colors: KaraokeColorPalette?) -> KaraokeOptionLook {
         KaraokeOptionLook(kind.title, colors: colors) {
-            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setGuideEnabled(true)
             $0.animation.setGuideTrack(kind)
         }
     }

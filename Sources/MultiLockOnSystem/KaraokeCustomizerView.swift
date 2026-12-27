@@ -404,7 +404,7 @@ struct KaraokeCurrentSettingsTab: View {
     private func browseTab(for component: Component) -> Browser.Tab? {
         switch component {
         case .fillMode, .gradient: .fillAndGradient
-        case .guide: .guideMovement
+        case .guide: .guideIcon
         case .glowOutline, .popReturn, .popOff, .beats: .beatAndOutline
         case .sungFX: .sungFX
         case .signatures, .foodAnimalFX, .thematicFX: .signatureAndPacks
@@ -423,7 +423,8 @@ struct KaraokeCurrentSettingsTab: View {
     private func clear(_ component: Component) {
         steps.change { choice in
             switch component {
-            case .fillMode, .guide: choice.selectFill(KaraokeAnimationChoice.defaultFill)
+            case .fillMode: choice.selectFill(KaraokeAnimationChoice.defaultFill)
+            case .guide: choice.animation.setGuideEnabled(false)
             case .gradient: choice.animation.gradient = nil
             case .glowOutline: choice.animation.glowOutline = nil
             case .popReturn: choice.animation.popReturn = nil

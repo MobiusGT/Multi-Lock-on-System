@@ -311,7 +311,7 @@ struct KaraokeFlutterDropTests {
         var both = animation(KaraokeFlutterDrop(scattersSyllables: true))
         both.popOff = KaraokeAnimationPreset.curated.lazy.compactMap(\.animation.popOff).first { $0.structure == .detachOnly }
         #expect(both.popOff != nil && !both.scattersSyllables && both.detachesSyllables)
-        (both.popOff, both.fillEffect) = (nil, nil)
+        (both.popOff, both.hasGuide) = (nil, false)
         #expect(!both.scattersSyllables)
     }
 

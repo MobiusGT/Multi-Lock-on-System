@@ -9,7 +9,7 @@ import Testing
 struct KaraokeEffectSlotTests {
     @Test("There are 42 entrances and exits, 16 fills, 24 beats, 18 shapes and 11 paths")
     func counts() {
-        #expect(KaraokeLineEffect.allCases.count == 42 && KaraokeFillMode.allCases.count == 16 && KaraokeBeatEffect.allCases.count == 24)
+        #expect(KaraokeLineEffect.allCases.count == 42 && KaraokeFillMode.allCases.count == 15 && KaraokeBeatEffect.allCases.count == 24)
         #expect(KaraokeParticleShape.allCases.count == 18 && KaraokeParticlePath.allCases.count == 11)
         for mode in KaraokeFillMode.allCases { #expect(KaraokeFillMode(tag: mode.tag, effect: mode.effect) == mode) }
     }

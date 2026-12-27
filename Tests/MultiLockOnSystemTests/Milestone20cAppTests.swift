@@ -56,7 +56,7 @@ struct Milestone20cAppTests {
         studio.step { browser.select(track.item, steps: steps) }
         #expect(settled == 1 && !browser.isSearching && browser.isOpen(.group(.fill(.guides))))
         #expect(studio.cues[0].karaoke?.animation.guideMotion?.trackKind == .fireSmokeExhaust)
-        #expect(studio.cues[0].karaoke?.animation.fillEffect == .bouncingBallGuide)
+        #expect(studio.cues[0].karaoke?.animation.hasGuide == true)
         #expect(studio.cues[1].karaokeRaw == before[1])
         studio.undo.undo()
         #expect(studio.cues.map(\.karaokeRaw) == before && !studio.undo.canUndo)

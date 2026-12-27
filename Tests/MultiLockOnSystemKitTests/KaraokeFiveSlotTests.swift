@@ -269,7 +269,7 @@ struct KaraokeNewLineEffectTests {
 
     @Test("Each new fill colors the line, also with other effects", arguments: newFills)
     func fills(_ mode: KaraokeFillMode) throws {
-        #expect(Self.newFills.count == 10)
+        #expect(Self.newFills.count == 9)
         let effect = try #require(mode.effect), plain = KaraokeAnimation(fillEffect: effect)
         for animation in [plain, KaraokeAnimation(entrances: [.fade: usual], beats: [.pop: usual, .hop: usual], fillEffect: effect), KaraokeAnimation(fillEffect: effect, gradient: .init(.ice))] { check(animation, mode.tag, "\(mode)") }
         let sung = Song.events(Song.karaoke(plain, mode.tag)).filter { $0.start >= 160 && $0.start < 188 }.map(\.text), all = sung.joined()
@@ -280,10 +280,17 @@ struct KaraokeNewLineEffectTests {
         case .dualBorderNeonTube: #expect(all.contains(#"\3c&HFFFFFF&"#) && all.contains(#"\3a&H60&"#))
         case .spotlightCutout: #expect(sung.count == 2 && sung[0].contains("\\iclip(") && sung[1].contains("\\clip("))
         case .laserScanline: #expect(sung.count == 3 && sung[2].contains("\\blur3"))
-        case .bouncingBallGuide: #expect(sung.count(where: { $0.contains("\\p1}") }) == 2 && sung.allSatisfy { !$0.contains("\\clip(") })
         case .calligraphyBrushReveal: #expect(sung.count == 4 && Set(sung.compactMap { $0.firstMatch(of: /\\t\((\d+),/)?.1 }).count == 3)
         default: #expect(mode == .halftonePopFill && all.contains(#"\bord5.5\shad7"#) && all.contains(#"\3c&H000000&"#))
         }
+    }
+
+    @Test("Bouncing guide draws its shapes independently of Syllable Fill")
+    func bouncingGuide() {
+        let plain = KaraokeAnimation(hasGuide: true)
+        check(plain, .kf, "bouncingGuide")
+        let sung = Song.events(Song.karaoke(plain, .kf)).filter { $0.start >= 160 && $0.start < 188 }.map(\.text)
+        #expect(sung.count(where: { $0.contains("\\p1}") }) == 2 && sung.allSatisfy { !$0.contains("\\clip(") })
     }
 }
 

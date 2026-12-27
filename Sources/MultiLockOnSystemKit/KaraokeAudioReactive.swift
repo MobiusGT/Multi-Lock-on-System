@@ -197,7 +197,7 @@ extension KaraokeAnimation {
         var targets: Set<KaraokeAudioReactiveConfig.Target> = []
         if !Self.glowBeats.isDisjoint(with: beats.keys) || glowOutline != nil || fillEffect == .dualLayerGlow || fillEffect == .dualBorderNeonTube { targets.insert(.glow) }
         if !Self.popBeats.isDisjoint(with: beats.keys) || popReturn != nil { targets.insert(.pop) }
-        if particles != nil || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || !syllableSungFX.isEmpty || (fillEffect == .bouncingBallGuide && guideMotion?.trackKind.isAudioReactive == true) || bounceImpact != nil { targets.insert(.particles) }
+        if particles != nil || !foodAnimalFX.isEmpty || !thematicFX.isEmpty || !syllableSungFX.isEmpty || (hasGuide && guideMotion?.trackKind.isAudioReactive == true) || bounceImpact != nil { targets.insert(.particles) }
         if backdrop != nil { targets.insert(.backdrop) }
         targets.formUnion(signatures.compactMap(\.kind.reactiveTarget))
         return targets

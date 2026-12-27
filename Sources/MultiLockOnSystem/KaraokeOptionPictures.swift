@@ -287,7 +287,7 @@ extension KaraokeEffectBrowser {
         case .exit: target.animation.exits = from.exits
         case .fill:
             target.fillMode = choice.fillMode
-            (target.animation.gradient, target.animation.guideIcon, target.animation.guideMotion) = (from.gradient, from.guideIcon, from.guideMotion)
+            (target.animation.gradient, target.animation.hasGuide, target.animation.guideIcon, target.animation.guideMotion) = (from.gradient, from.hasGuide, from.guideIcon, from.guideMotion)
         case .beat:
             (target.animation.beats, target.animation.popReturn) = (from.beats, from.popReturn)
             (target.animation.glowOutline, target.animation.popOff) = (from.glowOutline, from.popOff)

@@ -59,7 +59,7 @@ public struct PopOffFallConfig: Codable, Equatable, Hashable, Sendable {
     public var amount: KaraokeEffectAmount
 
     public init(
-        structure: PopOffStructure = .twoLayerLeaveBehind, granularity: DetachGranularity = .singleCharacter, physics: PopOffPhysics = .gravityArcDrop,
+        structure: PopOffStructure = .detachOnly, granularity: DetachGranularity = .singleCharacter, physics: PopOffPhysics = .gravityArcDrop,
         amount: KaraokeEffectAmount = KaraokeEffectAmount()
     ) {
         (self.structure, self.granularity, self.physics, self.amount) = (structure, granularity, physics, amount)

@@ -2146,6 +2146,17 @@ As a karaoke typesetter, I can see the full line without start/end clipping acro
 
 Status: done
 
+### S-171 Independent Bouncing Guide vs. Syllable Fill, Guide Icon None tile, and separated Pop-Off choices (`21g`)
+
+As a karaoke typesetter, I can turn a bouncing guide on, change its icon/path/trail, or turn it off without losing my chosen **Syllable Fill**, and I can pick **Float Up** or another Pop-Off motion without forcing a stationary copy to stay behind.
+
+- `KaraokeAnimation.hasGuide` decouples the bouncing guide from `fillEffect` (`Syllable Fill`), so enabling, changing, or disabling a guide, guide icon, movement, trail, or bounce impact never overwrites or resets **Syllable Fill** (Sweep, Instant, Gradient, etc.).
+- **Guide Icon** adds a **None** tile. Clicking **None**—or clicking the active **Classic Ball** or **Guide Icon** tile a second time (`21c`)—turns the bouncing guide off completely while keeping **Syllable Fill** intact.
+- **Pop-Off & Fall** separates **What Leaves** (**None**, **Letters Leave**, **Copy Leaves**) from **How It Moves** (**Arc Drop**, **Straight Down**, **Wind**, **Shrink & Tumble**, **3D Flip**, **Float Up**). Picking any Pop-Off motion like **Float Up** defaults to **Letters Leave** (`PopOffStructure.detachOnly`) unless **Copy Leaves** is explicitly selected, preserving `21c` click-again-to-deselect, no-autoplay, atomic `⌘Z` undo, `CueLockFlags.text` guards, and `21f` resting-line preview framing.
+- Legacy projects, `.zgmfx` bundles, `.stts` archives, `.gatx` presets, and all 619 curated presets that encoded a bouncing guide through legacy `fillEffect == .bouncingBallGuide` decode and migrate cleanly to `hasGuide == true`, keeping 619-preset export parity and byte-identical non-karaoke golden `ASSExporter` output.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

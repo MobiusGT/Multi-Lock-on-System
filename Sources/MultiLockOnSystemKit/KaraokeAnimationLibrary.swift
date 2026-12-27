@@ -204,12 +204,19 @@ public enum KaraokeFillEffect: String, CaseIterable, Codable, Sendable {
     case spotlightCutout
     /// A thin line of light from the top down.
     case laserScanline
-    /// A ball that lands on each syllable as it is sung.
+    /// Legacy pre-21g encoding for an enabled bouncing guide with no separate fill effect.
+    /// Migrated to `KaraokeAnimation.hasGuide = true` + `fillEffect = nil` on init and decode.
     case bouncingBallGuide
     /// `\clip` in three strips, one after the other, as with a brush.
     case calligraphyBrushReveal
     /// Black edges and a colored shadow that snap in.
     case halftonePopFill
+
+    /// 21g (S-171): Active syllable fill effects (excludes legacy `.bouncingBallGuide`, which is now independent via `KaraokeAnimation.hasGuide`).
+    public static let allCases: [Self] = [
+        .verticalGradient, .dualLayerGlow, .reverseFade, .centerOutWipe, .liquidFill, .glossLightSweep,
+        .chromaticSplitSweep, .dualBorderNeonTube, .spotlightCutout, .laserScanline, .calligraphyBrushReveal, .halftonePopFill,
+    ]
 
     /// Whether each syllable needs events of its own.
     var splitsSyllables: Bool {
@@ -227,13 +234,21 @@ public enum KaraokeFillMode: String, CaseIterable, Codable, Sendable {
     case centerOutWipe, liquidFill, glossLightSweep, chromaticSplitSweep, dualBorderNeonTube, spotlightCutout, laserScanline, bouncingBallGuide,
          calligraphyBrushReveal, halftonePopFill
 
+    /// 21g (S-171): Selectable Syllable Fill modes (excludes legacy `.bouncingBallGuide`, now independent via `KaraokeAnimation.hasGuide`).
+    public static let allCases: [Self] = [
+        .instant, .smoothSweep, .outlineLead, .verticalGradient, .dualLayerGlow, .reverseFade,
+        .centerOutWipe, .liquidFill, .glossLightSweep, .chromaticSplitSweep, .dualBorderNeonTube,
+        .spotlightCutout, .laserScanline, .calligraphyBrushReveal, .halftonePopFill,
+    ]
+
     public init(tag: KaraokeTagStyle, effect: KaraokeFillEffect?) {
         let usual: Self = switch tag {
         case .k: .instant
         case .kf: .smoothSweep
         case .ko: .outlineLead
         }
-        self = effect.flatMap { Self(rawValue: $0.rawValue) } ?? usual
+        guard let effect, effect != .bouncingBallGuide else { self = usual; return }
+        self = Self(rawValue: effect.rawValue) ?? usual
     }
 
     public var tag: KaraokeTagStyle {
@@ -301,7 +316,15 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var exits: [KaraokeLineEffect: KaraokeEffectAmount]
     public var beats: [KaraokeBeatEffect: KaraokeEffectAmount]
     /// 19g: nil for a fill that the karaoke tag does alone.
-    public var fillEffect: KaraokeFillEffect?
+    /// 21g: assigning legacy `.bouncingBallGuide` migrates into `hasGuide = true` without overwriting fill semantics.
+    public var fillEffect: KaraokeFillEffect? {
+        didSet {
+            if fillEffect == .bouncingBallGuide {
+                fillEffect = nil
+                hasGuide = true
+            }
+        }
+    }
     /// 19g: nil without any.
     public var particles: KaraokeParticleLayer?
     // 19h: nil without any.
@@ -312,7 +335,9 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var backdrop: BehindSyllableBackdrop?
     /// 19i: nil without any, as in everything that was saved before.
     public var choreography: KaraokeLineChoreography?
-    /// 19j: what bounces from syllable to syllable with `KaraokeFillEffect.bouncingBallGuide`. Nil for the ball.
+    /// 21g (S-171): whether the bouncing guide is enabled, independent of Syllable Fill (`fillEffect` and `KaraokeTagStyle`).
+    public var hasGuide: Bool
+    /// 19j: what bounces from syllable to syllable when `hasGuide` is true. Nil for the Classic Ball.
     public var guideIcon: CompositeVectorIcon?
     /// 19k: which effects follow the voice or the beat. Nil for none, as in everything that was saved before.
     public var audioReactive: KaraokeAudioReactiveConfig?
@@ -337,11 +362,18 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         beats: [KaraokeBeatEffect: KaraokeEffectAmount] = [:], fillEffect: KaraokeFillEffect? = nil, particles: KaraokeParticleLayer? = nil,
         gradient: KaraokeGradientConfig? = nil, popReturn: KaraokeVariant<PopReturnVariant>? = nil, glowOutline: KaraokeVariant<GlowOutlineVariant>? = nil,
         popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
-        guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil,
+        hasGuide: Bool? = nil, guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil,
         signatures: [KaraokeSignatureFX] = [], foodAnimalFX: [KaraokeFoodAnimalFX] = [], thematicFX: [KaraokeThematicFX] = [], variation: KaraokeEffectVariation? = nil,
         scene: KaraokeLineScene? = nil, sungFX: [KaraokeSungFX] = []
     ) {
-        (self.entrances, self.exits, self.beats, self.fillEffect, self.particles) = (entrances, exits, beats, fillEffect, particles)
+        (self.entrances, self.exits, self.beats, self.particles) = (entrances, exits, beats, particles)
+        if fillEffect == .bouncingBallGuide {
+            self.fillEffect = nil
+            self.hasGuide = hasGuide ?? true
+        } else {
+            self.fillEffect = fillEffect
+            self.hasGuide = hasGuide ?? false
+        }
         (self.gradient, self.popReturn, self.glowOutline, self.popOff, self.backdrop) = (gradient, popReturn, glowOutline, popOff, backdrop)
         (self.choreography, self.guideIcon, self.audioReactive, self.guideMotion) = (choreography, guideIcon, audioReactive, guideMotion)
         self.signatures = Self.ordered(signatures)
@@ -369,7 +401,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     }
 
     public var effectCount: Int {
-        let single: [Bool] = [fillEffect != nil, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil, scene != nil]
+        let single: [Bool] = [fillEffect != nil, hasGuide, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil, scene != nil]
         return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count + foodAnimalFX.count + thematicFX.count + sungFX.count
     }
 
@@ -397,10 +429,11 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation, thematicFX, scene, sungFX
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, hasGuide, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation, thematicFX, scene, sungFX
     }
 
     /// Effects that this version does not know are left out, and the others stay.
+    /// 21g: Legacy `"fillEffect": "bouncingBallGuide"` migrates cleanly to `hasGuide = true` with `fillEffect = nil`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func read<Effect: RawRepresentable & Hashable>(_ key: CodingKeys) -> [Effect: KaraokeEffectAmount] where Effect.RawValue == String {
@@ -408,11 +441,15 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             return Dictionary(uniqueKeysWithValues: stored.compactMap { name, amount in Effect(rawValue: name).map { ($0, amount) } })
         }
         func one<Slot: Decodable>(_ key: CodingKeys) -> Slot? { try? c.decodeIfPresent(Slot.self, forKey: key) }
+        let rawFill = (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }
+        let storedGuide = try? c.decodeIfPresent(Bool.self, forKey: .hasGuide)
+        let migratedGuide = storedGuide ?? (rawFill == .bouncingBallGuide)
+        let migratedFill = rawFill == .bouncingBallGuide ? nil : rawFill
         self.init(
             entrances: read(.entrances), exits: read(.exits), beats: read(.beats),
-            fillEffect: (try? c.decodeIfPresent(String.self, forKey: .fillEffect)).flatMap { KaraokeFillEffect(rawValue: $0) }, particles: one(.particles),
+            fillEffect: migratedFill, particles: one(.particles),
             gradient: one(.gradient), popReturn: one(.popReturn), glowOutline: one(.glowOutline), popOff: one(.popOff), backdrop: one(.backdrop),
-            choreography: one(.choreography), guideIcon: one(.guideIcon), audioReactive: one(.audioReactive), guideMotion: one(.guideMotion),
+            choreography: one(.choreography), hasGuide: migratedGuide, guideIcon: one(.guideIcon), audioReactive: one(.audioReactive), guideMotion: one(.guideMotion),
             signatures: one(.signatures).map { (stored: StoredSignatures) in stored.effects } ?? [],
             foodAnimalFX: one(.foodAnimalFX).map { (stored: StoredFoodAnimalFX) in stored.effects } ?? [],
             thematicFX: one(.thematicFX).map { (stored: StoredThematicFX) in stored.effects } ?? [],
@@ -428,7 +465,13 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(names(entrances), forKey: .entrances)
         try c.encodeIfPresent(names(exits), forKey: .exits)
         try c.encodeIfPresent(names(beats), forKey: .beats)
-        try c.encodeIfPresent(fillEffect, forKey: .fillEffect)
+        // 21g: Keep legacy JSON byte parity when a guide has no separate fill effect, and persist `hasGuide` explicitly whenever paired with another fill effect.
+        if hasGuide, fillEffect == nil {
+            try c.encode(KaraokeFillEffect.bouncingBallGuide, forKey: .fillEffect)
+        } else {
+            try c.encodeIfPresent(fillEffect, forKey: .fillEffect)
+            if hasGuide { try c.encode(true, forKey: .hasGuide) }
+        }
         try c.encodeIfPresent(particles, forKey: .particles)
         try c.encodeIfPresent(gradient, forKey: .gradient)
         try c.encodeIfPresent(popReturn, forKey: .popReturn)

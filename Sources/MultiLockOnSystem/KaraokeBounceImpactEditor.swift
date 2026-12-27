@@ -17,7 +17,7 @@ struct KaraokeBounceImpactEditor: View {
 
     static func look(_ kind: KaraokeBounceImpactKind, _ steps: KaraokeChoiceSteps) -> KaraokeOptionLook {
         steps.look(kind.title) {
-            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setGuideEnabled(true)
             $0.animation.setBounceImpact(kind)
         }
     }
@@ -105,7 +105,7 @@ struct KaraokeFlutterDropEditor: View {
 
     static func look(_ drop: KaraokeFlutterDrop, _ steps: KaraokeChoiceSteps) -> KaraokeOptionLook {
         steps.look(title) {
-            $0.selectFill(.bouncingBallGuide)
+            $0.animation.setGuideEnabled(true)
             $0.animation.setFlutterDrop(drop)
         }
     }

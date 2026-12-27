@@ -212,7 +212,7 @@ struct LiveQA4Tests {
         #expect(alignedLine.syllables.map(\.durationCs) == [12, 14, 118, 16])
 
         // 3. Applying a curated preset/animation preserves exact non-uniform durations untouched
-        let preset = try #require(KaraokeAnimationPreset.curated.first { $0.animation.fillEffect == .bouncingBallGuide })
+        let preset = try #require(KaraokeAnimationPreset.curated.first { $0.animation.hasGuide })
         let beforeChoice = model.karaokeAnimationChoice
         var nextChoice = beforeChoice
         nextChoice.use(preset)

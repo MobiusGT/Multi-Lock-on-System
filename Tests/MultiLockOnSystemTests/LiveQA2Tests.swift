@@ -258,7 +258,7 @@ struct LiveQA2KaraokeTests {
         }
         let options: [KaraokeOptionLook] = [
             .init("Gradient", colors: nil) { $0.animation.gradient = KaraokeGradientConfig(.twilight) }, .init("Glow", colors: nil) { $0.animation.glowOutline = KaraokeVariant(.softDissolveHollow, KaraokeEffectAmount()) },
-            .init("Guide", colors: nil) { $0.selectFill(.bouncingBallGuide) }, .init("Sung", colors: nil) { $0.animation[sung: KaraokeSungFXKind.allCases[0]] = KaraokeSungFX(KaraokeSungFXKind.allCases[0]) },
+            .init("Guide", colors: nil) { $0.animation.setGuideEnabled(true) }, .init("Sung", colors: nil) { $0.animation[sung: KaraokeSungFXKind.allCases[0]] = KaraokeSungFX(KaraokeSungFXKind.allCases[0]) },
             .init("Transition", .entrance, colors: nil) { $0.animation.lineTransition = .init(entry: .hyperBeamSweep) }, .init("Handoff", .handoff, colors: nil) { $0.animation.lineTransition = .init(handoff: .batonPass) },
             .init("Particles", colors: nil) { $0.animation.particles = KaraokeParticleLayer(shape: .heart) }, .init("Scene", colors: nil) { $0.animation.setScene(KaraokeLineSceneKind.allCases[0]) },
         ]

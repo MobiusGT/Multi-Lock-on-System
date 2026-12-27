@@ -48,13 +48,20 @@ struct KaraokePopOffEditor: View {
         })
         HStack(spacing: Space.sm) {
             AdaptiveOptionPicker(
-                "Pop-Off", options: [nil] + PopOffStructure.allCases.map(Optional.some), selection: selection, help: "Whether the sung letters leave themselves, or a copy of them does"
+                "What Leaves", options: [nil] + PopOffStructure.allCases.map(Optional.some), selection: selection, help: "Whether the sung letters leave themselves, or a copy of them does"
             ) { $0?.title ?? "None" }
             .fixedSize()
             KaraokePictureWell(
-                title: "Pop-Off", options: PopOffStructure.allCases.map(Optional.some), selection: selection, example: PopOffStructure.allCases.first, name: { $0?.title ?? "None" },
+                title: "What Leaves", options: PopOffStructure.allCases.map(Optional.some), selection: selection, example: PopOffStructure.allCases.first, name: { $0?.title ?? "None" },
                 help: { $0?.help ?? "" }
-            ) { structure in steps.look(structure?.title ?? "None") { $0.animation.popOff = structure.map { PopOffFallConfig(structure: $0) } } }
+            ) { structure in
+                steps.look(structure?.title ?? "None") {
+                    guard let structure else { return $0.animation.popOff = nil }
+                    var pop = popOff ?? PopOffFallConfig(structure: structure)
+                    pop.structure = structure
+                    $0.animation.popOff = pop
+                }
+            }
         }
         if let popOff {
             KaraokeSlotNote(popOff.structure.help + ".")
@@ -64,14 +71,15 @@ struct KaraokePopOffEditor: View {
                 help: "How much of a syllable pops off at once"
             ) { $0.title }
             .fixedSize()
-            let fall = steps.binding({ $0.animation.popOff?.physics ?? .gravityArcDrop }, { $0.animation.popOff?.physics = $1 })
+            let motion = steps.binding({ $0.animation.popOff?.physics ?? .gravityArcDrop }, { $0.animation.popOff?.physics = $1 })
             HStack(spacing: Space.sm) {
-                AdaptiveOptionPicker("Fall", options: PopOffPhysics.allCases, selection: fall, help: popOff.physics.help) { $0.title }
+                AdaptiveOptionPicker("How It Moves", options: PopOffPhysics.allCases, selection: motion, help: popOff.physics.help) { $0.title }
                     .fixedSize()
-                KaraokePictureWell(title: "Fall", options: PopOffPhysics.allCases, selection: fall, example: popOff.physics, name: \.title, help: \.help) { physics in
+                KaraokePictureWell(title: "How It Moves", options: PopOffPhysics.allCases, selection: motion, example: popOff.physics, name: \.title, help: \.help) { physics in
                     steps.look(physics.title) {
-                        $0.animation.popOff = PopOffFallConfig(structure: popOff.structure)
-                        $0.animation.popOff?.physics = physics
+                        var pop = popOff
+                        pop.physics = physics
+                        $0.animation.popOff = pop
                     }
                 }
             }

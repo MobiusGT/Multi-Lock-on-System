@@ -12,10 +12,16 @@ struct KaraokeAnimationChoice: Equatable, Sendable {
     /// 19j: the font, the size and the edges of a saved preset. Nil keeps those that each line has.
     var look: KaraokeStyle?
 
-    /// 19g: the karaoke tag and what is on top of it, as one of six.
+    /// 19g: the karaoke tag and what is on top of it. 21g: completely independent of the bouncing guide.
     var fillMode: KaraokeFillMode {
         get { KaraokeFillMode(tag: fill, effect: animation.fillEffect) }
-        set { (fill, animation.fillEffect) = (newValue.tag, newValue.effect) }
+        set {
+            if newValue == .bouncingBallGuide {
+                animation.hasGuide = true
+            } else {
+                (fill, animation.fillEffect) = (newValue.tag, newValue.effect)
+            }
+        }
     }
 
     /// 19g: chosen colors make no other preset of it.

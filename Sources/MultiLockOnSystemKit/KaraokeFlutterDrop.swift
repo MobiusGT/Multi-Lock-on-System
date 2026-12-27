@@ -71,7 +71,7 @@ extension CompositeVectorIcon {
 
 extension KaraokeAnimation {
     /// Whether letters come off once they were sung. A Pop-Off that takes them off does it instead.
-    var scattersSyllables: Bool { fillEffect == .bouncingBallGuide && guideMotion?.flutterDrop?.scattersSyllables == true && popOff?.structure != .detachOnly }
+    var scattersSyllables: Bool { hasGuide && guideMotion?.flutterDrop?.scattersSyllables == true && popOff?.structure != .detachOnly }
     /// Whether nothing of a syllable stays in the line.
     var detachesSyllables: Bool { popOff?.structure == .detachOnly || scattersSyllables }
 
@@ -196,7 +196,7 @@ extension KaraokeLineAnimator {
     }
 
     /// Everything that a landing leaves behind: what it sets off, and the pollen of the letters.
-    var landsWithShapes: Bool { animation.bounceImpact != nil || animation.guideMotion?.flutterDrop != nil }
+    var landsWithShapes: Bool { animation.bounceImpact != nil || (animation.hasGuide && animation.guideMotion?.flutterDrop != nil) }
 
     func landingEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         let pollen = pollenEvents(pieces, look: look, limit: animation.bounceImpact == nil ? limit : limit / 2)

@@ -200,7 +200,7 @@ struct KaraokeCustomizerGallery: View {
             }
         }
 
-        sectionHeader("Pop-Off & Fall")
+        sectionHeader("Pop-Off · What Leaves")
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             KaraokeGalleryTile(
                 title: "None",
@@ -213,7 +213,11 @@ struct KaraokeCustomizerGallery: View {
                     title: structure.title,
                     isOn: choice.animation.popOff?.structure == structure,
                     help: structure.help,
-                    look: steps.look(structure.title) { $0.animation.popOff = PopOffFallConfig(structure: structure) },
+                    look: steps.look(structure.title) {
+                        var pop = choice.animation.popOff ?? PopOffFallConfig(structure: structure)
+                        pop.structure = structure
+                        $0.animation.popOff = pop
+                    },
                     clear: { steps.change { $0.animation.popOff = nil } }
                 ) {
                     steps.change { c in
@@ -225,14 +229,17 @@ struct KaraokeCustomizerGallery: View {
                     }
                 }
             }
+        }
+
+        sectionHeader("Pop-Off · How It Moves")
+        LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             ForEach(PopOffPhysics.allCases, id: \.self) { physics in
                 KaraokeGalleryTile(
                     title: physics.title,
-                    subtitle: "Fall",
                     isOn: choice.animation.popOff?.physics == physics,
                     help: physics.help,
                     look: steps.look(physics.title) {
-                        var pop = choice.animation.popOff ?? PopOffFallConfig()
+                        var pop = choice.animation.popOff ?? PopOffFallConfig(structure: .detachOnly)
                         pop.physics = physics
                         $0.animation.popOff = pop
                     },
@@ -240,8 +247,11 @@ struct KaraokeCustomizerGallery: View {
                     clear: physics == PopOffFallConfig().physics ? nil : { steps.change { $0.animation.popOff?.physics = PopOffFallConfig().physics } }
                 ) {
                     steps.change { c in
-                        if c.animation.popOff == nil { c.animation.popOff = PopOffFallConfig() }
-                        c.animation.popOff?.physics = physics
+                        if c.animation.popOff == nil {
+                            c.animation.popOff = PopOffFallConfig(structure: .detachOnly, physics: physics)
+                        } else {
+                            c.animation.popOff?.physics = physics
+                        }
                     }
                 }
             }
@@ -288,7 +298,7 @@ struct KaraokeCustomizerGallery: View {
                         Task {
                             try? await shelf.open(url, for: "the ball", undoManager: undoManager) { icon, _ in
                                 steps.change { c in
-                                    c.selectFill(.bouncingBallGuide)
+                                    c.animation.setGuideEnabled(true)
                                     c.animation.setGuideIcon(icon)
                                 }
                             }
@@ -316,16 +326,25 @@ struct KaraokeCustomizerGallery: View {
                 sectionHeader("Default")
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
                     KaraokeGalleryTile(
+                        title: "None",
+                        isOn: !choice.animation.hasGuide,
+                        help: "No bouncing guide; keeps your Syllable Fill intact",
+                        look: steps.look("None") { $0.animation.setGuideEnabled(false) }
+                    ) {
+                        steps.change { $0.animation.setGuideEnabled(false) }
+                    }
+                    KaraokeGalleryTile(
                         title: "Classic Ball",
-                        isOn: choice.fillMode == .bouncingBallGuide && choice.animation.guideIcon == nil,
+                        isOn: choice.animation.hasGuide && choice.animation.guideIcon == nil,
                         help: "Use the classic luminous bouncing ball",
                         look: steps.look("Classic Ball") {
-                            $0.selectFill(.bouncingBallGuide)
+                            $0.animation.setGuideEnabled(true)
                             $0.animation.setGuideIcon(nil)
-                        }
+                        },
+                        clear: { steps.change { $0.animation.setGuideEnabled(false) } }
                     ) {
                         steps.change { c in
-                            c.selectFill(.bouncingBallGuide)
+                            c.animation.setGuideEnabled(true)
                             c.animation.setGuideIcon(nil)
                         }
                     }
@@ -350,13 +369,13 @@ struct KaraokeCustomizerGallery: View {
     }
 
     private func iconTile(_ icon: CompositeVectorIcon) -> some View {
-        let isOn = choice.fillMode == .bouncingBallGuide && choice.animation.guideIcon?.layers == icon.layers
+        let isOn = choice.animation.hasGuide && choice.animation.guideIcon?.layers == icon.layers
         return KaraokeChoiceButton(
             title: icon.name, isOn: isOn, help: "\(icon.name) (\(icon.weight.title.lowercased()), \(icon.layers.count) layers)",
-            clear: { steps.change { $0.animation.setGuideIcon(nil) } }
+            clear: { steps.change { $0.animation.setGuideEnabled(false) } }
         ) {
             steps.change { c in
-                c.selectFill(.bouncingBallGuide)
+                c.animation.setGuideEnabled(true)
                 c.animation.setGuideIcon(icon)
             }
         } label: {
@@ -383,20 +402,20 @@ struct KaraokeCustomizerGallery: View {
             sectionHeader(category.rawValue)
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
                 ForEach(category.movements, id: \.self) { movement in
-                    let isOn = choice.fillMode == .bouncingBallGuide && (choice.animation.guideMotion?.movement ?? .classicHop) == movement
+                    let isOn = choice.animation.hasGuide && (choice.animation.guideMotion?.movement ?? .classicHop) == movement
                     KaraokeGalleryTile(
                         title: movement.title,
                         isOn: isOn,
                         help: movement.help,
                         look: steps.look(movement.title) {
-                            $0.selectFill(.bouncingBallGuide)
+                            $0.animation.setGuideEnabled(true)
                             $0.animation.setGuide(\.movement, movement)
                         },
                         resetTo: KaraokeGuideMovement.classicHop.title,
                         clear: movement == .classicHop ? nil : { steps.change { $0.animation.setGuide(\.movement, .classicHop) } }
                     ) {
                         steps.change { c in
-                            c.selectFill(.bouncingBallGuide)
+                            c.animation.setGuideEnabled(true)
                             c.animation.setGuide(\.movement, movement)
                         }
                     }
@@ -407,24 +426,24 @@ struct KaraokeCustomizerGallery: View {
         sectionHeader("Landing & Flight")
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             ForEach(KaraokeGuideMotionRow.parts, id: \.title) { part in
-                let isOn = choice.fillMode == .bouncingBallGuide && (choice.animation.guideMotion?[keyPath: part.path] ?? false)
+                let isOn = choice.animation.hasGuide && (choice.animation.guideMotion?[keyPath: part.path] ?? false)
                 KaraokeGalleryTile(
                     title: part.title,
                     isOn: isOn,
                     help: part.help,
                     look: steps.look(part.title) {
-                        $0.selectFill(.bouncingBallGuide)
+                        $0.animation.setGuideEnabled(true)
                         $0.animation.setGuide(part.path, true)
                     },
                     clear: { steps.change { $0.animation.setGuide(part.path, false) } }
                 ) {
                     steps.change { c in
-                        c.selectFill(.bouncingBallGuide)
+                        c.animation.setGuideEnabled(true)
                         c.animation.setGuide(part.path, true)
                     }
                 }
             }
-            let hasFlutter = choice.fillMode == .bouncingBallGuide && choice.animation.guideMotion?.flutterDrop != nil
+            let hasFlutter = choice.animation.hasGuide && choice.animation.guideMotion?.flutterDrop != nil
             KaraokeGalleryTile(
                 title: KaraokeFlutterDropEditor.title,
                 isOn: hasFlutter,
@@ -433,7 +452,7 @@ struct KaraokeCustomizerGallery: View {
                 clear: { steps.change { $0.animation.setFlutterDrop(nil) } }
             ) {
                 steps.change { c in
-                    c.selectFill(.bouncingBallGuide)
+                    c.animation.setGuideEnabled(true)
                     if c.animation.guideMotion?.flutterDrop == nil { c.animation.setFlutterDrop(KaraokeFlutterDrop()) }
                 }
             }
@@ -444,7 +463,7 @@ struct KaraokeCustomizerGallery: View {
 
     @ViewBuilder
     private var guideTrailGallery: some View {
-        let current = choice.fillMode == .bouncingBallGuide ? (choice.animation.guideMotion?.trackKind ?? .none) : .none
+        let current = choice.animation.hasGuide ? (choice.animation.guideMotion?.trackKind ?? .none) : .none
         let filtering = !KaraokeSearchEngine.tokens(browser.trailSearch).isEmpty
         let matches = filtering ? trailIndex.map { KaraokeGuideTrackChooser.filtered(query: browser.trailSearch, category: trailCategory, in: $0) } : nil
 
@@ -474,7 +493,7 @@ struct KaraokeCustomizerGallery: View {
                         title: "None",
                         isOn: !current.isActive,
                         help: "No guide trail",
-                        look: steps.look("None") { $0.selectFill(.bouncingBallGuide) }
+                        look: steps.look("None") { $0.animation.setGuideEnabled(true) }
                     ) {
                         steps.change { $0.animation.setGuideTrack(.none) }
                     }
@@ -503,7 +522,7 @@ struct KaraokeCustomizerGallery: View {
             clear: { steps.change { $0.animation.setGuideTrack(.none) } }
         ) {
             steps.change { c in
-                c.selectFill(.bouncingBallGuide)
+                c.animation.setGuideEnabled(true)
                 c.animation.setGuideTrack(kind)
             }
         }
@@ -513,13 +532,13 @@ struct KaraokeCustomizerGallery: View {
 
     @ViewBuilder
     private var bounceImpactGallery: some View {
-        let current = choice.fillMode == .bouncingBallGuide ? (choice.animation.guideMotion?.impact.kind ?? .none) : .none
+        let current = choice.animation.hasGuide ? (choice.animation.guideMotion?.impact.kind ?? .none) : .none
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             KaraokeGalleryTile(
                 title: "None",
                 isOn: current == .none,
                 help: "No bounce landing impact",
-                look: steps.look("None") { $0.selectFill(.bouncingBallGuide) }
+                look: steps.look("None") { $0.animation.setGuideEnabled(true) }
             ) {
                 steps.change { $0.animation.setBounceImpact(.none) }
             }
@@ -533,7 +552,7 @@ struct KaraokeCustomizerGallery: View {
                     clear: { steps.change { $0.animation.setBounceImpact(.none) } }
                 ) {
                     steps.change { c in
-                        c.selectFill(.bouncingBallGuide)
+                        c.animation.setGuideEnabled(true)
                         c.animation.setBounceImpact(kind)
                     }
                 }

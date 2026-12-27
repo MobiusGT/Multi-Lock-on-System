@@ -8,7 +8,7 @@ extension KaraokeAnimationEffects {
     enum Slot: String, CaseIterable {
         /// 19i: this one is not a slot of its own. It moves all of the line, and the others go on top of it.
         case choreography = "Whole Line"
-        case entrance = "Entrance", exit = "Exit", fill = "Fill", gradient = "Gradient", beat = "Beat", popReturn = "Pop & Return", glowOutline = "Glow Outline"
+        case entrance = "Entrance", exit = "Exit", fill = "Fill", gradient = "Gradient", guide = "Bouncing Guide", beat = "Beat", popReturn = "Pop & Return", glowOutline = "Glow Outline"
         case popOff = "Pop-Off & Fall", particles = "Particles", backdrop = "Backdrop"
         // 19n: the last two belong to the choreography, but are chosen on their own.
         case signature = "Signature FX", foodAnimal = "Food & Animal FX", transition = "Transitions", paired = "Paired Tracks", thematic = "Themed Pack FX"
@@ -24,6 +24,7 @@ extension KaraokeAnimationEffects {
             case .exit: "How the line goes out"
             case .fill: "How a syllable takes on its color"
             case .gradient: "Two to five colors in place of one"
+            case .guide: "A ball or an icon lands on each syllable when it is sung"
             case .beat: "What each syllable does while it is sung"
             case .popReturn: "How each sung syllable jumps up and comes back"
             case .glowOutline: "How each sung syllable loses its inside and keeps its glowing edges"
@@ -54,6 +55,7 @@ extension KaraokeAnimationEffects {
             case .exit: KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)
             case .fill: animation.fillEffect.map { [KaraokeFillMode(tag: .kf, effect: $0).title] } ?? []
             case .gradient: animation.gradient.map { ["\($0.mode.title(isReversed: $0.isReversed)), \($0.target.title)"] } ?? []
+            case .guide: animation.hasGuide ? [animation.guideIcon.flatMap { $0.name.isEmpty ? nil : $0.name } ?? "Classic Ball"] : []
             case .beat: KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)
             case .popReturn: animation.popReturn.map { [$0.kind.title] } ?? []
             case .glowOutline: animation.glowOutline.map { [$0.kind.title] } ?? []
@@ -188,9 +190,9 @@ final class KaraokeEffectBrowser {
     static func activeComponents(in choice: KaraokeAnimationChoice) -> [ActiveComponent] {
         let a = choice.animation
         var active: [ActiveComponent] = []
-        if a.fillEffect != nil && choice.fillMode != .bouncingBallGuide { active.append(.fillMode) }
+        if a.fillEffect != nil { active.append(.fillMode) }
         if a.gradient != nil { active.append(.gradient) }
-        if choice.fillMode == .bouncingBallGuide { active.append(.guide) }
+        if a.hasGuide { active.append(.guide) }
         if a.glowOutline != nil { active.append(.glowOutline) }
         if a.popReturn != nil { active.append(.popReturn) }
         if a.popOff != nil { active.append(.popOff) }
@@ -219,13 +221,13 @@ final class KaraokeEffectBrowser {
         case .currentSettings: return !activeComponents(in: choice).isEmpty
         case .fillAndGradient: return a.fillEffect != nil || a.gradient != nil
         case .beatAndOutline: return a.glowOutline != nil || a.popReturn != nil || a.popOff != nil || !a.beats.isEmpty
-        case .guideIcon: return choice.fillMode == .bouncingBallGuide && a.guideIcon != nil
+        case .guideIcon: return a.hasGuide
         case .guideMovement:
-            guard choice.fillMode == .bouncingBallGuide else { return false }
+            guard a.hasGuide else { return false }
             let m = a.guideMotion ?? .plain
             return m.movement != .classicHop || m.pushesDown || m.squashes || m.spins || m.flashes || m.wobbles || m.flutterDrop != nil
-        case .guideTrail: return choice.fillMode == .bouncingBallGuide && a.guideMotion?.trackKind.isActive == true
-        case .bounceImpact: return choice.fillMode == .bouncingBallGuide && a.guideMotion?.impact.isActive == true
+        case .guideTrail: return a.hasGuide && a.guideMotion?.trackKind.isActive == true
+        case .bounceImpact: return a.hasGuide && a.guideMotion?.impact.isActive == true
         case .sungFX: return !a.sungFX.isEmpty
         case .signatureAndPacks: return !a.signatures.isEmpty || !a.foodAnimalFX.isEmpty || !a.thematicFX.isEmpty
         case .entranceAndExit:
@@ -242,13 +244,14 @@ final class KaraokeEffectBrowser {
     /// Maps a search entry's destination to its matching horizontal tab.
     static func tab(for entry: Entry) -> Tab {
         let id = entry.id
-        if id.hasPrefix("icon.") { return .guideIcon }
+        if id.hasPrefix("icon.") || id == "guide.classicBall" { return .guideIcon }
         if id.hasPrefix("movement.") { return .guideMovement }
         if id.hasPrefix("track.") { return .guideTrail }
         if id.hasPrefix("impact.") { return .bounceImpact }
         if id.hasPrefix("handoff.") { return .handoffs }
         if id.hasPrefix("transition.") || id.hasPrefix("beam.") || id.hasPrefix("emitter.") { return .transitions }
         if entry.value.apply == nil { return .currentSettings }
+        if entry.value.role == .guide { return .guideMovement }
         switch entry.value.row {
         case .sound: return .soundAndVariation
         case .bounceImpact: return .bounceImpact
@@ -278,7 +281,6 @@ final class KaraokeEffectBrowser {
     static func tab(for group: Group) -> Tab {
         switch group {
         case .entrance, .exit: .entranceAndExit
-        case .fill(.guides): .guideMovement
         case .fill: .fillAndGradient
         case .beat: .beatAndOutline
         case .shape, .path: .particles
@@ -304,7 +306,7 @@ final class KaraokeEffectBrowser {
             case .paired: [.paired]
             case .entrance: [.entrance]
             case .exit: [.exit]
-            case .fill: [.fill, .gradient]
+            case .fill: [.fill, .gradient, .guide]
             case .beat: [.beat, .popReturn, .glowOutline, .popOff]
             case .particles: [.particles]
             case .backdrop: [.backdrop]
@@ -369,7 +371,7 @@ final class KaraokeEffectBrowser {
             case .fill(let category):
                 category.modes.map { Option($0.title, $0.help) }
                     + (category == .gradients ? [Option(KaraokeAnimationEffects.Slot.gradient)] + GradientMode.allCases.map { Option($0.title, $0.help) } : [])
-                    + (category.modes.contains(.bouncingBallGuide) ? KaraokeGuideMovement.allCases.map { Option($0.title, $0.help) }
+                    + (category == .guides ? [Option("Classic Ball", KaraokeAnimationEffects.Slot.guide.help)] + KaraokeGuideMovement.allCases.map { Option($0.title, $0.help) }
                         + KaraokeGuideTrackKind.activeCases.map { Option($0.title, $0.help) } + KaraokeBounceImpactEditor.options + KaraokeFlutterDropEditor.options : [])
             case .beat(let category): category.beats.map { Option($0.title, $0.help) } + category.variants
             case .shape(let category): category.shapes.map { Option($0.title) }
@@ -514,7 +516,7 @@ final class KaraokeEffectBrowser {
         }
         open.insert(row)
         if case .part(let part) = row { open.formUnion(part.groups.filter { !$0.used(in: choice).isEmpty }.map(Row.group)) }
-        if row == .part(.fill), choice.animation.fillEffect == .bouncingBallGuide, let motion = choice.animation.guideMotion {
+        if row == .part(.fill), choice.animation.hasGuide, let motion = choice.animation.guideMotion {
             if motion.impact.isActive { open.insert(.bounceImpact) }
             if motion.flutterDrop != nil { open.insert(.flutterDrop) }
         }

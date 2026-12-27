@@ -68,13 +68,13 @@ struct Milestone20dAppTests {
             studio.step { browser.select(hit.item, steps: steps) }
             #expect(!browser.isSearching && browser.isOpen(.group(.fill(.guides))))
         } else {
-            choice.selectFill(.bouncingBallGuide)
+            choice.animation.setGuideEnabled(true)
             let row = KaraokeGuideMovementRow(steps: steps)
             #expect(row.selection.wrappedValue == .classicHop)
             studio.step { row.selection.wrappedValue = .skateboard }
         }
         let applied = try #require(studio.cues[0].karaoke?.animation)
-        #expect(settled == 1 && applied.fillEffect == .bouncingBallGuide && applied.guideMotion?.movement == .skateboard)
+        #expect(settled == 1 && applied.hasGuide && applied.guideMotion?.movement == .skateboard)
         #expect(applied.guideMotion?.trackKind == .glowingCometRibbon && applied.guideMotion?.impact.kind == .heartPop)
         #expect(applied.guideIcon == .catPaw && studio.cues[1].karaokeRaw == before[1])
         studio.undo.undo()

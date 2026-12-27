@@ -50,7 +50,7 @@ public enum KaraokeFillCategory: String, KaraokeEffectCategory {
         case .classic: "Classic Timing"
         case .gradients: "Multi-Color Gradients"
         case .glow: "Glow & Optical Sweeps"
-        case .guides: "Guides & Cutouts"
+        case .guides: "Wipes & Cutouts"
         }
     }
 

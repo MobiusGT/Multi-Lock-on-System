@@ -110,10 +110,12 @@ struct Milestone21cClearTests {
         // A setting: the effect itself stays.
         .init(.beatAndOutline, PopOffPhysics.allCases.last!.title, { $0.animation.popOff?.physics == PopOffPhysics.allCases.last }, cleared: { $0.animation.popOff?.physics == .gravityArcDrop }),
         .init(.beatAndOutline, KaraokeBeatEffect.glow.title, { $0.animation.beats[.glow] != nil }),
-        .init(.guideIcon, CompositeVectorIcon.luminousButterfly!.name, { $0.animation.guideIcon?.name == CompositeVectorIcon.luminousButterfly?.name },
-              cleared: { $0.animation.guideIcon == nil && $0.fillMode == .bouncingBallGuide }),
-        .init(.guideMovement, KaraokeGuideMovement.allCases.last!.title, { $0.animation.guideMotion?.movement == KaraokeGuideMovement.allCases.last }, cleared: {
-            ($0.animation.guideMotion?.movement ?? .classicHop) == .classicHop && $0.fillMode == .bouncingBallGuide
+        .init(.guideIcon, "Classic Ball", { $0.animation.hasGuide && $0.animation.guideIcon == nil && $0.fillMode == .instant },
+              cleared: { !$0.animation.hasGuide && $0.animation.guideIcon == nil && $0.fillMode == .instant }),
+        .init(.guideIcon, CompositeVectorIcon.luminousButterfly!.name, { $0.animation.hasGuide && $0.animation.guideIcon?.name == CompositeVectorIcon.luminousButterfly?.name && $0.fillMode == .instant },
+              cleared: { !$0.animation.hasGuide && $0.animation.guideIcon == nil && $0.fillMode == .instant }),
+        .init(.guideMovement, KaraokeGuideMovement.allCases.last!.title, { $0.animation.hasGuide && $0.animation.guideMotion?.movement == KaraokeGuideMovement.allCases.last && $0.fillMode == .instant }, cleared: {
+            ($0.animation.guideMotion?.movement ?? .classicHop) == .classicHop && $0.animation.hasGuide && $0.fillMode == .instant
         }),
         .init(.guideMovement, KaraokeFlutterDropEditor.title, { $0.animation.guideMotion?.flutterDrop != nil }),
         .init(.guideTrail, KaraokeGuideTrackCategory.allCases[0].tracks[0].title, { $0.animation.guideMotion?.trackKind == KaraokeGuideTrackCategory.allCases[0].tracks[0] },
@@ -191,6 +193,7 @@ struct Milestone21cClearTests {
         defer { page.close() }
         for (tab, title, animation) in [
             (Tab.fillAndGradient, KaraokeFillMode.instant.title, KaraokeAnimation()), (.fillAndGradient, "No Gradient", .init()),
+            (.guideIcon, "None", .init()),
             (.beatAndOutline, PopOffPhysics.gravityArcDrop.title, .init(popOff: .init())), (.particles, KaraokeParticlePath.syllableTrail.title, .init(particles: .init())),
             (.backdrop, KaraokeBackdropShape.hollowRing.title, .init(backdrop: .init())),
         ] {
