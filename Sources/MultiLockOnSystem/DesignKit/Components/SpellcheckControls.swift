@@ -36,7 +36,9 @@ struct SpellingDictionary {
 final class SpellcheckIndex {
     private nonisolated struct Episode: Equatable {
         var language: String
-        var vocabulary: SpellingVocabulary
+        /// The names of the Show Preset, with every spelling that somebody decided on.
+        var names: GlossaryRomanizationResolver
+        var vocabulary: SpellingVocabulary { names.vocabulary }
     }
 
     /// Everything that decides what is underlined in a line.
@@ -72,7 +74,7 @@ final class SpellcheckIndex {
         let next = Dictionary(uniqueKeysWithValues: jobs.map { uid in
             (uid, Episode(
                 language: episodes[uid]?.language ?? SpellcheckLanguageResolver.defaultLanguage,
-                vocabulary: model.spellingVocabulary(for: uid)
+                names: model.spellingNames(for: uid)
             ))
         })
         guard next != episodes else { return }
@@ -181,9 +183,17 @@ final class SpellcheckIndex {
     /// Names of the show first, then what macOS suggests.
     func suggestions(for word: String, in jobUID: UUID) -> [SpellingSuggestion] {
         guard let episode = episodes[jobUID] else { return [] }
-        let names = episode.vocabulary.suggestions(for: word), taken = Set(names.map(\.text))
+        // The word is underlined, so no dictionary knows it.
+        let names = episode.names.suggestions(for: word) { _ in false }, taken = Set(names.map(\.text))
         return names + dictionary.guesses(word, episode.language).filter { !taken.contains($0) }.prefix(5)
             .map { SpellingSuggestion(text: $0, source: .dictionary) }
+    }
+
+    /// 20n-QA7: the name with a stray space that an underlined word is a part of, such as `Y ohko` for `ohko`.
+    func splitName(at range: NSRange, in text: String, of jobUID: UUID) -> MisreadName? {
+        guard let episode = episodes[jobUID] else { return nil }
+        let names = episode.names.misreadNames(in: text) { dictionary.unknown([$0], episode.language).isEmpty }
+        return names.first { $0.isSplit && NSIntersectionRange($0.word.range, range).length > 0 }
     }
 }
 
@@ -242,8 +252,9 @@ struct SquiggleMenu {
 
     private var isLocked: Bool { !cue.cueLocks.canMutateText }
 
-    private func addSpelling(_ word: SubtitleWord, to menu: NSMenu) {
-        let jobUID = cue.jobUID, suggestions = spelling.suggestions(for: word.text, in: jobUID)
+    private func addSpelling(_ underlined: SubtitleWord, to menu: NSMenu) {
+        let jobUID = cue.jobUID, split = spelling.splitName(at: underlined.range, in: text, of: jobUID)
+        let word = split?.word ?? underlined, suggestions = split?.names ?? spelling.suggestions(for: word.text, in: jobUID)
         if suggestions.isEmpty { menu.addItem(item("No Suggestions", isEnabled: false) {}) }
         for suggestion in suggestions {
             menu.addItem(item(suggestion.title, isEnabled: !isLocked) {
@@ -257,12 +268,15 @@ struct SquiggleMenu {
             choices.autoenablesItems = false
             for suggestion in suggestions.prefix(3) {
                 choices.addItem(item(suggestion.title) {
-                    model.replaceMisspelling(word.text, with: suggestion.text, in: jobUID, undoManager: undoManager)
+                    let result = model.replaceMisspelling(word.text, with: suggestion.text, in: jobUID, undoManager: undoManager)
+                    if let message = result.message { model.reportTool(message, on: [cue.uid]) }
                 })
             }
             all.submenu = choices
             menu.addItem(all)
         }
+        // Half of a name is no word to add.
+        guard split == nil else { return }
         let hasPreset = model.fetchJob(uid: jobUID).map { model.resolvedPreset(for: $0) != nil } == true
         // Without a Show Preset it opens the page where one is made.
         menu.addItem(item("Add “\(word.text)” to Glossary\(hasPreset ? "" : "…")") {

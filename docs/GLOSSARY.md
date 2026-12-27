@@ -177,7 +177,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Fix / Fix Formatting | Correct punctuation and spacing in one line, or in every line with an open warning. Words never change, and locked text stays | Auto-Fix Hygiene, Clean Up, Normalize |
 | Dismiss warning | Hide a punctuation warning in Sub Review and Pre-Export Subtitle QC. **Restore … Dismissed** shows it again | Ignore, Mute |
 | Add “…” to Glossary | Save an underlined word in the Show Glossary of the active Show Preset, so it is never underlined again | Learn Spelling, Ignore Word |
-| Replace All “…” (N lines) | Correct one misspelling in every unlocked line of the episode in one `⌘Z` step. Shown when it is in two or more lines | Fix Everywhere |
+| Replace with “…” | Write a listed name instead of a word that comes close to it, in this cue only. It is a suggestion in Flagged Review, and nothing changes without a click | Did You Mean, Auto-Correct |
+| Replace All “…” (N lines) | Correct one misspelling in every unlocked line of the episode in one `⌘Z` step, except in karaoke. Shown when it occurs more than once | Fix Everywhere |
 | Next Mismatch | Jump to the next line whose speech means something else (`⌥⌘↓`) | Next Conflict, Next Error |
 | Combine Selected Lines | Join every cue picked with `⇧`-click or `⌘`-click. In Sub Review the button above the list or the Gallery is **Combine Selected**. It keeps the first line's text, lasts to the end of the last one, and leaves the lines between alone | Join Lines, Merge Cues |
 | Delete Selected Lines | The red trash button beside **Combine Selected**. Locked lines stay, and one `⌘Z` restores the others | Remove All, Bulk Delete |

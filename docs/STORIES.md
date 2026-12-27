@@ -2052,6 +2052,17 @@ I can finish editing several cues without losing my place, even when the first c
 
 Status: done
 
+### S-163 Suggested glossary names for words that come close (`20n-QA7`)
+
+As a reviewer, I get the listed name for a misread one, such as `Yehko`, `Y ohko` or `Hakuhoin`, and decide myself whether to use it.
+
+- One ranked function (`GlossaryRomanizationResolver.suggestions` and `misreadNames`) answers for Flagged Review, the menu of an underlined word in Sub Review and the OCR text check. It gives at most three names, the best one first, also for words that read as Romaji, for other romanizations and for a name with a stray space in it.
+- Dictionary words, common words, listed spellings, pairs settled with **Keep Both**, karaoke lines and noise get none. A word of four letters or fewer needs to be another spelling of the name, or have a single look-alike in a word that nobody can read.
+- Flagged Review shows **Replace with “…”** and **Replace All “…” (N lines)** before **Add “…” to Show Glossary**. Both change the exact misread form only, keep tags, suffixes and possessives, are one `⌘Z` step, and leave locked text alone. **Replace All** says how many lines it skipped. Replaced cues stay as **Resolved**.
+- A name suggestion raises **Possible Misspelling** on its own, unless the text is approved, edited or locked. What Stage 3 corrects by itself is the same as before.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

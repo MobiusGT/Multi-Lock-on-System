@@ -45,9 +45,11 @@ public struct OCRTextConfidence {
     private let words: any OCRWordChecker
     /// The rules for commas and periods are those of English.
     private let checksPunctuation: Bool
+    /// 20n-QA7: finds words that come close to a name of the show, also when a dictionary has nothing against them.
+    private let names: GlossaryNameSuggester?
 
-    public init(vocabulary: SpellingVocabulary, words: any OCRWordChecker, checksPunctuation: Bool = true) {
-        (self.vocabulary, self.words, self.checksPunctuation) = (vocabulary, words, checksPunctuation)
+    public init(vocabulary: SpellingVocabulary, words: any OCRWordChecker, checksPunctuation: Bool = true, names: GlossaryNameSuggester? = nil) {
+        (self.vocabulary, self.words, self.checksPunctuation, self.names) = (vocabulary, words, checksPunctuation, names)
     }
 
     public func findings(in text: String, next: NextLine? = nil) -> [OCRTextFinding] {
@@ -80,16 +82,18 @@ public struct OCRTextConfidence {
 
     // MARK: Words
 
-    /// Each doubtful word once, in the order of the line.
+    /// Each doubtful word once, in the order of the line. A name with a stray space in it is one word.
     public func misspelledWords(in text: String) -> [String] {
         let found = GlossarySpellcheckSupport.words(in: text), plain = text as NSString
         let isShouted = found.allSatisfy { $0.text == $0.text.uppercased() }
-        var seen: Set<String> = []
-        return found.compactMap { word in
+        let misread = names?.misreadNames(in: text).map(\.word) ?? []
+        let doubtful = found.filter { word in
+            guard !misread.contains(where: { NSIntersectionRange($0.range, word.range).length > 0 }) else { return false }
             let after = word.range.upperBound < plain.length ? plain.substring(with: NSRange(location: word.range.upperBound, length: 1)) : ""
-            guard !isAccepted(word.text, before: after, isShouted: isShouted), seen.insert(word.text.lowercased()).inserted else { return nil }
-            return word.text
+            return !isAccepted(word.text, before: after, isShouted: isShouted)
         }
+        var seen: Set<String> = []
+        return (doubtful + misread).sorted { $0.range.location < $1.range.location }.map(\.text).filter { seen.insert($0.lowercased()).inserted }
     }
 
     private func isAccepted(_ word: String, before after: String, isShouted: Bool) -> Bool {

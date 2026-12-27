@@ -750,52 +750,27 @@ private struct FlaggedReviewDetail: View {
                     .help("Accept this subtitle and advance to the next flagged cue (⌘Return)")
                 }
 
-                // Reason badges + Quick Add to Show Glossary for Unknown Terms
+                // Reason badges, then the names for unknown words
                 let isNearDuplicate = index.nearDuplicateIDs.contains(cue.uid)
                 if !cue.flagReasons.isEmpty || isNearDuplicate {
-                    let unknownTerms = model.unknownTermsForCue(cue)
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: Space.xs) {
-                                ForEach(cue.shownFlagReasons, id: \.self) { rawReason in
-                                    let parsed = CueFlagReason(reason: rawReason)
-                                    StatusBadge(
-                                        title: rawReason,
-                                        symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
-                                        tone: badgeTone(for: parsed)
-                                    )
-                                }
-                                if isNearDuplicate {
-                                    StatusBadge(title: "Near-Duplicate", symbol: "square.on.square", tone: .info)
-                                        .help("Nearly the same text as the cue before or after it. Combine them, or approve the text to keep both")
-                                }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Space.xs) {
+                            ForEach(cue.shownFlagReasons, id: \.self) { rawReason in
+                                let parsed = CueFlagReason(reason: rawReason)
+                                StatusBadge(
+                                    title: rawReason,
+                                    symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
+                                    tone: badgeTone(for: parsed)
+                                )
                             }
-                        }
-
-                        if !unknownTerms.isEmpty {
-                            HStack(spacing: Space.sm) {
-                                Text("Unknown:")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                ForEach(unknownTerms.prefix(4), id: \.self) { term in
-                                    Button {
-                                        model.addTermToActiveJobGlossary(
-                                            term,
-                                            for: cue.jobUID,
-                                            undoManager: undoManager
-                                        )
-                                    } label: {
-                                        Label("Add “\(term)” to Show Glossary", systemImage: "plus.circle")
-                                            .font(.caption.weight(.medium))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                    .help("Save “\(term)” to the active Show Preset glossary so future episodes recognize it")
-                                }
+                            if isNearDuplicate {
+                                StatusBadge(title: "Near-Duplicate", symbol: "square.on.square", tone: .info)
+                                    .help("Nearly the same text as the cue before or after it. Combine them, or approve the text to keep both")
                             }
                         }
                     }
                 }
+                FlaggedNameSuggestions(cue: cue, index: index).id(cue.uid)
 
                 // 1. Full-Color Cropped Cue Frame (Click for Full Frame)
                 SectionCard {

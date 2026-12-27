@@ -46,15 +46,15 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
         case alternate(of: String)
     }
 
-    private struct Name: Equatable, Sendable {
+    struct Name: Equatable, Sendable {
         let text: String
         let sound: String
         /// The name in each romanization, because OCR reads what the subtitles say and not what the cast says.
         let spellings: [[Character]]
     }
 
-    private let vocabulary: SpellingVocabulary
-    private let names: [Name]
+    public let vocabulary: SpellingVocabulary
+    let names: [Name]
     /// By the spelling that a person replaced, in lowercase.
     private let replacements: [String: String]
     /// Pairs that a person said are two names.
@@ -137,8 +137,13 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
 
     /// Four or more words, and most of them in no dictionary and on no list: a song in romaji, whose words look like names.
     private func readsAsLyrics(_ words: [String], _ isKnownWord: (String) -> Bool) -> Bool {
-        guard words.count >= 4 else { return false }
-        return words.count { !vocabulary.contains($0) && !isKnownWord($0.lowercased()) } * 2 > words.count
+        readsAsLyrics(words, of: words.count, isKnownWord)
+    }
+
+    /// The same for a line of `count` words, without the ones that are known to be a name.
+    func readsAsLyrics(_ words: [String], of count: Int, _ isKnownWord: (String) -> Bool) -> Bool {
+        guard count >= 4 else { return false }
+        return words.count { !vocabulary.contains($0) && !isKnownWord($0.lowercased()) } * 2 > count
     }
 
     /// The words of a line, with the ones that have a digit in place of a letter, such as `Ak1ra`.
@@ -232,7 +237,7 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
         distance(word, to: spellings(of: name).map { Array($0) })
     }
 
-    private static func distance(_ word: String, to spellings: [[Character]]) -> Double {
+    static func distance(_ word: String, to spellings: [[Character]]) -> Double {
         let letters = Array(word.lowercased().folding(options: .diacriticInsensitive, locale: nil))
         return spellings.lazy.filter { abs($0.count - letters.count) <= 3 }.map { confusionDistance(letters, $0) }.min() ?? .infinity
     }
@@ -242,7 +247,7 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
     ]
     /// Two letters that look like one.
     private static let ligatures: [String: Character] = ["rn": "m", "cl": "d", "vv": "w"]
-    private static let similar = 0.3
+    static let similar = 0.3
 
     /// Edit distance in which letters that OCR mixes up cost little.
     static func confusionDistance(_ lhs: [Character], _ rhs: [Character]) -> Double {
@@ -265,6 +270,9 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
     }
 
     // MARK: Shared
+
+    /// Whether a person said that this word and a listed name are two names.
+    func isKeptApart(_ word: String) -> Bool { !settled.isEmpty && names.contains { settled.contains(Self.pair($0.text, word)) } }
 
     private static func pair(_ lhs: String, _ rhs: String) -> String { [lhs.lowercased(), rhs.lowercased()].sorted().joined(separator: "|") }
 

@@ -28,10 +28,12 @@ extension AppModel {
         let cues = fetchCues(for: jobUID).filter { !$0.isNoise }.sorted { $0.startMs < $1.startMs }
         let spoken = cues.filter { !$0.song.isKaraoke }
         guard !spoken.isEmpty else { return }
-        let language = writtenLanguage(of: spoken.map(\.editedText))
+        let language = writtenLanguage(of: spoken.map(\.editedText)), words = SystemWordChecker(isKnown: dictionaryCheck(language: language))
+        // 20n-QA7: a word that comes close to a name of the show is a doubt too.
+        let names = spellingNames(for: jobUID)
         let check = OCRTextConfidence(
-            vocabulary: spellingVocabulary(for: jobUID), words: SystemWordChecker(isKnown: dictionaryCheck(language: language)),
-            checksPunctuation: language.hasPrefix("en")
+            vocabulary: names.vocabulary, words: words, checksPunctuation: language.hasPrefix("en"),
+            names: GlossaryNameSuggester(resolver: names) { words.isKnownWord($0) }
         )
         for (place, cue) in cues.enumerated() {
             let isFlagged = cue.flagReasonsRaw.contains("“")

@@ -901,6 +901,8 @@ final class AppModel {
     private(set) var exportRevision: UInt64 = 0
     /// The language that the lines of an episode are written in, for **Unknown Term**, until the next change.
     @ObservationIgnored var writtenLanguageCache: (jobUID: UUID, revision: UInt64, language: String)?
+    /// 20n-QA7: the names that Flagged Review suggests.
+    @ObservationIgnored var nameSuggesterCache: NameSuggesterCache?
     /// 12-15b-1 bumped whenever an `EpisodeExportRecord` is saved so `SeasonProgressMatrixView` refreshes.
     var exportHistoryRevision: UInt64 = 0
     @ObservationIgnored private var exportTarget: (job: ExtractionJob?, hasCues: Bool)?

@@ -92,6 +92,13 @@ extension AppModel {
             }
             undoManager?.setActionName(name)
         }
+        // 20n-QA7: no line is flagged any longer for a spelling that is settled.
+        let doubt = "“\(conflict.inSubtitles)”"
+        for job in seriesJobs(of: preset) where fetchCues(for: job.uid).contains(where: { $0.flagReasonsRaw.localizedCaseInsensitiveContains(doubt) }) {
+            checkOCRText(for: job.uid, onlyFlagged: true)
+            updateFlaggedCount(for: job.uid)
+        }
+        try? container.mainContext.save()
         return changed
     }
 

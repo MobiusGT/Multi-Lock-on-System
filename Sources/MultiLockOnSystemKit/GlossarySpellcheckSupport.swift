@@ -184,6 +184,66 @@ public enum GlossarySpellcheckSupport {
         return words
     }
 
+    /// Two words with one space between them.
+    struct SpacedPair {
+        var first: String
+        var second: String
+        /// Both, with the space.
+        var word: SubtitleWord
+    }
+
+    /// The neighbors in a line that may be one word with a stray space in it. No tag and no line break is between them.
+    static func spacedPairs(in text: String) -> [SpacedPair] {
+        guard text.contains(where: { $0 == " " || $0 == "\u{A0}" }) else { return [] }
+        var pairs: [SpacedPair] = [], offset = 0
+        for segment in ASSTextLexer.segments(text) {
+            if segment.kind == .text { pairs += spacedPairs(inPlain: segment.text, at: offset) }
+            offset += segment.text.utf16.count
+        }
+        return pairs
+    }
+
+    private static func spacedPairs(inPlain text: String, at offset: Int) -> [SpacedPair] {
+        let characters = Array(text)
+        func at(_ index: Int) -> Character? { characters.indices.contains(index) ? characters[index] : nil }
+        var runs: [Range<Int>] = [], index = 0
+        while index < characters.count {
+            let start = index
+            while let next = at(index), isWordCharacter(next) { index += 1 }
+            if index > start { runs.append(start..<index) } else { index += 1 }
+        }
+        return zip(runs, runs.dropFirst()).compactMap { first, second in
+            guard first.upperBound + 1 == second.lowerBound, characters[first.upperBound] == " " || characters[first.upperBound] == "\u{A0}"
+            else { return nil }
+            // Not a part of `R2D2`, `name@example.com` or `don't`. A possessive ending is fine.
+            if let before = at(first.lowerBound - 1), before.isNumber || SpellingVocabulary.isApostrophe(before) || "@/#_\\".contains(before) { return nil }
+            if let after = at(second.upperBound) {
+                if after.isNumber || "@/_\\".contains(after) { return nil }
+                if SpellingVocabulary.isApostrophe(after), let ending = at(second.upperBound + 1), isWordCharacter(ending),
+                   !"sS".contains(ending) || at(second.upperBound + 2).map(isWordCharacter) == true { return nil }
+            }
+            let form = String(characters[first.lowerBound..<second.upperBound])
+            let start = offset + characters[..<first.lowerBound].reduce(0) { $0 + $1.utf16.count }
+            return SpacedPair(
+                first: String(characters[first]), second: String(characters[second]),
+                word: SubtitleWord(text: form, range: NSRange(location: start, length: form.utf16.count))
+            )
+        }
+    }
+
+    /// Where a word is in the line, spelled exactly like this. It can also be a name with a stray space, such as `Y ohko`, or with
+    /// a digit, such as `Ak1ra`.
+    private static func places(of word: String, in text: String) -> [SubtitleWord] {
+        // Most lines do not have it, and this is a much faster answer.
+        guard text.contains(word) else { return [] }
+        let found = word.contains(where: \.isWhitespace) ? spacedPairs(in: text).map(\.word)
+            : word.contains(where: \.isNumber) ? GlossaryRomanizationResolver.words(in: text) : words(in: text)
+        // `KO KO KO` has `KO KO` once.
+        return found.filter { $0.text == word }.reduce(into: []) { places, place in
+            if place.range.location >= places.last?.range.upperBound ?? 0 { places.append(place) }
+        }
+    }
+
     /// A letter of an alphabet. Kana, kanji and hangul have no spelling to check.
     private static func isWordCharacter(_ character: Character) -> Bool {
         guard character.isLetter, let scalar = character.unicodeScalars.first?.value else { return false }
@@ -230,15 +290,12 @@ public enum GlossarySpellcheckSupport {
 
     /// How often the word is in the line, spelled exactly like this.
     public static func count(of word: String, in text: String) -> Int {
-        // Most lines do not have it, and this is a much faster answer.
-        guard text.contains(word) else { return 0 }
-        return words(in: text).count { $0.text == word }
+        places(of: word, in: text).count
     }
 
     /// The line with every occurrence of the word replaced. Nil when it has none.
     public static func replacingAll(_ word: String, in text: String, with correction: String) -> String? {
-        guard text.contains(word) else { return nil }
-        let found = words(in: text).filter { $0.text == word }
+        let found = places(of: word, in: text)
         guard !found.isEmpty else { return nil }
         return found.reversed().reduce(text) { replacing($1, in: $0, with: correction) ?? $0 }
     }
