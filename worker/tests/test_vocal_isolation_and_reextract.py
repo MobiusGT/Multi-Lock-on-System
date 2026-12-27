@@ -24,6 +24,9 @@ from multi_lock_on_system_worker.vocal_isolation import (
     VocalIsolationError,
     isolate_vocals,
     isolate_vocals_spectral,
+    prepare_karaoke_dry_stem,
+    read_wav_stereo_f32,
+    resolve_local_audio_model_dir,
 )
 
 
@@ -532,3 +535,108 @@ def test_bounded_spectral_blocks_seams_rates_and_cancellation(tmp_path, monkeypa
     monkeypatch.setattr(vi, "MAX_DURATION_SECONDS", 1)
     with pytest.raises(VocalIsolationError):
         isolate_vocals_spectral(src, tmp_path / "over-budget.wav")
+
+
+def _as_streamed(path: Path) -> Path:
+    """The header that FFmpeg writes to a pipe: no RIFF length, a LIST chunk and no data length."""
+    raw = path.read_bytes()
+    unknown = b"\xff" * 4
+    info = b"INFOISFT\x0e\x00\x00\x00Lavf62.3.100\x00\x00"
+    streamed = b"RIFF" + unknown + raw[8:36] + b"LIST" + len(info).to_bytes(4, "little") + info + b"data" + unknown + raw[44:]
+    path.write_bytes(streamed)
+    with wave.open(str(path), "rb") as wf:
+        assert wf.getnframes() * wf.getnchannels() * wf.getsampwidth() > 4_000_000_000
+    return path
+
+
+@pytest.mark.parametrize("rate", [16_000, 44_100])
+def test_streaming_wav_header_reads_only_the_frames_of_the_file(tmp_path: Path, rate: int) -> None:
+    t = np.arange(rate * 3) / rate
+    left, right = 0.4 * np.sin(2 * np.pi * 440 * t), 0.2 * np.sin(2 * np.pi * 660 * t)
+    plain = _write_stereo_wav(tmp_path / "plain.wav", left, right, rate)
+    streamed = _as_streamed(_write_stereo_wav(tmp_path / "streamed.wav", left, right, rate))
+
+    want, want_ms = read_wav_stereo_f32(plain, target_sample_rate=rate)
+    got, got_ms = read_wav_stereo_f32(streamed, target_sample_rate=rate)
+    assert got_ms == want_ms == 3000
+    np.testing.assert_array_equal(got, want)
+    part, _ = read_wav_stereo_f32(streamed, target_sample_rate=rate, start_ms=2_500, end_ms=9_000)
+    np.testing.assert_array_equal(part, want[:, round(rate * 2.5):])
+
+    outputs = [isolate_vocals_spectral(p, tmp_path / f"out-{p.name}").read_bytes() for p in (plain, streamed)]
+    assert outputs[0] == outputs[1]
+
+    # The check before a local separator runs lets the file through too.
+    ran: list[Path] = []
+
+    def runner(_tool: str, _exe: str, source: Path, output: Path) -> Path:
+        ran.append(source)
+        output.write_bytes(plain.read_bytes())
+        return output
+
+    result = isolate_vocals(streamed, tmp_path / "iso", mode="neural_if_installed",
+                            detect_fn=lambda: ("demucs", "/usr/bin/true"), neural_runner=runner)
+    assert ran == [streamed] and result.backend == "demucs" and result.warning is None
+
+
+def test_karaoke_dry_stem_accepts_a_streaming_wav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "models" / "mobiusNT--bs-roformer-viperx-ep317-mlx-fp32"
+    folder.mkdir(parents=True)
+    (folder / "model.yaml").write_text("model: {}")
+    monkeypatch.setenv("MLOS_MODELS_DIR", str(tmp_path / "models"))
+    x = 0.3 * np.sin(np.arange(16_000 * 2) / 6)
+    source = _as_streamed(_write_stereo_wav(tmp_path / "song.wav", x, x))
+    stem = prepare_karaoke_dry_stem(
+        source, vocal_isolation_model="mobiusNT/bs-roformer-viperx-ep317-mlx-fp32", vocal_cache_dir=tmp_path / "vocals",
+        model_loader=lambda _kind, _dir: (lambda chunk: chunk), reclaim_fn=lambda: None,
+    )
+    with wave.open(str(stem.output_wav_path), "rb") as wf:
+        assert wf.getnframes() == 2 * wf.getframerate()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_oversized_audio_still_exceeds_the_frame_budget(tmp_path: Path, streaming: bool) -> None:
+    # Really longer than 8 hours: 8-bit mono at 8 kHz, a sparse file of 231 MB that takes no room.
+    path, frames = tmp_path / "long.wav", 8_000 * (8 * 3600 + 60)
+    with wave.open(str(path), "wb") as wf:
+        wf.setparams((1, 1, 8_000, 0, "NONE", "not compressed"))
+    size = b"\xff" * 4 if streaming else frames.to_bytes(4, "little")
+    with path.open("r+b") as file:
+        file.seek(40)
+        file.write(size)
+        file.truncate(44 + frames)
+    with pytest.raises(VocalIsolationError, match="exceeds the audio frame budget"):
+        read_wav_stereo_f32(path)
+    with pytest.raises(VocalIsolationError, match="exceeds the audio frame budget"):
+        isolate_vocals_spectral(path, tmp_path / "out.wav")
+    assert not (tmp_path / "out.wav").exists()
+
+
+def test_model_folders_without_a_model_never_hide_a_complete_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, hub, home = (tmp_path / name for name in ("app", "hub", "home"))
+    for key, root in (("MLOS_MODELS_DIR", app), ("HF_HUB_CACHE", hub), ("HF_HOME", home)):
+        root.mkdir()
+        monkeypatch.setenv(key, str(root))
+    repo = "mobiusNT/dereverb-bs-roformer-mlx"
+    name = "models--mobiusNT--dereverb-bs-roformer-mlx"
+
+    # Only refs/, then a snapshot whose links lead nowhere.
+    (app / name / "refs").mkdir(parents=True)
+    (app / name / "refs" / "main").write_text("abc")
+    (hub / name / "snapshots" / "abc").mkdir(parents=True)
+    (hub / name / "snapshots" / "abc" / "config.json").symlink_to(hub / name / "blobs" / "gone")
+    with pytest.raises(VocalIsolationError, match="is not on this Mac"):
+        resolve_local_audio_model_dir(repo)
+
+    # A complete one further down wins, also when a newer revision beside it is empty.
+    good = home / "hub" / name / "snapshots" / "123"
+    good.mkdir(parents=True)
+    (good.parent / "fff").mkdir()
+    (good / "config.json").write_text("{}")
+    assert resolve_local_audio_model_dir(repo) == good
+
+    # The folder of the app comes first again once it has a model. This one has YAML and no config.json.
+    flat = app / "mobiusNT--dereverb-bs-roformer-mlx"
+    flat.mkdir()
+    (flat / "config.yaml").write_text("model: {}")
+    assert resolve_local_audio_model_dir(repo) == flat

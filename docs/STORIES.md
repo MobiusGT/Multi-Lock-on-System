@@ -2077,6 +2077,16 @@ As a reviewer, I see only the speech of a cue beside it, and the app tells me wh
 
 Status: done
 
+### S-165 Karaoke alignment reads the sound that it cuts out (`21a`)
+
+As a karaoke typesetter, I can align a song with vocal isolation on without **WAV exceeds the audio frame budget**.
+
+- FFmpeg sends the sound of a line or a song as raw samples, and the app writes the WAV header with their exact length. A WAV from a pipe said `0xFFFFFFFF`, which the worker read as 37 hours. Audio clips use the same function and sound the same.
+- The worker counts only the frames that are in the file, for the spectral filter, the separators and the aligner. A recording over 8 hours or 2 GB is still refused.
+- A Hugging Face folder without a model in it (only `refs/`, or a snapshot without a config) no longer hides a complete copy in another folder. A config is `config.json` or the YAML file of a BS-RoFormer. Without any copy, the raw mix is used with a warning, as before.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

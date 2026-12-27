@@ -202,7 +202,8 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
             "-map", "0:a:\(max(0, audioTrackIndex))",
             "-vn", "-sn", "-dn",
             "-ac", "1", "-ar", "16000",
-            "-f", "wav", "-c:a", "pcm_s16le",
+            // FFmpeg can't go back in a pipe to write the length into a WAV header, so it only sends samples.
+            "-f", "s16le", "-c:a", "pcm_s16le",
             "pipe:1",
         ]
         let outPipe = Pipe()
@@ -214,10 +215,10 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         } catch {
             return nil
         }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let pcm = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
-        guard proc.terminationStatus == 0, data.count > 44 else { return nil }
-        return data
+        guard proc.terminationStatus == 0, !pcm.isEmpty else { return nil }
+        return buildWaveContainer(pcm: pcm, sampleRate: 16_000, channels: 1, bitsPerSample: 16)
     }
 
     nonisolated static func synthesizeQuietPreviewTone(durationMs: Int) -> Data? {

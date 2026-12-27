@@ -277,8 +277,17 @@ def _focus_block(samples: np.ndarray, out_rate: int) -> np.ndarray:
     return isolated
 
 
-def _wav_budget(wf, out_rate: int) -> int:
-    rate, frames = wf.getframerate(), wf.getnframes()
+def _wav_frames(file, wf) -> int:
+    """The frames that are really in `file`. Call it right after `wave.open`, while `file` is at the first sample.
+
+    A WAV that was written to a pipe says `0xFFFFFFFF` for the length of its data, about 37 hours at 16 kHz mono.
+    """
+    available = max(0, os.fstat(file.fileno()).st_size - file.tell())
+    return min(wf.getnframes(), available // (wf.getnchannels() * wf.getsampwidth()))
+
+
+def _wav_budget(wf, frames: int, out_rate: int) -> int:
+    rate = wf.getframerate()
     channels, width = wf.getnchannels(), wf.getsampwidth()
     if not (8000 <= rate <= 192000 and 8000 <= out_rate <= 48000 and 1 <= channels <= 8 and 1 <= width <= 4):
         raise VocalIsolationError("Unsupported WAV format or sample rate.")
@@ -289,11 +298,11 @@ def _wav_budget(wf, out_rate: int) -> int:
     return total
 
 
-def _resampled_block(wf, start: int, end: int, out_rate: int) -> np.ndarray:
+def _resampled_block(wf, frames: int, start: int, end: int, out_rate: int) -> np.ndarray:
     # Use absolute sample positions, so a nonintegral rate ratio never drifts at a seam.
     positions = np.arange(start, end, dtype=np.float64) * wf.getframerate() / out_rate
     first = int(positions[0])
-    count = min(wf.getnframes(), int(positions[-1]) + 2) - first
+    count = min(frames, int(positions[-1]) + 2) - first
     wf.setpos(first)
     raw = wf.readframes(count)
     if len(raw) != count * wf.getnchannels() * wf.getsampwidth():
@@ -311,7 +320,8 @@ def _stream_wav(source: Path, destination: Path, roots, rate: int, *, spectral: 
         raise VocalIsolationError("Refusing to replace source audio.")
     try:
         with confined_file(source, roots, MAX_WAV_BYTES) as file, wave.open(file, "rb") as wf:
-            total = _wav_budget(wf, rate)
+            frames = _wav_frames(file, wf)
+            total = _wav_budget(wf, frames, rate)
             with atomic_output(destination) as output, wave.open(output, "wb") as writer:
                 writer.setparams((1, 2, rate, total, "NONE", "not compressed"))
                 tail = None
@@ -323,7 +333,7 @@ def _stream_wav(source: Path, destination: Path, roots, rate: int, *, spectral: 
                     if cancelled and cancelled():
                         raise CancelledError()
                     end = min(start + BLOCK_FRAMES, total)
-                    block = _resampled_block(wf, start, end, rate)
+                    block = _resampled_block(wf, frames, start, end, rate)
                     signal = _focus_block(block, rate) if spectral else block.mean(axis=1)
                     if tail is not None:
                         signal[:OVERLAP] = tail * (1 - fade) + signal[:OVERLAP] * fade
@@ -449,7 +459,7 @@ def isolate_vocals(
                 if cancelled and cancelled():
                     raise CancelledError()
                 with confined_file(validated_in, allowed_roots, MAX_WAV_BYTES) as source, wave.open(source, "rb") as wf:
-                    _wav_budget(wf, TARGET_SAMPLE_RATE)
+                    _wav_budget(wf, _wav_frames(source, wf), TARGET_SAMPLE_RATE)
                 written = (neural_runner or _run_neural_separator_cli)(tool_name, executable, validated_in, neural_out)
             except CancelledError:
                 raise
@@ -516,6 +526,11 @@ def is_valid_cached_wav(path: Path) -> bool:
         return False
 
 
+def _has_model_config(folder: Path) -> bool:
+    """BS-RoFormer repositories have a YAML config and no `config.json`. A dangling link into `blobs/` does not count."""
+    return any(path.is_file() for pattern in ("config.json", "*.yaml", "*.yml") for path in folder.glob(pattern))
+
+
 def resolve_local_audio_model_dir(model_spec: str) -> Path:
     """Resolves a local model directory strictly offline (never downloads from Hugging Face)."""
     raw = str(model_spec or "").strip()
@@ -537,11 +552,11 @@ def resolve_local_audio_model_dir(model_spec: str) -> Path:
         if not cand.is_dir():
             continue
         snapshots = cand / "snapshots"
-        if snapshots.is_dir():
-            revs = sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True)
-            if revs:
-                return revs[0]
-        return cand
+        revs = sorted((p for p in snapshots.iterdir() if p.is_dir()), reverse=True) if snapshots.is_dir() else []
+        # The Hugging Face hub leaves folders with only `refs/` behind. They must not hide a complete copy further down.
+        for folder in (*revs, cand):
+            if _has_model_config(folder):
+                return folder
 
     raise VocalIsolationError(f"{raw} is not on this Mac. Download it in Settings > Dependencies.")
 
@@ -601,7 +616,7 @@ def read_wav_stereo_f32(
     try:
         with confined_file(validated, allowed_roots, MAX_WAV_BYTES) as file, wave.open(file, "rb") as wf:
             rate = wf.getframerate()
-            n_frames = wf.getnframes()
+            n_frames = _wav_frames(file, wf)
             n_channels = wf.getnchannels()
             sampwidth = wf.getsampwidth()
             if not (8_000 <= rate <= 192_000 and 1 <= n_channels <= 8 and 1 <= sampwidth <= 4):
