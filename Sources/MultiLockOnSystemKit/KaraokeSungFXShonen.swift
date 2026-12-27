@@ -58,10 +58,10 @@ extension KaraokeSungFXKind {
         case .paperBomb:
             let t = min(260, end - 40)
             p.draw(SungShape.talisman, main, -70..<t, w, h, 16, 31, angle: -16, keys: [Key(-70..<0, angle: 14), Key(0..<t, angle: -8)], edge: (accent, 0.6))
-            p.draw(s.pick(SungShape.puffs), "#C8C3B8", t..<t + 480, w, h, 22, to: (w - 9, h + 21), opacity: 0.7, blur: 2, keys: [Key(t..<t + 360, zoom: 2.6)])
+            p.loose.draw(s.pick(SungShape.puffs), "#C8C3B8", t..<t + 480, w, h, 22, to: (w - 9, h + 21), opacity: 0.7, blur: 2, keys: [Key(t..<t + 360, zoom: 2.6)])
             for i in 0..<min(8, s.count(6)) {
                 let a = s.some("ember", i, -36...206), d = Self.direction(a), ms = i < 2 ? i * 20 : t
-                p.draw(SungShape.sparkle, light, ms..<ms + 240, w, h, 6, to: (w + 32 * d.x, h + 32 * d.y), keys: [Key(ms..<ms + 220, hex: accent, zoom: 0.4)])
+                p.loose.draw(SungShape.sparkle, light, ms..<ms + 240, w, h, 6, to: (w + 32 * d.x, h + 32 * d.y), keys: [Key(ms..<ms + 220, hex: accent, zoom: 0.4)])
             }
         case .blackCrescent:
             for rim in [true, false] {
@@ -76,13 +76,13 @@ extension KaraokeSungFXKind {
             p.draw(SungShape.groundCracks, accent, hit..<end + 60, 0, 0, 36, above: true)
             for i in 0..<6 {
                 let x = s.across(i, of: 6)
-                p.draw(s.pick(SungShape.rocks, i), main, end..<end + 460, 14 * x, 3, 10, to: (34 * x, -46), keys: [Key(end..<end + 460, angle: 220 * x)], above: true)
+                p.loose.draw(s.pick(SungShape.rocks, i), main, end..<end + 460, 14 * x, 3, 10, to: (34 * x, -46), keys: [Key(end..<end + 460, angle: 220 * x)], above: true)
             }
         case .thousandPetalBlades:
             p.draw(SungShape.slash, light, 0..<180, -w, -5, 2 * w + 14, to: (w, 7), above: true)
             for i in 0..<min(11, s.count(10)) {
                 let t = i * 20, x = s.some("petal", i, -w...w), drift = s.some("drift", i, 10...54)
-                p.draw(SungShape.petal, s.pick([main, accent, light], i), t..<t + 720, x, 12, 5, 14, to: (x + drift, -36),
+                p.loose.draw(SungShape.petal, s.pick([main, accent, light], i), t..<t + 720, x, 12, 5, 14, to: (x + drift, -36),
                        angle: drift, keys: [Key(t..<t + 720, angle: 250, tilt: .by(0, 180))], edge: (light, 0.4))
             }
         case .wantedPoster:
@@ -122,10 +122,10 @@ extension KaraokeSungFXKind {
                 p.draw(SungShape.flame, accent, t..<end + 160, x + 4, -h, 14, height, to: (x + 4, h), keys: [Key(t..<end + 160, hex: light, angle: -20)])
             }
         case .snapIgnition:
-            p.draw(SungShape.sparkle, light, -90..<90, -w - 24, h, 23, above: true)
+            p.loose.draw(SungShape.sparkle, light, -90..<90, -w - 24, h, 23, above: true)
             for i in 0..<6 {
                 let t = i * 20
-                p.draw(.disc, i.isMultiple(of: 2) ? main : accent, t..<t + 120, -w - 24, h, 6, to: (0, 0), blur: 1)
+                p.loose.draw(.disc, i.isMultiple(of: 2) ? main : accent, t..<t + 120, -w - 24, h, 6, to: (0, 0), blur: 1)
             }
             p.draw(SungShape.flame, main, 120..<end + 340, 0, -7, 31, 38, to: (0, 21), blur: 2, keys: [Key(120..<250, hex: accent, zoom: 1.8)])
             p.pulse(light, at: 120, radius: w + 18)
@@ -143,7 +143,7 @@ extension KaraokeSungFXKind {
             }
             p.draw(SungShape.burst, light, 100..<280, 0, 0, 31, blur: 1)
         case .alreadyOver:
-            p.draw(SungShape.sparkle, main, 0..<end, w, h, 10, opacity: 0.5, keys: [Key(0..<end, angle: 90)])
+            p.loose.draw(SungShape.sparkle, main, 0..<end, w, h, 10, opacity: 0.5, keys: [Key(0..<end, angle: 90)])
             p.rays(light, at: end, count: 9)
         case .skippedSecond:
             p.echo(main, 0..<260, 0, 0, to: (-4, 0), opacity: 0.76, hollow: true)
@@ -162,7 +162,7 @@ extension KaraokeSungFXKind {
             }
             for i in 0..<6 {
                 let x = s.across(i, of: 6)
-                p.draw(s.pick(SungShape.rocks, i), accent, 0..<360, w * x, 4, 8, to: (x * 40, -31), keys: [Key(0..<320, angle: x * 240)])
+                p.loose.draw(s.pick(SungShape.rocks, i), accent, 0..<360, w * x, 4, 8, to: (x * 40, -31), keys: [Key(0..<320, angle: x * 240)])
             }
         default: break // Stage effects
         }

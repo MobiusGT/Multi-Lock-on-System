@@ -103,9 +103,10 @@ extension CueKaraokeStyles {
     /// - Parameters:
     ///   - styleLine: That of its style in the script.
     ///   - tags: Those that it has anyway.
+    ///   - isOverParticles: 21i: whether anything of the file draws particles.
     func companionEvents(
         _ choreography: KaraokeLineChoreography, _ entry: KaraokeCueStaging.Entry, text: String, styleLine: String, tags: [String], startCs: Int, endCs: Int, actor: String,
-        escape: (String) -> String
+        isOverParticles: Bool = false, escape: (String) -> String
     ) -> [String]? {
         guard let style = KaraokeScriptStyle(line: styleLine), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let leads = choreography.leads(at: entry.place, startMs: startCs * 10, usesLanes: false), start = startCs - leads.inMs / 10, total = max(1, endCs + leads.outMs / 10 - start)
@@ -113,7 +114,8 @@ extension CueKaraokeStyles {
         line.away = height(of: entry.neighbors)
         animation.choreography = choreography
         return line.events(
-            KaraokeStyledLine.words(text, durationCs: total), plainText: escape(text), fill: .k, animation: animation, place: entry.place, durationCs: total, isFixed: false, escape: escape
+            KaraokeStyledLine.words(text, durationCs: total), plainText: escape(text), fill: .k, animation: animation, place: entry.place, durationCs: total, isFixed: false,
+            isOverParticles: isOverParticles, escape: escape
         ).map { event in
             let from = ASSExporter.formatTimestamp((start + event.startCs) * 10), to = ASSExporter.formatTimestamp((start + event.endCs) * 10)
             return "Dialogue: \(event.layer),\(from),\(to),\(style.name),\(actor),0,0,0,,\(event.text)"

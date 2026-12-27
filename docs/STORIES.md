@@ -2167,6 +2167,17 @@ As a karaoke typesetter, every bouncing guide trail flows strictly behind the mo
 
 Status: done
 
+### S-173 Particles, sparks, bokeh, bubbles and landing debris behind the text and its glow (`21i`)
+
+As a karaoke typesetter, whatever flies loosely around a line stays behind its letters and their glow, so the lyrics are readable in every effect, and only what is meant to cross the letters does so.
+
+- `KaraokeLayerOrder` is the one place that says what is above what: stage (0: backdrops, Line Scenes, large shapes behind a syllable), particles (1), then every text with its glow, translation, Romaji, Japanese and ruby, then the sung syllable and the trail of the guide, then the guide and effects that cross the letters. A line with particles moves all of its texts up, and in a file, a page or a Song Block all lines move together.
+- Loose bits of every emitter are on that layer: `KaraokeParticleLayer`, bounce impacts, pollen, food, animal and themed effects, signature, elemental, creative and iconic effects, sung effects, whole-line transitions, handoffs and the moving drawings of a guide, in rows and columns. An effect that draws both puts each part where it belongs.
+- Blades, beams, bolts, fists, props, words, the two strokes of **Manga Cross-Glint Flash**, the guide with its `S-172` trail, and smoke or scenery that covers a line to hide a change stay in front.
+- Of the 619 curated presets, `290` changed, in layer numbers only. The other `329`, all preset definitions and every file without karaoke are the same byte for byte. `KaraokePreviewSample.version` is `25`, and the limits of 12 particles for a syllable and 5,000 events for a line are what they were.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

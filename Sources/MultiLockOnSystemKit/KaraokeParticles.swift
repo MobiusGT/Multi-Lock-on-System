@@ -32,8 +32,6 @@ public enum KaraokeParticleShape: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// Large, soft shapes go below the text, so it stays easy to read.
-    var isBehind: Bool { self == .bokeh || self == .bubble }
     /// Thin shapes turn around as they fall.
     var tumbles: Bool { self == .confetti || self == .sakuraPetal || self == .butterfly }
 }
@@ -171,8 +169,7 @@ extension KaraokeLineAnimator {
         // 19k: a loud syllable has more and larger ones.
         let gains = sung.map { gain(.particles, of: $0.element) }, counts = gains.map { layer.count(syllables: sung.count, limit: limit, gain: $0) }
         let hues = (ASSExporter.assColorCode(fromHex: layer.primaryHex) ?? colors.sung, ASSExporter.assColorCode(fromHex: layer.accentHex) ?? colors.flashOutline)
-        if let icon = layer.icon { return iconEvents(icon, layer, sung, gains: gains, counts: counts, hue: hues.0, depth: look.layer + 2, limit: limit) }
-        let depth = layer.shape.isBehind ? look.layer : look.layer + 2
+        if let icon = layer.icon { return iconEvents(icon, layer, sung, gains: gains, counts: counts, hue: hues.0, depth: KaraokeLayerOrder.particles, limit: limit) }
         // 19q: other drawings of the same thing. They change nothing about how many there are and when.
         let variety = variety, deck = KaraokeSilhouetteDeck(layer.shape)
         let events = zip(sung.enumerated(), zip(gains, counts)).flatMap { item, amount in
@@ -187,7 +184,7 @@ extension KaraokeLineAnimator {
                     guard flight.startCs >= 0, end - flight.startCs >= 6 else { return nil }
                     let head = ["\\an5", flight.place(end - flight.startCs)] + Self.paint(layer.shape, isAccent ? hues.1 : hues.0, unit: unit)
                         + ["\\fscx\(Self.pixels(size))\\fscy\(Self.pixels(size))"] + flight.tags(size)
-                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: depth, text: "{\(head.joined())\\p1}\(draw?.drawing ?? Self.fromCorner(layer.shape.drawing)){\\p0}")
+                    return KaraokeAnimatedEvent(startCs: flight.startCs, endCs: end, layer: KaraokeLayerOrder.particles, text: "{\(head.joined())\\p1}\(draw?.drawing ?? Self.fromCorner(layer.shape.drawing)){\\p0}")
                 }
             }
         }

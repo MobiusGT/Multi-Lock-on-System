@@ -76,6 +76,22 @@ struct KaraokeSungPass {
     /// Pixels of a 720p video, for `\blur`.
     let pixel: Double
     private(set) var shapes: [(event: KaraokeAnimatedEvent, isAbove: Bool)] = []
+    private var isLoose = false
+
+    /// 21i: for loose bits, such as glints, stones, petals and dust: `p.loose.draw(…)`. They get the layer of the particles, below the
+    /// glow and every text, whatever `above` says.
+    var loose: Self {
+        get {
+            var copy = self
+            copy.isLoose = true
+            return copy
+        }
+        _modify {
+            isLoose = true
+            defer { isLoose = false }
+            yield &self
+        }
+    }
 
     init(_ stage: KaraokeSungStage, turn: KaraokeQuarterTurn?, layers: (below: Int, above: Int), pixel: Double) {
         (self.stage, self.turn, self.layers, self.pixel) = (stage, turn, layers, pixel)
@@ -165,7 +181,7 @@ struct KaraokeSungPass {
         let border = edge.map { "\\bord\(KaraokeLineAnimator.pixels($0.width * stage.unit))\\3c\(ASSExporter.assColorCode(fromHex: $0.hex) ?? "&H000000&")" } ?? "\\bord0"
         let head = "\\an5\(position)\(border)\\shad0\(color(hex))\(alpha(opacity))\(blur > 0 ? KaraokeLineAnimator.blurTag(blur * pixel) : "")\(scale(zoom))"
         let text = "{\(head)\(turns ? rotation(angle) : "")\(leans ? lean(tilt) : "")\(rise + fall > 0 ? "\\fad(\(rise),\(fall))" : "")\(changes)\\p1}\(art.path){\\p0}"
-        shapes.append((KaraokeAnimatedEvent(startCs: first / 10, endCs: last / 10, layer: above ? layers.above : layers.below, text: text), above))
+        shapes.append((KaraokeAnimatedEvent(startCs: first / 10, endCs: last / 10, layer: isLoose ? KaraokeLayerOrder.particles : above ? layers.above : layers.below, text: text), above && !isLoose))
     }
 
     /// Escaped copies share the same allowance as the drawings. No font override, karaoke tags or independent text track.
@@ -231,7 +247,7 @@ extension KaraokeLineAnimator {
                 default: break
                 }
                 stage.bloomMs = bloom
-                var pass = KaraokeSungPass(stage, turn: turn, layers: (look.layer - 1, look.layer + 2), pixel: self.unit)
+                var pass = KaraokeSungPass(stage, turn: turn, layers: (drawsOverParticles ? KaraokeLayerOrder.stage : look.layer - 1, look.layer + 2), pixel: self.unit)
                 effect.kind.drawSyllable(stage, effect.inks, &pass)
                 return pass.shapes
             })

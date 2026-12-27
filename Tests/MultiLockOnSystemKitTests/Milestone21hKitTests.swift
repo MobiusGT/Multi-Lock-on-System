@@ -341,22 +341,25 @@ struct Milestone21hKitTests {
     func scopedExportImpactAndNonTrailParity() throws {
         let curated = KaraokeAnimationPreset.curated
         #expect(curated.count == 619)
-        #expect(KaraokePreviewSample.version == 24)
+        #expect(KaraokePreviewSample.version == 25)
 
         let trailPresets = curated.filter { $0.animation.hasGuide && $0.animation.guideMotion?.trackKind.isActive == true }
         let nonTrailIndices = curated.indices.filter { !(curated[$0].animation.hasGuide && curated[$0].animation.guideMotion?.trackKind.isActive == true) }
         #expect(trailPresets.count == 118 && nonTrailIndices.count == 501)
 
-        // Exact pre-21h SHA-256 hashes of all 501 non-trail presets across classic, vertical, and ASSExporter cue export.
+        // Exact pre-21h SHA-256 hashes across classic, vertical, and ASSExporter cue export. Of the 501 non-trail presets, 21i moved the
+        // particles of 197 to another layer (`Milestone21iKitTests`), and the other 304 are still what they were before 21h.
+        let untouched = nonTrailIndices.filter { !curated[$0].animation.drawsParticles() }
+        #expect(untouched.count == 304)
         let dump = LiveQA5KitTests.presetScriptsDump()
         func sha256(_ strings: [String]) -> String {
             var hasher = SHA256()
             for s in strings { hasher.update(data: Data(s.utf8)) }
             return Data(hasher.finalize()).base64EncodedString()
         }
-        #expect(sha256(nonTrailIndices.map { dump.classic[$0] }) == "aDtErQWKRK/IfSAkPVRVkwis3Az/L2pCAyHtOqY5Hns=")
-        #expect(sha256(nonTrailIndices.map { dump.vertical[$0] }) == "fqNi2XwnGtyEfGSrIG3yFaiJAnjJAC0PKCXfEzEoIL4=")
-        #expect(sha256(nonTrailIndices.map { dump.cueExport[$0] }) == "FquDMS4OWVI1OTGvAVv8G8I4+V4bNCH4v7zyiLgrxR4=")
+        #expect(sha256(untouched.map { dump.classic[$0] }) == "GLQGil2IInVHvmwBaG17X/QWkmBViktVxD8dSAyNPLQ=")
+        #expect(sha256(untouched.map { dump.vertical[$0] }) == "Y61pbxWfwCMhBwLMxvMO8Ca3w6HJsPRTpcfqtiP8THY=")
+        #expect(sha256(untouched.map { dump.cueExport[$0] }) == "GroxYGzNKDIZkZCqbdHKCD3E7T8LOjJCu12jLsn5HDk=")
 
         // All 619 preset JSON definitions are completely unchanged from 21g.
         let encoder = JSONEncoder()

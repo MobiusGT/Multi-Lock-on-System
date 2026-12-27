@@ -53,8 +53,8 @@ struct Milestone20eKitTests {
         let presets = Array(KaraokeAnimationPreset.curated.prefix(475))
         var scripts = SHA256(), iconic = SHA256()
         for preset in presets { scripts.update(data: Data(Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf)).utf8)) }
-        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
-        #expect(Data(scripts.finalize()).base64EncodedString() == "g2IJSNZO94ex0rCwmGMid6WMTdvvsrxcZlabwwGLVIc=")
+        // Updated in 21h (S-172) for presets with guide trails and in 21i (S-173) for presets with particles; all others remain byte-identical.
+        #expect(Data(scripts.finalize()).base64EncodedString() == "WH9JvPP5W51TSt3lkR7TCRaE8dQxUFODMNEolXqUCho=")
         #expect(Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString() == "ZaVJp0qm0bh6iEYC6k8LfUwId68tT2htckrlxBTk550=")
         // On a line of the exporter, and in every layout of the Karaoke page.
         let kinds = KaraokeSignatureFXKind.allCases.filter { $0.category == .iconic }
@@ -69,7 +69,8 @@ struct Milestone20eKitTests {
                 }
             }
         }
-        #expect(Data(iconic.finalize()).base64EncodedString() == "Hp8najsg/svGz0nmEZYsAEhHP+L7Hs5D8wBiiGLVjAI=")
+        // 21i (S-173): the loose bits of iconic effects are behind the text.
+        #expect(Data(iconic.finalize()).base64EncodedString() == "g8nCTLi7daRC+xYhaDG903x+4waKdTQw7J62OCM2Q1I=")
     }
 
     @Test("An animation without a scene has no key for one, an unknown scene is none, and values from a file are put into range") func storage() throws {
@@ -287,7 +288,7 @@ struct Milestone20eKitTests {
 
     @Test("Eight presets go last, are calm enough for players, and belong to nobody else") func presets() throws {
         let presets = KaraokePresetCategory.lineScenes.presets
-        #expect(KaraokePresetCategory.allCases[44] == .lineScenes && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 24)
+        #expect(KaraokePresetCategory.allCases[44] == .lineScenes && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 25)
         #expect(presets.count == 8 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[475..<483]) == presets)
         #expect(Set(presets.compactMap(\.animation.scene?.kind)).isSuperset(of: KaraokeLineSceneKind.Family.places.kinds) && Set(presets.compactMap(\.animation.scene?.kind)).count == 8)
         for preset in presets {

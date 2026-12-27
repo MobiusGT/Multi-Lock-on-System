@@ -25,6 +25,16 @@ extension ImportedKaraokeBlock {
     /// 20e: whether one of them brings a scene.
     var hasScene: Bool { hasVocalists && cast?.profiles.contains { $0.style.animation.staged != nil } == true }
 
+    /// 21i: whether a line of the song can draw particles, for the texts beside it.
+    var hasParticles: Bool {
+        lines.contains { choreography(for: $0.id)?.canDrawParticles == true } || hasVocalists && cast?.profiles.contains { profile in
+            var animation = profile.style.animation
+            let choreography = animation.choreography
+            animation.choreography = nil
+            return animation.drawsParticles() || choreography?.canDrawParticles == true
+        } == true
+    }
+
     /// Takes the vocalists out of the song. It then looks as it did before them.
     public mutating func removeVocalists() {
         // Singers that were only chosen changed no row yet, and nobody knows what else the song waits for.
@@ -401,10 +411,20 @@ struct KaraokeSungLine {
     /// 20e: a line has one scene, that of the first of its vocalists who has one.
     var staged: KaraokeStagedScene? { parts.lazy.compactMap(\.animation.staged).first }
 
+    /// 21i: whether one of its vocalists has particles.
+    func drawsParticles(_ choreography: KaraokeLineChoreography?, at place: KaraokeLinePlace) -> Bool {
+        choreography?.drawsParticles(at: place) == true || parts.contains { part in
+            var animation = part.animation
+            animation.choreography = nil
+            return animation.drawsParticles()
+        }
+    }
+
     /// Everything that the line shows, with the style of each row. All parts together stay within the limit of a line.
+    /// - Parameter isOverParticles: 21i: whether anything of the song draws particles.
     func events(
         at look: KaraokeStyledLine, choreography: KaraokeLineChoreography?, place: KaraokeLinePlace, leadCs: Int, durationCs: Int, isFixed: Bool,
-        sound: KaraokeSoundEnvelope? = nil, escape: (String) -> String
+        isOverParticles: Bool, sound: KaraokeSoundEnvelope? = nil, escape: (String) -> String
     ) -> [(style: String, event: KaraokeAnimatedEvent)] {
         let timeline = KaraokeTimedText.timeline(karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: karaoke.leadCs + leadCs, totalCs: durationCs).map { $0.startCs..<$0.endCs }
         func moving(_ part: KaraokeSungLook) -> KaraokeAnimation {
@@ -431,7 +451,7 @@ struct KaraokeSungLine {
             animator.sound = sound
             // 19n: all parts of a line go around its middle, and one of them has its frame.
             (animator.wholeBox, animator.drawsFrame) = (layout.letters.box, isFirst)
-            (animator.drawsScene, animator.isOnStage) = (false, staged != nil)
+            (animator.drawsScene, animator.isOnStage, animator.isOverParticles) = (false, staged != nil, isOverParticles)
             let anchor = isWhole ? look.room.point : CGPoint(x: own.box.midX, y: own.box.midY)
             // The whole line as the player lays it out itself, with every syllable of it.
             let sung = isWhole ? zip(entries, times(of: layout.letters, timeline)).map { KaraokeTimedText(text: $0.text, startCs: $1.lowerBound, endCs: $1.upperBound) } : texts
@@ -455,7 +475,7 @@ struct KaraokeSungLine {
         let stage = KaraokeSceneStage(
             staged, pieces: pieces, box: layout.letters.box, texts: [layout.box], canvas: look.canvas, fontSize: parts[0].font.fontSize, durationMs: durationCs * 10, isVertical: false, plan: place.scene
         )
-        let above = (parts + rubyParts).flatMap(\.looks).map(\.layer).max() ?? 0, drawn = stage.events(limit: KaraokeEventBudget.sceneRoom(staged, beside: rows.count), top: above + 4)
+        let above = (parts + rubyParts).flatMap(\.looks).map(\.layer).max() ?? 0, drawn = stage.events(limit: KaraokeEventBudget.sceneRoom(staged, beside: rows.count), top: above + 3 + KaraokeLayerOrder.room(hasStage: true, hasParticles: isOverParticles))
         return drawn.below.map { (style, $0) } + rows + drawn.above.map { (style, $0) }
     }
 

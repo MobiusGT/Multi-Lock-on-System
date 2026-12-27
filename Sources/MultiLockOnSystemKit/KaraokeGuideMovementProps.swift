@@ -17,12 +17,12 @@ extension KaraokeLineAnimator {
         func cs(_ t: Double) -> Int { arc.startCs + Int((Double(arc.length) * t).rounded()) }
         func size(_ w: Double, _ h: Double) -> String { "\\fscx\(number(w))\\fscy\(number(h))" }
         func draw(_ path: String, _ ink: String, _ start: Int, _ end: Int, _ a: CGPoint, _ b: CGPoint,
-                  _ tags: String = "", blur: Double = 0, above: Bool = false) {
+                  _ tags: String = "", blur: Double = 0, above: Bool = false, isLoose: Bool = false) {
             guard events.count < limit, end > start, start >= 0, end <= durationCs else { return }
             let place = a == b ? "\\pos(\(xy(a)))" : "\\move(\(xy(a)),\(xy(b)))"
             let angle = arc.isVertical ? "\\frz-90" : ""
             let paint = "\\1c\(ink)\\bord0\\shad0\(blur > 0 ? Self.blurTag(blur * unit) : "")"
-            events.append(KaraokeAnimatedEvent(startCs: start, endCs: end, layer: above ? layer + 1 : layer,
+            events.append(KaraokeAnimatedEvent(startCs: start, endCs: end, layer: isLoose ? KaraokeLayerOrder.particles : above ? layer + 1 : layer,
                 text: "{\\an5\(place)\(paint)\(size(scale, scale))\(angle)\(tags)\\p1}\(path){\\p0}"))
         }
 
@@ -39,11 +39,12 @@ extension KaraokeLineAnimator {
             draw("m 0 0 l 10 0 10 2 0 2", ink, start, end, cast ? a : middle(a), middle(b),
                  initial + "\\t(0,\((end - start) * 10),\(pose(b, last)))")
         }
-        func burst(_ path: String, _ ink: String, at t: Double, along: Double, up: Double, lift: Double = 0, blur: Double = 0) {
+        /// 21i: sparks, chips and puffs of gas are loose bits, below the letters. The rings that the guide kicks off from go with it.
+        func burst(_ path: String, _ ink: String, at t: Double, along: Double, up: Double, lift: Double = 0, blur: Double = 0, isLoose: Bool = true) {
             let start = min(arc.endCs - 1, cs(t)), end = min(arc.endCs, start + 16)
             let p = arc.translated(arc.point(at: t), up: lift), q = arc.translated(p, along: forward * along, up: up * unit)
             let ms = (end - start) * 10
-            draw(path, ink, start, end, p, q, size(18 * unit, 18 * unit) + "\\t(0,\(ms),\(size(scale, scale))\\alpha&HFF&)", blur: blur, above: true)
+            draw(path, ink, start, end, p, q, size(18 * unit, 18 * unit) + "\\t(0,\(ms),\(size(scale, scale))\\alpha&HFF&)", blur: blur, above: true, isLoose: isLoose)
         }
         switch kind {
         case .ropeSwing:
@@ -101,7 +102,7 @@ extension KaraokeLineAnimator {
             }
         case .airKicks:
             let ring = "m 0 5 b 0 -1 26 -1 26 5 26 11 0 11 0 5 m 3 5 b 3 9 23 9 23 5 23 1 3 1 3 5"
-            for t in [0.3, 0.6] { burst(ring, ice, at: t, along: -8, up: -13, lift: -radius) }
+            for t in [0.3, 0.6] { burst(ring, ice, at: t, along: -8, up: -13, lift: -radius, isLoose: false) }
         case .spinningClash:
             burst(spark, gold, at: 0.5, along: 0, up: 0, blur: 1)
             burst(spark, white, at: 0.5, along: 0, up: 9)

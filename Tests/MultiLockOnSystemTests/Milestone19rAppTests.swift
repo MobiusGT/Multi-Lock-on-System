@@ -35,8 +35,10 @@ struct Milestone19rRenderTests {
                 let animation = KaraokeAnimation(fillEffect: .bouncingBallGuide, guideIcon: .catPaw, guideMotion: KaraokeGuideMotion(squashes: true, impact: impact)).varied
                 return try KaraokeAnimeGenreRenderTests.script("ko ko ro no u ta", KaraokeAnimationPreset(name: kind.title, fill: .kf, animation: animation))
             }
-            let with = try script(KaraokeBounceImpact(kind)), before = Set(try script(.none).split(separator: "\n").map(String.init)), lines = with.split(separator: "\n").map(String.init)
-            let sparks = lines.filter { $0.hasPrefix("Dialogue:") && $0.contains("\\p1}") && !before.contains($0) }, starts = Set(sparks.compactMap(start)).sorted()
+            // 21i: the guide moves up to make room for them, so its layer is not compared.
+            func rest(_ line: String) -> String { String(line.drop { $0 != "," }) }
+            let with = try script(KaraokeBounceImpact(kind)), before = Set(try script(.none).split(separator: "\n").map { rest(String($0)) }), lines = with.split(separator: "\n").map(String.init)
+            let sparks = lines.filter { $0.hasPrefix("Dialogue:") && $0.contains("\\p1}") && !before.contains(rest($0)) }, starts = Set(sparks.compactMap(start)).sorted()
             #expect(!sparks.isEmpty, "\(kind)")
             // Half a frame short of a tenth of a second after everything that starts.
             let times = starts.map { $0 + 0.09 }, (events, shown) = try await shown(with, at: times, kind.title)

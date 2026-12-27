@@ -29,7 +29,7 @@ extension KaraokeSungFXKind {
             let t = s.bloomMs - s.start
             p.draw(.disc, accent, -s.start..<s.lineEnd - s.start, 0, 0, 2 * w + 18, 2 * h, opacity: 0.22, blur: 5,
                    keys: [Key(t..<t + 150, opacity: 0.74, hex: main), Key(t + 150..<t + 530, opacity: 0.28, zoom: 1.3)])
-            p.draw(SungShape.sparkle, light, t..<t + 380, w, h, 14, to: (w + 5, h + 9), keys: [Key(t..<t + 380, opacity: 0, angle: 90)])
+            p.loose.draw(SungShape.sparkle, light, t..<t + 380, w, h, 14, to: (w + 5, h + 9), keys: [Key(t..<t + 380, opacity: 0, angle: 90)])
         case .pencilSketchSeconds:
             let t = s.lineEnd * 3 / 50 * 10 - s.start
             for i in 0..<min(5, s.count(3, atLeast: 2)) {
@@ -57,7 +57,7 @@ extension KaraokeSungFXKind {
             let color = s.index.isMultiple(of: 2) ? light : accent
             p.draw(SungShape.eyelids, main, -60..<end + 160, 0, 0, 2 * w + 42, 44, keys: [Key(end..<end + 140, stretch: .by(1, 0.08))], edge: (accent, 1))
             p.draw(.disc, s.index.isMultiple(of: 2) ? accent : light, 0..<end + 50, 0, 0, 34)
-            p.draw(SungShape.sparkle, color, 0..<end + 100, 0, 0, 12, keys: [Key(0..<90, zoom: 3.6), Key(90..<end + 90, zoom: 1.5, angle: 90)], above: true)
+            p.loose.draw(SungShape.sparkle, color, 0..<end + 100, 0, 0, 12, keys: [Key(0..<90, zoom: 3.6), Key(90..<end + 90, zoom: 1.5, angle: 90)], above: true)
         case .socialMeltdown:
             for i in 0..<4 {
                 let t = i * 40, shift = i.isMultiple(of: 2) ? 5.0 : -5

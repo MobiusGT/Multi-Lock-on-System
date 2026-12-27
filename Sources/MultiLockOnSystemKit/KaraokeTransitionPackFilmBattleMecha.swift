@@ -93,7 +93,7 @@ extension KaraokeTransitionPack {
             let log = "m 0 10 l 87 0 100 12 100 88 87 100 0 90"
             draw(log, "#975632", 0, 0.66, mid, h * 0.72, h * 0.33, to: at(-0.42, 0.5), spin: 217)
             draw(IconicShape.link, "#F5BC78", 0, 0.66, mid, h * 0.64, h * 0.21, to: at(-0.42, 0.5), spin: 217)
-            for i in 0..<10 { puff(sample(i, -0.36, 0.36), sample(i + 10, -0.12, 0.22), 0.32, i, start: 0.16, end: 0.84) }
+            for i in 0..<10 { puff(sample(i, -0.36, 0.36), sample(i + 10, -0.12, 0.22), 0.32, i, start: 0.16, end: 0.84, hides: true) }
         case .wallBreak:
             for row in 0..<3 {
                 for i in 0..<6 {

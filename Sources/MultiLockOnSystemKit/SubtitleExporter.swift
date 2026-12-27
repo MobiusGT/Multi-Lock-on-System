@@ -763,6 +763,10 @@ public enum ASSExporter: Sendable {
         let firstEvent = lines.count
         // 20e: lines that are above the scene of their own already.
         var staged: Set<Int> = []
+        // 21i: when one line has particles, all texts of the file are above them.
+        let hasParticles = songs.contains(where: \.hasParticles) || valid.enumerated().contains { offset, cue in
+            cue.shownKaraoke?.animation.drawsParticles(at: staging?.entries[offset]?.place ?? .alone) == true
+        }
         for (cueOffset, cue) in valid.enumerated() {
             let (startMs, shiftedStart, shiftedEnd) = times(of: cue)
             let start = formatTimestamp(shiftedStart)
@@ -842,20 +846,22 @@ public enum ASSExporter: Sendable {
             if let karaoke {
                 // The event may start a moment before the line, on its first frame. The syllables stay where they are.
                 let lead = max(0, karaoke.leadCs + (SubtitleTime.clamp(cue.startMs) - SubtitleTime.clamp(startMs) + 5) / 10), first = lines.count
-                defer { if karaoke.animation.staged != nil { staged.formUnion(first..<lines.count) } }
+                defer { if hasParticles ? !karaoke.animation.isEmpty : karaoke.animation.staged != nil { staged.formUnion(first..<lines.count) } }
                 lines += karaoke.animation.isEmpty ? karaokeStyles.events(
                     karaoke, start: start, end: end, actor: actorName, tags: tags, leadCs: lead, playResY: playResY, escape: escapeASSSyllable
                 ) : karaokeStyles.animatedEvents(
                     karaoke, startCs: KaraokeEngine.centiseconds(shiftedStart), endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName,
-                    isTop: cue.zone == .top, isItalic: cue.isItalic, leadCs: lead, entry: staging?.entries[cueOffset], escape: escapeASSSyllable
+                    isTop: cue.zone == .top, isItalic: cue.isItalic, leadCs: lead, entry: staging?.entries[cueOffset],
+                    isOverParticles: hasParticles, escape: escapeASSSyllable
                 )
                 continue
             }
             if let entry = staging?.entries[cueOffset], let choreography = entry.companion, let styleLine = lines.first(where: { $0.hasPrefix("Style: \(style),") }),
                let events = karaokeStyles.companionEvents(
                    choreography, entry, text: cue.text, styleLine: styleLine, tags: tags, startCs: KaraokeEngine.centiseconds(shiftedStart),
-                   endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName, escape: escapeASSText
+                   endCs: KaraokeEngine.centiseconds(shiftedEnd), actor: actorName, isOverParticles: hasParticles, escape: escapeASSText
                ) {
+                if hasParticles { staged.formUnion(lines.count..<lines.count + events.count) }
                 lines += events
                 continue
             }
@@ -886,10 +892,11 @@ public enum ASSExporter: Sendable {
         }
 
         // 20e: no text of the script is behind a scene, such as the translation of a sung line or a sign.
-        if valid.contains(where: { $0.shownKaraoke?.animation.staged != nil }) || songs.contains(where: \.hasScene) {
+        let room = KaraokeLayerOrder.room(hasStage: valid.contains { $0.shownKaraoke?.animation.staged != nil } || songs.contains(where: \.hasScene), hasParticles: hasParticles)
+        if room > 0 {
             for number in firstEvent..<lines.count where !staged.contains(number) && lines[number].hasPrefix("Dialogue: ") {
                 let rest = lines[number].dropFirst("Dialogue: ".count), layer = rest.prefix { $0 != "," }
-                if let layer = Int(layer) { lines[number] = "Dialogue: \(layer + 1)" + rest.drop { $0 != "," } }
+                if let layer = Int(layer) { lines[number] = "Dialogue: \(layer + room)" + rest.drop { $0 != "," } }
             }
         }
 

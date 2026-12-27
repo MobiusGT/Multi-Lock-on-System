@@ -391,7 +391,8 @@ extension KaraokeLineAnimator {
         var life: Int
         var from = CGVector.zero
         var to = CGVector.zero
-        var isAbove = true
+        /// 21i: for the strokes of a blade, which cross the letters. Everything else is below them.
+        var isCut = false
         var drawing: String
         /// Everything but its place, for the time that is really left for it.
         var tags: (Int) -> String
@@ -409,7 +410,7 @@ extension KaraokeLineAnimator {
             return sparks(impact, turn: turn, paint: paint, force: force, engine: engine).prefix(KaraokeParticleLayer.maxPerSyllable).compactMap { event($0, at: points[place], sung[place].startCs, look: look) }
         }
         let kept = Self.fitting(groups, limit: limit)
-        return (kept.filter { $0.layer == look.layer }, kept.filter { $0.layer != look.layer })
+        return (kept.filter { $0.layer < look.layer }, kept.filter { $0.layer > look.layer })
     }
 
     /// Nil when the line is over before anybody could see it.
@@ -424,7 +425,7 @@ extension KaraokeLineAnimator {
         func text(_ point: CGPoint) -> String { "\(Self.pixels(point.x)),\(Self.pixels(point.y))" }
         let from = text(point(spark.from)), to = text(point(CGVector(dx: spark.from.dx + (spark.to.dx - spark.from.dx) * share, dy: spark.from.dy + (spark.to.dy - spark.from.dy) * share)))
         return KaraokeAnimatedEvent(
-            startCs: start, endCs: end, layer: look.layer + (spark.isAbove ? 1 : 0),
+            startCs: start, endCs: end, layer: spark.isCut ? look.layer + 1 : KaraokeLayerOrder.particles,
             text: "{\\an5\(from == to ? "\\pos(\(from))" : "\\move(\(from),\(to))")\\shad0\(spark.tags((end - start) * 10))\\p1}\(spark.drawing){\\p0}"
         )
     }
@@ -446,11 +447,11 @@ extension KaraokeLineAnimator {
         /// One shape that opens at its place and is gone.
         func bloom(
             _ deck: KaraokeSilhouetteDeck, _ number: Int = 0, from small: Double, to large: Double, flat: Double = 1, life: Int, _ color: String, gone: Int = 0, blur soft: Double = 0, turns: Double = 0,
-            pace: Double = 0.5, rise: Double = 0, away: CGVector = .zero, delay: Int = 0, isAbove: Bool = true, extra: String = ""
+            pace: Double = 0.5, rise: Double = 0, away: CGVector = .zero, delay: Int = 0, extra: String = ""
         ) -> Spark {
             let draw = draw(deck, number), one = small * force * draw.scale, other = large * force * draw.scale
             return Spark(
-                delay: delay, life: life, from: away, to: CGVector(dx: away.dx, dy: away.dy + rise * force * draw.speed), isAbove: isAbove, drawing: draw.drawing,
+                delay: delay, life: life, from: away, to: CGVector(dx: away.dx, dy: away.dy + rise * force * draw.speed), drawing: draw.drawing,
                 tags: { life in
                     "\\1c\(color)\(alpha(gone))\\bord0\(extra)\(blur(soft))\(draw.isMirrored ? "\\fry180" : "")\(frz(draw.tilt, deck))\(size(one, flat: flat, deck))\\fad(0,\(life * 6 / 10))"
                         + "\\t(0,\(life),\(pace),\(size(other, flat: flat, deck))\(turns == 0 ? "" : frz(draw.tilt + turns, deck)))"
@@ -494,11 +495,11 @@ extension KaraokeLineAnimator {
         case .none: return []
         // Explosions & Action
         case .miniFireball:
-            return [bloom(.blasts, from: 12, to: 46, life: 340, main, blur: 1.6, turns: 20, isAbove: false), bloom(.blasts, 1, from: 8, to: 24, life: 240, light, blur: 0.8)]
+            return [bloom(.blasts, from: 12, to: 46, life: 340, main, blur: 1.6, turns: 20), bloom(.blasts, 1, from: 8, to: 24, life: 240, light, blur: 0.8)]
                 + burst(.flames, many(4), size: 9...15, reach: 32, life: 380, [main, light], blur: 0.6, isAimed: true, shrinks: 0.25)
         case .shockwaveRing:
             return [
-                ring(from: 6, to: 78, flat: 0.8, width: 2.2, life: 380, main), bloom(.rings, from: 10, to: 58, flat: 0.8, life: 420, light, gone: 0x30, blur: 0.6, isAbove: false), // grid: ok a line of a drawing, in pixels of a 720p video
+                ring(from: 6, to: 78, flat: 0.8, width: 2.2, life: 380, main), bloom(.rings, from: 10, to: 58, flat: 0.8, life: 420, light, gone: 0x30, blur: 0.6), // grid: ok a line of a drawing, in pixels of a 720p video
                 bloom(.glints, from: 26, to: 8, life: 220, light, blur: 0.4),
             ] + (many(2) > 1 ? [ring(from: 4, to: 52, flat: 0.8, width: 1.4, life: 360, light, gone: 0x40, delay: 90)] : []) // grid: ok a line of a drawing, in pixels of a 720p video
         case .starburstSparks:
@@ -511,17 +512,17 @@ extension KaraokeLineAnimator {
         case .mangaCrossGlint:
             func cut(_ number: Int, _ degrees: Double) -> Spark {
                 let draw = draw(.blades, number), long = 92 * force * draw.scale
-                return Spark(life: 260, drawing: draw.drawing, tags: { life in
+                return Spark(life: 260, isCut: true, drawing: draw.drawing, tags: { life in
                     "\\1c\(number == 0 ? light : main)\\bord0\(blur(0.4))\(frz(degrees))\(size(long * 0.3, 150))\\t(0,\(life * 3 / 10),0.5,\(size(long, 190)))\\t(\(life * 3 / 10),\(life),\(size(long * 1.15, 10))\\1a&H60&)"
                 })
             }
             return [cut(0, 38), cut(1, -38), bloom(.glints, from: 12, to: 34, life: 240, light, blur: 0.6)] + burst(.glints, many(2), first: 1, size: 5...7, reach: 34, life: 300, [main])
         case .flamePuffEmbers:
             return burst(.flames, many(3), size: 18...28, reach: 14, arc: -55...55, life: 380, [main, light], blur: 0.8, shrinks: 1.3)
-                + [bloom(.puffs, from: 14, to: 38, life: 420, main, gone: 0x90, blur: 4, rise: 14, isAbove: false)]
+                + [bloom(.puffs, from: 14, to: 38, life: 420, main, gone: 0x90, blur: 4, rise: 14)]
                 + burst(.flames, many(3), first: 3, size: 3...5, reach: 46, arc: -40...40, life: 620, [light, main], blur: 0.3, shrinks: 0.5)
         case .driveParticlePuff:
-            return [bloom(.puffs, from: 16, to: 52, life: 460, main, gone: 0x70, blur: 5, isAbove: false), bloom(.puffs, 1, from: 8, to: 22, life: 300, light, gone: 0x30, blur: 2)]
+            return [bloom(.puffs, from: 16, to: 52, life: 460, main, gone: 0x70, blur: 5), bloom(.puffs, 1, from: 8, to: 22, life: 300, light, gone: 0x30, blur: 2)]
                 + burst(.glints, many(5), size: 5...9, reach: 44, arc: -120...120, life: 560, [main, light], blur: 0.4)
         case .smokePoof:
             return burst(.puffs, many(4), size: 18...26, reach: 30, arc: -100...100, life: 520, [main, light], gone: 0x50, blur: 2.4, shrinks: 1.6)
@@ -536,9 +537,9 @@ extension KaraokeLineAnimator {
                 + burst(.splashes, many(4), first: 1, size: 5...9, reach: 36, arc: -65...65, life: 440, [light, main], falls: 18, shrinks: 0.6)
         case .rippleRings:
             return [0, 100, 200].map { ring(from: 6, to: 74 - Double($0) / 12, flat: 0.32, width: 1.6, life: 520, $0 == 100 ? light : main, gone: 0x18, delay: $0) } // grid: ok a line of a drawing, in pixels of a 720p video
-                + [bloom(.rings, from: 6, to: 48, flat: 0.32, life: 480, light, gone: 0x50, blur: 0.8, isAbove: false)] + burst(.splashes, many(1), size: 4...6, reach: 16, arc: -20...20, life: 260, [light])
+                + [bloom(.rings, from: 6, to: 48, flat: 0.32, life: 480, light, gone: 0x50, blur: 0.8)] + burst(.splashes, many(1), size: 4...6, reach: 16, arc: -20...20, life: 260, [light])
         case .frostShatter:
-            return [bloom(.snowflakes, from: 10, to: 34, life: 420, light, blur: 0.3, turns: 40), bloom(.snowflakes, 1, from: 6, to: 46, life: 360, main, gone: 0x80, blur: 1.6, isAbove: false)]
+            return [bloom(.snowflakes, from: 10, to: 34, life: 420, light, blur: 0.3, turns: 40), bloom(.snowflakes, 1, from: 6, to: 46, life: 360, main, gone: 0x80, blur: 1.6)]
                 + burst(.shards, many(4), size: 7...12, reach: 40, life: 460, [main, light], isAimed: true, shrinks: 0.5)
         case .fallingFeathers:
             return burst(.feathers, many(3), size: 14...20, reach: 30, arc: -75...75, life: 1_000, [main, light], falls: 44, shrinks: 0.9) { number in
@@ -575,7 +576,7 @@ extension KaraokeLineAnimator {
         case .arcaneSigil:
             return [
                 bloom(.sigils, from: 16, to: 54, life: 520, main, blur: 0.5, turns: 90, pace: 0.4), bloom(.sigils, 1, from: 34, to: 28, life: 460, light, gone: 0x30, blur: 0.4, turns: -120),
-                bloom(.sigils, 2, from: 20, to: 62, life: 420, main, gone: 0xA0, blur: 3, isAbove: false),
+                bloom(.sigils, 2, from: 20, to: 62, life: 420, main, gone: 0xA0, blur: 3),
             ] + burst(.glints, many(2), size: 5...7, reach: 34, life: 420, [light])
         case .crystalShardBurst:
             return [bloom(.glints, from: 32, to: 10, life: 260, light, blur: 0.5)] + burst(.shards, many(5), size: 12...19, reach: 42, arc: -90...90, life: 480, [main, light], blur: 0.2, isAimed: true, shrinks: 0.45)
@@ -583,7 +584,7 @@ extension KaraokeLineAnimator {
             return burst(.wisps, many(3), size: 16...24, reach: 44, arc: -35...35, life: 820, [main, light], gone: 0x40, blur: 2, shrinks: 1.3) { number in
                 let side = number.isMultiple(of: 2) ? 1.0 : -1
                 return "\\t(0,400,\(frz(16 * side)))\\t(400,800,\(frz(-14 * side)))"
-            } + [bloom(.puffs, from: 12, to: 34, life: 520, main, gone: 0x90, blur: 4, isAbove: false)]
+            } + [bloom(.puffs, from: 12, to: 34, life: 520, main, gone: 0x90, blur: 4)]
         case .sumiInkSplatter:
             // Ink needs a light edge on a dark picture.
             let edge = "\\bord\(Self.pixels(0.9 * unit))\\3c\(KaraokeLineAnimator.mix(main, "&HFFFFFF&", 0.85))\\3a&H50&"

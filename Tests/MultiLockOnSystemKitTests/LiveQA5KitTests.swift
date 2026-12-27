@@ -65,10 +65,10 @@ struct LiveQA5KitTests {
         let classicHash = Self.hash(dump.classic)
         let verticalHash = Self.hash(dump.vertical)
         let cueHash = Self.hash(dump.cueExport)
-        // Exact SHA-256 hashes across all 619 presets; updated in 21h (S-172) strictly for the 118 active guide-trail presets (501 non-trail presets stay byte-identical).
-        #expect(classicHash == "I9aePnTX2Lv125zkKdHHBaUIhH3VnvU+tAzWv+bF9Ck=")
-        #expect(verticalHash == "e4jVRVUyEeHLwh7BxnnjQjh/m9QnNkbaH4lRq0UE9jo=")
-        #expect(cueHash == "y+xkVQDLTlUdrJi2l2emvGNXwbIbU952xQ3MLgbOBQo=")
+        // Exact SHA-256 hashes across all 619 presets; updated in 21h (S-172) strictly for the 118 active guide-trail presets (501 non-trail presets stay byte-identical), and in 21i (S-173) for the layers of the 290 presets with particles.
+        #expect(classicHash == "5Smn4GevMR6ENLZVVDArF8YPb9GhZEFh78xfEQ7+c3A=")
+        #expect(verticalHash == "sEGiOdSSSYBXgJ7ywDG/rkxGIgSnfo7dyHGZ0aH/O3E=")
+        #expect(cueHash == "cMCl8V3pkWyKqgJv7J43oksEe/D2zilBxlcIJbiL9h4=")
     }
 
     // MARK: - 2. Persisted Cue Links & Old State File Decoding

@@ -232,9 +232,9 @@ struct Milestone21gKitTests {
 
         // Verify byte-for-byte ASS export parity across all 619 presets; updated in 21h (S-172) strictly for the 118 active guide-trail presets.
         let dump = LiveQA5KitTests.presetScriptsDump()
-        #expect(Self.sha256(dump.classic) == "I9aePnTX2Lv125zkKdHHBaUIhH3VnvU+tAzWv+bF9Ck=")
-        #expect(Self.sha256(dump.vertical) == "e4jVRVUyEeHLwh7BxnnjQjh/m9QnNkbaH4lRq0UE9jo=")
-        #expect(Self.sha256(dump.cueExport) == "y+xkVQDLTlUdrJi2l2emvGNXwbIbU952xQ3MLgbOBQo=")
+        #expect(Self.sha256(dump.classic) == "5Smn4GevMR6ENLZVVDArF8YPb9GhZEFh78xfEQ7+c3A=")
+        #expect(Self.sha256(dump.vertical) == "sEGiOdSSSYBXgJ7ywDG/rkxGIgSnfo7dyHGZ0aH/O3E=")
+        #expect(Self.sha256(dump.cueExport) == "cMCl8V3pkWyKqgJv7J43oksEe/D2zilBxlcIJbiL9h4=")
     }
 
     // MARK: - 5. Non-Karaoke Golden ASSExporter Parity

@@ -35,6 +35,8 @@ extension KaraokeLineAnimator {
         var from: CGPoint
         var to: CGPoint
         var isAbove = true
+        /// 21i: a loose bit, below the text. False for the parts of a frame.
+        var isLoose = true
         var tags: String
         var drawing: String
     }
@@ -63,11 +65,11 @@ extension KaraokeLineAnimator {
             guard end - start >= 6 else { continue }
             func point(_ point: CGPoint) -> String { "\(Self.pixels(point.x)),\(Self.pixels(point.y))" }
             let place = spark.from == spark.to ? "\\pos(\(point(spark.from)))" : "\\move(\(point(spark.from)),\(point(spark.to)))"
-            let event = KaraokeAnimatedEvent(startCs: start, endCs: end, layer: look.layer + (spark.isAbove ? 2 : 0), text: "{\\an5\(place)\\shad0\(spark.tags)\\p1}\(spark.drawing){\\p0}")
-            if spark.isAbove { above.append(event) } else { below.append(event) }
+            let event = KaraokeAnimatedEvent(startCs: start, endCs: end, layer: spark.isLoose ? KaraokeLayerOrder.particles : look.layer + (spark.isAbove ? 2 : 0), text: "{\\an5\(place)\\shad0\(spark.tags)\\p1}\(spark.drawing){\\p0}")
+            if spark.isAbove, !spark.isLoose { above.append(event) } else { below.append(event) }
         }
         for event in iconicShapes(iconic, sung, look: look, limit: limit - below.count - above.count) {
-            if event.layer == 0 { below.append(event) } else { above.append(event) }
+            if event.layer < look.layer + 2 { below.append(event) } else { above.append(event) }
         }
         return (below, above)
     }
@@ -130,7 +132,7 @@ extension KaraokeLineAnimator {
                 let along = dice.between(-0.55, 0.55) * max(piece.length, 0.8 * fontSize), first = beside(along, (isUp ? 0.1 : -0.1) * fontSize), last = beside(along * dice.between(0.9, 1.25), (isUp ? 1 : -1) * high * dice.between(0.65, 1.1))
                 let color = place % 3 == 0 ? hues.1 : hues.0
                 return [Spark(
-                    window: from..<(from + life), from: first, to: last, isAbove: place % 4 == 0,
+                    window: from..<(from + life), from: first, to: last,
                     tags: "\\1c\(color)\\3c\(hues.0)\\bord\(Self.pixels(1.5 * px))\\1a&H50&\\3a&HA0&\(Self.blurTag(3.5 * px))\(size(wide))\(draw?.turn ?? "")\\t(\(life / 20 * 10),\(life),\\1a&HFF&\\3a&HFF&)\\t(\(size(0.45 * wide)))",
                     drawing: draw?.drawing ?? Self.fromCorner(KaraokeParticleShape.bokeh.drawing)
                 )]
@@ -164,7 +166,7 @@ extension KaraokeLineAnimator {
             let point = beside(0, side * half)
             func size(_ part: Double) -> String { "\\fscx\(Self.pixels(isVertical ? thick : part * long))\\fscy\(Self.pixels(isVertical ? part * long : thick))" }
             return Spark(
-                window: 0..<durationMs, from: point, to: point, isAbove: false,
+                window: 0..<durationMs, from: point, to: point, isAbove: false, isLoose: false,
                 tags: "\\fad(80,\(closes))\\1c\(color)\\3c\(color)\\bord\(Self.pixels(0.6 * px))\\3a&H80&\(Self.blurTag(0.8 * px))\(size(0))\\t(0,\(opens),0.5,\(size(1)))", drawing: square
             )
         }
@@ -174,7 +176,7 @@ extension KaraokeLineAnimator {
         func size(_ part: Double) -> String { "\\fscx\(Self.pixels(scale * part))\\fscy\(Self.pixels(scale * part))" }
         parts += inks.map { ink in
             Spark(
-                window: 0..<durationMs, from: point, to: point,
+                window: 0..<durationMs, from: point, to: point, isLoose: false,
                 tags: "\\fad(80,\(closes))\\bord0\\1c\(ink.color ?? color)\(ink.opacity < 1 ? "\\1a\(ink.alpha())" : "")\(size(0.1))\\t(0,\(opens * 6 / 100 * 10),\(size(1.15)))\\t(\(opens * 6 / 100 * 10),\(opens),\(size(1)))", drawing: ink.drawing
             )
         }
@@ -186,7 +188,7 @@ extension KaraokeLineAnimator {
             let point = beside(long * ((Double(bead) + 0.5) / Double(count) - 0.5), -half - 6 * px - thick), start = min(durationMs - 60, from + Int(step * Double(bead) / 10) * 10)
             func size(_ part: Double) -> String { "\\fscx\(Self.pixels(24 * px * part))\\fscy\(Self.pixels(24 * px * part))" }
             return Spark(
-                window: max(0, start)..<durationMs, from: point, to: point, isAbove: false,
+                window: max(0, start)..<durationMs, from: point, to: point, isAbove: false, isLoose: false,
                 tags: "\\fad(0,\(closes))\\bord0\\1c\(bead.isMultiple(of: 3) ? colors.sung : color)\(Self.blurTag(0.4 * px))\(size(0))\\t(0,90,\(size(1.5)))\\t(90,180,\(size(1)))", drawing: Self.fromCorner(KaraokeParticleShape.bokeh.drawing)
             )
         }

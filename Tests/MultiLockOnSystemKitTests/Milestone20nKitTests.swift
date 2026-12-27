@@ -48,9 +48,9 @@ struct Milestone20nKitTests {
         encoder.outputFormatting = .sortedKeys
         #expect(PreQAFixes.presets.count == 45 && presets.count == 574 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString() == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
-        #expect(Self.hash(presets.map { Song.script(Song.karaoke($0.animation, $0.fill ?? .kf)) }) == "07A8whTtlKTrfRggxCvZ0mjzZjqEJ3eor2DhZGLplU0=")
-        #expect(Self.hash(presets.map { Self.page($0.animation, .verticalRight) }) == "4sVB75apALCEg597SP5HLqtcodbSGYilY+GwoKFIuAc=")
-        #expect(KaraokePreviewSample.version == 24, "Cards on disk show what was wrong")
+        #expect(Self.hash(presets.map { Song.script(Song.karaoke($0.animation, $0.fill ?? .kf)) }) == "NvcOGjiu4qdcdT139vBQxRYJnnvSICeccQuS652uiAQ=")
+        #expect(Self.hash(presets.map { Self.page($0.animation, .verticalRight) }) == "0zGTnjUOIAiXYOKTsm5g83ZEkT08IFMbWCjjIKt8KCQ=")
+        #expect(KaraokePreviewSample.version == 25, "Cards on disk show what was wrong")
     }
 
     // MARK: C-01, C-02
@@ -254,7 +254,9 @@ struct Milestone20nKitTests {
             config.animation = KaraokeAnimation(choreography: .init(entrance: nil, transition: KaraokeLineTransitionConfig(handoff: mode, windowMs: 600))).varied
             let events = Self.events(KaraokeEngine.script(KaraokeDocument(lines: lines), config: config)), texts = Set(events.filter { !$0.isShape }.map(\.layer)), shapes = Set(events.filter(\.isShape).map(\.layer))
             #expect(!shapes.isEmpty && shapes.isDisjoint(with: texts), "\(mode) \(layout): \(shapes) \(texts)")
-            #expect(((shapes.min() ?? 0) < (texts.min() ?? 0)) == mode.drawsBehind, "\(mode)")
+            // 21i: loose bits are behind every text. This is about the solid ones.
+            let lowest = texts.min() ?? 0, solid = config.animation.choreography?.canDrawParticles == true ? shapes.subtracting([KaraokeLayerOrder.particles]) : shapes
+            #expect(((solid.min() ?? .max) < lowest) == mode.drawsBehind, "\(mode)")
         }
     }
 

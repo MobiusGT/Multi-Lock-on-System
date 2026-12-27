@@ -425,6 +425,10 @@ public enum KaraokeEngine: Sendable {
             return .init(sungMs: sung, shownMs: sung.lowerBound - leads.inMs..<sung.upperBound + leads.outMs, staged: config.animation.staged)
         })
 
+        // 21i: when one line of the song has particles, the texts of every line are above them.
+        let isOverParticles = config.animation.drawsParticles(at: .alone) && choreography == nil
+            || (drawsJapanese ? japanesePlaces : []).contains { config.animation.drawsParticles(at: $0) } || (config.showRomaji ? romajiPlaces : []).contains { config.animation.drawsParticles(at: $0) }
+
         var events: [(order: Int, event: ASSNonDialogueEvent)] = []
         for (n, line) in document.lines.enumerated() {
             let start = line.startMs
@@ -485,7 +489,7 @@ public enum KaraokeEngine: Sendable {
             }
             // 19h: together they stay within what one line may draw.
             let from = centiseconds(start)
-            for (part, animated) in zip(parts, animated(parts, totalCs: max(1, centiseconds(end) - from), config: config, metrics: m)) {
+            for (part, animated) in zip(parts, animated(parts, totalCs: max(1, centiseconds(end) - from), config: config, metrics: m, isOverParticles: isOverParticles)) {
                 for (style, event) in animated {
                     let from = from - part.part.leads.inCs
                     events.append((events.count, ASSNonDialogueEvent(
@@ -1136,12 +1140,12 @@ extension KaraokeEngine {
 
     /// 19h: the events of all texts of one line. When they are too many together, ruby and the translation get less than the lyrics.
     private static func animated(
-        _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics: Metrics
+        _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics: Metrics, isOverParticles: Bool
     ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
         func events(_ limit: (Part) -> Int) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
             parts.map { part, margins in
                 animated(part, totalCs: totalCs, margins: margins, config: config, metrics: metrics,
-                         particleLimit: part.style == rubyStyle ? 0 : limit(part), eventLimit: limit(part))
+                         particleLimit: part.style == rubyStyle ? 0 : limit(part), eventLimit: limit(part), isOverParticles: isOverParticles)
             }
         }
         let limit = KaraokeAnimation.maxEventsPerLine
@@ -1151,13 +1155,14 @@ extension KaraokeEngine {
             let whole = parts.reduce(0) { $0 + weight($1.part) }
             all = events { limit * weight($0) / max(1, whole) }
         }
-        return onStage(all, parts, totalCs: totalCs, config: config, metrics: metrics)
+        return onStage(all, parts, totalCs: totalCs, config: config, metrics: metrics, isOverParticles: isOverParticles)
     }
 
     /// 20e: adds the scene of the line, once for all of its texts. It stands around the Japanese text with all of its columns, or around
     /// Romaji without one, and only gets what the texts leave.
     private static func onStage(
-        _ events: [[(style: String, event: KaraokeAnimatedEvent)]], _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics m: Metrics
+        _ events: [[(style: String, event: KaraokeAnimatedEvent)]], _ parts: [(part: Part, margins: (left: Int, right: Int)?)], totalCs: Int, config: KaraokeRenderConfig, metrics m: Metrics,
+        isOverParticles: Bool
     ) -> [[(style: String, event: KaraokeAnimatedEvent)]] {
         guard let staged = config.animation.staged, let style = [japaneseStyle, romajiStyle].first(where: { style in parts.contains { $0.part.style == style } }),
               let first = parts.firstIndex(where: { $0.part.style == style }) else { return events }
@@ -1166,7 +1171,7 @@ extension KaraokeEngine {
             staged, pieces: main.flatMap { laid[$0].layout.pieces }, box: main.reduce(.null) { $0.union(laid[$1].layout.box) }, texts: laid.map(\.layout.box), canvas: CGSize(width: m.width, height: m.height),
             fontSize: Double(part.size), durationMs: (totalCs + part.leads.inCs + part.leads.outCs) * 10, isVertical: laid[first].isVertical, plan: part.linePlace.scene
         )
-        let room = KaraokeEventBudget.sceneRoom(staged, beside: events.reduce(0) { $0 + $1.count }), drawn = stage.events(limit: room, top: (parts.map(\.part.layer).max() ?? 0) + 4)
+        let room = KaraokeEventBudget.sceneRoom(staged, beside: events.reduce(0) { $0 + $1.count }), drawn = stage.events(limit: room, top: (parts.map(\.part.layer).max() ?? 0) + 3 + KaraokeLayerOrder.room(hasStage: true, hasParticles: isOverParticles))
         var events = events
         events[first] = drawn.below.map { (style, $0) } + events[first] + drawn.above.map { (style, $0) }
         return events
@@ -1227,8 +1232,10 @@ extension KaraokeEngine {
     /// - Parameters:
     ///   - particleLimit: 19g: how many events the shapes of this text may have.
     ///   - eventLimit: 19h: how many it may have in all.
+    ///   - isOverParticles: 21i: whether anything of the song draws particles.
     static func animated(
-        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int, eventLimit: Int
+        _ part: Part, totalCs: Int, margins: (left: Int, right: Int)?, config: KaraokeRenderConfig, metrics m: Metrics, particleLimit: Int, eventLimit: Int,
+        isOverParticles: Bool
     ) -> [(style: String, event: KaraokeAnimatedEvent)] {
         let laid = layout(part, totalCs: totalCs, margins: margins, config: config, metrics: m), totalCs = totalCs + part.leads.inCs + part.leads.outCs, lane = part.laneShift
         let (syllables, animation, layout) = (laid.syllables, laid.animation, laid.layout)
@@ -1251,7 +1258,7 @@ extension KaraokeEngine {
         // 19n: ruby goes around the middle of its letters.
         animator.wholeBox = part.curtain?.offsetBy(dx: 0, dy: -lane)
         animator.sound = part.sound?.from(-part.leads.inCs * 10)
-        (animator.drawsScene, animator.isOnStage) = (false, config.animation.staged != nil)
+        (animator.drawsScene, animator.isOnStage, animator.isOverParticles) = (false, config.animation.staged != nil, isOverParticles)
         let events = animator.events(
             part.isSung || part.companion != nil ? syllables : [], layout: layout, anchor: .init(point: laid.point, isFixed: laid.isFixed), looks: looks
         )

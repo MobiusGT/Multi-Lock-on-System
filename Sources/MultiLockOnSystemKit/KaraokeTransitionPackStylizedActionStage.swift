@@ -159,7 +159,7 @@ extension KaraokeTransitionPack {
                 draw(path, color, 0.29, 0.45, top, wide, high, to: mid, turn: 140, spin: -90, fade: 0)
             }
             draw(number.path, white, 0, 0.14, CGPoint(x: start.x - high * 0.09, y: start.y - high * 0.2), size, size, turn: 24, fade: 0)
-            draw(glint, gold, 0.04, 0.2, CGPoint(x: start.x + wide * 0.4, y: start.y - high * 0.55), h * 0.16, h * 0.16, zoom: 1.8)
+            loose { draw(glint, gold, 0.04, 0.2, CGPoint(x: start.x + wide * 0.4, y: start.y - high * 0.55), h * 0.16, h * 0.16, zoom: 1.8) }
             for i in 0..<16 {
                 let angle = Double(i) * 2.4, r = i < 6 ? 0.1 : sample(i, 0.3, 0.62), from = at(cos(angle) * tall(0.08), sin(angle) * 0.08)
                 draw(dot, i % 3 == 0 ? "#DDE5EE" : white, 0.42 + Double(i % 4) * 0.015, 0.94, from, h * 0.4, h * 0.4, to: at(cos(angle) * (tall(r) + r * 0.36), sin(angle) * r * 0.8), zoom: i < 6 ? 1.9 : 1.4, alpha: "38", blur: 3, fade: 110)
@@ -189,7 +189,7 @@ extension KaraokeTransitionPack {
             }
             for i in 0..<22 {
                 let side = i.isMultiple(of: 2) ? -1.0 : 1, y = sample(i, -0.5, 0.5), t = 0.4 + Double(i % 7) * 0.05, size = sample(i + 60, 3, 8) * u
-                draw(IconicShape.shard, sands[i % 3], t, min(1, t + 0.4), at(side * sample(i + 30, 0.02, 0.2), y), size, size, to: at(side * sample(i + 30, 0.4, 0.62), y + 0.34), spin: 300)
+                loose { draw(IconicShape.shard, sands[i % 3], t, min(1, t + 0.4), at(side * sample(i + 30, 0.02, 0.2), y), size, size, to: at(side * sample(i + 30, 0.4, 0.62), y + 0.34), spin: 300) }
             }
         case .cloudSplitter:
             for side in [-1.0, 1] {
@@ -214,7 +214,7 @@ extension KaraokeTransitionPack {
                 draw(Art.machines[craft], hues[craft], t, t + 0.18, from, side, side * 0.72, to: dock, turn: heading, spin: 0, fade: 0)
                 draw(Art.machines[craft], hues[craft], t + 0.18, 0.54, dock, side, side * 0.72, fade: 0)
                 draw(Art.machines[craft], hues[craft], 0.54, 0.84, dock, side, side * 0.72, to: at(Double(craft - 1) * tall(0.3)), zoom: 1.7, alpha: "10", fade: 110, link: .joins)
-                draw(glint, white, t + 0.16, t + 0.32, dock, h * 0.3, h * 0.3, spin: 90, zoom: 1.9)
+                loose { draw(glint, white, t + 0.16, t + 0.32, dock, h * 0.3, h * 0.3, spin: 90, zoom: 1.9) }
             }
             draw(ring, white, 0.52, 0.84, mid, h * 0.6, h * 0.6, zoom: 4, alpha: "10")
             sparks(12, at: mid, start: 0.52, end: 0.94, color: gold, reach: 1.2)
@@ -227,7 +227,7 @@ extension KaraokeTransitionPack {
                     draw(path, color, t, 0.62, home, h * 0.46, h * 0.46, to: rest, turn: corner.2, spin: corner.2 + (number.isMultiple(of: 2) ? 360 : -360), fade: 0)
                     draw(path, color, 0.62, 0.96, rest, h * 0.46, h * 0.46, turn: corner.2, link: .joins)
                 }
-                draw(glint, white, 0.6, 0.82, rest, h * 0.2, h * 0.2, spin: 90, zoom: 2)
+                loose { draw(glint, white, 0.6, 0.82, rest, h * 0.2, h * 0.2, spin: 90, zoom: 2) }
             }
             for side in [-1.0, 1] {
                 draw(Art.guardPlate, "#8FA6C2", 0, 0.28, at(side * tall(0.42)), h * 0.16, h * 0.72, turn: side < 0 ? 180 : 0, fade: 0)
@@ -248,7 +248,7 @@ extension KaraokeTransitionPack {
             for (i, color) in [white, "#FFB56B", "#8FA6C2"].enumerated() { draw(ring, color, 0.6 + Double(i) * 0.06, 0.94, mid, h * 0.5, h * 0.4, alpha: "30", reshape: (w * 1.2, h * 1.7)) }
             for i in 0..<14 {
                 let x = sample(i, -0.4, 0.4), size = sample(i + 30, 4, 11) * u
-                draw(IconicShape.shard, i.isMultiple(of: 2) ? "#333E52" : "#FFB56B", 0.6, sample(i + 40, 0.8, 1), at(x, 0.1), size, size, to: at(x * 1.5, sample(i + 20, -0.95, -0.3) * up), spin: 400)
+                loose { draw(IconicShape.shard, i.isMultiple(of: 2) ? "#333E52" : "#FFB56B", 0.6, sample(i + 40, 0.8, 1), at(x, 0.1), size, size, to: at(x * 1.5, sample(i + 20, -0.95, -0.3) * up), spin: 400) }
             }
         case .spaceDivide:
             draw(tile, white, 0, 0.3, mid, 3 * u, h * 0.08, blur: 1, fade: 0, reshape: (5 * u, h * 1.16))
@@ -272,8 +272,8 @@ extension KaraokeTransitionPack {
             for i in 0..<30 {
                 let share = (Double(i) + 0.5) / 30, t = share * 0.62, isEmber = i % 5 == 0, size = sample(i, 3, isEmber ? 5 : 10) * u, y = sample(i + 40, -0.3, 0.3)
                 // Ash comes together here, so on the way out the same flakes drift off the letters that are gone.
-                draw(isEmber ? dot : IconicShape.shard, isEmber ? "#FF8A3C" : i.isMultiple(of: 2) ? "#ECEFF2" : "#B4BAC4", max(0, t - 0.34), t + 0.05, at(share - 0.5 + sample(i + 80, 0.06, 0.22), y - sample(i + 60, 0.35, 0.8)),
-                     size, size, to: at(share - 0.5, y), turn: sample(i, -160, 160), spin: 0, blur: isEmber ? 1 : 0, fade: 60)
+                loose { draw(isEmber ? dot : IconicShape.shard, isEmber ? "#FF8A3C" : i.isMultiple(of: 2) ? "#ECEFF2" : "#B4BAC4", max(0, t - 0.34), t + 0.05, at(share - 0.5 + sample(i + 80, 0.06, 0.22), y - sample(i + 60, 0.35, 0.8)),
+                     size, size, to: at(share - 0.5, y), turn: sample(i, -160, 160), spin: 0, blur: isEmber ? 1 : 0, fade: 60) }
             }
             draw(tile, "#FFB070", 0, 0.62, at(-0.5), 3 * u, h * 0.8, to: at(0.5), alpha: "60", blur: 3)
         case .cardSweep:
@@ -314,7 +314,7 @@ extension KaraokeTransitionPack {
                 draw(Art.crown, color, 0.58, 0.7, crown(-0.78), h * 0.56, h * 0.4, to: crown(-0.6), fade: 0)
                 draw(Art.crown, color, 0.7, 1, crown(-0.6), h * 0.56, h * 0.4, link: .joins)
             }
-            for i in 0..<3 { draw(glint, white, 0.5 + Double(i) * 0.1, 0.72 + Double(i) * 0.1, at(tall([-0.26, 0.24, 0.02][i]), [-0.64, -0.7, -0.86][i]), h * 0.14, h * 0.14, spin: 60, zoom: 1.7) }
+            for i in 0..<3 { loose { draw(glint, white, 0.5 + Double(i) * 0.1, 0.72 + Double(i) * 0.1, at(tall([-0.26, 0.24, 0.02][i]), [-0.64, -0.7, -0.86][i]), h * 0.14, h * 0.14, spin: 60, zoom: 1.7) } }
             sparks(8, at: at(0, -0.6), start: 0.46, end: 0.86, color: gold, reach: 0.7)
         case .pictogramCrowd:
             for i in 0..<12 {
@@ -340,7 +340,7 @@ extension KaraokeTransitionPack {
                 }
             }
             for i in 0..<5 { puff((Double(i) - 2) * tall(0.24), 0.42, 0.16, i, start: 0.1 + Double(i) * 0.06, end: 0.5 + Double(i) * 0.06) }
-            for i in 0..<4 { draw(SungShape.star.path, [gold, pink, cyan, mint][i], 0.3, 0.8, at(0, -0.4), h * 0.05, h * 0.05, to: at((Double(i) - 1.5) * tall(0.5), -0.86), spin: 160) }
+            for i in 0..<4 { loose { draw(SungShape.star.path, [gold, pink, cyan, mint][i], 0.3, 0.8, at(0, -0.4), h * 0.05, h * 0.05, to: at((Double(i) - 1.5) * tall(0.5), -0.86), spin: 160) } }
         case .splitPanelRally:
             for i in 0..<4 {
                 let x = (Double(i) - 1.5) / 4, side = i.isMultiple(of: 2) ? -1.0 : 1, t = Double(i) * 0.08, goes = 0.42 + Double([1, 3, 0, 2][i]) * 0.12, width = w / 4 / 0.86
@@ -406,7 +406,7 @@ extension KaraokeTransitionPack {
                 let row = i.isMultiple(of: 2) ? -1.0 : 1, column = Double(i / 2) - 6, x = column / 13.2, size = h * sample(i, 0.17, 0.26), t = 0.08 + abs(column) * 0.055
                 draw(Art.mosaic[i % 4], golds[(i / 2 + i) % 5], t, 0.98, at(x * 0.8, row * 0.3), size * 0.2, size * 0.2, to: at(x, row * 0.47), turn: 90, spin: 0, zoom: 5, fade: 70)
             }
-            for i in 0..<6 { draw(glint, white, 0.44 + Double(i) * 0.07, 0.62 + Double(i) * 0.07, at(sample(i, -0.46, 0.46), i.isMultiple(of: 2) ? -0.42 : 0.42), h * 0.13, h * 0.13, spin: 60, zoom: 1.6) }
+            for i in 0..<6 { loose { draw(glint, white, 0.44 + Double(i) * 0.07, 0.62 + Double(i) * 0.07, at(sample(i, -0.46, 0.46), i.isMultiple(of: 2) ? -0.42 : 0.42), h * 0.13, h * 0.13, spin: 60, zoom: 1.6) } }
         default: break
         }
     }

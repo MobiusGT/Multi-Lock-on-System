@@ -186,7 +186,7 @@ extension KaraokeLineAnimator {
                 func pair(_ point: CGPoint) -> String { "\(Self.pixels(point.x)),\(Self.pixels(point.y))" }
                 func wide(_ part: Double) -> String { "\\fscx\(Self.pixels(size * part))\\fscy\(Self.pixels(size * part))" }
                 return KaraokeAnimatedEvent(
-                    startCs: start, endCs: end, layer: look.layer + 1,
+                    startCs: start, endCs: end, layer: KaraokeLayerOrder.particles,
                     text: "{\\an5\\move(\(pair(from)),\(pair(to)))\\1c\(light)\\3c\(color)\\3a&H60&\\bord\(Self.pixels(1.2 * unit))\\shad0\(Self.blurTag(1.6 * unit))\(wide(1))"
                         + "\\fad(60,\(life / 2))\\t(0,\(life),\(wide(0.4)))\\p1}\(drawing){\\p0}"
                 )
@@ -201,7 +201,7 @@ extension KaraokeLineAnimator {
     func landingEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         let pollen = pollenEvents(pieces, look: look, limit: animation.bounceImpact == nil ? limit : limit / 2)
         var struck = bounceImpactEvents(pieces, look: look, limit: limit - pollen.count)
-        struck.above += pollen
+        struck.below += pollen
         return struck
     }
 }

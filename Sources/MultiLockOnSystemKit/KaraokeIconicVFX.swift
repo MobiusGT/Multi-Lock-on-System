@@ -51,7 +51,7 @@ extension KaraokeLineAnimator {
                 paint.draw(IconicShape.fissure, "#FFFBD6", max(0, exit - 160)..<exit, at(), w, h, above: true, zoom: 1.2)
                 for i in 0..<10 {
                     let a = Double(i) * .pi / 5, x = cos(a) * w, y = sin(a) * h
-                    paint.draw(IconicShape.shard, i % 2 == 0 ? "#FFB830" : "#FF6A00", exit..<durationMs, at(x / 5, y / 5), w / 6, h / 2,
+                    paint.loose.draw(IconicShape.shard, i % 2 == 0 ? "#FFB830" : "#FF6A00", exit..<durationMs, at(x / 5, y / 5), w / 6, h / 2,
                                to: at(x, y * 2), above: true, change: "\\fry230\\frz\(i * 65)", zoom: 0.15)
                 }
             }
@@ -87,7 +87,7 @@ extension KaraokeLineAnimator {
             }
             for i in 0..<6 {
                 let start = exit + span / 2 + i * span / 16
-                paint.draw(i == 0 ? IconicShape.disc : IconicShape.polygon(6), "#75FFF6", start..<durationMs, at(), (i == 0 ? 15 : 7) * u, 10 * u,
+                paint.loose.draw(i == 0 ? IconicShape.disc : IconicShape.polygon(6), "#75FFF6", start..<durationMs, at(), (i == 0 ? 15 : 7) * u, 10 * u,
                            to: at(w * (1 - Double(i) / 9), h * 0.5), above: true, blur: 1)
             }
         case .timeStopGears:
@@ -163,7 +163,7 @@ extension KaraokeLineAnimator {
                 }
                 for i in 0..<6 {
                     let x = Double((i % 2 == 0 ? -1 : 1) * (48 + i * 5))
-                    paint.draw(IconicShape.glint, "#E5FFFF", start..<(end + 350), at(x, -32), 4 * u, 5 * u, to: at(x * 1.4, 10), above: true, zoom: 0.1)
+                    paint.loose.draw(IconicShape.glint, "#E5FFFF", start..<(end + 350), at(x, -32), 4 * u, 5 * u, to: at(x * 1.4, 10), above: true, zoom: 0.1)
                 }
             }
         case .plasmaWings:
@@ -175,7 +175,7 @@ extension KaraokeLineAnimator {
                 paint.draw(IconicShape.streak, "#FFFFFF", beat, pos, 129 * u, 11 * u, blur: 1.1, tags: angle, zoom: 1.15)
                 for i in 0..<3 {
                     let far = CGPoint(x: pos.x + sign * 80 * u, y: pos.y - Double(18 + i * 19) * u)
-                    paint.draw(IconicShape.streak, color, trail, pos, 23 * u, 2 * u, to: far, above: true, tags: angle, zoom: 0.25)
+                    paint.loose.draw(IconicShape.streak, color, trail, pos, 23 * u, 2 * u, to: far, above: true, tags: angle, zoom: 0.25)
                 }
             }
         case .orbitalPyramidShield:
@@ -206,7 +206,7 @@ extension KaraokeLineAnimator {
             }
             for i in 0..<4 {
                 let side = Double(i * 21 - 31)
-                paint.draw(IconicShape.polygon(5), "#756662", trail, at(side, 22), 5 * u, 4 * u, to: at(side * 1.3, -26), change: "\\frz210", zoom: 0.5)
+                paint.loose.draw(IconicShape.polygon(5), "#756662", trail, at(side, 22), 5 * u, 4 * u, to: at(side * 1.3, -26), change: "\\frz210", zoom: 0.5)
             }
         case .seraphPlume:
             for i in 0..<5 {
@@ -214,7 +214,7 @@ extension KaraokeLineAnimator {
                 let dx = Double(i - 2) * 18, size = u * feather.scale
                 let flight = start..<(start + 760 + i * 70)
                 for glow in [true, false] {
-                    paint.draw(feather.drawing, glow ? "#ACD7FF" : "#FFFDF8", flight, at(dx / 3, -12), 15 * size, 27 * size,
+                    paint.loose.draw(feather.drawing, glow ? "#ACD7FF" : "#FFFDF8", flight, at(dx / 3, -12), 15 * size, 27 * size,
                                to: at(dx, 48), above: true, blur: glow ? 4 : 0, tags: "\\fry-48\\frz-24\\t(0,360,\\frz30)\\t(360,740,\\frz-22)",
                                change: "\\fry150", fade: 210)
                 }
@@ -226,7 +226,7 @@ extension KaraokeLineAnimator {
                 let side = dx > 0 ? "\\fry180" : ""
                 paint.draw(IconicShape.loop, "#D3DFEE", range, at(dx / 2, dy / 2), abs(dx) * u, abs(dy) * u, alpha: "52", blur: 1, tags: side)
                 paint.draw(IconicShape.glint, "#FFB022", range, at(dx, dy), 9 * u, 9 * u, to: center, above: true, blur: 1)
-                paint.draw(IconicShape.glint, "#FFF293", start..<(start + 210), center, 17 * u, 17 * u, above: true, tags: "\\frz\(i * 30)", change: "\\1a&HFF&", zoom: 2)
+                paint.loose.draw(IconicShape.glint, "#FFF293", start..<(start + 210), center, 17 * u, 17 * u, above: true, tags: "\\frz\(i * 30)", change: "\\1a&HFF&", zoom: 2)
             }
         case .cathedralMosaic:
             let glass = ["#FF436F", "#4E8AFF", "#00DDBA", "#FFBA46", "#AF69F1"]

@@ -60,8 +60,8 @@ struct Milestone20gKitTests {
         let first475 = Array(KaraokeAnimationPreset.curated.prefix(475))
         var scripts475 = SHA256()
         for preset in first475 { scripts475.update(data: Data(Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf)).utf8)) }
-        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
-        #expect(Data(scripts475.finalize()).base64EncodedString() == "g2IJSNZO94ex0rCwmGMid6WMTdvvsrxcZlabwwGLVIc=")
+        // Updated in 21h (S-172) for presets with guide trails and in 21i (S-173) for presets with particles; all others remain byte-identical.
+        #expect(Data(scripts475.finalize()).base64EncodedString() == "WH9JvPP5W51TSt3lkR7TCRaE8dQxUFODMNEolXqUCho=")
         #expect(Data(SHA256.hash(data: try encoder.encode(first475))).base64EncodedString() == "ZaVJp0qm0bh6iEYC6k8LfUwId68tT2htckrlxBTk550=")
 
         // Verify indices 475..<495 (Line Scenes 8 + Two-Line Handoffs 12) remain intact and deterministic.
@@ -186,7 +186,7 @@ struct Milestone20gKitTests {
     @Test("16 curated Guide Trails showcase presets append last (511 total), cover all 7 new categories, pass PlayerRules & .gatx")
     func curatedShowcasePresets() throws {
         #expect(KaraokePresetCategory.allCases[46] == .guideTrails && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 24)
+        #expect(KaraokePreviewSample.version == 25)
         #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Array(KaraokeAnimationPreset.curated[495..<511]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

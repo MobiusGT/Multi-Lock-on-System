@@ -363,7 +363,7 @@ extension KaraokeLineAnimator {
             case .transition(.magneticVacuum) where !isArrival:
                 let start = first + at(0.6), half = max(10, (window.upperBound - start) / 20 * 10), large = Self.pixels(420 * px)
                 if let spark = shape(start..<window.upperBound, "\\pos(\(point(middle)))", "\\1c&HFFFFFF&\\3c\(colors.flashOutline)\\bord\(Self.pixels(1.5 * px))\(Self.blurTag(3 * px))\\fscx0\\fscy0\\t(0,\(half),\\fscx\(large)\\fscy\(large))\\t(\(half),\(window.upperBound - start),\\fscx0\\fscy0)",
-                                     Self.fromCorner(KaraokeParticleShape.sparkle.drawing), layer: top) { above.append(spark) }
+                                     Self.fromCorner(KaraokeParticleShape.sparkle.drawing), layer: KaraokeLayerOrder.particles) { below.append(spark) }
             case .transition(.crossWipeCurtain):
                 let (from, to) = isVertical ? (CGPoint(x: middle.x, y: frame.minY), CGPoint(x: middle.x, y: frame.maxY)) : (CGPoint(x: frame.minX, y: middle.y), CGPoint(x: frame.maxX, y: middle.y))
                 let thin = Self.pixels(3 * px), high = Self.pixels(isVertical ? frame.width : frame.height)
@@ -414,7 +414,7 @@ extension KaraokeLineAnimator {
                 let shapes = kind.isCreative ? creativeStage(kind, passage, frame: frame, pieces: layout.pieces, top: top, limit: room) : epicStage(kind, window: window, frame: frame, arrival: isArrival, pieces: layout.pieces,
                                        top: top, limit: room, ghost: layout.rows.count == 1 ? escape(text) : "")
                 for event in shapes {
-                    if event.layer == 0 { below.append(event) } else { above.append(event) }
+                    if event.layer < top { below.append(event) } else { above.append(event) }
                 }
             default: break
             }

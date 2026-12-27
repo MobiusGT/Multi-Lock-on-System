@@ -41,7 +41,7 @@ extension KaraokeLineAnimator {
                 }
                 for i in 0..<6 {
                     let d = engine.draw(key: "wing", drawings: IconicShape.feathers, syllable: i)
-                    paint.draw(d.drawing, "#FCFEFF", time(Double(i) / 19)..<window.upperBound, at(side * Double(i) / 14, -0.4),
+                    paint.loose.draw(d.drawing, "#FCFEFF", time(Double(i) / 19)..<window.upperBound, at(side * Double(i) / 14, -0.4),
                                14 * u, 24 * u, to: at(side * Double(i + 1) / 12, 0.7), above: true, tags: d.turn, change: "\\fry135\\frz130")
                 }
             }
@@ -58,7 +58,7 @@ extension KaraokeLineAnimator {
                 let sway = "\\t(0,\(window.count / 2),\\frz-15)\\t(\(window.count / 2),\(window.count),\\frz12)"
                 paint.draw(IconicShape.ring, i % 2 == 0 ? "#86EFED" : "#FFFFFF", window, at(-0.5 + dx, -y), w * (0.16 + 0.48 * y), h * 0.48,
                            to: at(0.5 - dx, -y), above: true, alpha: "68", blur: 1, tags: "\\frz14" + sway, zoom: 0.8)
-                paint.draw(IconicShape.shard, "#85AFA4", window, at(-0.4, y / 2), 6 * u, 8 * u, to: at(0.5 + dx, -y), above: true, change: "\\frz480")
+                paint.loose.draw(IconicShape.shard, "#85AFA4", window, at(-0.4, y / 2), 6 * u, 8 * u, to: at(0.5 + dx, -y), above: true, change: "\\frz480")
             }
         case .cascadeCurtain:
             for i in 0..<12 {
@@ -66,7 +66,7 @@ extension KaraokeLineAnimator {
                 paint.draw(IconicShape.tile, i % 3 == 0 ? "#D1FFFF" : "#199AFF", window, at(x, -0.85), w / 10, h * 0.76,
                            to: at(x, 0.15), above: true, alpha: "78", blur: 1.4)
                 paint.draw(IconicShape.disc, "#F5FFFF", window, at(x, -0.5), w / 9, h * 0.17, to: at(x, 0.5), above: true, alpha: "36", blur: 1)
-                paint.draw(IconicShape.ring, "#6EDFFF", time(0.65)..<time(1), at(x, 0.48), 9 * u, 9 * u, to: at(x * 1.1, 0.16), zoom: 0.38)
+                paint.loose.draw(IconicShape.ring, "#6EDFFF", time(0.65)..<time(1), at(x, 0.48), 9 * u, 9 * u, to: at(x * 1.1, 0.16), zoom: 0.38)
             }
         case .mirrorShatter:
             paint.draw(IconicShape.ring, "#B7F9FF", window, mid, w * 0.4, h * 0.5, above: true, blur: 1.3, zoom: 3)
@@ -83,7 +83,7 @@ extension KaraokeLineAnimator {
                     if i < 4 {
                         paint.draw(IconicShape.fissure, "#DDFFFF", time(0)..<time(0.55), mid, w * 0.78, h, above: true, tags: "\\frz\(i * 45)", zoom: 1.23)
                     }
-                    paint.draw(IconicShape.shard, i % 2 == 0 ? "#92DBE6" : "#EEF9FF", time(0.4)..<time(1), at(x, side * 0.18), w / 4, h * 0.55,
+                    paint.loose.draw(IconicShape.shard, i % 2 == 0 ? "#92DBE6" : "#EEF9FF", time(0.4)..<time(1), at(x, side * 0.18), w / 4, h * 0.55,
                                to: at(x * 1.7, side), above: true, alpha: "49", tags: "\\frz\(i * 30)", change: "\\frx175\\fry230\\frz\(i * 30 + 175)", zoom: 0.23)
                 }
             }
@@ -213,14 +213,14 @@ extension KaraokeLineAnimator {
                     }
                     for i in 0..<3 {
                         let vent = offset(side * Double(20 + i * 12) * u)
-                        paint.draw(IconicShape.tongue, "#ECF6FF", hit..<end, vent, 11 * u, 18 * u,
+                        paint.loose.draw(IconicShape.tongue, "#ECF6FF", hit..<end, vent, 11 * u, 18 * u,
                                    to: CGPoint(x: vent.x + side * 18 * u, y: vent.y - 35 * u), above: true, alpha: "62", blur: 3, change: "\\1a&HFF&", zoom: 1.8)
                     }
                 } else {
                     paint.draw(IconicShape.disc, inks[1], start..<fire, muzzle, 10 * u, 10 * u, above: true, blur: 4, zoom: 4)
                     for i in 0..<7 {
                         let a = Double(i) * 2 * .pi / 7
-                        paint.draw(IconicShape.glint, inks[3], start..<fire, offset(cos(a) * 54 * u, sin(a) * 54 * u), 7 * u, 7 * u,
+                        paint.loose.draw(IconicShape.glint, inks[3], start..<fire, offset(cos(a) * 54 * u, sin(a) * 54 * u), 7 * u, 7 * u,
                                    to: muzzle, above: true, zoom: 0.4)
                     }
                 }
@@ -236,7 +236,7 @@ extension KaraokeLineAnimator {
         }
         paint.draw(IconicShape.streak, inks[2], hit..<end, mid, length, 17 * u, above: true, blur: 3, tags: angle, change: "\\fscy0\\1a&HFF&")
         if sides.count == 2 {
-            paint.draw(IconicShape.glint, inks[3], hit..<end, mid, 40 * u, 40 * u, above: true, blur: 2, change: "\\1a&HFF&", zoom: arrival ? 4 : 2)
+            paint.loose.draw(IconicShape.glint, inks[3], hit..<end, mid, 40 * u, 40 * u, above: true, blur: 2, change: "\\1a&HFF&", zoom: arrival ? 4 : 2)
         }
     }
 }

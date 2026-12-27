@@ -339,9 +339,10 @@ struct CueKaraokeStyles {
     /// - Parameters:
     ///   - isCentered: 19g: in the middle of the picture, for a sample.
     ///   - entry: 19i: where the line is among the others. A choreography takes some of the time around it.
+    ///   - isOverParticles: 21i: whether anything of the file draws particles. Nil when only this line counts.
     func animatedEvents(
         _ karaoke: CueKaraoke, startCs: Int, endCs: Int, actor: String, isTop: Bool, isItalic: Bool, leadCs: Int, isCentered: Bool = false,
-        entry: KaraokeCueStaging.Entry? = nil, escape: (String) -> String
+        entry: KaraokeCueStaging.Entry? = nil, isOverParticles: Bool? = nil, escape: (String) -> String
     ) -> [String] {
         let choreography = karaoke.animation.choreography, place = entry?.place ?? .alone
         let leads: (inMs: Int, outMs: Int) = choreography?.leads(at: place, startMs: startCs * 10) ?? (0, 0)
@@ -374,6 +375,7 @@ struct CueKaraokeStyles {
             place: place
         )
         animator.sound = karaoke.sound?.from(-leads.inMs)
+        animator.isOverParticles = isOverParticles
         let events = animator.events(
             syllables, layout: layout, anchor: .init(point: CGPoint(x: canvas.width / 2, y: y), isFixed: isCentered || away > 0 || choreography?.hasLanes == true), looks: looks, escape: escape
         )

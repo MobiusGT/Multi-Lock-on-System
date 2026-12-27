@@ -346,14 +346,14 @@ extension KaraokeTransitionPack {
             behind {
                 draw(dot, "#6A5BD6", 0, 0.95, mid, h * 1.3, h * 1.3, zoom: 1.5, alpha: "70", blur: 8)
                 draw(tile, night, 0, 0.95, at(0, 0.03), wide * 0.8, high * 0.92)
-                for i in 0..<7 { draw(glint, i % 3 == 0 ? gold : white, 0, 0.95, at(tall(sample(i, -0.2, 0.2)), sample(i + 20, -0.42, 0.4)), 8 * u, 8 * u, spin: 60) }
+                for i in 0..<7 { loose { draw(glint, i % 3 == 0 ? gold : white, 0, 0.95, at(tall(sample(i, -0.2, 0.2)), sample(i + 20, -0.42, 0.4)), 8 * u, 8 * u, spin: 60) } }
                 draw(Art.doorFrame, "#75593E", 0, 0.95, mid, wide, high)
                 draw(Art.plankLeaf, "#9A7B57", 0, 0.16, at(0, 0.03), wide * 0.78, high * 0.92, fade: 0)
                 draw(Art.plankLeaf, "#9A7B57", 0.16, 0.42, at(0, 0.03), wide * 0.78, high * 0.92, fade: 0, pivot: at(-tall(0.24), 0.03), flip: 84)
             }
             for i in 0..<12 {
                 let side = i.isMultiple(of: 2) ? -1.0 : 1, y = sample(i, 0.3, 0.52) * (i % 4 < 2 ? 1 : -1), size = sample(i, 6, 13) * u
-                draw(glint, [white, "#C9C2FF", gold][i % 3], 0.34 + Double(i) * 0.02, 0.96, at(side * 0.02, y * 0.6), size, size, to: at(side * sample(i + 30, 0.12, 0.5), y), spin: 90)
+                loose { draw(glint, [white, "#C9C2FF", gold][i % 3], 0.34 + Double(i) * 0.02, 0.96, at(side * 0.02, y * 0.6), size, size, to: at(side * sample(i + 30, 0.12, 0.5), y), spin: 90) }
             }
         case .fourColorDoorDial:
             let hues = ["#D8434E", "#2F74D0", "#E9A92E", "#2C9A6B"], s = h * 0.9
@@ -406,7 +406,7 @@ extension KaraokeTransitionPack {
                 draw(path, color, 0, 0.5, at(0, y * up), long * inset, h * (inset == 1 ? 0.95 : 0.34), turn: upright - 6, spin: upright, link: .goesOn)
                 draw(path, color, 0.5, 1, at(0, y * up), long * inset, h * (inset == 1 ? 0.95 : 0.34), turn: upright, spin: upright + 5, fade: 90, link: .joins)
             }
-            for i in 0..<10 { draw(glint, gold, 0.25 + Double(i) * 0.04, 0.98, at(sample(i, -0.42, 0.42), -0.55 * up), 8 * u, 8 * u, to: at(sample(i + 12, -0.46, 0.46), 0.42 * up), spin: 80) }
+            for i in 0..<10 { loose { draw(glint, gold, 0.25 + Double(i) * 0.04, 0.98, at(sample(i, -0.42, 0.42), -0.55 * up), 8 * u, 8 * u, to: at(sample(i + 12, -0.46, 0.46), 0.42 * up), spin: 80) } }
         case .sunbeamInTheRain:
             let up = skyHop < 0 ? -1.0 : 1
             behind {
@@ -452,7 +452,7 @@ extension KaraokeTransitionPack {
                     draw(Art.canopy[i % 3], greens[i % 3], t, 0.95, at(x * 0.3, 0.1), size * 0.22, size * 0.2, to: at(x, y), spin: place > 0 ? -14 : 14, zoom: 5.4, alpha: "18", fade: 90)
                 }
             }
-            for i in 0..<9 { draw(KaraokeHandoffShape.centeredPetal, greens[i % 3], 0.42 + Double(i) * 0.03, 1, at(sample(i, -0.4, 0.4), -0.42), 7 * u, 12 * u, to: at(sample(i + 10, -0.46, 0.46), 0.5), turn: 20, spin: 260) }
+            for i in 0..<9 { loose { draw(KaraokeHandoffShape.centeredPetal, greens[i % 3], 0.42 + Double(i) * 0.03, 1, at(sample(i, -0.4, 0.4), -0.42), 7 * u, 12 * u, to: at(sample(i + 10, -0.46, 0.46), 0.5), turn: 20, spin: 260) } }
         default: break
         }
     }

@@ -291,7 +291,8 @@ extension KaraokeLineAnimator {
         let isShared = kind.isShared
         let pieces = (isShared ? 0..<1 : passage.units.indices).map { index in
             let box = veiled(isShared ? frameBox : passage.units[index].box), start = isShared ? first : passage.starts[index], end = isShared ? last : start
-            let paint = KaraokeShapePass(durationMs: durationMs, unit: unit, top: layer, turn: columnTurn)
+            // 21i: any layer but the one of the particles, which tells loose bits from the rest.
+            let paint = KaraokeShapePass(durationMs: durationMs, unit: unit, top: KaraokeLayerOrder.particles + 1, turn: columnTurn)
             let art = KaraokeTransitionPack(paint, frame: columnTurn?.line(box) ?? box, index: index,
                 window: start..<(end + passage.length), arrival: passage.isArrival, engine: engine, kind: kind, skyHop: skyHop(box), letters: letters)
             art.drawAll()
@@ -300,9 +301,9 @@ extension KaraokeLineAnimator {
         let events = Self.fitting(pieces, limit: limit)
         // 20n: what is in front has a layer above the letters, because a page sorts events by their start and letters can start anew after it.
         func placed(_ isBehind: Bool, _ layer: Int) -> [KaraokeAnimatedEvent] {
-            events.filter { $0.isBehind == isBehind }.map { shape in
+            events.filter { ($0.isBehind || $0.event.layer == KaraokeLayerOrder.particles) == isBehind }.map { shape in
                 var event = shape.event
-                event.layer = layer
+                if event.layer != KaraokeLayerOrder.particles { event.layer = layer }
                 return event
             }
         }
@@ -352,6 +353,8 @@ final class KaraokeTransitionPack {
     /// 20m: the events that a cover draws behind the letters.
     private var behindRuns: [Range<Int>] = []
     private var isBack = false
+    /// 21i: whether what is drawn is a loose bit, on the layer of the particles.
+    private var isLoose = false
     /// 20n: when each drawing behind the letters starts, as a share of the window.
     private var openings: [Double] = []
     /// 20n: whether a line is drawn as a star or a heart around the letters.
@@ -413,6 +416,20 @@ final class KaraokeTransitionPack {
         return found
     }()
 
+    /// 21i: the ones with loose bits, found the same way.
+    private static let loose = Set(KaraokeWholeLineTransition.allCases.filter { kind in
+        kind.isPack && [true, false].contains { arrival in
+            let art = KaraokeTransitionPack(
+                KaraokeShapePass(durationMs: 1_000, unit: 1, top: KaraokeLayerOrder.particles + 1), frame: CGRect(x: 0, y: 0, width: 400, height: 40), index: 0, window: 0..<1_000,
+                arrival: arrival, engine: KaraokeEffectVariationEngine(lineID: 0, userSeed: 0), kind: kind, skyHop: 1
+            )
+            art.drawAll()
+            return art.paint.events.contains { $0.layer == KaraokeLayerOrder.particles }
+        }
+    })
+
+    static func drawsParticles(_ kind: KaraokeWholeLineTransition) -> Bool { loose.contains(kind) }
+
     static func backOpenings(_ kind: KaraokeWholeLineTransition, arrival: Bool, isStar: Bool) -> [Double] {
         backOpenings[Opening(kind: kind, arrival: arrival, isStar: isStar)] ?? []
     }
@@ -437,6 +454,13 @@ final class KaraokeTransitionPack {
         body()
         isBack = false
         behindRuns.append(first..<paint.events.count)
+    }
+
+    /// 21i: sparks, dust, petals and shards, below the letters and their glow. What hides the line while it changes stays in front.
+    func loose(_ body: () -> Void) {
+        isLoose = true
+        body()
+        isLoose = false
     }
 
     func at(_ x: Double, _ y: Double = 0) -> CGPoint { CGPoint(x: frame.midX + x * w, y: frame.midY + y * h) }
@@ -496,9 +520,12 @@ final class KaraokeTransitionPack {
             let hinge = turn.column(pivot)
             return turn.line(CGPoint(x: hinge.x + p.x - pivot.x, y: hinge.y + p.y - pivot.y))
         }
-        paint.draw(part.path, color, a..<(a + duration), placed(forward ? from : to ?? from), width * scale, height * scale,
-                   to: forward ? to.map(placed) : to.map { _ in placed(from) }, above: true, alpha: alpha, blur: blur, tags: tags,
-                   change: change, zoom: target, fade: min(fade, duration / 30 * 10), ends: ends)
+        var surface = isLoose ? paint.loose : paint
+        surface.events = []
+        surface.draw(part.path, color, a..<(a + duration), placed(forward ? from : to ?? from), width * scale, height * scale,
+                     to: forward ? to.map(placed) : to.map { _ in placed(from) }, above: true, alpha: alpha, blur: blur, tags: tags,
+                     change: change, zoom: target, fade: min(fade, duration / 30 * 10), ends: ends)
+        paint.events += surface.events
     }
 
     func sparks(_ n: Int, at p: CGPoint, start: Double, end: Double, color: String, reach: Double = 0.42) {
@@ -506,12 +533,14 @@ final class KaraokeTransitionPack {
             let angle = Double(i) * 2 * .pi / Double(n)
             let r = sample(i, 0.55, 1.1) * h * reach
             let q = CGPoint(x: p.x + cos(angle) * r, y: p.y + sin(angle) * r)
-            draw(glint, color, start, end, p, h * 0.09, h * 0.13, to: q, spin: 85, zoom: 0.2)
+            loose { draw(glint, color, start, end, p, h * 0.09, h * 0.13, to: q, spin: 85, zoom: 0.2) }
         }
     }
 
-    func puff(_ x: Double, _ y: Double, _ radius: Double, _ i: Int, start: Double, end: Double, down: Bool = false) {
+    /// Smoke that `hides` the line while it changes stays in front of it.
+    func puff(_ x: Double, _ y: Double, _ radius: Double, _ i: Int, start: Double, end: Double, down: Bool = false, hides: Bool = false) {
         let q = at(x + sample(i, -0.08, 0.08), y + (down ? 0.24 : -0.24))
-        draw(dot, white, start, end, at(x, y), h * radius, h * radius, to: q, zoom: 1.8, alpha: "64", blur: 4)
+        func smoke() { draw(dot, white, start, end, at(x, y), h * radius, h * radius, to: q, zoom: 1.8, alpha: "64", blur: 4) }
+        if hides { smoke() } else { loose(smoke) }
     }
 }

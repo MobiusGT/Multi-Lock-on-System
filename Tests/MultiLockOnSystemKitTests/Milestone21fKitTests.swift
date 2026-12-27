@@ -6,7 +6,7 @@ import Testing
 struct Milestone21fKitTests {
     @Test("KaraokePreviewSample keeps size 60 (40 px at 720p) across Rising Gauge, Line Scenes and all staged presets while passing PlayerRules")
     func stagedSamplesKeepSteadyFontSize() throws {
-        #expect(KaraokePreviewSample.version == 24)
+        #expect(KaraokePreviewSample.version == 25)
         #expect(KaraokeAnimationPreset.curated.count == 619)
 
         let stagedPresets = KaraokeAnimationPreset.curated.filter(\.animation.isStaged)

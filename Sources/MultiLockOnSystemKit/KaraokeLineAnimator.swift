@@ -94,6 +94,9 @@ struct KaraokeLineAnimator {
     var drawsScene = true
     /// Whether the line has a scene, which every text of it is above. Nil when only the animation knows.
     var isOnStage: Bool?
+    /// 21i: whether something that is on screen with this text draws particles, which are below all of it. Nil when only the animation knows.
+    var isOverParticles: Bool?
+    var drawsOverParticles: Bool { isOverParticles ?? animation.drawsParticles(at: place) }
 
     /// Text that is typed over two rows needs a clip for each syllable, because one for the line would open both rows at once.
     static func splits(_ animation: KaraokeAnimation, _ layout: KaraokeLineLayout) -> Bool {

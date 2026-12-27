@@ -102,6 +102,24 @@ struct KaraokeShapePass {
     var events: [KaraokeAnimatedEvent] = []
     /// 20b: positions, sizes and turns are the ones of a line, and the shapes are for a column.
     var turn: KaraokeQuarterTurn?
+    private var isLoose = false
+
+    /// 21i: the same surface for loose bits, such as sparks, petals, drops and shards: `paint.loose.draw(…)`. They get the layer of the
+    /// particles, below the glow and every text, whatever `above` says.
+    var loose: Self {
+        get {
+            var copy = self
+            copy.isLoose = true
+            return copy
+        }
+        _modify {
+            isLoose = true
+            defer { isLoose = false }
+            yield &self
+        }
+    }
+
+    init(durationMs: Int, unit: Double, top: Int, turn: KaraokeQuarterTurn? = nil) { (self.durationMs, self.unit, self.top, self.turn) = (durationMs, unit, top, turn) }
 
     static func point(_ p: CGPoint) -> String { "\(KaraokeLineAnimator.pixels(p.x)),\(KaraokeLineAnimator.pixels(p.y))" }
 
@@ -128,7 +146,7 @@ struct KaraokeShapePass {
         // 20m: a drawing that goes on where another one stopped fades on its other side only.
         let fades = edge <= 0 ? "" : ends.map { "\\fad(\($0.in ? edge : 0),\($0.out ? edge : 0))" } ?? "\\fad(\(min(30, edge)),\(edge))"
         let style = "\\bord0\\shad0\\1c\(color)\\1a&H\(alpha)&\(soft)\(size(1))"
-        events.append(.init(startCs: first, endCs: last, layer: above ? top : 0,
+        events.append(.init(startCs: first, endCs: last, layer: isLoose ? KaraokeLayerOrder.particles : above ? top : KaraokeLayerOrder.stage,
                             text: "{\\an\(anchor)\(pos)\(style)\(fades)\(tags)\(motion)\\p1}\(path){\\p0}"))
     }
 }

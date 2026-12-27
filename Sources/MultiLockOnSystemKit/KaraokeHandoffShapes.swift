@@ -114,7 +114,7 @@ extension KaraokeLineAnimator {
                 let startPt = CGPoint(x: box.maxX - 10 * px, y: mid.y)
                 let peakPt = CGPoint(x: box.minX + 14 * px, y: mid.y - 44 * px)
                 pass.draw(KaraokeHandoffShape.bar, accentHex, first..<last, startPt, 30 * px, 6 * px, to: peakPt, above: true, alpha: "10", blur: 2.2, tags: "\\frz-22", change: "\\frz18\\1a&HFF&")
-                pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "baton", index: 0), "#FFFFFF", first..<min(last, first + 150), startPt, 24 * px, 24 * px, above: true, blur: 1.5, zoom: 0.3)
+                pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "baton", index: 0), "#FFFFFF", first..<min(last, first + 150), startPt, 24 * px, 24 * px, above: true, blur: 1.5, zoom: 0.3)
             } else {
                 let landPt = CGPoint(x: box.minX + 14 * px, y: mid.y)
                 let ringWin = max(first, last - 180)..<last
@@ -129,9 +129,9 @@ extension KaraokeLineAnimator {
                 let x1 = box.minX + box.width * (0.85 - 0.7 * share)
                 let spark = pick(KaraokeHandoffShape.sparkDeck, key: "shared", index: i)
                 if !isArrival {
-                    pass.draw(spark, accentHex, first..<last, CGPoint(x: x0, y: mid.y), 11 * px, 11 * px, to: CGPoint(x: x1, y: mid.y), above: true, alpha: "40", blur: 1.4, change: "\\1a&HFF&")
+                    pass.loose.draw(spark, accentHex, first..<last, CGPoint(x: x0, y: mid.y), 11 * px, 11 * px, to: CGPoint(x: x1, y: mid.y), above: true, alpha: "40", blur: 1.4, change: "\\1a&HFF&")
                 } else {
-                    pass.draw(spark, "#FFFFFF", contact..<last, CGPoint(x: x0, y: mid.y), 10 * px, 10 * px, above: true, alpha: "50", blur: 1.2, change: "\\1a&HFF&", zoom: 1.5)
+                    pass.loose.draw(spark, "#FFFFFF", contact..<last, CGPoint(x: x0, y: mid.y), 10 * px, 10 * px, above: true, alpha: "50", blur: 1.2, change: "\\1a&HFF&", zoom: 1.5)
                 }
             }
 
@@ -144,7 +144,7 @@ extension KaraokeLineAnimator {
                     let frac = 0.16 + 0.22 * Double(i)
                     let t0 = first + Int(Double(window.count) * frac / 10) * 10
                     let x = box.minX + box.width * frac
-                    pass.draw(KaraokeHandoffShape.diamond, "#FFFFFF", t0..<min(last, t0 + 90), CGPoint(x: x, y: mid.y), 9 * px, 9 * px, above: true, alpha: "20", blur: 0.8, change: "\\1a&HFF&")
+                    pass.loose.draw(KaraokeHandoffShape.diamond, "#FFFFFF", t0..<min(last, t0 + 90), CGPoint(x: x, y: mid.y), 9 * px, 9 * px, above: true, alpha: "20", blur: 0.8, change: "\\1a&HFF&")
                 }
             }
 
@@ -152,10 +152,10 @@ extension KaraokeLineAnimator {
             if !isArrival {
                 pass.draw(KaraokeHandoffShape.thinRing, accentHex, first..<last, mid, box.width * 0.72, max(44 * px, box.height * 1.4), above: false, alpha: "60", blur: 1.6, tags: "\\frz-8", change: "\\frz8\\1a&HFF&")
                 let p0 = CGPoint(x: box.minX + box.width * 0.2, y: mid.y - 26 * px), p1 = CGPoint(x: box.maxX - box.width * 0.2, y: mid.y - 22 * px)
-                pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "orbit", index: 0), "#FFFFFF", first..<last, p0, 14 * px, 14 * px, to: p1, above: true, blur: 1.6, change: "\\1a&HFF&")
+                pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "orbit", index: 0), "#FFFFFF", first..<last, p0, 14 * px, 14 * px, to: p1, above: true, blur: 1.6, change: "\\1a&HFF&")
             } else {
                 let p0 = CGPoint(x: box.maxX - box.width * 0.2, y: mid.y + 24 * px), p1 = CGPoint(x: box.minX + box.width * 0.2, y: mid.y + 18 * px)
-                pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "orbit", index: 1), sungHex, contact..<last, p0, 14 * px, 14 * px, to: p1, above: true, alpha: "20", blur: 1.6, change: "\\1a&HFF&")
+                pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "orbit", index: 1), sungHex, contact..<last, p0, 14 * px, 14 * px, to: p1, above: true, alpha: "20", blur: 1.6, change: "\\1a&HFF&")
             }
 
         case .gearMesh:
@@ -166,7 +166,7 @@ extension KaraokeLineAnimator {
                 pass.draw(IconicShape.gear, "#9BB3C9", first..<last, leftCog, 36 * px, 36 * px, above: false, alpha: "35", blur: 0.8, tags: "\\frz15", change: "\\frz110\\1a&HFF&")
             } else {
                 let hinge = CGPoint(x: box.minX + 18 * px, y: box.minY + 8 * px)
-                pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "gear", index: 0), "#FFE5A8", contact..<min(last, contact + 140), hinge, 18 * px, 18 * px, above: true, blur: 1.2, change: "\\1a&HFF&", zoom: 1.6)
+                pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "gear", index: 0), "#FFE5A8", contact..<min(last, contact + 140), hinge, 18 * px, 18 * px, above: true, blur: 1.2, change: "\\1a&HFF&", zoom: 1.6)
             }
 
         case .dripAndPool:
@@ -177,7 +177,7 @@ extension KaraokeLineAnimator {
                     let x = box.minX + box.width * (0.14 + 0.24 * Double(i)) + sample("drip", index: i, low: -8, high: 8) * px
                     let drop = pick(KaraokeHandoffShape.dropletDeck, key: "drip", index: i)
                     let t0 = first + Int(Double(window.count) * (0.06 * Double(i)) / 10) * 10
-                    pass.draw(drop, sungHex, t0..<last, CGPoint(x: x, y: box.minY + 8 * px), 11 * px, 18 * px, to: CGPoint(x: x, y: baseY), above: true, alpha: "15", blur: 1.0, change: "\\1a&HFF&")
+                    pass.loose.draw(drop, sungHex, t0..<last, CGPoint(x: x, y: box.minY + 8 * px), 11 * px, 18 * px, to: CGPoint(x: x, y: baseY), above: true, alpha: "15", blur: 1.0, change: "\\1a&HFF&")
                 }
             } else {
                 pass.draw(KaraokeHandoffShape.puddle, accentHex, contact..<last, CGPoint(x: mid.x, y: baseY), box.width * 0.9, 13 * px, above: false, alpha: "30", blur: 1.6, change: "\\fscx\(Self.pixels(box.width * 0.25))\\fscy\(Self.pixels(4 * px))\\1a&HFF&")
@@ -195,7 +195,7 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.ropeSegment, "#D9B37C", first..<last, startMid, box.width * 1.15, 10 * px, to: endMid, above: false, alpha: "15", blur: 0.5, change: "\\1a&HFF&")
                 for i in 0..<2 {
                     let yOff = (i == 0 ? -10.0 : 10.0) * px
-                    pass.draw(IconicShape.disc, "#EFE2C8", first..<min(last, first + 140), CGPoint(x: box.minX, y: mid.y + yOff), 14 * px, 14 * px, to: CGPoint(x: box.minX - 36 * px, y: mid.y + yOff * 1.5), above: true, alpha: "50", blur: 2.4, change: "\\1a&HFF&", zoom: 1.7)
+                    pass.loose.draw(IconicShape.disc, "#EFE2C8", first..<min(last, first + 140), CGPoint(x: box.minX, y: mid.y + yOff), 14 * px, 14 * px, to: CGPoint(x: box.minX - 36 * px, y: mid.y + yOff * 1.5), above: true, alpha: "50", blur: 2.4, change: "\\1a&HFF&", zoom: 1.7)
                 }
             }
 
@@ -212,7 +212,7 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.wedge, "#E2B26B", first..<last, CGPoint(x: mid.x, y: baseY + 6 * px), 24 * px, 18 * px, above: false, alpha: "20", blur: 0.6, change: "\\1a&HFF&")
                 pass.draw(KaraokeHandoffShape.bar, "#F4D59B", first..<last, CGPoint(x: mid.x, y: baseY - 2 * px), box.width * 0.85, 6 * px, above: false, alpha: "15", blur: 0.6, tags: "\\frz-10", change: "\\frz14\\1a&HFF&")
             } else {
-                pass.draw(IconicShape.disc, "#FFFFFF", contact..<min(last, contact + 140), CGPoint(x: box.minX + box.width * 0.25, y: baseY), 22 * px, 8 * px, above: true, alpha: "40", blur: 2.0, change: "\\1a&HFF&", zoom: 2.1)
+                pass.loose.draw(IconicShape.disc, "#FFFFFF", contact..<min(last, contact + 140), CGPoint(x: box.minX + box.width * 0.25, y: baseY), 22 * px, 8 * px, above: true, alpha: "40", blur: 2.0, change: "\\1a&HFF&", zoom: 2.1)
             }
 
         case .samePoleMagnets:
@@ -238,7 +238,7 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.chevron, "#70E4FF", first..<last, CGPoint(x: box.maxX, y: mid.y), 36 * px, box.height * 0.9, to: mid, above: true, alpha: "30", blur: 1.8, tags: "\\fry180", change: "\\1a&HFF&")
             } else {
                 let flashWin = contact..<min(last, contact + 180)
-                pass.draw(KaraokeHandoffShape.star4, "#FFFFFF", flashWin, mid, 44 * px, 44 * px, above: true, blur: 2.8, change: "\\1a&HFF&", zoom: 2.3)
+                pass.loose.draw(KaraokeHandoffShape.star4, "#FFFFFF", flashWin, mid, 44 * px, 44 * px, above: true, blur: 2.8, change: "\\1a&HFF&", zoom: 2.3)
                 pass.draw(KaraokeHandoffShape.thinRing, "#FFE39A", flashWin, mid, 32 * px, 32 * px, above: true, alpha: "20", blur: 2.0, change: "\\1a&HFF&", zoom: 3.0)
             }
 
@@ -246,7 +246,7 @@ extension KaraokeLineAnimator {
             if isArrival {
                 let burst = contact..<min(last, contact + 160)
                 pass.draw(KaraokeHandoffShape.thinRing, "#FFFFFF", burst, mid, 26 * px, 26 * px, above: true, blur: 1.5, change: "\\1a&HFF&", zoom: 3.4)
-                pass.draw(KaraokeHandoffShape.star4, accentHex, burst, mid, 36 * px, 36 * px, above: true, blur: 2.0, change: "\\1a&HFF&", zoom: 1.9)
+                pass.loose.draw(KaraokeHandoffShape.star4, accentHex, burst, mid, 36 * px, 36 * px, above: true, blur: 2.0, change: "\\1a&HFF&", zoom: 1.9)
                 for i in 0..<4 {
                     let angle = Double(i) * 90 + sample("clap", index: i, low: 15, high: 35)
                     let rad = angle * .pi / 180
@@ -264,7 +264,7 @@ extension KaraokeLineAnimator {
                 for i in 0..<3 {
                     let x = box.minX + box.width * (0.2 + 0.3 * Double(i))
                     let y = mid.y + sample("dusk", index: i, low: -18, high: 18) * px
-                    pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "dusk", index: i), i == 1 ? "#FFD49E" : "#DFB8FF", contact..<last, CGPoint(x: x, y: y), 10 * px, 10 * px, to: CGPoint(x: x + 16 * px, y: y - 14 * px), above: true, alpha: "30", blur: 1.4, change: "\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "dusk", index: i), i == 1 ? "#FFD49E" : "#DFB8FF", contact..<last, CGPoint(x: x, y: y), 10 * px, 10 * px, to: CGPoint(x: x + 16 * px, y: y - 14 * px), above: true, alpha: "30", blur: 1.4, change: "\\1a&HFF&")
                 }
             }
 
@@ -273,7 +273,7 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.centeredBar, "#A6E4FF", first..<last, CGPoint(x: mid.x, y: mid.y - 16 * px), box.width * 0.94, box.height * 0.88, to: mid, above: false, alpha: "82", blur: 5.0, change: "\\1a&HFF&")
                 for i in 0..<3 {
                     let x = box.minX + box.width * (0.18 + 0.32 * Double(i))
-                    pass.draw(IconicShape.disc, "#D2F4FF", first..<last, CGPoint(x: x, y: box.maxY), 9 * px, 14 * px, to: CGPoint(x: x, y: box.minY - 14 * px), above: true, alpha: "55", blur: 2.2, change: "\\1a&HFF&")
+                    pass.loose.draw(IconicShape.disc, "#D2F4FF", first..<last, CGPoint(x: x, y: box.maxY), 9 * px, 14 * px, to: CGPoint(x: x, y: box.minY - 14 * px), above: true, alpha: "55", blur: 2.2, change: "\\1a&HFF&")
                 }
             }
 
@@ -283,11 +283,11 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.slash, "#5EE0FF", first..<last, mid, 88 * px, 64 * px, above: true, alpha: "10", blur: 1.8, tags: "\\fry180\\frz6", change: "\\1a&HFF&", zoom: 1.25)
             } else {
                 let burst = contact..<min(last, contact + 150)
-                pass.draw(KaraokeHandoffShape.star4, "#FFFFFF", burst, mid, 42 * px, 42 * px, above: true, blur: 2.2, change: "\\1a&HFF&", zoom: 2.1)
+                pass.loose.draw(KaraokeHandoffShape.star4, "#FFFFFF", burst, mid, 42 * px, 42 * px, above: true, blur: 2.2, change: "\\1a&HFF&", zoom: 2.1)
                 for i in 0..<3 {
                     let dx = (i == 0 ? -42.0 : i == 1 ? 46.0 : 12.0) * px
                     let dy = (i == 2 ? -34.0 : 22.0) * px
-                    pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "counter", index: i), "#FFE082", burst, mid, 12 * px, 12 * px, to: CGPoint(x: mid.x + dx, y: mid.y + dy), above: true, blur: 1.0, change: "\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "counter", index: i), "#FFE082", burst, mid, 12 * px, 12 * px, to: CGPoint(x: mid.x + dx, y: mid.y + dy), above: true, blur: 1.0, change: "\\1a&HFF&")
                 }
             }
 
@@ -297,7 +297,7 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.hexagram, "#E0FAFF", first..<last, mid, 58 * px, 58 * px, above: false, alpha: "30", blur: 1.6, tags: "\\frz0", change: "\\frz-60\\1a&HFF&")
                 for i in 0..<4 {
                     let x = box.minX + box.width * (0.15 + 0.23 * Double(i))
-                    pass.draw(pick(KaraokeHandoffShape.sparkDeck, key: "trade", index: i), "#C4F6FF", first..<last, CGPoint(x: x, y: box.maxY), 10 * px, 10 * px, to: CGPoint(x: x, y: box.minY - 22 * px), above: true, alpha: "20", blur: 1.4, change: "\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.sparkDeck, key: "trade", index: i), "#C4F6FF", first..<last, CGPoint(x: x, y: box.maxY), 10 * px, 10 * px, to: CGPoint(x: x, y: box.minY - 22 * px), above: true, alpha: "20", blur: 1.4, change: "\\1a&HFF&")
                 }
             } else {
                 pass.draw(KaraokeHandoffShape.thinRing, "#B8F4FF", contact..<last, mid, 72 * px, 72 * px, above: false, alpha: "25", blur: 2.0, tags: "\\frz30", change: "\\frz90\\1a&HFF&", zoom: 0.75)
@@ -338,7 +338,7 @@ extension KaraokeLineAnimator {
                 for i in 0..<2 {
                     let from = CGPoint(x: mid.x + (i == 0 ? -24.0 : 24.0) * px, y: mid.y)
                     let to = CGPoint(x: mid.x + (i == 0 ? -56.0 : 56.0) * px, y: mid.y - 26 * px)
-                    pass.draw(pick(KaraokeHandoffShape.petalDeck, key: "wing", index: i), i == 0 ? "#FF7E96" : "#70DAFF", contact..<last, from, 12 * px, 16 * px, to: to, above: true, alpha: "25", blur: 1.0, tags: "\\frz\(i == 0 ? -28 : 28)", change: "\\frz\(i == 0 ? -54 : 54)\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.petalDeck, key: "wing", index: i), i == 0 ? "#FF7E96" : "#70DAFF", contact..<last, from, 12 * px, 16 * px, to: to, above: true, alpha: "25", blur: 1.0, tags: "\\frz\(i == 0 ? -28 : 28)", change: "\\frz\(i == 0 ? -54 : 54)\\1a&HFF&")
                 }
             }
 
@@ -350,7 +350,7 @@ extension KaraokeLineAnimator {
                     let x0 = box.minX + box.width * (0.15 + 0.22 * Double(i))
                     let yOff = sample("splash", index: i, low: -26, high: 26) * px
                     let col = i.isMultiple(of: 2) ? "#FF745C" : "#5EEBFF"
-                    pass.draw(pick(KaraokeHandoffShape.dropletDeck, key: "splash", index: i), col, first..<last, CGPoint(x: x0, y: mid.y), 11 * px, 16 * px, to: CGPoint(x: x0 + 38 * px, y: mid.y + yOff), above: true, alpha: "18", blur: 1.0, tags: "\\frz\(i.isMultiple(of: 2) ? -35 : 35)", change: "\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.dropletDeck, key: "splash", index: i), col, first..<last, CGPoint(x: x0, y: mid.y), 11 * px, 16 * px, to: CGPoint(x: x0 + 38 * px, y: mid.y + yOff), above: true, alpha: "18", blur: 1.0, tags: "\\frz\(i.isMultiple(of: 2) ? -35 : 35)", change: "\\1a&HFF&")
                 }
             }
 
@@ -361,12 +361,12 @@ extension KaraokeLineAnimator {
                 pass.draw(KaraokeHandoffShape.bar, "#FFE3F4", first..<last, startPt, 46 * px, 4 * px, to: endPt, above: true, alpha: "00", blur: 1.4, change: "\\1a&HFF&")
             } else {
                 let burst = contact..<min(last, contact + 180)
-                pass.draw(KaraokeHandoffShape.star4, "#FFE6F5", burst, mid, 38 * px, 38 * px, above: true, blur: 2.4, change: "\\1a&HFF&", zoom: 2.2)
+                pass.loose.draw(KaraokeHandoffShape.star4, "#FFE6F5", burst, mid, 38 * px, 38 * px, above: true, blur: 2.4, change: "\\1a&HFF&", zoom: 2.2)
                 for i in 0..<4 {
                     let angle = Double(i) * 90 + sample("arrow", index: i, low: 20, high: 45)
                     let rad = angle * .pi / 180
                     let to = CGPoint(x: mid.x + cos(rad) * 52 * px, y: mid.y + sin(rad) * 32 * px)
-                    pass.draw(pick(KaraokeHandoffShape.petalDeck, key: "arrow", index: i), "#FF8DD0", burst, mid, 12 * px, 16 * px, to: to, above: true, alpha: "15", blur: 1.0, tags: "\\frz\(Self.pixels(angle))", change: "\\frz\(Self.pixels(angle + 45))\\1a&HFF&")
+                    pass.loose.draw(pick(KaraokeHandoffShape.petalDeck, key: "arrow", index: i), "#FF8DD0", burst, mid, 12 * px, 16 * px, to: to, above: true, alpha: "15", blur: 1.0, tags: "\\frz\(Self.pixels(angle))", change: "\\frz\(Self.pixels(angle + 45))\\1a&HFF&")
                 }
             }
 

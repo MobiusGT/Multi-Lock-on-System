@@ -132,12 +132,12 @@ extension KaraokeLineAnimator {
         paint.draw(body.drawing, ink, air, from, wide * 0.5, tall * 0.5, to: to, alpha: "38", tags: edge + breath + sway, fade: 0)
         let light = CGPoint(x: from.x - 0.24 * wide, y: from.y - 0.22 * tall)
         paint.draw(CreativeShape.gloss, "#FFFFFF", air, light, wide * 0.24, tall * 0.32, to: CGPoint(x: to.x - 0.24 * wide, y: to.y - 0.22 * tall), above: true, alpha: "30", blur: 0.4, tags: sway, fade: 0)
-        paint.draw(IconicShape.ring, "#FFFFFF", pop..<(pop + 150), to, wide * 0.8, wide * 0.8, above: true, alpha: "28", blur: 0.6, change: "\\1a&HFF&", zoom: 1.7, fade: 70)
+        paint.loose.draw(IconicShape.ring, "#FFFFFF", pop..<(pop + 150), to, wide * 0.8, wide * 0.8, above: true, alpha: "28", blur: 0.6, change: "\\1a&HFF&", zoom: 1.7, fade: 70)
         for i in 0..<3 {
             let isBubble = place % 3 == 1, angle = Double(i) * 2.09 + 0.5
             let card = engine.draw(key: isBubble ? "balloon.bubbles" : "balloon.shreds", drawings: isBubble ? ElementalShape.bubbles : CreativeShape.shreds, syllable: place, particle: i)
             let far = CGPoint(x: to.x + cos(angle) * (wide * 0.6 + 12 * px), y: to.y - sin(angle) * (tall * 0.5 + 8 * px))
-            paint.draw(card.drawing, isBubble ? "#FFFFFF" : ink, pop..<(pop + 220), to, 10 * px * card.scale, 8 * px * card.scale, to: far, above: true, tags: card.turn, change: "\\frz160", zoom: 0.5, fade: 100)
+            paint.loose.draw(card.drawing, isBubble ? "#FFFFFF" : ink, pop..<(pop + 220), to, 10 * px * card.scale, 8 * px * card.scale, to: far, above: true, tags: card.turn, change: "\\frz160", zoom: 0.5, fade: 100)
         }
         guard config.balloonStrings != false else { return }
         let low = 0.55 * tall
@@ -189,7 +189,7 @@ extension KaraokeLineAnimator {
             let spot = CGPoint(x: from.x + (to.x - from.x) * share - 34 * px, y: from.y + (to.y - from.y) * share + sin(share * 7) * 5 * px)
             paint.draw(IconicShape.streak, "#FFFFFF", passes..<min(window.upperBound, passes + 260), spot, 13 * px, 2 * px, above: true, alpha: "48", tags: "\\frz\(Self.pixels(turn))", change: "\\1a&HE0&", fade: 80)
         }
-        paint.draw(IconicShape.glint, "#FFFFFF", (isArrival ? at(0.45) : at(0.42))..<(isArrival ? at(0.7) : at(0.66)), middle, 30 * px, 30 * px, above: true, blur: 1.4, change: "\\frz45\\1a&HFF&", zoom: 1.7, fade: 80)
+        paint.loose.draw(IconicShape.glint, "#FFFFFF", (isArrival ? at(0.45) : at(0.42))..<(isArrival ? at(0.7) : at(0.66)), middle, 30 * px, 30 * px, above: true, blur: 1.4, change: "\\frz45\\1a&HFF&", zoom: 1.7, fade: 80)
     }
 
     // MARK: Cards
@@ -210,7 +210,7 @@ extension KaraokeLineAnimator {
         paint.draw(StageShape.frame, isTarot ? gold : suit, front, middle, wide * 0.86, tall * 0.9, alpha: "40", tags: frontTurn, fade: isArrival ? fade : 0)
         // The small mark of a corner is nearer to the edge the more the card turns, so it goes with a shape as large as the card.
         paint.draw(Self.corner(mark.drawing), suit, front, middle, wide * 0.82, tall * 0.84, tags: frontTurn, fade: isArrival ? fade : 0)
-        paint.draw(IconicShape.glint, "#FFF9E0", (half - 20)..<min(unit.window.upperBound, half + 160), CGPoint(x: middle.x + wide * 0.36, y: middle.y - tall * 0.36), 12 * px, 12 * px, above: true, blur: 0.6, change: "\\frz60", zoom: 0.3, fade: 60)
+        paint.loose.draw(IconicShape.glint, "#FFF9E0", (half - 20)..<min(unit.window.upperBound, half + 160), CGPoint(x: middle.x + wide * 0.36, y: middle.y - tall * 0.36), 12 * px, 12 * px, above: true, blur: 0.6, change: "\\frz60", zoom: 0.3, fade: 60)
     }
 
     /// A mark in two corners of a card: a quarter as wide, and an eighth as high.
@@ -273,7 +273,7 @@ extension KaraokeLineAnimator {
             let piece = engine.draw(key: "stage.confetti", drawings: StageShape.confetti, syllable: i), along = (Double(i * 7 % 18) + 0.5) / 18 - 0.5, late = i % 6 * window.count / 14 / 10 * 10
             let from = CGPoint(x: frame.midX + along * frame.width * 1.05, y: frame.minY - 46 * px * piece.spread), to = CGPoint(x: from.x + piece.tilt * px, y: frame.maxY + 26 * px)
             let falls = (window.lowerBound + late)..<window.upperBound, spin = max(80, falls.count / 3)
-            paint.draw(piece.drawing, metals[i % 4], falls, from, 8 * px * piece.scale, 5 * px * piece.scale, to: to, above: true, tags: "\(piece.turn)\\t(0,\(spin),\\frx180\\frz60)\\t(\(spin),\(2 * spin),\\frx380\\frz140)\\t(\(2 * spin),\(falls.count),\\frx560\\frz220)", fade: 120)
+            paint.loose.draw(piece.drawing, metals[i % 4], falls, from, 8 * px * piece.scale, 5 * px * piece.scale, to: to, above: true, tags: "\(piece.turn)\\t(0,\(spin),\\frx180\\frz60)\\t(\(spin),\(2 * spin),\\frx380\\frz140)\\t(\(2 * spin),\(falls.count),\\frx560\\frz220)", fade: 120)
         }
     }
 }

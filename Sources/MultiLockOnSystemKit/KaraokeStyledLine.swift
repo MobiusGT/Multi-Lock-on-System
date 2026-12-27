@@ -90,9 +90,10 @@ struct KaraokeStyledLine {
     /// - Parameters:
     ///   - plainText: For a line without syllables: all of it as `.ass` writes it.
     ///   - isFixed: Whether the line has a point of its own even while nothing moves. A player then leaves it there.
+    ///   - isOverParticles: 21i: whether anything of the song or the file draws particles. Nil when only this line counts.
     func events(
         _ syllables: [KaraokeTimedText], plainText: String? = nil, fill: KaraokeTagStyle, animation: KaraokeAnimation, place: KaraokeLinePlace, durationCs: Int, isFixed: Bool,
-        escape: (String) -> String
+        isOverParticles: Bool? = nil, escape: (String) -> String
     ) -> [KaraokeAnimatedEvent] {
         let (layout, point) = layout(syllables, hasLetters: animation.needsLetters, hasInk: animation.needsInk), look = style.text
         var animator = KaraokeLineAnimator(
@@ -101,6 +102,7 @@ struct KaraokeStyledLine {
         )
         (animator.fontScale, animator.fontSpacing) = (CGSize(width: look.scaleX / 100, height: look.scaleY / 100), look.spacing)
         (animator.isSung, animator.plainText) = (plainText == nil, plainText)
+        animator.isOverParticles = isOverParticles
         let colors = KaraokeLineAnimator.colors(sung: style.primaryHex, next: plainText == nil ? style.secondaryHex : style.primaryHex, outline: style.outlineHex, glow: "")
         return animator.events(
             syllables, layout: layout, anchor: .init(point: point, isFixed: isFixed || position != nil || away > 0),

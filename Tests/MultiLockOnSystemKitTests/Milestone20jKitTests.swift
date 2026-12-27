@@ -60,8 +60,8 @@ struct Milestone20jKitTests {
         #expect(presets.count == 534)
         var scripts = SHA256()
         for preset in presets { scripts.update(data: Data(Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf)).utf8)) }
-        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
-        #expect(Data(scripts.finalize()).base64EncodedString() == "h5n5fG9CN+rlHu+Pfxgz7qM8yZ67qTMd2AvGEL/Ty1s=")
+        // Updated in 21h (S-172) for presets with guide trails and in 21i (S-173) for presets with particles; all others remain byte-identical.
+        #expect(Data(scripts.finalize()).base64EncodedString() == "UVbA+lFiiklHHLfhwxgemkHVnbgsy8j8AfJaPhFp+8U=")
         #expect(Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString() == "dzPo0utA5v92ydIfyPekvV0qAE0gwzmXOQCMX6CH1nw=")
         #expect(presets.allSatisfy { $0.animation.sungFX.isEmpty && $0.animation.staged == ($0.animation.scene.flatMap { KaraokeStagedScene(scene: $0) }) })
         #expect(KaraokeParticleLayer.maxPerSyllable == 12 && KaraokeEventBudget.hardEventCeiling == 5_000 && KaraokeEventBudget.defaultSceneBudget == 300)
@@ -318,7 +318,7 @@ struct Milestone20jKitTests {
 
     @Test("20 presets keep their places, cover the first seven groups, are calm enough for players, and belong to nobody else") func presets() throws {
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[49] == .sungEffectsPack && KaraokePresetCategory.sungEffectsPack.title == "Sung FX Pack")
-        #expect(KaraokePreviewSample.version == 24 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[539..<559]) == Self.showcases)
+        #expect(KaraokePreviewSample.version == 25 && Self.showcases.count == 20 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[539..<559]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count && Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 619)
         let kinds = Self.showcases.map { $0.animation.sungFX.map(\.kind) }
         for family in Kind.Family.allCases.prefix(7) { #expect(kinds.count { $0.contains { $0.family == family } } >= 2, "\(family)") }

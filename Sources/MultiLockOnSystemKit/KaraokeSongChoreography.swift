@@ -166,13 +166,27 @@ extension ImportedKaraokeBlockEngine {
             })
             for index in staged.indices { places[index].scene = plans[index] }
         }
+        /// 21i: a line in a row of its own only knows the time until that row is needed again.
+        func place(of index: Int) -> KaraokeLinePlace {
+            var place = places[index]
+            if staged[index].lane.group >= 0 { (place.gapBeforeMs, place.gapAfterMs) = laneGaps(index) }
+            return place
+        }
+        // 21i: when one line of the song has particles, every line of it is above them.
+        let isOverParticles = staged.indices.contains { index in
+            guard !staged[index].isElsewhere, staged[index].isTimed else { return false }
+            let choreography = choreography(for: staged[index].line)
+            return staged[index].sung?.drawsParticles(choreography, at: place(of: index)) ?? (choreography?.drawsParticles(at: place(of: index)) == true)
+        }
+        let room = KaraokeLayerOrder.room(hasStage: isOnStage, hasParticles: isOverParticles)
         var extra: [String: String] = [:]
         let rows = staged.indices.flatMap { index -> [KaraokeScriptEvent] in
             guard !staged[index].isElsewhere else { return [] }
             let own = staged[index], event = own.line.event, startCs = spans[index].startMs / 10, endCs = max(startCs + 1, spans[index].endMs / 10)
-            func row(_ from: Int, _ to: Int, _ layer: Int, _ text: String) -> KaraokeScriptEvent {
+            /// - Parameter isRaised: Whether the layer has room for the stage and the particles of the song already.
+            func row(_ from: Int, _ to: Int, _ layer: Int, _ text: String, isRaised: Bool) -> KaraokeScriptEvent {
                 KaraokeScriptEvent(
-                    layer: event.layer + layer + (isOnStage && staged[index].sung?.staged == nil ? 1 : 0), startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
+                    layer: event.layer + layer + (isRaised ? 0 : room), startMs: from * 10, endMs: to * 10, style: event.style, actor: event.actor, marginL: event.marginL, marginR: event.marginR, marginV: event.marginV,
                     effect: "fx", text: text
                 )
             }
@@ -186,8 +200,8 @@ extension ImportedKaraokeBlockEngine {
                 if !isInLane, choreography?.lane(at: place) == 1 { look.away += step(look) }
                 for style in sung.styles { extra[style.name] = style.line }
                 return sung.events(at: look, choreography: choreography, place: place, leadCs: leads.inMs / 10, durationCs: total, isFixed: isInLane || choreography?.hasLanes == true,
-                                   sound: sound?.from(start * 10), escape: escape).map {
-                    var row = row(start + $0.event.startCs, start + $0.event.endCs, $0.event.layer, $0.event.text)
+                                   isOverParticles: isOverParticles, sound: sound?.from(start * 10), escape: escape).map {
+                    var row = row(start + $0.event.startCs, start + $0.event.endCs, $0.event.layer, $0.event.text, isRaised: isOverParticles || sung.staged != nil)
                     row.style = $0.style
                     if $0.style != event.style { (row.marginL, row.marginR, row.marginV) = (String(Int(look.margins.left)), String(Int(look.margins.right)), String(Int(look.margins.vertical))) }
                     return row
@@ -198,8 +212,8 @@ extension ImportedKaraokeBlockEngine {
                 animation.choreography = choreography
                 if choreography.lane(at: place) == 1 { look.away += step(look) }
                 let syllables = KaraokeTimedText.timeline(own.karaoke.syllables.map { ($0.text, $0.durationCs) }, leadCs: own.karaoke.leadCs + leads.inMs / 10, totalCs: total)
-                return look.events(syllables, fill: own.karaoke.tagStyle, animation: animation, place: place, durationCs: total, isFixed: choreography.hasLanes, escape: escape)
-                    .map { row(start + $0.startCs, start + $0.endCs, $0.layer, $0.text) }
+                return look.events(syllables, fill: own.karaoke.tagStyle, animation: animation, place: place, durationCs: total, isFixed: choreography.hasLanes, isOverParticles: isOverParticles, escape: escape)
+                    .map { row(start + $0.startCs, start + $0.endCs, $0.layer, $0.text, isRaised: isOverParticles) }
             }
             // A translation follows the first line that is sung with it, or stays as it is.
             let text = own.karaoke.text
@@ -207,13 +221,13 @@ extension ImportedKaraokeBlockEngine {
             let color = cast?.assignments[own.line.id].flatMap { cast?.look(of: $0.singers) }.map { "{\\1c\(ASSExporter.assColorCode(fromHex: $0.style.primaryHex) ?? "&HFFFFFF&")\\3c\(ASSExporter.assColorCode(fromHex: $0.style.outlineHex) ?? "&H000000&")}" } ?? ""
             let moved = cast != nil && look.away > 0 && look.position == nil ? "{\\pos(\(KaraokeLineAnimator.pixels(look.room.point.x)),\(KaraokeLineAnimator.pixels(look.room.point.y)))}" : ""
             guard let leader = staged.indices.first(where: { staged[$0].isTimed && KaraokeLinePlace.isPaired(spans[$0], spans[index]) }), !text.isEmpty,
-                  let choreography = choreography(for: staged[leader].line)?.paired else { return [row(startCs, endCs, 0, moved + color + event.text)] }
+                  let choreography = choreography(for: staged[leader].line)?.paired else { return [row(startCs, endCs, 0, moved + color + event.text, isRaised: false)] }
             place.index = places[leader].index
             let leads = choreography.leads(at: place, startMs: startCs * 10, usesLanes: false), start = startCs - leads.inMs / 10, total = endCs + leads.outMs / 10 - start
             animation.choreography = choreography
             return look.events(
-                KaraokeStyledLine.words(text, durationCs: total), plainText: escape(text), fill: .k, animation: animation, place: place, durationCs: total, isFixed: false, escape: escape
-            ).map { row(start + $0.startCs, start + $0.endCs, $0.layer, color + $0.text) }
+                KaraokeStyledLine.words(text, durationCs: total), plainText: escape(text), fill: .k, animation: animation, place: place, durationCs: total, isFixed: false, isOverParticles: isOverParticles, escape: escape
+            ).map { row(start + $0.startCs, start + $0.endCs, $0.layer, color + $0.text, isRaised: isOverParticles) }
         }
         return (rows, extra.sorted { $0.key < $1.key }.map(\.value), Dictionary(staged.filter(\.isElsewhere).map { ($0.line.id, $0.look.away) }) { first, _ in first })
     }

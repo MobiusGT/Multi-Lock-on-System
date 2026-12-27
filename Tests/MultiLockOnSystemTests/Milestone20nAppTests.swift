@@ -255,7 +255,8 @@ struct Milestone20nRenderTests {
         return lines.map { line -> String in
             guard line.hasPrefix("Dialogue:"), let comma = line.firstIndex(of: ",") else { return String(line) }
             let own = layer(line), isBehind = line.contains("\\p1}") && own <= text
-            return "Dialogue: \(isBehind ? 0 : own + 10)" + line[comma...]
+            // 21i: two layers are behind the letters, the stage and the particles over it.
+            return "Dialogue: \(isBehind ? own : own + 10)" + line[comma...]
         }.joined(separator: "\n")
     }
 

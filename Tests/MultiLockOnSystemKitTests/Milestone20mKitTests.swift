@@ -21,8 +21,8 @@ struct Milestone20mKitTests {
         }
         let scriptHash = Data(scripts.finalize()).base64EncodedString()
         let presetHash = Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString()
-        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
-        #expect(scriptHash == "07A8whTtlKTrfRggxCvZ0mjzZjqEJ3eor2DhZGLplU0=")
+        // Updated in 21h (S-172) for presets with guide trails and in 21i (S-173) for presets with particles; all others remain byte-identical.
+        #expect(scriptHash == "NvcOGjiu4qdcdT139vBQxRYJnnvSICeccQuS652uiAQ=")
         #expect(presetHash == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
     }
 
@@ -37,7 +37,7 @@ struct Milestone20mKitTests {
         #expect(Self.batch.allSatisfy(\.isStylized) && Kind.allCases.prefix(86).allSatisfy { !$0.isStylized })
         #expect(Self.batch.allSatisfy { OwnedWords.found(in: $0.title).isEmpty } && Set(Kind.allCases.map(\.title)).count == 127)
         #expect(KaraokePresetCategory.allCases.last == .stylizedTransitions && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 24 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 25 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
         #expect(all.count == 619 && Array(all.suffix(20)) == Self.shows)
         #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)

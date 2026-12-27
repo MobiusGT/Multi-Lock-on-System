@@ -20,8 +20,8 @@ extension KaraokeTransitionPack {
                 draw(tile, "#AE7239", 0, 0.37, at(side * 0.23, 0.31), w * 0.46, h * 0.07, spin: side * 75, pivot: base)
                 for i in 0..<12 {
                     let t = Double(i) * 0.032, x = side * sample(i, 0.39, 0.65)
-                    draw(IconicShape.streak, i.isMultiple(of: 2) ? gold : white, t, t + 0.55, base, h * 0.18, 3 * u,
-                         to: at(x, sample(i + 12, -0.6, -0.27)), turn: 90, spin: side * 65, zoom: 0.35, blur: 0.6)
+                    loose { draw(IconicShape.streak, i.isMultiple(of: 2) ? gold : white, t, t + 0.55, base, h * 0.18, 3 * u,
+                         to: at(x, sample(i + 12, -0.6, -0.27)), turn: 90, spin: side * 65, zoom: 0.35, blur: 0.6) }
                 }
             }
         case .lightByLight:
@@ -36,8 +36,8 @@ extension KaraokeTransitionPack {
                 let a = Double(i) * .pi / 12, x = sample(i, -0.39, 0.39)
                 let turn = at(0.43 * cos(a + 1.2), 0.44 * sin(a + 1.2))
                 let color = [cyan, white, gold, pink][i % 4]
-                draw(dot, color, 0, 0.39, at(0.76 * cos(a), sin(a)), 7 * u, 7 * u, to: turn, blur: 1)
-                draw(dot, color, 0.39, 0.85, turn, 7 * u, 7 * u, to: at(x, sample(i + 24, -0.13, 0.13)), zoom: 0.38)
+                loose { draw(dot, color, 0, 0.39, at(0.76 * cos(a), sin(a)), 7 * u, 7 * u, to: turn, blur: 1) }
+                loose { draw(dot, color, 0.39, 0.85, turn, 7 * u, 7 * u, to: at(x, sample(i + 24, -0.13, 0.13)), zoom: 0.38) }
             }
         case .marchingBandSplit:
             let sign = index.isMultiple(of: 2) ? 1.0 : -1.0
@@ -135,7 +135,7 @@ extension KaraokeTransitionPack {
                 draw(path, white, 0, 0.62, at(0, y - 1.45), width, height, to: at(0, y), fade: 0)
                 draw(path, white, 0.62, 1, at(0, y), width, height, to: at(0, y - 0.88))
             }
-            draw(glint, cyan, 0.55, 0.8, mid, h * 0.22, h * 0.22, spin: 90)
+            loose { draw(glint, cyan, 0.55, 0.8, mid, h * 0.22, h * 0.22, spin: 90) }
         case .driftPark:
             for y in [0.24, 0.36] {
                 draw(tile, ink, 0.16, 0.96, at(-0.37, y), w * 1.15, 5 * u, turn: -5, alpha: "30")

@@ -567,6 +567,7 @@ extension KaraokeLineAnimator {
         var window: Range<Int>
         var from: CGPoint
         var to: CGPoint
+        /// Above the others of its syllable. All of them are below the text.
         var isAbove: Bool
         var tags: String
         var drawing: String
@@ -600,14 +601,13 @@ extension KaraokeLineAnimator {
             guard end - start >= 6 else { continue }
             func pt(_ p: CGPoint) -> String { "\(Self.pixels(p.x)),\(Self.pixels(p.y))" }
             let place = spark.from == spark.to ? "\\pos(\(pt(spark.from)))" : "\\move(\(pt(spark.from)),\(pt(spark.to)))"
-            let layer = look.layer + (spark.isAbove ? 2 : 0)
             let event = KaraokeAnimatedEvent(
-                startCs: start, endCs: end, layer: layer,
+                startCs: start, endCs: end, layer: KaraokeLayerOrder.particles,
                 text: "{\\an5\(place)\\shad0\(spark.tags)\\p1}\(spark.drawing){\\p0}"
             )
             if spark.isAbove { above.append(event) } else { below.append(event) }
         }
-        return (below, above)
+        return (below + above, [])
     }
 
     private func emitThematicSparks(

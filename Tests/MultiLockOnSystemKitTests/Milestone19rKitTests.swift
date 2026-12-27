@@ -14,11 +14,11 @@ private enum Bounce {
         return KaraokeAnimation(fillEffect: .bouncingBallGuide, guideIcon: block, guideMotion: motion, variation: seed == 0 ? nil : KaraokeEffectVariation(seed: UInt64(seed)))
     }
 
-    /// What is only in the line with the impact.
+    /// What is only in the line with the impact. The rest may have moved up to make room for it (21i).
     static func added(_ events: [ScriptEvent], to before: [ScriptEvent]) -> [ScriptEvent] {
         var rest = before
         return events.filter { event in
-            guard let place = rest.firstIndex(of: event) else { return true }
+            guard let place = rest.firstIndex(where: { ($0.start, $0.end, $0.style, $0.text) == (event.start, event.end, event.style, event.text) }) else { return true }
             rest.remove(at: place)
             return false
         }
@@ -64,7 +64,10 @@ struct KaraokeBounceImpactTests {
             #expect(sparks == Bounce.sparks(KaraokeBounceImpact(kind), height: height))
             for event in sparks { #expect(event.isShape && Song.problems(event, end: 400) == [] && PlayerRules.problems(event) == [], "\(kind): \(event)") }
             let text = try #require(before.first { !$0.isShape }).layer, guide = try #require(before.first { $0.isShape }).layer
-            #expect(guide == text + 2 && sparks.allSatisfy { $0.layer == text || $0.layer == text + 1 })
+            #expect(guide == text + 2)
+            // 21i: behind the text, but for the two strokes of a blade that cross it.
+            let front = sparks.filter { $0.layer != KaraokeLayerOrder.particles }
+            #expect(front.count == (kind == .mangaCrossGlint ? 2 * Bounce.landings.count : 0) && front.allSatisfy { $0.layer > KaraokeLayerOrder.particles + 1 }, "\(kind): \(front.map(\.layer))")
             for start in Bounce.landings {
                 let lands = try #require(before.first { $0.isShape && $0.start == start }.flatMap(Bounce.place)), contact = CGPoint(x: lands.x, y: lands.y + 10 * unit)
                 let ways = sparks.filter { $0.start == start }.compactMap(Bounce.place).map { hypot($0.x - contact.x, $0.y - contact.y) / unit }
@@ -297,7 +300,7 @@ struct KaraokeFlutterDropTests {
     }
 
     @Test("Sung letters come off, tumble down to the left and leave pollen that goes out") func scatter() throws {
-        let plain = Song.events(Song.karaoke(animation(KaraokeFlutterDrop())), width: 1_280, height: 720), events = Song.events(Song.karaoke(animation(KaraokeFlutterDrop(scattersSyllables: true))), width: 1_280, height: 720)
+        let events = Song.events(Song.karaoke(animation(KaraokeFlutterDrop(scattersSyllables: true))), width: 1_280, height: 720)
         // The last piece of the way of each letter is down and to the left, turning and fading.
         let falls = events.filter { event in !event.isShape && event.numbers("move").contains { $0[2] < $0[0] - 10 && $0[3] > $0[1] + 10 } && !angles(event).isEmpty && event.text.contains("\\alpha") }
         #expect(falls.map(\.letters).joined() == "soranisakuhana", "\(falls.map(\.letters))")
@@ -305,7 +308,7 @@ struct KaraokeFlutterDropTests {
             let first = try #require(falls.first { $0.letters == letters && $0.start >= Bounce.landings[syllable] })
             #expect(first.start >= Bounce.landings[syllable] + 14, "\(letters) leaves before it was sung")
         }
-        let pollen = Bounce.added(events.filter(\.isShape), to: plain.filter(\.isShape))
+        let pollen = events.filter { $0.isShape && $0.layer == KaraokeLayerOrder.particles }
         #expect(pollen.count >= 14 && pollen.allSatisfy { event in event.text.contains("\\fad(") && event.numbers("move").contains { $0[2] < $0[0] && $0[3] > $0[1] } })
         // With letters that were knocked off already there is nothing to scatter.
         var both = animation(KaraokeFlutterDrop(scattersSyllables: true))
@@ -432,7 +435,7 @@ struct KaraokeImpactPresetTests {
         #expect(Set(presets.compactMap { $0.animation[signature: .rotateDown360]?.option }) == Set(KaraokeSignatureFXKind.rotateDown360.options))
         for name in names + Self.categories.map(\.title) { #expect(OwnedWords.found(in: name) == [], "\(name)") }
         // The pictures of before are not the ones of these effects.
-        #expect(KaraokePreviewSample.version == 24)
+        #expect(KaraokePreviewSample.version == 25)
         // The card of each one shows its impact, also when it waits for held syllables or for the beat.
         for preset in presets {
             var quiet = preset

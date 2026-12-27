@@ -29,7 +29,7 @@ extension KaraokeTransitionPack {
                 let t = 0.76 * Double(i) / Double(n), color = star ? gold : pink
                 draw(tile, color, t, 0.98, CGPoint(x: a.x + dx / 2, y: a.y + dy / 2), hypot(dx, dy) + u, 3 * u,
                      turn: -atan2(dy, dx) * 180 / .pi, blur: 1)
-                draw(glint, white, t, t + 0.76 / Double(n), a, 14 * u, 14 * u, to: b, fade: 0)
+                loose { draw(glint, white, t, t + 0.76 / Double(n), a, 14 * u, 14 * u, to: b, fade: 0) }
             }
         case .grimoire:
             let leaf = "m 0 8 l 79 0 100 18 100 100 80 84 0 91"
@@ -67,7 +67,7 @@ extension KaraokeTransitionPack {
                 let a = Double(i) * .pi / 6
                 let tick = CGPoint(x: mid.x + sin(a) * h * 0.41, y: mid.y - cos(a) * h * 0.41)
                 draw(tile, i == 12 ? white : gold, Double(i - 1) * 0.05, 0.69, tick, 3 * u, h * 0.1, turn: -Double(i) * 30, fade: 0)
-                draw(glint, white, 0.65, 1, tick, h * 0.12, h * 0.12, to: at(sin(a) * 0.55, -cos(a) * 0.68), spin: 94, zoom: 0.2)
+                loose { draw(glint, white, 0.65, 1, tick, h * 0.12, h * 0.12, to: at(sin(a) * 0.55, -cos(a) * 0.68), spin: 94, zoom: 0.2) }
             }
             draw(tile, gold, 0, 0.61, at(0, -0.17), 2 * u, h * 0.34, spin: -360, pivot: mid)
         case .teleportPad:
@@ -121,14 +121,14 @@ extension KaraokeTransitionPack {
             }
         case .threadDescent:
             draw(tile, steel, 0, 0.7, at(0, -1.51), u, h * 1.16, to: at(0, -0.71))
-            draw(glint, white, 0.12, 0.88, at(0, -0.96), h * 0.12, h * 0.12, to: at(0, -0.15), spin: 90)
+            loose { draw(glint, white, 0.12, 0.88, at(0, -0.96), h * 0.12, h * 0.12, to: at(0, -0.15), spin: 90) }
         case .burningPaper:
             for (color, size) in [(ink, 0.1), (red, 0.074), (gold, 0.044)] {
                 draw(IconicShape.brush, color, 0, 1, at(-0.5), h, h * size, to: at(0.5), turn: 90, blur: color == ink ? 0 : 2)
             }
             for i in 0..<16 {
                 let t = Double(i) / 20, x = t - 0.5
-                draw(IconicShape.shard, i.isMultiple(of: 2) ? gold : ink, t, t + 0.27, at(x, sample(i, -0.2, 0.23)), 4 * u, 6 * u, to: at(x + 0.08, -0.54), spin: 196)
+                loose { draw(IconicShape.shard, i.isMultiple(of: 2) ? gold : ink, t, t + 0.27, at(x, sample(i, -0.2, 0.23)), 4 * u, 6 * u, to: at(x + 0.08, -0.54), spin: 196) }
             }
         default: break
         }

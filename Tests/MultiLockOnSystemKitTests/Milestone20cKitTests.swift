@@ -12,8 +12,8 @@ struct Milestone20cKitTests {
             let script = Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf))
             digest.update(data: Data(script.utf8))
         }
-        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
-        #expect(Data(digest.finalize()).base64EncodedString() == "3Q2LyHndMsUUGA/UjQtk5ZHiqGXfAgxPrZaRFBR23vQ=")
+        // Updated in 21h (S-172) for presets with guide trails and in 21i (S-173) for presets with particles; all others remain byte-identical.
+        #expect(Data(digest.finalize()).base64EncodedString() == "fk5aAZQ+Cdhzpc38cBQlXGyoVDWa04jhj6vJb9YDAv0=")
     }
 
     typealias Catalog = KaraokeSearchCatalog

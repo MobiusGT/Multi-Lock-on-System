@@ -23,7 +23,7 @@ extension KaraokeSungFXKind {
             }
             for place in 0..<s.count(3) {
                 let way = Self.direction(118 - Double(place) * 34)
-                p.draw(SungShape.sweat, main, 20 + place * 30..<340 + place * 30, way.x * (half + 2), high + 3, 5, to: (way.x * (half + 18), high + 8 + way.y * 15), opacity: 0.9,
+                p.loose.draw(SungShape.sweat, main, 20 + place * 30..<340 + place * 30, way.x * (half + 2), high + 3, 5, to: (way.x * (half + 18), high + 8 + way.y * 15), opacity: 0.9,
                     angle: (90 - (118 - Double(place) * 34)) * -1, fade: (20, 140), edge: (accent, 0.5), above: true)
             }
         case .angerVeinPop:
@@ -34,7 +34,7 @@ extension KaraokeSungFXKind {
             p.draw(.disc, main, 0..<end, 0, 0, 2 * half + 26, 44, opacity: 0.34, blur: 7, keys: (0..<beats).flatMap { [Key($0 * step..<$0 * step + 60, opacity: 0.5), Key($0 * step + 60..<($0 + 1) * step, opacity: 0.2)] }, fade: (40, 120))
             for place in 0..<s.count(3) {
                 let side = place.isMultiple(of: 2) ? -1.0 : 1, from = 40 + place * 110
-                p.draw(s.pick(SungShape.puffs, place), light, from..<from + 380, side * half * 0.7, high + 4, 8, to: (side * (half + 12), high + 20), opacity: 0.85, blur: 0.6,
+                p.loose.draw(s.pick(SungShape.puffs, place), light, from..<from + 380, side * half * 0.7, high + 4, 8, to: (side * (half + 12), high + 20), opacity: 0.85, blur: 0.6,
                     keys: [Key(from..<from + 380, opacity: 0.1, zoom: 2.1, angle: side * -40)], fade: (20, 160), above: true)
             }
         case .gloomLines:
@@ -55,7 +55,7 @@ extension KaraokeSungFXKind {
                 p.draw(SungShape.pupil, accent, 50..<end, side * apart - look * size * 0.12, y - 2, size * 0.48, to: (side * apart + look * size * 0.22, y - 0.6), way: turn..<turn + 90,
                     keys: blinks, fade: (20, 100), above: true, isUpright: true)
             }
-            for place in 0..<s.count(2) { p.draw(SungShape.sparkle, light, 20..<260, (place == 0 ? -1 : 1) * (half + 8), y + 7, 7, keys: [Key(20..<120, zoom: 1.5, angle: 45), Key(120..<260, zoom: 0.2)], fade: (0, 60), above: true) }
+            for place in 0..<s.count(2) { p.loose.draw(SungShape.sparkle, light, 20..<260, (place == 0 ? -1 : 1) * (half + 8), y + 7, 7, keys: [Key(20..<120, zoom: 1.5, angle: 45), Key(120..<260, zoom: 0.2)], fade: (0, 60), above: true) }
         case .dizzyStars:
             let end = length + 160, around = max(300, min(700, length)), wide = half + 9, y = high + 7
             p.draw(SungShape.swirl, accent, 0..<end, 0, y + 3, 15, 12, opacity: 0.85, keys: [Key(0..<end, angle: -Double(end) * 0.7)], fade: (50, 110), above: true)
@@ -63,9 +63,9 @@ extension KaraokeSungFXKind {
                 for turn in 0..<(length >= 900 ? 2 : 1) {
                     let from = turn * around + place * around / 3, half = around / 2 / 10 * 10, size = 11.0
                     // In front of the head from one side to the other, and back behind it.
-                    p.draw(SungShape.star, main, from..<from + half, -wide, y, size, to: (wide, y),
+                    p.loose.draw(SungShape.star, main, from..<from + half, -wide, y, size, to: (wide, y),
                         keys: [Key(from..<from + half / 2, zoom: 1.25, angle: -90), Key(from + half / 2..<from + half, zoom: 1, angle: -180)], fade: (20, 20), edge: ("#7A4A00", 0.7), above: true)
-                    p.draw(SungShape.star, accent, from + half..<from + 2 * half, wide, y + 4, size * 0.8, to: (-wide, y + 4), opacity: 0.9, keys: [Key(from + half..<from + 2 * half, angle: 160)], fade: (20, 20), edge: ("#7A4A00", 0.6))
+                    p.loose.draw(SungShape.star, accent, from + half..<from + 2 * half, wide, y + 4, size * 0.8, to: (-wide, y + 4), opacity: 0.9, keys: [Key(from + half..<from + 2 * half, angle: 160)], fade: (20, 20), edge: ("#7A4A00", 0.6))
                 }
             }
         case .escapingSoul:
@@ -96,7 +96,7 @@ extension KaraokeSungFXKind {
             }
             for place in 0..<s.count(3) {
                 let way = Self.direction([70.0, 160, 14][place % 3]), from = place * 120
-                p.draw(SungShape.star, light, from..<from + 340, way.x * half, way.y * high, 9, to: (way.x * (half + 28), way.y * (high + 20)),
+                p.loose.draw(SungShape.star, light, from..<from + 340, way.x * half, way.y * high, 9, to: (way.x * (half + 28), way.y * (high + 20)),
                     keys: [Key(from..<from + 340, zoom: 0.6, angle: 200)], fade: (10, 100), edge: ("#7A4A00", 0.6), above: true)
             }
         case .speechBubbles:
@@ -111,12 +111,12 @@ extension KaraokeSungFXKind {
             }
         case .sleepBubble:
             let full = 10 + 14 * min(1, Double(length) / 900), x = half + 2, y = high * 0.5, far = (x: x + full * 0.62, y: y + full * 0.62), grow = max(80, length)
-            p.draw(.disc, main, 0..<grow, x, y, full * 2, to: far, opacity: 0.34, keys: [Key(0..<10, zoom: 0.12), Key(10..<grow, zoom: 1)], fade: (30, 0), above: true)
-            p.draw(SungShape.bubble, light, 0..<grow, x, y, full * 2, to: far, opacity: 0.95, keys: [Key(0..<10, zoom: 0.12), Key(10..<grow, zoom: 1)], fade: (30, 0), above: true, isUpright: true)
-            p.draw(.halo, accent, grow..<grow + 170, far.x, far.y, full * 2, full * 2, opacity: 0.9, keys: [Key(grow..<grow + 170, opacity: 0.05, zoom: 1.35)], fade: (0, 50), above: true)
+            p.loose.draw(.disc, main, 0..<grow, x, y, full * 2, to: far, opacity: 0.34, keys: [Key(0..<10, zoom: 0.12), Key(10..<grow, zoom: 1)], fade: (30, 0), above: true)
+            p.loose.draw(SungShape.bubble, light, 0..<grow, x, y, full * 2, to: far, opacity: 0.95, keys: [Key(0..<10, zoom: 0.12), Key(10..<grow, zoom: 1)], fade: (30, 0), above: true, isUpright: true)
+            p.loose.draw(.halo, accent, grow..<grow + 170, far.x, far.y, full * 2, full * 2, opacity: 0.9, keys: [Key(grow..<grow + 170, opacity: 0.05, zoom: 1.35)], fade: (0, 50), above: true)
             for place in 0..<s.count(5, atLeast: 3) {
                 let way = Self.direction(Double(place) * 72 + s.some("drop", place, -18...18))
-                p.draw(.disc, place.isMultiple(of: 2) ? main : light, grow..<grow + 240, far.x + way.x * full * 0.8, far.y + way.y * full * 0.8, 3.4, 3.4,
+                p.loose.draw(.disc, place.isMultiple(of: 2) ? main : light, grow..<grow + 240, far.x + way.x * full * 0.8, far.y + way.y * full * 0.8, 3.4, 3.4,
                     to: (far.x + way.x * full * 1.7, far.y + way.y * full * 1.5 - 5), opacity: 0.95, keys: [Key(grow..<grow + 240, zoom: 0.5)], fade: (0, 100), edge: (accent, 0.4), above: true)
             }
             for place in 0..<s.count(2) {
@@ -221,7 +221,7 @@ extension KaraokeSungFXKind {
             p.draw(.disc, "#FFFBEA", 0..<length + 60, -half * 0.5, -3, half + 18, high + 16, to: (half * 0.4, 5), opacity: 0.85, blur: 6, keys: [Key(0..<120, zoom: 1.2)], fade: (60, 160))
             for place in 0..<s.count(2) {
                 let way = place == 0 ? -1.0 : 1
-                p.draw(SungShape.petal, "#F08FA6", 40 + place * 120..<760 + place * 120, way * wide * 0.3, tall / 2 + 5, 4, 6, to: (way * wide * 0.3 + 14, -tall / 2 - 4), opacity: 0.9,
+                p.loose.draw(SungShape.petal, "#F08FA6", 40 + place * 120..<760 + place * 120, way * wide * 0.3, tall / 2 + 5, 4, 6, to: (way * wide * 0.3 + 14, -tall / 2 - 4), opacity: 0.9,
                     angle: 20, keys: [Key(40 + place * 120..<760 + place * 120, angle: 230)], fade: (80, 180), above: true, isUpright: true)
             }
         case .patternTiles:
@@ -234,7 +234,7 @@ extension KaraokeSungFXKind {
             }
             for place in 0..<s.count(4) {
                 let x = [-1.0, 1, -1, 1][place % 4] * (1.5 * wide + 2), y = (place < 2 ? 1.0 : -1) * tall / 2
-                p.draw(SungShape.sparkle, "#F6DC8C", 160 + place * 50..<460 + place * 50, x, y, 8,
+                p.loose.draw(SungShape.sparkle, "#F6DC8C", 160 + place * 50..<460 + place * 50, x, y, 8,
                     keys: [Key(160 + place * 50..<280 + place * 50, zoom: 1.6, angle: 45), Key(280 + place * 50..<460 + place * 50, zoom: 0.2)], fade: (10, 60), above: true)
             }
         default: break
@@ -272,11 +272,11 @@ extension KaraokeSungFXKind {
                     keys: [Key(over..<over + 10, zoom: 0.2), Key(over + 10..<over + 100, zoom: 1.35), Key(over + 100..<over + 180, zoom: 1)], fade: (0, 180), edge: (light, 0.8), above: true, isUpright: true)
                 for place in 0..<s.count(3) {
                     let way = Self.direction(40 + Double(place) * 100)
-                    p.draw(SungShape.sparkle, light, over + 60 + place * 40..<over + 380 + place * 40, half + 13 + way.x * 7, y + way.y * 7, 8, to: (half + 13 + way.x * 15, y + way.y * 14),
+                    p.loose.draw(SungShape.sparkle, light, over + 60 + place * 40..<over + 380 + place * 40, half + 13 + way.x * 7, y + way.y * 7, 8, to: (half + 13 + way.x * 15, y + way.y * 14),
                         keys: [Key(over + 60 + place * 40..<over + 380 + place * 40, zoom: 0.3, angle: 90)], fade: (10, 90), above: true)
                 }
             } else {
-                p.draw(SungShape.sparkle, light, over - 40..<over + 220, half + 3, y, 7, keys: [Key(over - 40..<over + 60, zoom: 1.5, angle: 45), Key(over + 60..<over + 220, zoom: 0.2)], fade: (0, 60), above: true)
+                p.loose.draw(SungShape.sparkle, light, over - 40..<over + 220, half + 3, y, 7, keys: [Key(over - 40..<over + 60, zoom: 1.5, angle: 45), Key(over + 60..<over + 220, zoom: 0.2)], fade: (0, 60), above: true)
             }
         case .instantPhoto:
             let end = length + 280, wide = 2 * half + 15, tall = 2 * high + 9, edge = 3.6, tilt = KaraokeLineAnimator.photoTilt(s.index, s.engine), lean = [Key(30..<70, angle: tilt)], photo = SungShape.photo(wide, tall, edge: edge)
@@ -285,7 +285,7 @@ extension KaraokeSungFXKind {
             p.draw(.block, "#FFFFFF", 0..<190, 0, 0, wide + 16, tall + 18, opacity: 0.88, blur: 3, keys: [Key(50..<190, opacity: 0.02, zoom: 1.12)], fade: (0, 30), above: true)
             // The picture develops: light first, then its colors.
             p.draw(.block, light, 60..<max(200, min(560, length + 100)), 0, 0, wide, tall, opacity: 0.5, keys: lean + [Key(60..<max(200, min(560, length + 100)), opacity: 0.02)], fade: (0, 40), above: true)
-            for side in [-1.0, 1] { p.draw(SungShape.sparkle, light, 0..<240, side * (half + 14), high + 8, 14, keys: [Key(0..<70, zoom: 1.7, angle: 45), Key(70..<240, zoom: 0.2, angle: 90)], fade: (0, 60), above: true) }
+            for side in [-1.0, 1] { p.loose.draw(SungShape.sparkle, light, 0..<240, side * (half + 14), high + 8, 14, keys: [Key(0..<70, zoom: 1.7, angle: 45), Key(70..<240, zoom: 0.2, angle: 90)], fade: (0, 60), above: true) }
         default: break
         }
     }

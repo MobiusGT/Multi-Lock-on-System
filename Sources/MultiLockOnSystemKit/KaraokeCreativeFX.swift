@@ -193,24 +193,24 @@ extension KaraokeLineAnimator {
         case .shreds:
             for i in 0..<7 {
                 let shred = s.engine.draw(key: "balloon.shreds", drawings: CreativeShape.shreds, syllable: s.index, particle: i), angle = Double(i) * 0.898 + 0.3, x = cos(angle), y = sin(angle)
-                paint.draw(shred.drawing, ink, pop..<(pop + 340), s.spot(x * wide * 0.4, y * tall * 0.4), 15 * px * shred.scale, 11 * px * shred.scale, to: s.spot(x * (wide * 0.75 + 24 * px * shred.spread), y * tall - 16 * px), above: true,
+                paint.loose.draw(shred.drawing, ink, pop..<(pop + 340), s.spot(x * wide * 0.4, y * tall * 0.4), 15 * px * shred.scale, 11 * px * shred.scale, to: s.spot(x * (wide * 0.75 + 24 * px * shred.spread), y * tall - 16 * px), above: true,
                            tags: "\\frz\(Int(angle * 180 / .pi))", change: "\\frz\(Int(angle * 180 / .pi) + 200)\\fry120", zoom: 0.45, fade: 130)
             }
         case .bubbles:
             for i in 0..<7 {
                 let bubble = s.engine.draw(key: "balloon.bubbles", drawings: ElementalShape.bubbles, syllable: s.index, particle: i), angle = Double(i) * 0.898, x = cos(angle), y = sin(angle), size = (7 + Double(i % 3) * 4) * px
-                paint.draw(bubble.drawing, i.isMultiple(of: 2) ? "#FFFFFF" : ink, pop..<(pop + 420 + i * 20), s.spot(x * wide * 0.35, y * tall * 0.35), size, size, to: s.spot(x * (wide * 0.7 + 14 * px), y * tall * 0.7 + 16 * px), above: true, alpha: "18", zoom: 1.4, fade: 160)
+                paint.loose.draw(bubble.drawing, i.isMultiple(of: 2) ? "#FFFFFF" : ink, pop..<(pop + 420 + i * 20), s.spot(x * wide * 0.35, y * tall * 0.35), size, size, to: s.spot(x * (wide * 0.7 + 14 * px), y * tall * 0.7 + 16 * px), above: true, alpha: "18", zoom: 1.4, fade: 160)
             }
         case .comic:
             for (i, part) in [1.0, 0.72].enumerated() {
-                paint.draw(CreativeShape.spark, i == 0 ? ink : "#FFFFFF", pop..<(pop + 230), s.at(0), wide * part, tall * 1.2 * part, above: i == 1, alpha: i == 0 ? "10" : "38", tags: "\\frz\(card.isMirrored ? 10 : -10)" + (i == 0 ? "\\bord\(Self.pixels(1.4 * px))\\3c&H1A1414&" : ""), zoom: 1.7, fade: 110)
+                paint.loose.draw(CreativeShape.spark, i == 0 ? ink : "#FFFFFF", pop..<(pop + 230), s.at(0), wide * part, tall * 1.2 * part, above: i == 1, alpha: i == 0 ? "10" : "38", tags: "\\frz\(card.isMirrored ? 10 : -10)" + (i == 0 ? "\\bord\(Self.pixels(1.4 * px))\\3c&H1A1414&" : ""), zoom: 1.7, fade: 110)
             }
             for i in 0..<5 {
                 let angle = Double(i) * 1.257 + 0.5, x = cos(angle), y = sin(angle)
-                paint.draw(IconicShape.streak, i.isMultiple(of: 2) ? "#FFE14A" : ink, pop..<(pop + 220), s.spot(x * wide * 0.7, y * tall * 0.7), 16 * px, 4 * px, to: s.spot(x * (wide + 14 * px), y * (tall + 6 * px)), above: true, tags: "\\frz\(Int(angle * 180 / .pi))", zoom: 0.3)
+                paint.loose.draw(IconicShape.streak, i.isMultiple(of: 2) ? "#FFE14A" : ink, pop..<(pop + 220), s.spot(x * wide * 0.7, y * tall * 0.7), 16 * px, 4 * px, to: s.spot(x * (wide + 14 * px), y * (tall + 6 * px)), above: true, tags: "\\frz\(Int(angle * 180 / .pi))", zoom: 0.3)
             }
         }
-        paint.draw(IconicShape.ring, "#FFFFFF", pop..<(pop + 170), s.at(0), wide * 1.2, tall * 1.2, above: true, alpha: "38", blur: 0.8, change: "\\1a&HFF&", zoom: 1.5, fade: 80)
+        paint.loose.draw(IconicShape.ring, "#FFFFFF", pop..<(pop + 170), s.at(0), wide * 1.2, tall * 1.2, above: true, alpha: "38", blur: 0.8, change: "\\1a&HFF&", zoom: 1.5, fade: 80)
         paint.draw(CreativeShape.knot, ink, air, s.spot(0, -0.52 * tall - 3 * px), 8 * px, 7 * px, to: s.spot(0, -0.52 * tall * peak - 3 * px), alpha: "20", fade: 0)
         paint.draw(CreativeShape.string, "#FFFFFF", air, s.spot(0, -0.52 * tall - 5 * px), 7 * px, 26 * px, to: s.spot(0, -0.52 * tall * peak - 5 * px), alpha: "40", tags: "\\t(0,\(breath / 2),\\frz8)\\t(\(breath / 2),\(breath),\\frz-8)", fade: 0, anchor: isVertical ? 5 : 8)
     }
@@ -225,11 +225,11 @@ extension KaraokeLineAnimator {
         for side in [-1.0, 1] {
             // The caps of the tube, and the arcs that start it.
             paint.draw(IconicShape.tile, "#39404E", lives, s.spot(side * (s.half + 5 * px), -15 * px), 5 * px, 8 * px, tags: "\\bord\(Self.pixels(0.6 * px))\\3c&HA59A8E&", fade: 160)
-            paint.draw(ElementalShape.sparks[(s.index + (side > 0 ? 1 : 0)) % 4], "#FFFFFF", s.time(0, at(0.7)), s.spot(side * (s.half - 4 * px), -14 * px), 16 * px, 9 * px, above: true, blur: 0.6, tags: "\\t(20,30,\\1a&HC0&)\\t(50,60,\\1a&H00&)", fade: 20)
+            paint.loose.draw(ElementalShape.sparks[(s.index + (side > 0 ? 1 : 0)) % 4], "#FFFFFF", s.time(0, at(0.7)), s.spot(side * (s.half - 4 * px), -14 * px), 16 * px, 9 * px, above: true, blur: 0.6, tags: "\\t(20,30,\\1a&HC0&)\\t(50,60,\\1a&H00&)", fade: 20)
         }
         for i in 0..<5 {
             let side = Double(i) - 2
-            paint.draw(IconicShape.glint, i.isMultiple(of: 2) ? "#FFFFFF" : ink, s.time(at(0.6) + i * 14, 300), s.spot(side * s.half * 0.4, 0), 6 * px, 6 * px, to: s.spot(side * (s.half * 0.5 + 9 * px), (abs(side) * -14 + 34) * px), above: true, blur: 0.4, zoom: 0.2)
+            paint.loose.draw(IconicShape.glint, i.isMultiple(of: 2) ? "#FFFFFF" : ink, s.time(at(0.6) + i * 14, 300), s.spot(side * s.half * 0.4, 0), 6 * px, 6 * px, to: s.spot(side * (s.half * 0.5 + 9 * px), (abs(side) * -14 + 34) * px), above: true, blur: 0.4, zoom: 0.2)
         }
     }
 
@@ -246,7 +246,7 @@ extension KaraokeLineAnimator {
         paint.draw(IconicShape.glint, "#FFFBE6", s.time(0, trace), s.spot(-s.half, 2 * px), 17 * px, 17 * px, to: s.spot(s.half, -3 * px), above: true, blur: 1, change: "\\frz90", fade: 90)
         for i in 0..<5 {
             let along = s.some("kintsugi.dust", i, -1, 1) * s.half
-            paint.draw(IconicShape.disc, i.isMultiple(of: 2) ? gold : "#FFF0B8", s.time(40 + i * trace / 6, 420), s.spot(along, -4 * px), 3 * px, 3 * px, to: s.spot(along + s.some("kintsugi.blow", i, -14, 14) * px, 26 * px), above: true, blur: 0.4, zoom: 0.3, fade: 160)
+            paint.loose.draw(IconicShape.disc, i.isMultiple(of: 2) ? gold : "#FFF0B8", s.time(40 + i * trace / 6, 420), s.spot(along, -4 * px), 3 * px, 3 * px, to: s.spot(along + s.some("kintsugi.blow", i, -14, 14) * px, 26 * px), above: true, blur: 0.4, zoom: 0.3, fade: 160)
         }
         paint.draw(IconicShape.disc, gold, life, s.at(0, -2), 2.3 * s.half, 34 * px, alpha: "C8", blur: 8, fade: 200)
     }
@@ -274,7 +274,7 @@ extension KaraokeLineAnimator {
         for i in 0..<6 {
             // Stars that belong to no picture.
             let spot = s.spot(s.some("constellation.along", i, -1.3, 1.3) * s.half, s.some("constellation.away", i, 16, 46) * (i.isMultiple(of: 2) ? 1 : -1) * px), tiny = s.some("constellation.size", i, 3, 7) * px
-            paint.draw(CreativeShape.stars[i % 3], i % 3 == 0 ? s.inks[1] : s.inks[0], s.time(i * 40, 620), spot, tiny, tiny, alpha: "28", blur: 0.3, tags: "\\t(0,150,\\1a&HA0&)\\t(150,300,\\1a&H10&)\\t(300,460,\\1a&HB0&)", change: "\\frz40", fade: 150)
+            paint.loose.draw(CreativeShape.stars[i % 3], i % 3 == 0 ? s.inks[1] : s.inks[0], s.time(i * 40, 620), spot, tiny, tiny, alpha: "28", blur: 0.3, tags: "\\t(0,150,\\1a&HA0&)\\t(150,300,\\1a&H10&)\\t(300,460,\\1a&HB0&)", change: "\\frz40", fade: 150)
         }
     }
 
@@ -325,7 +325,7 @@ extension KaraokeLineAnimator {
         paint.draw(IconicShape.tile, ink, s.time(0, s.length + 260), s.at(0), whole.0 + 10 * px, whole.1 + 4 * px, alpha: "B8", blur: 9, fade: 200)
         for i in 0..<6 {
             let along = (Double(i) / 5 - 0.5) * 2 * s.half, bit = s.some("terminal.bits", i, 2.4, 5) * px
-            paint.draw(IconicShape.tile, i % 3 == 0 ? "#FFFFFF" : ink, s.time(i * 25, 260), s.spot(along, (i.isMultiple(of: 2) ? 20 : -20) * px), bit, bit, to: s.spot(along, (i.isMultiple(of: 2) ? 38 : -34) * px), above: true, alpha: "20", fade: 90)
+            paint.loose.draw(IconicShape.tile, i % 3 == 0 ? "#FFFFFF" : ink, s.time(i * 25, 260), s.spot(along, (i.isMultiple(of: 2) ? 20 : -20) * px), bit, bit, to: s.spot(along, (i.isMultiple(of: 2) ? 38 : -34) * px), above: true, alpha: "20", fade: 90)
         }
     }
 
@@ -336,8 +336,8 @@ extension KaraokeLineAnimator {
             let wide = [10.0, 7.5, 6][i] * px * card.scale, tall = wide * 1.5, late = [0, 70, 130][i], breaks = late + hangs, deep = foot - tall * 0.9
             // It grows on the lower edge of the letters, gets a neck, and lets go.
             paint.draw(card.drawing, silver, s.time(late, hangs), s.spot(along, foot), wide * 0.5, 2 * px, to: s.spot(along, foot - 3 * px), above: true, tags: "\\bord\(Self.pixels(0.5 * px))\\3c&H5B5048&\\t(0,\(hangs),1.8,\\fscx\(Self.pixels(wide))\\fscy\(Self.pixels(tall * 1.35)))", fade: 0, anchor: isVertical ? 5 : 8)
-            paint.draw(card.drawing, silver, s.time(breaks, 340), s.spot(along, deep), wide, tall, to: s.spot(along, deep - 62 * px), above: true, tags: "\\bord\(Self.pixels(0.5 * px))\\3c&H5B5048&", change: "\\fscx\(Self.pixels(wide * 0.8))\\fscy\(Self.pixels(tall * 1.2))", fade: 90)
-            paint.draw(IconicShape.disc, shine, s.time(breaks, 340), s.spot(along - wide * 0.16, deep - tall * 0.12), wide * 0.26, tall * 0.26, to: s.spot(along - wide * 0.16, deep - 62 * px), above: true, blur: 0.3, fade: 90)
+            paint.loose.draw(card.drawing, silver, s.time(breaks, 340), s.spot(along, deep), wide, tall, to: s.spot(along, deep - 62 * px), above: true, tags: "\\bord\(Self.pixels(0.5 * px))\\3c&H5B5048&", change: "\\fscx\(Self.pixels(wide * 0.8))\\fscy\(Self.pixels(tall * 1.2))", fade: 90)
+            paint.loose.draw(IconicShape.disc, shine, s.time(breaks, 340), s.spot(along - wide * 0.16, deep - tall * 0.12), wide * 0.26, tall * 0.26, to: s.spot(along - wide * 0.16, deep - 62 * px), above: true, blur: 0.3, fade: 90)
         }
         paint.draw(IconicShape.streak, shine, s.time(0, max(200, s.length)), s.spot(-0.7 * s.half, 9 * px), s.half * 0.7, 3.4 * px, to: s.spot(0.7 * s.half, 9 * px), above: true, alpha: "40", blur: 1, fade: 120)
         paint.draw(IconicShape.ring, silver, s.time(hangs + 330, 360), s.spot(s.half * 0.1, foot - 76 * px), 9 * px, 3 * px, above: true, alpha: "20", change: "\\1a&HFF&", zoom: 4, fade: 140)
@@ -348,7 +348,7 @@ extension KaraokeLineAnimator {
         let px = s.px, ink = s.inks[0], span = min(max(s.length, 220), 420), lands = span * 74 / 100, edge = "\\bord\(Self.pixels(1.3 * px))\\3c&H1C1A18&"
         for i in 0..<4 {
             let puff = s.engine.draw(key: "march.puffs", drawings: CreativeShape.puffs, maxTilt: 10, syllable: s.index, particle: i), side = i.isMultiple(of: 2) ? 1.0 : -1, size = (i < 2 ? 15.0 : 10) * px * puff.scale
-            paint.draw(puff.drawing, ink, s.time(i < 2 ? lands : lands + 30, 300), s.spot(side * s.half * 0.7, -19 * px), size, size * 0.8, to: s.spot(side * (s.half + (i < 2 ? 22 : 10) * px * puff.spread), (i < 2 ? -17 : -6) * px), above: true, tags: edge + puff.turn, zoom: 1.35, fade: 130)
+            paint.loose.draw(puff.drawing, ink, s.time(i < 2 ? lands : lands + 30, 300), s.spot(side * s.half * 0.7, -19 * px), size, size * 0.8, to: s.spot(side * (s.half + (i < 2 ? 22 : 10) * px * puff.spread), (i < 2 ? -17 : -6) * px), above: true, tags: edge + puff.turn, zoom: 1.35, fade: 130)
         }
         paint.draw(IconicShape.disc, "#1C1A18", s.time(0, span + 80), s.at(0, -23), 1.9 * s.half, 7 * px, alpha: "78", blur: 1.6, tags: "\\t(0,\(span * 46 / 100),\\fscx\(Self.pixels(1.1 * s.half))\\1a&HA8&)\\t(\(span * 46 / 100),\(lands),\\fscx\(Self.pixels(2.1 * s.half))\\1a&H68&)", fade: 90)
         for side in [-1.0, 1] {
@@ -357,7 +357,7 @@ extension KaraokeLineAnimator {
             paint.draw(IconicShape.streak, ink, s.time(lands, 180), s.spot(side * (s.half + 6 * px), 8 * px), 12 * px, 4 * px, to: s.spot(side * (s.half + 18 * px), 15 * px), above: true, tags: edge + "\\frz\(side > 0 ? 30 : 150)", zoom: 0.4)
         }
         for i in 0..<2 {
-            paint.draw(CreativeShape.stars[(s.index + i) % 3], "#FFD84A", s.time(lands + i * 40, 280), s.at(Double(i * 20 - 10), 24), 5 * px, 5 * px, to: s.at(Double(i * 36 - 18), 38), above: true, tags: edge, change: "\\frz120", zoom: 2.2, fade: 110)
+            paint.loose.draw(CreativeShape.stars[(s.index + i) % 3], "#FFD84A", s.time(lands + i * 40, 280), s.at(Double(i * 20 - 10), 24), 5 * px, 5 * px, to: s.at(Double(i * 36 - 18), 38), above: true, tags: edge, change: "\\frz120", zoom: 2.2, fade: 110)
         }
     }
 }

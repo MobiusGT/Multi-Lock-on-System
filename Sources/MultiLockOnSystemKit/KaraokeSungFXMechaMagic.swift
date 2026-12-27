@@ -9,10 +9,10 @@ extension KaraokeSungFXKind {
         switch self {
         case .intuitionFlash:
             p.draw(SungShape.bolt, main, -40..<180, -w, h, 28, 7, to: (w + 23, h + 4), blur: 1.2)
-            p.draw(SungShape.sparkle, light, -20..<230, -w, h, 11, 19, to: (w + 18, h + 4), way: -20..<100,
+            p.loose.draw(SungShape.sparkle, light, -20..<230, -w, h, 11, 19, to: (w + 18, h + 4), way: -20..<100,
                    keys: [Key(0..<90, zoom: 2.1), Key(90..<220, zoom: 0.14, angle: 55)], edge: (main, 0.8), above: true)
         case .fallingSeedBurst:
-            p.draw(SungShape.petal, accent, -200..<60, 0, h + 46, 12, 19, to: (0, h), way: -200..<20, blur: 0.6, edge: (light, 1))
+            p.loose.draw(SungShape.petal, accent, -200..<60, 0, h + 46, 12, 19, to: (0, h), way: -200..<20, blur: 0.6, edge: (light, 1))
             for side in [-1.0, 1] {
                 p.draw(SungShape.crescent, main, 20..<340, 0, h, 6, 14, to: (side * 24, h + 13), keys: [Key(20..<340, angle: side * 165)])
             }
@@ -61,7 +61,7 @@ extension KaraokeSungFXKind {
                    keys: [Key(-s.start..<s.lineEnd - s.start, hex: accent, zoom: 1.35)])
             for i in 0..<min(6, s.count(3)) {
                 let x = s.some("fog", i, -w...w)
-                p.draw(s.pick(SungShape.puffs, i), accent, i * 30..<end + 520, x, -h, 36, to: (x + 14, h), opacity: 0.39, blur: 4)
+                p.loose.draw(s.pick(SungShape.puffs, i), accent, i * 30..<end + 520, x, -h, 36, to: (x + 14, h), opacity: 0.39, blur: 4)
             }
         case .dataReskin:
             p.draw(SungShape.mesh, main, 0..<end + 100, 0, 0, 2 * w + 10, 38, keys: [Key(0..<end, hex: accent, tilt: .by(0, 75))], above: true)
@@ -72,9 +72,9 @@ extension KaraokeSungFXKind {
             }
         case .cartridgeLoad:
             guard s.isHeld || s.isLoud else { return }
-            p.draw(SungShape.casing, main, 0..<460, w, h, 21, 9, to: (w + 36, h + 26), angle: 14, keys: [Key(0..<460, angle: 510)], edge: (accent, 0.8))
-            p.draw(s.pick(SungShape.puffs), light, 0..<260, w, h, 12, to: (w + 6, h + 11), opacity: 0.7, blur: 1, keys: [Key(0..<260, zoom: 2)])
-            p.draw(SungShape.sparkle, light, 0..<150, w, h, 19, above: true)
+            p.loose.draw(SungShape.casing, main, 0..<460, w, h, 21, 9, to: (w + 36, h + 26), angle: 14, keys: [Key(0..<460, angle: 510)], edge: (accent, 0.8))
+            p.loose.draw(s.pick(SungShape.puffs), light, 0..<260, w, h, 12, to: (w + 6, h + 11), opacity: 0.7, blur: 1, keys: [Key(0..<260, zoom: 2)])
+            p.loose.draw(SungShape.sparkle, light, 0..<150, w, h, 19, above: true)
         case .thrownRose:
             let t = min(140, end - 30)
             p.draw(SungShape.thorns, accent, -90..<end + 170, -w - 60, h + 52, 42, to: (-6, 5), way: -90..<t, angle: -54)
@@ -82,7 +82,7 @@ extension KaraokeSungFXKind {
             p.draw(SungShape.roseHeart, light, t..<end + 170, w, 0, 12, above: true)
             for i in 0..<5 {
                 let d = Double(i) * 10, start = -80 + i * 30
-                p.draw(SungShape.sparkle, light, start..<start + 200, -w - 40 + d, h + 34 - d, 8, keys: [Key(start..<start + 200, zoom: 0.15, angle: 80)])
+                p.loose.draw(SungShape.sparkle, light, start..<start + 200, -w - 40 + d, h + 34 - d, 8, keys: [Key(start..<start + 200, zoom: 0.15, angle: 80)])
             }
         case .sixteenHitFlurry:
             // Eight moving pairs give sixteen individual strokes without borrowing another syllable's shapes.
@@ -95,7 +95,7 @@ extension KaraokeSungFXKind {
         case .returnPoint:
             guard s.index == 0 else { return }
             p.draw(SungShape.groundCracks, main, -130..<210, 0, 0, 2 * w + 36, 54, keys: [Key(50..<210, zoom: 0.05)], above: true)
-            p.draw(s.pick(SungShape.puffs), accent, 50..<540, 0, 0, 48, opacity: 0.68, blur: 4, keys: [Key(50..<540, zoom: 2.1)])
+            p.loose.draw(s.pick(SungShape.puffs), accent, 50..<540, 0, 0, 48, opacity: 0.68, blur: 4, keys: [Key(50..<540, zoom: 2.1)])
             p.pulse(light, at: 110, radius: 44)
         default: break
         }
