@@ -10,6 +10,7 @@ struct KaraokeStageTools: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let loop: KaraokeDesignLoop
+    let compact: Bool
     @Binding var animationName: String
     /// Changing this resets the design preview zoom cleanly (e.g., on song or cue switch).
     var zoomResetID: AnyHashable? = nil
@@ -23,7 +24,7 @@ struct KaraokeStageTools: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .help("Your design over and over. Pinch or scroll to zoom, drag to pan")
             KaraokeQuickControls(choice: choice, name: $animationName, keep: keep, customize: customize)
-            KaraokeLineRibbon()
+            if !compact { KaraokeLineRibbon() }
         }
         .onChange(of: scene, initial: true) { loop.show(scene) }
         .onDisappear { loop.stop() }
@@ -308,76 +309,6 @@ nonisolated struct WeightedRow: Layout {
             let width = all > 0 ? room * view[Weight.self] / all : 0
             view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
             x += width + spacing
-        }
-    }
-}
-
-// MARK: - A stage that stays in sight
-
-/// Whether the stage stays at the top while the page scrolls, and how tall it is. The page only follows the first one of them.
-@MainActor
-@Observable
-final class KaraokeStagePin {
-    /// What has to be left for the page below the stage.
-    static let roomBelow: CGFloat = 320
-
-    private(set) var isPinned = false
-    /// Of the stage. The rows of **Customize** come to rest below it.
-    private(set) var height: CGFloat = 0
-    @ObservationIgnored private var viewport: CGFloat = 0
-
-    func measure(stage: CGFloat? = nil, viewport: CGFloat? = nil) {
-        if let stage, stage != height { height = stage }
-        if let viewport { self.viewport = viewport }
-        let new = height > 0 && self.viewport >= height + Self.roomBelow
-        if new != isPinned { isPinned = new }
-    }
-
-    /// Where a row comes to rest after a jump, as a part of the page: below the stage, or in the middle.
-    var restingPlace: UnitPoint {
-        guard isPinned, viewport > 0 else { return .center }
-        return UnitPoint(x: 0.5, y: (height + (viewport - height) / 2) / viewport)
-    }
-}
-
-/// Keeps a view at the top of its scroll view, over what scrolls below it. It is the same view all the time, so its video stays.
-struct KaraokeStagePinning: ViewModifier {
-    let pin: KaraokeStagePin
-
-    func body(content: Content) -> some View {
-        let isPinned = pin.isPinned
-        content
-            .background {
-                Surface.canvas
-                    .padding(.horizontal, -Space.margin)
-                    .padding(.vertical, -Space.sm)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { pin.measure(stage: $0) }
-            .visualEffect { content, proxy in
-                content.offset(y: isPinned ? max(0, Space.sm - proxy.frame(in: .scrollView).minY) : 0) // grid: ok follows the scroll position
-            }
-            .zIndex(1)
-    }
-}
-
-/// A place to jump to that is above its view by as much as the stage covers, so the view comes to rest right below the stage.
-struct KaraokeJumpAnchor: ViewModifier {
-    struct ID: Hashable {
-        let target: AnyHashable
-        init(_ target: some Hashable) { self.target = AnyHashable(target) }
-    }
-
-    @Environment(KaraokeStagePin.self) private var pin: KaraokeStagePin?
-    let target: AnyHashable
-
-    init(id: some Hashable) { target = AnyHashable(id) }
-
-    func body(content: Content) -> some View {
-        content.background(alignment: .top) {
-            Color.clear
-                .frame(height: pin.map { $0.isPinned ? $0.height + Space.lg : 1 } ?? 1)
-                .alignmentGuide(.top) { $0[.bottom] }
-                .id(ID(target))
         }
     }
 }

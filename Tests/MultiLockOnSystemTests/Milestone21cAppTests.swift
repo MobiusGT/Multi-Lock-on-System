@@ -30,7 +30,7 @@ struct Milestone21cPlaybackTests {
         let page = try page(isPlaying: isPlaying), model = page.model, player = model.karaokePreviewPlayer, gallery = model.subReviewTools.animations.gallery
         defer { page.close() }
         func check(_ what: Comment) { #expect(player.isPlaying == isPlaying && player.currentPlayheadMs() == 11_500 && !player.abLoopEnabled, what) }
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.search = "Pop & Hop"
         try await page.press("Pop & Hop") { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation }
         check("A preset")
@@ -225,7 +225,7 @@ struct Milestone21cClearTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model, gallery = model.subReviewTools.animations.gallery
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_500))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.search = "Pop & Hop"
         let undo = try #require(page.window.undoManager)
         undo.groupsByEvent = false

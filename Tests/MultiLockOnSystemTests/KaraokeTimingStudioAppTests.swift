@@ -350,6 +350,7 @@ struct KaraokeTimingStripTests {
         model.karaokeSound.choices = .init(showsBeats: true, showsPitch: true)
         model.karaokeBeatGrid = KaraokeBeatGrid(bpm: 120, offsetMs: 100, subdivision: 2)
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
+        try await page.selectKaraoke(.lines)
         try await page.wait("The strip with its syllables") { !page.buttons("Tap Timing").isEmpty && !page.buttons("Play ki").isEmpty && !page.buttons("Detect Tempo").isEmpty }
         try await page.wait("The notes") { page.describes("0 to 8 kilohertz, notes from A3 to A3") || Store.isOverridden }
         try await page.settle()
@@ -381,7 +382,7 @@ struct KaraokeTimingStripTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model, gallery = model.subReviewTools.animations.gallery
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_000))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.page = .customize
         model.karaokeAnimationChoice.animation = KaraokeAnimation(beats: [.pop: KaraokeEffectAmount()])
         try await page.press("Follow the Sound · Off") { !page.buttons("Effects Follow the Voice or the Beat", role: .checkBox).isEmpty }

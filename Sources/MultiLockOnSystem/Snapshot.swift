@@ -225,7 +225,8 @@ enum Snapshot {
                 }
                 if measuresScrolling, mode == modes.first {
                     resize()
-                    await measureSTTScroll(model: model)
+                    if only?.contains("stt-scroll") == true { await measureSTTScroll(model: model) }
+                    if only?.contains("karaoke-scroll") == true { await measureKaraokeScroll(model: model) }
                 }
                 if only?.contains("season-matrix") == true {
                     resize()

@@ -128,7 +128,7 @@ struct Milestone20eAppTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
         try await page.press("Line Scene · None") { model.subReviewTools.animations.gallery.effects.isOpen(.part(.scene)) }
         #expect(!page.describes("Line Scene Density") && page.buttons("Foreground Accents", role: .checkBox).isEmpty)

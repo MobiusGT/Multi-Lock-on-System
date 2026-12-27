@@ -439,6 +439,12 @@ final class KaraokeEffectBrowser {
         KaraokeSearchIndex(entries)
     }
 
+    // Keep unfinished tab searches when the Style section leaves the view hierarchy.
+    var iconSearch = ""
+    var trailSearch = ""
+    var sungSearch = ""
+    var transitionSearch = ""
+
     var search = "" {
         didSet {
             guard search != oldValue else { return }

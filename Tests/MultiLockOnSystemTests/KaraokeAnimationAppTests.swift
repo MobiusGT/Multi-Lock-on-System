@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import MultiLockOnSystemKit
 import PsychoFrame
@@ -271,8 +272,32 @@ struct KaraokeAnimationVideoTests {
         player.seek(toMs: 2_000)
         try await page.wait("Romaji and Japanese") { rects() == 2 }
 
+        // 21d: the single live PsychoFrame surface stays mounted with the same paused frame.
+        func viewports() -> [NSView] {
+            func attached(in view: NSView) -> [NSView] {
+                let here = view.layer?.sublayers?.contains(where: { $0 is AVSampleBufferDisplayLayer }) == true ? [view] : []
+                return here + view.subviews.flatMap(attached)
+            }
+            return page.window.contentView.map(attached) ?? []
+        }
+        func displayLayers() -> [AVSampleBufferDisplayLayer] {
+            func collect(in layer: CALayer) -> [AVSampleBufferDisplayLayer] {
+                let here = (layer as? AVSampleBufferDisplayLayer).map { [$0] } ?? []
+                return here + (layer.sublayers ?? []).flatMap(collect)
+            }
+            return page.window.contentView?.layer.map(collect) ?? []
+        }
+        try await page.wait("Live display attached") { viewports().count == 1 && displayLayers().count == 1 }
+        let viewport = try #require(viewports().first)
+        let displayLayer = try #require(displayLayers().first)
+        #expect(viewport !== page.window.contentView, "Inspection reaches the player viewport rather than the hosting root")
+        try await page.selectKaraoke(.lines) { page.describes("Timeline") }
+        #expect(viewports() == [viewport] && displayLayers() == [displayLayer] && !player.isLoadingMedia && abs(player.currentPlayheadMs() - 2_000) <= 2)
+        try await page.selectKaraoke(.lyrics) { page.describes("Japanese Lyrics") }
+        #expect(viewports() == [viewport] && displayLayers() == [displayLayer] && !player.isLoadingMedia && abs(player.currentPlayheadMs() - 2_000) <= 2)
         model.subReviewTools.animations.gallery.search = "Pop & Hop"
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
+        #expect(viewports() == [viewport] && displayLayers() == [displayLayer] && !player.isLoadingMedia && abs(player.currentPlayheadMs() - 2_000) <= 2)
         shoot(page.window.contentView, "animation-page")
         try await page.press("Pop & Hop") { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation }
         try await page.wait("A picture for each syllable") { rects() == 4 && model.karaokePreviewScript.contains(#"\an5"#) }
@@ -297,7 +322,7 @@ struct KaraokeAnimationVideoTests {
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_400))
         let gallery = model.subReviewTools.animations.gallery
         gallery.page = .customize
-        try await page.press("Animations · None") { !page.buttons("Current Settings").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Current Settings").isEmpty }
         await gallery.effects.prepare()
         func animation() -> KaraokeAnimation { model.karaokeRenderConfig.animation }
         // A line effect has two results with the same title. VoiceOver distinguishes them by side.

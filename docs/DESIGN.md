@@ -23,6 +23,18 @@ Six top-level sidebar pages (single level, no deep nesting):
 
 Every sidebar page sets `.navigationTitle` to the page/job name (never the app name) and always supplies a `.navigationSubtitle` (so toolbar height never jumps).
 
+### Karaoke (⌘9)
+
+The video and **Design Preview** stay above the section picker. A short window uses a compact strip with Quick Presets and **Customize** beside the video. The larger stage adds the syllable ribbon and resize handles. Resizing the window preserves the preferred video height.
+
+Each window remembers its section. Each section scrolls vertically as one page.
+
+- **Lyrics** brings together cue import, lyrics, translation, the song span, cut mode and Theme Signatures.
+- **Style** opens with Animations. The Library and Customize grids grow with their contents. Short windows put the preset filters behind **Filters**. Collapse Animations to reach Fonts & Rendering and Song Blocks directly.
+- **Lines** shows the timeline, timing warnings, left-out lines and the line list with its timing tools.
+
+Search results and **Customize This Preset** open Style before scrolling to the controls. The timing studio goes to Lines for a document line and Style for a Song Block. The player keeps its viewport and playback position throughout.
+
 ### Toolbar Layout (≤ 3 groups, column-aligned)
 - **Sidebar column:** System sidebar toggle only.
 - **Detail column:**

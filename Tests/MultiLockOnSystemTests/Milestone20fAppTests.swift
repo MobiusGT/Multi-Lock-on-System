@@ -137,7 +137,7 @@ struct Milestone20fAppTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
         try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Between Two Lines") }
         model.karaokeAnimationChoice.animation.lineTransition = .init(handoff: .purifyingArrow)

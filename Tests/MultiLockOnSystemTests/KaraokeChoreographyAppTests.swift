@@ -306,7 +306,7 @@ struct KaraokeChoreographyUITests {
         defer { page.close() }
         func choreography() -> KaraokeLineChoreography? { model.karaokeRenderConfig.animation.choreography }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.page = .customize
         try await page.press("Whole Line · None") { !page.buttons("Move the Whole Line", role: .checkBox).isEmpty }
         #expect(!page.describes("Whole Line Lead-In"))
@@ -337,7 +337,7 @@ struct KaraokeChoreographyUITests {
         let page = try Page(lines: 1, mode: .compact), model = page.model, shelf = model.subReviewTools.animations
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_500))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         try check(page, "Favorites")
         try await page.wait("Empty favorites") { page.describes("No favorites yet. Point at a preset and click its star.") }
         shelf.gallery.filter = .category(.magicalGirl)

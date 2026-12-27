@@ -13,8 +13,10 @@ struct KaraokeAnimationLibraryView: View {
     @Binding var name: String
     /// 19d-3b: nil where lines cannot become a Song Block.
     var template: Binding<KaraokeTemplatePreset?>?
-    /// Of the cards. Nil takes all the room there is.
-    var cardsHeight: CGFloat?
+    /// The Style section scrolls its whole contents. Sheets scroll just the gallery.
+    var inPage = false
+    var compact = false
+    @State private var showsFilters = false
     /// After each change, with what was there before.
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
 
@@ -43,32 +45,33 @@ struct KaraokeAnimationLibraryView: View {
             switch gallery.page {
             case .library:
                 HStack(alignment: .top, spacing: Space.sm) {
-                    VStack(alignment: .leading, spacing: Space.sm) { KaraokeGalleryFilters(gallery: gallery) }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if compact {
+                        Button("Filters", systemImage: "line.3.horizontal.decrease") { showsFilters = true }
+                            .controlSize(.small)
+                            .help("Filter presets by theme, mood, favorites or category")
+                            .popover(isPresented: $showsFilters) {
+                                VStack(alignment: .leading, spacing: Space.sm) { KaraokeGalleryFilters(gallery: gallery) }
+                                    .padding(Space.lg)
+                                    .frame(width: LayoutMetric.sheetRegular)
+                            }
+                        Spacer(minLength: 0)
+                    } else {
+                        VStack(alignment: .leading, spacing: Space.sm) { KaraokeGalleryFilters(gallery: gallery) }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     // 20n-QA2: the chosen preset with all of its settings.
                     KaraokeCustomizeButton(hasPreset: !choice.animation.isEmpty) { gallery.page = .customize }
                         .controlSize(.small)
                 }
                 .task(id: shelf.saved) { await gallery.prepare(shelf) }
                 scrolling { KaraokePresetCards(choice: $choice, name: $name, isChosen: template?.wrappedValue == nil, template: template, settle: settle) }
-                    .frame(height: cardsHeight)
             case .customize:
-                let maxGallery = cardsHeight.map { $0 + LayoutMetric.iconPreviewHeight }
-                let effects = KaraokeAnimationEffects(
-                    choice: $choice,
-                    browser: gallery.effects,
-                    maxGalleryHeight: maxGallery,
-                    settle: settle
-                )
-                Group {
-                    if cardsHeight == nil { scrolling { effects } } else { effects }
-                }
+                scrolling { KaraokeAnimationEffects(choice: $choice, browser: gallery.effects, settle: settle) }
             }
         }
-        .onChange(of: gallery.page, initial: true) { _, page in
-            guard page == .customize else { return }
-            // The slots that the preset uses are open. On a page that scrolls already, all of them start closed without a preset.
-            if cardsHeight == nil || !choice.animation.isEmpty { gallery.effects.open(for: choice) } else { gallery.effects.close() }
+        // Returning to Style keeps the selected tab and any unfinished search.
+        .onChange(of: gallery.page, initial: !inPage) { _, page in
+            if page == .customize { gallery.effects.open(for: choice) }
         }
         // 19j: any other file goes where the rest of the window would take it.
         .dropDestination(for: URL.self) { urls, _ in
@@ -97,17 +100,20 @@ struct KaraokeAnimationLibraryView: View {
         if choice != before { settle(before) }
     }
 
+    @ViewBuilder
     private func scrolling(@ViewBuilder _ content: () -> some View) -> some View {
-        ScrollView {
+        if inPage {
             content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // The bar of a scroll view that always shows one must not cover the numbers.
-                .padding(.trailing, Space.md)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .onScrollPhaseChange { _, phase in
-            let gallery = model.subReviewTools.animations.gallery
-            if gallery.isScrolling != phase.isScrolling { gallery.isScrolling = phase.isScrolling }
+        } else {
+            ScrollView {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, Space.md)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollPhaseChange { _, phase in
+                model.subReviewTools.animations.gallery.isScrolling = phase.isScrolling
+            }
         }
     }
 }

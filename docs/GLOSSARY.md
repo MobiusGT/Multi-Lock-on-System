@@ -56,8 +56,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
-| Design Preview | The loop at the top of the Karaoke page that shows the effects and colors of now on the chosen line, over and over | Live Preview, Demo |
-| Customize This Preset | Opens **Customize** with every setting of the chosen preset: colors, fill, guide, effects, transitions and scene. **Edit Effects** does it for a saved preset | Edit Preset, Fork |
+| Lyrics, Style, Lines | The three sections below the Karaoke stage. Enter words in **Lyrics**, choose effects and edit Song Blocks in **Style**, and adjust timing in **Lines** | Pages, Modes |
+| Design Preview | The loop beside the video that shows the selected line with its current effects and colors. It stays in sight as you scroll or change sections | Live Preview, Demo |
+| Customize This Preset | Opens **Customize** in **Style** with every setting of the chosen preset: colors, fill, guide, effects, transitions and scene. **Edit Effects** does it for a saved preset | Edit Preset, Fork |
 | Import from OP/ED Karaoke Cues | Take the lyrics, translation and time of an opening or ending from the lines of the episode. The badge says whether they are **Japanese**, **Romaji** or **Primary Text**, the text of the subtitle | Pull Lyrics, Sync from Cues |
 | Write Timings to Cues | Give the lines that the lyrics came from their `\k` times, in one `⌘Z` step. Locked lines stay as they are | Export to Cues, Push Timing |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |

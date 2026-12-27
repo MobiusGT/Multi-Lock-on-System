@@ -24,6 +24,15 @@ final class KaraokeSoundShelf {
         case line(Int)
         /// Of a song: the first of the lines that are sung at the same time.
         case group(UUID)
+        case song(UUID)
+        case animations
+
+        var section: KaraokeSection {
+            switch self {
+            case .line: .lines
+            case .group, .song, .animations: .style
+            }
+        }
     }
 
     var choices: Choices { didSet { if choices != oldValue { defaults?.set(try? JSONEncoder().encode(choices), forKey: Self.key) } } }

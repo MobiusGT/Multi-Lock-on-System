@@ -320,7 +320,7 @@ struct KaraokeIconImportTests {
             return Array(repeating: blank, count: KaraokePreviewSample.frameCount)
         }
         var choice = KaraokeAnimationChoice(), name = ""
-        let library = KaraokeAnimationLibraryView(choice: Binding(get: { choice }, set: { choice = $0 }), name: Binding(get: { name }, set: { name = $0 }), cardsHeight: 320) { _ in }
+        let library = KaraokeAnimationLibraryView(choice: Binding(get: { choice }, set: { choice = $0 }), name: Binding(get: { name }, set: { name = $0 })) { _ in }
         page.show(library.background(Surface.sheet).environment(page.model), size: CGSize(width: 640, height: 560))
         try await page.wait("The first cards") { drawn.withLock { $0.count } >= 3 }
         try await page.settle()

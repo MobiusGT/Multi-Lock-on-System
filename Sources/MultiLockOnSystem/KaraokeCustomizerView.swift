@@ -11,8 +11,6 @@ struct KaraokeAnimationEffects: View {
 
     @Binding var choice: KaraokeAnimationChoice
     let browser: KaraokeEffectBrowser
-    /// Bounded gallery scroll height when embedded in the scrolling Karaoke page; nil in sheets.
-    var maxGalleryHeight: CGFloat? = nil
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
 
     private var steps: KaraokeChoiceSteps { KaraokeChoiceSteps(choice: $choice, settle: settle) }
@@ -37,7 +35,6 @@ struct KaraokeAnimationEffects: View {
                         tab: browser.selectedTab,
                         choice: $choice,
                         browser: browser,
-                        maxHeight: maxGalleryHeight,
                         steps: steps
                     )
                 }

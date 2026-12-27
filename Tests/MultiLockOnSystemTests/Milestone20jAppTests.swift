@@ -198,7 +198,7 @@ struct Milestone20jAppTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_300))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
         try await page.press("Sung Effects · None") { model.subReviewTools.animations.gallery.effects.isOpen(.part(.sung)) }
         #expect(!page.buttons("Browse Sung FX…").isEmpty && page.buttons("Clear All").isEmpty)

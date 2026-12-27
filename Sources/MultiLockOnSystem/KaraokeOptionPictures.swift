@@ -85,6 +85,14 @@ struct KaraokeOptionPicture: View {
         let isOn: Bool
     }
 
+    static func canAnimate(isHovered: Bool, reducesMotion: Bool, isScrolling: @autoclosure () -> Bool) -> Bool {
+        isHovered && !reducesMotion && !isScrolling()
+    }
+
+    private var canMove: Bool {
+        Self.canAnimate(isHovered: isHovered, reducesMotion: reducesMotion, isScrolling: model.subReviewTools.animations.gallery.isScrolling)
+    }
+
     var body: some View {
         ZStack {
             Surface.videoCanvas
@@ -106,13 +114,13 @@ struct KaraokeOptionPicture: View {
             guard let image = try? await model.subReviewTools.animations.optionPictures.picture(of: look), !Task.isCancelled else { return }
             still = image
         }
-        .task(id: Motion(look: look, isOn: isHovered && !reducesMotion)) { await move() }
+        .task(id: Motion(look: look, isOn: canMove)) { await move() }
     }
 
     private func move() async {
-        guard isHovered, !reducesMotion else { return frames = [] }
+        guard canMove else { return frames = [] }
         do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
-        guard let strip = try? await model.subReviewTools.animations.optionPictures.frames(of: look.sample), !Task.isCancelled else { return }
+        guard canMove, !Task.isCancelled, let strip = try? await model.subReviewTools.animations.optionPictures.frames(of: look.sample), !Task.isCancelled else { return }
         (frames, place) = (strip, 0)
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(KaraokePreviewSample.frameMs)) } catch { return }

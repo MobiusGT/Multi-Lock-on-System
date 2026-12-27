@@ -3,16 +3,28 @@ import SwiftUI
 
 // MARK: - 19d-3b The songs of the Karaoke page
 
+/// Loading also supplies the stage and export when Style is closed.
+struct KaraokeSongReader: ViewModifier {
+    @Environment(AppModel.self) private var model
+    private struct Request: Equatable {
+        let episode: UUID
+        let revision: Int
+    }
+
+    func body(content: Content) -> some View {
+        let episode = model.karaokeSongEpisode
+        content.task(id: Request(episode: episode, revision: model.subReviewTools.songs.revision)) {
+            await model.loadKaraokeSongs(of: episode)
+            await model.readKaraokeSongs(of: episode)
+        }
+    }
+}
+
 /// The songs of the episode that have an effect of their own. Each one is closed until someone opens it, and its thousands of rows are
 /// only counted.
 struct KaraokeSongsCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
-
-    private struct Request: Equatable {
-        let episode: UUID
-        let revision: Int
-    }
 
     var body: some View {
         @Bindable var shelf = model.subReviewTools.songs
@@ -58,10 +70,6 @@ struct KaraokeSongsCard: View {
             }
         }
         .gridProbe("karaoke-songs", area: "page")
-        .task(id: Request(episode: episode, revision: shelf.revision)) {
-            await model.loadKaraokeSongs(of: episode)
-            await model.readKaraokeSongs(of: episode)
-        }
         // The step belongs to the page, so ⌘Z works after the sheet is closed.
         .sheet(item: $shelf.carrying) { KaraokeSongCarrySheet(request: $0, undoManager: undoManager).sheetCanvas() }
         // 19j
@@ -92,6 +100,7 @@ private struct KaraokeSongRow: View {
         ) {
             KaraokeSongDetails(song: song, episode: episode, summary: summary)
         }
+        .id(song.id)
         let needsReapply = song.needsReapply && song.canReapply
         if !shelf.open.contains(song.id), needsReapply || summary?.missingFonts.isEmpty == false {
             HStack(spacing: Space.sm) {
@@ -586,6 +595,7 @@ extension AppModel {
         guard flushPendingCueEdits() else { return }
         if karaokeJobUID != episode { selectKaraokeJob(episode) }
         subReviewTools.songs.open.insert(song)
+        karaokeSound.jump = .song(song)
         sidebar = .karaoke
     }
 }

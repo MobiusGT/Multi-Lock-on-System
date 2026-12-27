@@ -474,6 +474,7 @@ struct LiveQA5Tests {
         model.applyKaraokeDocument(KaraokeDocument(lines: [line]), mediaPath: nil)
 
         page.show(KaraokePage(), size: CGSize(width: 1_100, height: 1_400))
+        try await page.selectKaraoke(.lines)
         try await page.wait("Fit Line to Vocals button") { !page.buttons("Fit Line to Vocals").isEmpty }
         try await page.press("Fit Line to Vocals") {
             model.karaokeLine(withIndex: 0)?.startMs == 10_500 && model.karaokeLine(withIndex: 0)?.endMs == 11_900

@@ -2115,6 +2115,17 @@ As a typesetter, I try effects without the video starting on its own, take one b
 
 Status: done
 
+### S-168 Keep the Karaoke preview in sight (`21d`)
+
+As a typesetter, I can watch the design while I browse effects, edit lyrics and adjust the timing of a line.
+
+- One video viewport and one Design Preview stay above **Lyrics**, **Style** and **Lines**. Each window remembers its section. A short window shows a compact preview and a full row of tiles at 880 × 560.
+- Each section has one vertical scroll view. Preset cards and Customize tiles scroll with Style. Option pictures stay still while the gallery scrolls.
+- Search results, **Customize This Preset** and timing commands open the section that owns their destination before scrolling. Changing sections keeps typed text and the loaded video.
+- Hosted checks cover 880 × 560 and 1160 × 760, jumps, edits and the live viewport. At 20o, run both scroll measurements with `APP_SNAPSHOT_PAGES=stt-scroll,karaoke-scroll`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

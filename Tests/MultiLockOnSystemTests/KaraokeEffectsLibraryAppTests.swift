@@ -385,7 +385,7 @@ struct KaraokeLibraryUITests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_500))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty && !page.buttons("Pause Preview").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty && !page.buttons("Pause Preview").isEmpty }
         model.subReviewTools.animations.gallery.search = "Confetti Party"
         try await page.press("Confetti Party") { model.karaokeRenderConfig.animation.particles?.shape == .confetti }
         model.subReviewTools.animations.gallery.search = ""

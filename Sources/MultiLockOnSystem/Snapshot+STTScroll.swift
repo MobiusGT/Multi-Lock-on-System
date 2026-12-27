@@ -5,7 +5,42 @@ import SwiftUI
 /// 18h: how long the main thread is busy for each frame while STT Compare scrolls. `APP_SNAPSHOT_PAGES=stt-scroll` prints it and
 /// takes no pictures.
 extension Snapshot {
-    static let measuresScrolling = ProcessInfo.processInfo.environment["APP_SNAPSHOT_PAGES"] == "stt-scroll"
+    static let measuresScrolling = ProcessInfo.processInfo.environment["APP_SNAPSHOT_PAGES"]?
+        .split(separator: ",").contains { $0 == "stt-scroll" || $0 == "karaoke-scroll" } == true
+
+    /// 21d, release gate only. Exercise both galleries under the live stage. The shorter one needs
+    /// fewer frames per pass so that time spent resting at its end doesn't dilute the measurements.
+    static func measureKaraokeScroll(model: AppModel) async {
+        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }),
+              let screen = window.screen ?? .main else { return print("SNAPSHOT missing karaoke-scroll window") }
+        let gallery = model.subReviewTools.animations.gallery
+        model.showInspector = false
+        gallery.reset()
+        gallery.page = .library
+        model.karaokeSound.jump = .animations
+        model.sidebar = .karaoke
+        guard await wait({ model.karaokeSound.jump == nil }) else { return print("SNAPSHOT missing karaoke-scroll stage") }
+        for page in KaraokeGallery.Page.allCases {
+            gallery.page = page
+            if page == .customize {
+                // The library opens the current settings when the picker changes.
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                gallery.effects.selectedTab = .transitions
+            }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let list = views(NSScrollView.self, in: window.contentView)
+                .filter({ ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 500 })
+                .max(by: { $0.bounds.width < $1.bounds.width }), let document = list.documentView
+            else { return print("SNAPSHOT missing karaoke-scroll \(page.rawValue)") }
+            let travel = document.frame.height - list.contentView.bounds.height
+            for step: CGFloat in [24, -24, 80, -80] {
+                let count = min(420, Int(travel / abs(step)))
+                let frames = await ScrollMeter(list: list, screen: screen, step: step).run(frames: count)
+                print("SNAPSHOT scroll karaoke \(page.rawValue) \(Int(step)) pt/frame: \(frames)")
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
+    }
 
     static func measureSTTScroll(model: AppModel) async {
         // Each result shows at once, so a profile can start at the right pass.

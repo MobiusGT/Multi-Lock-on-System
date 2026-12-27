@@ -36,7 +36,7 @@ struct KaraokeFiveSlotAppTests {
         page.model.subReviewTools.animations.previews = previews.cache()
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: height))
         #expect(previews.drawn.isEmpty, "Nothing is drawn before someone opens the library")
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         return page
     }
 

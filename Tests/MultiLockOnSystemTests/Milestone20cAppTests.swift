@@ -93,7 +93,7 @@ struct Milestone20cAppTests {
         defer { page.close() }
         var choice = KaraokeAnimationChoice(), settled = 0
         gallery.page = .customize
-        let view = KaraokeAnimationLibraryView(choice: .init(get: { choice }, set: { choice = $0 }), name: .constant(""), cardsHeight: 320) { _ in settled += 1 }
+        let view = KaraokeAnimationLibraryView(choice: .init(get: { choice }, set: { choice = $0 }), name: .constant(""), inPage: true) { _ in settled += 1 }
         page.show(ScrollView { view }.environment(page.model), size: CGSize(width: 720, height: 680))
         try await page.wait("Search is mounted") { !page.buttons("Find").isEmpty }
         try await page.settle()

@@ -15,7 +15,7 @@ struct KaraokeSignatureAppTests {
     private func openPage() async throws -> Page {
         let page = try Page(lines: 1, mode: .compact)
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 1_040, height: 1_900))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         page.model.subReviewTools.animations.gallery.page = .customize
         try await page.wait("Its tabs") { !page.buttons("Current Settings").isEmpty && !page.buttons("Signature & Packs").isEmpty }
         return page

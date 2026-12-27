@@ -129,7 +129,7 @@ struct LiveQA2KaraokeTests {
         let preset = try #require(KaraokeAnimationPreset.curated.first { $0.palette != nil && !$0.isOnlyForSongs && $0.animation.scene != nil } ?? KaraokeAnimationPreset.curated.first)
         page.window.undoManager?.removeAllActions()
         gallery.search = preset.name
-        try await page.press("Animations · None") { !page.buttons(preset.name).isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons(preset.name).isEmpty }
         try await page.press(preset.name) { model.karaokeAnimationChoice.animation == preset.animation }
         #expect(page.window.undoManager?.undoActionName == "Karaoke Animation")
         try await page.press("Customize This Preset") { gallery.page == .customize }
@@ -275,7 +275,7 @@ struct LiveQA2KaraokeTests {
         defer { page.close() }
         gallery.page = .customize
         page.show(KaraokePage(), size: CGSize(width: 1_100, height: 2_400))
-        try await page.press("Animations · None") { !page.buttons("Fill & Gradients").isEmpty && !page.buttons("Current Settings").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Fill & Gradients").isEmpty && !page.buttons("Current Settings").isEmpty }
         try await page.wait("Fill gallery") { !page.buttons("Smooth Sweep").isEmpty }
         try await page.press("Smooth Sweep") { page.model.karaokeAnimationChoice.fill == .kf }
         try await page.press("Guide Movement") { !page.buttons("Classic Hop").isEmpty }

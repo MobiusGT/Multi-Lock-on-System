@@ -218,7 +218,7 @@ struct LiveQA3Tests {
         gallery.page = .customize
         page.show(KaraokePage(), size: CGSize(width: 1_100, height: 1_800))
 
-        try await page.press("Animations · None") { !page.buttons("Current Settings").isEmpty && !page.buttons("Fill & Gradients").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Current Settings").isEmpty && !page.buttons("Fill & Gradients").isEmpty }
         // Default tab for empty design is Fill & Gradients -> pick Smooth Sweep in visual grid
         try await page.wait("Fill grid") { !page.buttons("Smooth Sweep").isEmpty }
         try await page.press("Smooth Sweep") { model.karaokeAnimationChoice.fillMode == .smoothSweep }

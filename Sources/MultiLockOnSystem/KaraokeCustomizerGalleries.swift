@@ -14,25 +14,20 @@ struct KaraokeCustomizerGallery: View {
     let tab: KaraokeEffectBrowser.Tab
     @Binding var choice: KaraokeAnimationChoice
     let browser: KaraokeEffectBrowser
-    var maxHeight: CGFloat? = nil
     let steps: KaraokeChoiceSteps
 
     // Per-tab filter/search state (UI-only, never stored in Models.swift).
     @State private var iconGroup: KaraokeIconChooser.Group = .all
-    @State private var iconSearch = ""
     @State private var iconIndex: KaraokeSearchIndex<KaraokeSearchCatalog.Icon>?
 
     @State private var trailCategory: KaraokeGuideTrackChooser.CategoryFilter = .all
-    @State private var trailSearch = ""
     @State private var trailIndex: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeGuideTrackKind>>?
 
     @State private var sungGenre: KaraokeSungFXChooser.GenreFilter = .all
-    @State private var sungSearch = ""
     @State private var sungIndex: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeSungFXKind>>?
 
     @State private var transitionSideIsExit = false
     @State private var transitionGenre: KaraokeTransitionChooser.GenreFilter = .all
-    @State private var transitionSearch = ""
     @State private var transitionIndex: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeWholeLineTransition>>?
 
     private enum PackFilter: String, CaseIterable, Identifiable {
@@ -57,9 +52,8 @@ struct KaraokeCustomizerGallery: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             tabToolbar
-            galleryContainer {
-                galleryBody
-            }
+            VStack(alignment: .leading, spacing: Space.md) { galleryBody }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -78,26 +72,6 @@ struct KaraokeCustomizerGallery: View {
                 .buttonStyle(.bordered)
                 .help("Open Current Settings to dial in sliders, colors, and options for active effects")
             }
-        }
-    }
-
-    @ViewBuilder
-    private func galleryContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if let maxHeight {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    content()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, Space.md)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: maxHeight)
-        } else {
-            VStack(alignment: .leading, spacing: Space.md) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -298,8 +272,8 @@ struct KaraokeCustomizerGallery: View {
     @ViewBuilder
     private var guideIconGallery: some View {
         let shelf = model.subReviewTools.animations.icons
-        let filtering = !KaraokeSearchEngine.tokens(iconSearch).isEmpty
-        let matches = filtering ? iconIndex.map { KaraokeSearchEngine.search(query: iconSearch, in: $0) } : nil
+        let filtering = !KaraokeSearchEngine.tokens(browser.iconSearch).isEmpty
+        let matches = filtering ? iconIndex.map { KaraokeSearchEngine.search(query: browser.iconSearch, in: $0) } : nil
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
                 AdaptiveOptionPicker("Group", options: KaraokeIconChooser.Group.allCases, selection: $iconGroup, help: "Filter guide icons by category") { $0.rawValue }
@@ -307,7 +281,7 @@ struct KaraokeCustomizerGallery: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(filtering)
-                KaraokeSearchBar(title: "Search Guide Icons", text: $iconSearch, count: matches?.count)
+                KaraokeSearchBar(title: "Search Guide Icons", text: Bindable(browser).iconSearch, count: matches?.count)
                     .layoutPriority(1)
                 Button("Import…", systemImage: "square.and.arrow.down") {
                     if let url = KaraokeIconShelf.pickFile() {
@@ -471,8 +445,8 @@ struct KaraokeCustomizerGallery: View {
     @ViewBuilder
     private var guideTrailGallery: some View {
         let current = choice.fillMode == .bouncingBallGuide ? (choice.animation.guideMotion?.trackKind ?? .none) : .none
-        let filtering = !KaraokeSearchEngine.tokens(trailSearch).isEmpty
-        let matches = filtering ? trailIndex.map { KaraokeGuideTrackChooser.filtered(query: trailSearch, category: trailCategory, in: $0) } : nil
+        let filtering = !KaraokeSearchEngine.tokens(browser.trailSearch).isEmpty
+        let matches = filtering ? trailIndex.map { KaraokeGuideTrackChooser.filtered(query: browser.trailSearch, category: trailCategory, in: $0) } : nil
 
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
@@ -481,7 +455,7 @@ struct KaraokeCustomizerGallery: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(filtering)
-                KaraokeSearchBar(title: "Search Guide Trails", text: $trailSearch, count: matches?.count)
+                KaraokeSearchBar(title: "Search Guide Trails", text: Bindable(browser).trailSearch, count: matches?.count)
                     .layoutPriority(1)
             }
             if let matches {
@@ -571,8 +545,8 @@ struct KaraokeCustomizerGallery: View {
 
     @ViewBuilder
     private var sungFXGallery: some View {
-        let filtering = !KaraokeSearchEngine.tokens(sungSearch).isEmpty
-        let matches = filtering ? sungIndex.map { KaraokeSungFXChooser.filtered(query: sungSearch, genre: sungGenre, in: $0) } : nil
+        let filtering = !KaraokeSearchEngine.tokens(browser.sungSearch).isEmpty
+        let matches = filtering ? sungIndex.map { KaraokeSungFXChooser.filtered(query: browser.sungSearch, genre: sungGenre, in: $0) } : nil
 
         VStack(alignment: .leading, spacing: Space.sm) {
             HStack(spacing: Space.sm) {
@@ -581,7 +555,7 @@ struct KaraokeCustomizerGallery: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(filtering)
-                KaraokeSearchBar(title: "Search Sung FX", text: $sungSearch, count: matches?.count)
+                KaraokeSearchBar(title: "Search Sung FX", text: Bindable(browser).sungSearch, count: matches?.count)
                     .layoutPriority(1)
                 if !choice.animation.sungFX.isEmpty {
                     Button("Clear All", systemImage: "xmark.circle") {
@@ -801,8 +775,8 @@ struct KaraokeCustomizerGallery: View {
     @ViewBuilder
     private var transitionsGallery: some View {
         let current = transitionSideIsExit ? choice.animation.lineTransition?.exitTransition : choice.animation.lineTransition?.entryTransition
-        let filtering = !KaraokeSearchEngine.tokens(transitionSearch).isEmpty
-        let matches = filtering ? transitionIndex.map { KaraokeTransitionChooser.filtered(query: transitionSearch, genre: transitionGenre, in: $0) } : nil
+        let filtering = !KaraokeSearchEngine.tokens(browser.transitionSearch).isEmpty
+        let matches = filtering ? transitionIndex.map { KaraokeTransitionChooser.filtered(query: browser.transitionSearch, genre: transitionGenre, in: $0) } : nil
 
         VStack(alignment: .leading, spacing: Space.sm) {
             WrappingRow(spacing: Space.sm) {
@@ -819,7 +793,7 @@ struct KaraokeCustomizerGallery: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(filtering)
-                KaraokeSearchBar(title: "Search Transitions", text: $transitionSearch, count: matches?.count)
+                KaraokeSearchBar(title: "Search Transitions", text: Bindable(browser).transitionSearch, count: matches?.count)
             }
             if let matches {
                 if matches.isEmpty {

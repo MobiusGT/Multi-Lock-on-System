@@ -441,7 +441,7 @@ struct KaraokeVocalistPageTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model, shelf = model.subReviewTools.animations
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_400))
-        try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
+        try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         let preset = KaraokeAnimationPreset(name: "Neon", fill: .kf, animation: KaraokeAnimation(beats: [.pop: .init()]), extras: KaraokePresetExtras(pack: "City", notes: "For fast songs", vocalists: [KaraokeVocalistStyleProfile(name: "Aki")]))
         shelf.importing = .init(files: ["city.gatx"], presets: [preset, KaraokeAnimationPreset(name: "Glow", animation: preset.animation)], changes: ["Neon: 13 particles for a syllable became 12."])
         try await page.wait("The question") { page.window.shownSheet != nil }
