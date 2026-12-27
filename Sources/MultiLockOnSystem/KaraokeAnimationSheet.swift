@@ -7,6 +7,7 @@ import SwiftUI
 struct KaraokeAnimationSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.undoManager) private var draftUndoManager
     @AppStorage(LineSubtitles.storageKey) private var showsSubtitleOnVideo = true
     let request: SubReviewTools.LinesRequest
     let undoManager: UndoManager?
@@ -18,8 +19,9 @@ struct KaraokeAnimationSheet: View {
 
     var body: some View {
         let template = model.subReviewTools.animations.draft?.template
-        let cues = cues, shown = cues.first { $0.uid == model.selectedCueUID } ?? cues.first
-        let locked = cues.count { $0.cueLocks.isTextLocked }
+        let cues = cues, editable = cues.filter { !$0.cueLocks.isTextLocked }
+        let shown = editable.first { $0.uid == model.selectedCueUID } ?? editable.first ?? cues.first
+        let locked = cues.count - editable.count
         VStack(alignment: .leading, spacing: Space.lg) {
             HStack(spacing: Space.md) {
                 Text("Karaoke Animation")
@@ -43,19 +45,21 @@ struct KaraokeAnimationSheet: View {
                         Group {
                             if let template { options(of: template) } else if let shown {
                                 KaraokeThemeColors(
-                                    choice: choice, base: colors(of: shown), video: video(of: shown), willPick: { model.galleryPlayer.pause() }, settle: settle
+                                    choice: choice, base: colors(of: shown), video: video(of: shown), settle: settle
                                 )
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .disabled(editable.isEmpty)
                 }
                 .frame(width: Self.videoSize.width)
                 KaraokeAnimationLibraryView(
-                    choice: choice, name: $name, template: Binding(get: { template?.preset }, set: { if let preset = $0 { use(preset) } }), settle: settle
+                    choice: choice, name: $name, template: Binding(get: { template?.preset }, set: use), settle: settle
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .disabled(editable.isEmpty)
             }
             .frame(height: Self.contentHeight)
             HStack(spacing: Space.sm) {
@@ -72,7 +76,7 @@ struct KaraokeAnimationSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(cues.isEmpty || locked == cues.count || model.subReviewTools.songs.working != nil)
+                    .disabled(editable.isEmpty || model.subReviewTools.songs.working != nil)
                     .help("Make a song of these lines with this template. The lines stay in Sub Review (undo with ⌘Z)")
                 } else {
                     Button("Apply") {
@@ -82,7 +86,7 @@ struct KaraokeAnimationSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(cues.isEmpty || locked == cues.count)
+                    .disabled(editable.isEmpty)
                     .help("Use it for these lines, and for the next ones that are timed (undo with ⌘Z)")
                 }
             }
@@ -113,7 +117,22 @@ struct KaraokeAnimationSheet: View {
     }
 
     /// The video redraws with the choice and never starts by itself.
-    private func settle(_ before: KaraokeAnimationChoice) { model.subReviewTools.animations.draft?.template = nil }
+    private func settle(_ before: KaraokeAnimationChoice) {
+        let shelf = model.subReviewTools.animations
+        guard var previous = shelf.draft else { return }
+        previous.choice = before
+        shelf.draft?.template = nil
+        record(previous)
+    }
+
+    private func record(_ previous: KaraokeAnimationShelf.Draft) {
+        let shelf = model.subReviewTools.animations, id = request.id
+        guard let draft = shelf.draft else { return }
+        shelf.recordDraftChange(from: previous, to: draft, undoManager: draftUndoManager) { shelf, value in
+            guard shelf.editing?.id == id else { return }
+            shelf.draft = value
+        }
+    }
 
     // MARK: 19g The stage
 
@@ -152,10 +171,12 @@ struct KaraokeAnimationSheet: View {
 
     // MARK: 19d-3b Templates
 
-    private func use(_ preset: KaraokeTemplatePreset) {
+    private func use(_ preset: KaraokeTemplatePreset?) {
         let tools = model.subReviewTools
-        tools.songs.template.preset = preset
-        tools.animations.draft?.template = tools.songs.template
+        guard let previous = tools.animations.draft else { return }
+        if let preset { tools.songs.template.preset = preset }
+        tools.animations.draft?.template = preset == nil ? nil : tools.songs.template
+        record(previous)
     }
 
     /// All lines of the song when the sheet was opened for one of them.

@@ -214,7 +214,7 @@ private struct KaraokePresetCards: View {
             if let template, !gallery.isFiltering {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     title("Templates")
-                    KaraokeTemplatePresets(preset: template)
+                    KaraokeTemplatePresets(preset: template, allowsRemoval: true)
                 }
             }
         }
@@ -312,6 +312,7 @@ private struct KaraokePresetCard<Items: View>: View {
             .overlay { shape.strokeBorder(isChosen ? Palette.accent : Surface.hairline) }
             .contentShape(shape)
         }
+        .buttonStyle(.plain)
         .contextMenu {
             favoriteItem
             if !preset.isPlain { items }

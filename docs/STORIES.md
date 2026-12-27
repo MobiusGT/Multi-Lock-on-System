@@ -2108,9 +2108,10 @@ As a typesetter, I try effects without the video starting on its own, take one b
 
 - Choosing an effect, a preset, a fill or a color never starts the video, on the Karaoke page and in the **Karaoke Animation** sheet of Sub Review. A paused video stays on its frame and redraws, and a playing one goes on. The design preview still loops, and **Preview Line** and **Replay Line** still play.
 - A click on a chosen tile, icon, preset card or search result takes it back. An effect turns off, as with its **None** tile. A setting inside an effect, such as the fall of Pop-Off, goes back to its default. **Syllable Fill** goes back to **Instant**, because a line always has a fill. A preset goes back to **None** and keeps the fill and the colors.
-- Each click is one `⌘Z` step. The help, which VoiceOver reads too, says **Click again to remove it**. **None** and defaults have nothing to remove. A search stays open after a result was taken back.
+- Each click is one `⌘Z` step. Help and VoiceOver say **Click again to remove it** or name the setting’s default with **Click again to reset to …**. **None** and defaults have nothing to remove. Clearing a search result leaves the search open.
+- The Karaoke Animation and vocalist sheets keep draft undo separate from **Apply**. Apply changes the editable lines in one step. Text-locked lines keep their own preview and styling. Opening the color eyedropper leaves playback alone.
 - **Show Speech on Signs** is in the View menu and in **Display** of Sub Review, on by default and remembered. Off hides Original STT, Romanized and English STT on signs in Detailed, Compact, Classic, Gallery and **Frame & Subtitle**, and changes no transcript.
-- The rows of a long list close up, also the ones out of sight. A taller row that is still on its way above the list no longer covers the first row in sight for a moment.
+- Detailed and Compact rows resize as speech hides and returns, including rows reused after scrolling. Classic keeps its rows at their fixed height while its editor updates.
 
 Status: done
 

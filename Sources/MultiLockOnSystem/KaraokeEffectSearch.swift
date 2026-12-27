@@ -20,6 +20,7 @@ extension KaraokeEffectBrowser {
         let apply: Apply?
         /// 21c: turns the effect off, or puts a setting of one back to its default.
         let clear: Apply?
+        var resetTo: String? = nil
 
         /// Whether a choice has it already, so using it would change nothing.
         @MainActor func isOn(in choice: KaraokeAnimationChoice, exit: Bool = false) -> Bool {
@@ -42,10 +43,10 @@ extension KaraokeEffectBrowser {
 
     @MainActor private static func makeEntries() -> [Entry] {
         var entries = KaraokeSearchCatalog.effects.map { effect($0) }
-        @MainActor func add(_ title: String, _ role: Role, _ part: Part?, _ group: Group? = nil, _ help: String = "", clear: Apply? = nil, apply: Apply? = nil) {
+        @MainActor func add(_ title: String, _ role: Role, _ part: Part?, _ group: Group? = nil, _ help: String = "", resetTo: String? = nil, clear: Apply? = nil, apply: Apply? = nil) {
             let section = part?.rawValue ?? KaraokeAudioReactiveEditor.title
             let location = group?.title ?? section
-            let target = Destination(role: role, row: part.map(Row.part) ?? .sound, group: group, hasExit: false, apply: apply, clear: clear)
+            let target = Destination(role: role, row: part.map(Row.part) ?? .sound, group: group, hasExit: false, apply: apply, clear: clear, resetTo: resetTo)
             entries.append(.init(id: "\(section).\(location).\(title)", title: title, subtitle: location, groupTitle: section,
                                  themeBucket: .packs, keywords: [help, role.rawValue], value: target))
         }
@@ -55,7 +56,7 @@ extension KaraokeEffectBrowser {
                 let target = Destination(role: .sung, row: .part(.signature), group: .signature(kind.category), hasExit: false, apply: { choice, _ in
                     choice.selectEffect(.signature(kind), exit: false)
                     choice.animation[signature: kind]?.setOption(option)
-                }, clear: { choice, _ in if let usual { choice.animation[signature: kind]?.setOption(usual) } })
+                }, clear: { choice, _ in if let usual { choice.animation[signature: kind]?.setOption(usual) } }, resetTo: usual?.title)
                 entries.append(.init(id: "option.\(kind.rawValue).\(option.rawValue)", title: option.title, subtitle: kind.title,
                                      groupTitle: kind.category.title, themeBucket: .iconic, keywords: [kind.title], value: target))
             }
@@ -69,14 +70,14 @@ extension KaraokeEffectBrowser {
             }
         }
         for mode in KaraokeFillMode.allCases {
-            add(mode.title, mode == .bouncingBallGuide ? .guide : .sung, .fill, .fill(mode.category), mode.help,
+            add(mode.title, mode == .bouncingBallGuide ? .guide : .sung, .fill, .fill(mode.category), mode.help, resetTo: KaraokeAnimationChoice.defaultFill.title,
                 clear: { choice, _ in choice.selectFill(KaraokeAnimationChoice.defaultFill) }) { choice, _ in
                 choice.selectFill(mode)
             }
         }
         for mode in GradientMode.allCases {
             let usual = KaraokeGradientConfig(stops: []).mode
-            add(mode.title, .sung, .fill, .fill(.gradients), mode.help, clear: { choice, _ in choice.animation.gradient?.mode = usual }) { choice, _ in
+            add(mode.title, .sung, .fill, .fill(.gradients), mode.help, resetTo: usual.title, clear: { choice, _ in choice.animation.gradient?.mode = usual }) { choice, _ in
                 if choice.animation.gradient == nil, let palette = KaraokeGradientPalette.builtIn.first {
                     choice.animation.gradient = KaraokeGradientConfig(palette)
                 }
@@ -106,7 +107,7 @@ extension KaraokeEffectBrowser {
         }
         for kind in PopOffPhysics.allCases {
             let usual = PopOffFallConfig().physics
-            add(kind.title, .sung, .beat, .beat(.popOff), kind.help, clear: { choice, _ in choice.animation.popOff?.physics = usual }) { choice, _ in
+            add(kind.title, .sung, .beat, .beat(.popOff), kind.help, resetTo: usual.title, clear: { choice, _ in choice.animation.popOff?.physics = usual }) { choice, _ in
                 if choice.animation.popOff == nil { choice.animation.popOff = .init() }
                 choice.animation.popOff?.physics = kind
             }
@@ -138,7 +139,7 @@ extension KaraokeEffectBrowser {
         }
         for path in KaraokeParticlePath.allCases {
             let usual = KaraokeParticleLayer().path
-            add(path.title, .particles, .particles, .path(path.category), path.help, clear: { choice, _ in choice.animation.particles?.path = usual }) { choice, _ in
+            add(path.title, .particles, .particles, .path(path.category), path.help, resetTo: usual.title, clear: { choice, _ in choice.animation.particles?.path = usual }) { choice, _ in
                 if choice.animation.particles == nil { KaraokeAnimationEffects.setShape(&choice, .sparkle) }
                 choice.animation.particles?.path = path
             }
@@ -149,7 +150,7 @@ extension KaraokeEffectBrowser {
             }
         }
         for shape in KaraokeBackdropShape.allCases {
-            add(shape.title, .particles, .backdrop, nil, "Backdrop Shape", clear: { choice, _ in choice.clearBackdropShape() }) { choice, _ in
+            add(shape.title, .particles, .backdrop, nil, "Backdrop Shape", resetTo: BehindSyllableBackdrop().shape.title, clear: { choice, _ in choice.clearBackdropShape() }) { choice, _ in
                 if choice.animation.backdrop?.variant.usesShape != true { KaraokeAnimationEffects.setBackdrop(&choice, .hollowExpandingRipple) }
                 choice.animation.backdrop?.icon = nil
                 choice.animation.backdrop?.shape = shape
@@ -169,15 +170,20 @@ extension KaraokeEffectBrowser {
     private static func effect(_ item: KaraokeSearchCatalog.EffectItem) -> Entry {
         let role: Role, part: Part, group: Group?
         var hasExit = false
+        var resetTo: String?
         var keywords = item.keywords
         switch item.value {
         case .signature(let kind):
             (role, part, group) = (.sung, .signature, .signature(kind.category))
             keywords.append(kind.help)
-        case .style: (role, part, group) = (.elements, .signature, .signature(.creative))
+        case .style:
+            resetTo = KaraokeAnimationChoice.defaultElement.title
+            (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
-        case .movement: (role, part, group) = (.guide, .fill, .fill(.guides))
+        case .movement:
+            resetTo = KaraokeGuideMovement.classicHop.title
+            (role, part, group) = (.guide, .fill, .fill(.guides))
         case .track, .impact: (role, part, group) = (.tracks, .fill, .fill(.guides))
         case .handoff: (role, part, group) = (.transition, .transition, nil)
         case .scene: (role, part, group) = (.particles, .scene, nil)
@@ -185,10 +191,11 @@ extension KaraokeEffectBrowser {
         case .transition, .beam, .emitter:
             (role, part, group, hasExit) = (.transition, .transition, nil, true)
             if case .transition(let cut) = item.value { keywords += [cut.help(isExit: false), cut.help(isExit: true)] }
+            else { resetTo = "the default" }
         }
         let target = Destination(role: role, row: .part(part), group: group, hasExit: hasExit, apply: { choice, exit in
             choice.selectEffect(item.value, exit: exit)
-        }, clear: { choice, exit in choice.clearEffect(item.value, exit: exit) })
+        }, clear: { choice, exit in choice.clearEffect(item.value, exit: exit) }, resetTo: resetTo)
         return Entry(id: item.id, title: item.title, subtitle: item.groupTitle, groupTitle: part.rawValue, themeBucket: item.themeBucket,
                      keywords: keywords + [role.rawValue], value: target)
     }
@@ -197,6 +204,12 @@ extension KaraokeEffectBrowser {
 extension KaraokeAnimationChoice {
     /// 21c: a line always has a fill, so clearing one gives it this.
     static let defaultFill = KaraokeFillMode.instant
+
+    static let defaultElement = KaraokeSignatureFX(.elementalForce).element
+
+    mutating func resetElement() {
+        animation[signature: .elementalForce]?.setElement(Self.defaultElement)
+    }
 
     mutating func selectFill(_ mode: KaraokeFillMode) {
         let before = animation.fillEffect
@@ -221,7 +234,7 @@ extension KaraokeAnimationChoice {
     fileprivate mutating func clearEffect(_ effect: KaraokeSearchCatalog.Effect, exit: Bool) {
         switch effect {
         case .signature(let kind): animation[signature: kind] = nil
-        case .style: animation[signature: .elementalForce] = nil
+        case .style: resetElement()
         case .foodAnimal(let kind): animation[foodAnimal: kind] = nil
         case .thematic(let kind): animation[thematic: kind] = nil
         case .scene: animation.setScene(nil)

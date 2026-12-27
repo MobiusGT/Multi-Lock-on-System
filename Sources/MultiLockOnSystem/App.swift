@@ -508,7 +508,7 @@ struct AppViewHelpCommandSet: Commands {
             }
             .keyboardShortcut("g", modifiers: [.command, .option])
             .disabled(!menuState.isSTTCompareActive)
-            Toggle("Show Speech on Signs", isOn: Binding(get: { subReviewMenu.showsSpeechOnSigns }, set: { model.subReviewTools.showsSpeechOnSigns = $0 }))
+            SignSpeechCommand(tools: model.subReviewTools)
                 .disabled(!menuState.isSTTCompareActive)
 
             Divider()

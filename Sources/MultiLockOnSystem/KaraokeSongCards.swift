@@ -488,13 +488,15 @@ private struct KaraokeSongSwatch: View {
 struct KaraokeTemplatePresets: View {
     /// Nil while the lines have a usual animation.
     @Binding var preset: KaraokeTemplatePreset?
+    var allowsRemoval = false
 
     var body: some View {
         WrappingRow(spacing: Space.xs) {
             ForEach(KaraokeTemplatePreset.allCases) { choice in
-                Toggle(choice.title, isOn: Binding(get: { preset == choice }, set: { _ in preset = choice }))
+                let selected = preset == choice
+                Toggle(choice.title, isOn: Binding(get: { selected }, set: { preset = $0 || !allowsRemoval ? choice : nil }))
                     .toggleStyle(.button)
-                    .help(choice.help)
+                    .help(selected && allowsRemoval ? "\(choice.help). Click again to remove it" : choice.help)
             }
         }
         .controlSize(.small)

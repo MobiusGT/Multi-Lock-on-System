@@ -480,6 +480,7 @@ struct KaraokeSyllableSingers: View {
 
 /// The library for one vocalist, with a picture that moves in their colors. The song changes only with **Apply**, in one step.
 struct KaraokeVocalistEffectsSheet: View {
+    @Environment(\.undoManager) private var draftUndoManager
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let request: KaraokeSongShelf.VocalistRequest
@@ -491,7 +492,12 @@ struct KaraokeVocalistEffectsSheet: View {
         if let profile = model.karaokeSong(request.song, of: request.episode)?.cast?.profile(request.profile) {
             let choice = choice ?? KaraokeAnimationChoice(fill: profile.fill, animation: profile.style.animation), style = choice.dressing(profile.style)
             let colors = KaraokeColorPalette(of: style, particles: choice.animation.particles, backdrop: choice.animation.backdrop)
-            let shown = Binding(get: { choice }, set: { self.choice = $0 })
+            let shown = Binding(get: { self.choice ?? choice }, set: { self.choice = $0 })
+            let settle: @MainActor (KaraokeAnimationChoice) -> Void = { before in
+                model.subReviewTools.animations.recordDraftChange(from: before, to: shown.wrappedValue, undoManager: draftUndoManager) { _, value in
+                    shown.wrappedValue = value
+                }
+            }
             VStack(alignment: .leading, spacing: Space.lg) {
                 Text("Effects of \(profile.name)")
                     .font(.headline)
@@ -502,13 +508,13 @@ struct KaraokeVocalistEffectsSheet: View {
                             note: "A sample in the colors of \(profile.name)."
                         )
                         ScrollView {
-                            KaraokeThemeColors(choice: shown, base: colors, video: nil, settle: { _ in })
+                            KaraokeThemeColors(choice: shown, base: colors, video: nil, settle: settle)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .scrollBounceBehavior(.basedOnSize)
                     }
                     .frame(width: LayoutMetric.karaokeStage.width)
-                    KaraokeAnimationLibraryView(choice: shown, name: $name, settle: { _ in })
+                    KaraokeAnimationLibraryView(choice: shown, name: $name, settle: settle)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .frame(height: Self.contentHeight)

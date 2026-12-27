@@ -155,13 +155,6 @@ struct KaraokeAnimationVideoTests {
         try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(folder)/\(name).png"))
     }
 
-    /// Presses a checkbox once it is there.
-    private func toggle(_ name: String, in page: Page, _ isDone: () -> Bool) async throws {
-        try await page.wait("A checkbox “\(name)”") { !page.buttons(name, role: .checkBox).isEmpty }
-        _ = page.buttons(name, role: .checkBox)[0].perform(NSSelectorFromString("accessibilityPerformPress"))
-        try await page.wait("“\(name)” does its work", isDone)
-    }
-
     @Test("The sheet tries an animation on the live video, Cancel changes nothing, Apply is one step, and the page gets its video back",
           .timeLimit(.minutes(1)), arguments: [STTCompareViewMode.classic, .gallery])
     func sheet(_ mode: STTCompareViewMode) async throws {
@@ -302,19 +295,30 @@ struct KaraokeAnimationVideoTests {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_400))
-        model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Animations · None") { !page.buttons("Beat · None").isEmpty }
-        for part in ["Entrance", "Exit", "Beat"] { try await page.press("\(part) · None") { !page.buttons(part).isEmpty } }
-        // 19i: the effects are in categories. The ones of the entrance come first, then the ones of the exit.
-        for (category, place) in [("Wipes & Geometric Masks", 0), ("Slides & Whip-Pans", 1), ("Kinetic Motion & Wave", 0)] {
-            try await page.wait(category) { page.buttons(category).count > place }
-            _ = page.buttons(category)[place].perform(NSSelectorFromString("accessibilityPerformPress"))
-        }
+        let gallery = model.subReviewTools.animations.gallery
+        gallery.page = .customize
+        try await page.press("Animations · None") { !page.buttons("Current Settings").isEmpty }
+        await gallery.effects.prepare()
         func animation() -> KaraokeAnimation { model.karaokeRenderConfig.animation }
-        try await toggle("Curtain Wipe", in: page) { animation().entrances[.wipe] != nil && animation().exits.isEmpty && page.describes("Curtain Wipe Speed") }
+        // A line effect has two results with the same title. VoiceOver distinguishes them by side.
+        func pick(_ effect: KaraokeLineEffect, for side: KaraokeEffectBrowser.Part) async throws {
+            gallery.effects.search = effect.title
+            func match() -> NSObject? {
+                page.buttons(effect.title).first { $0.ask("accessibilityValue") as? String == side.rawValue }
+            }
+            try await page.wait("\(effect.title) for \(side.rawValue)") { match() != nil }
+            _ = try #require(match()).perform(NSSelectorFromString("accessibilityPerformPress"))
+            try await page.wait("The result opens its gallery") { !gallery.effects.isSearching }
+        }
+        try await pick(.wipe, for: .entrance)
+        #expect(animation().entrances[.wipe] != nil && animation().exits.isEmpty)
+        try await page.press("Current Settings") { page.describes("Curtain Wipe Speed") }
         #expect(!page.describes("Curtain Wipe Intensity"), "A curtain opens all the way")
-        try await toggle("Slide", in: page) { animation().exits[.slide] != nil && animation().entrances[.slide] == nil }
-        try await toggle("Gentle Tilt", in: page) { animation().effectCount == 3 && page.describes("Gentle Tilt Intensity") }
+        try await pick(.slide, for: .exit)
+        #expect(animation().exits[.slide] != nil && animation().entrances[.slide] == nil)
+        gallery.effects.search = "Gentle Tilt"
+        try await page.press("Gentle Tilt") { animation().effectCount == 3 }
+        try await page.press("Current Settings") { page.describes("Gentle Tilt Intensity") }
         try page.adjust("Gentle Tilt Intensity", up: true)
         try await page.wait("Stronger") { (animation().beats[.tilt]?.intensity ?? 0) > 1 }
         page.window.setContentSize(CGSize(width: 880, height: 1_600))

@@ -72,6 +72,20 @@ final class KaraokeAnimationShelf {
     /// The lines that the sheet is open for. Their video belongs to the sheet for as long.
     var editing: SubReviewTools.LinesRequest? { didSet { if editing == nil { draft = nil } } }
     var draft: Draft?
+
+    /// Keep intermediate choices in the sheet's history. Only Apply writes to the parent window.
+    func recordDraftChange<Value: Equatable>(
+        from before: Value, to after: Value, undoManager: UndoManager?,
+        restore: @escaping @MainActor (KaraokeAnimationShelf, Value) -> Void
+    ) {
+        guard before != after, let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { [weak undoManager] shelf in
+            restore(shelf, before)
+            shelf.recordDraftChange(from: after, to: before, undoManager: undoManager, restore: restore)
+        }
+        undoManager.setActionName("Karaoke Animation")
+    }
+
     /// 19g: what the library shows of all this.
     let gallery = KaraokeGallery()
     /// 19i: the presets with a star, and the ones that were used last.

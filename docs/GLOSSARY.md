@@ -52,7 +52,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Sub Review | The tab (`⌘4`) that compares every line with its audio transcripts and edits it. STT Compare until `18q`, and still `STTCompare…` in the code | STT Compare |
 | Display | The menu above the lines of Sub Review: which transcripts show, **Show Speech on Signs**, **Subtitle on Video**, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
-| Show Speech on Signs | Whether signs show their Original STT, Romanized and English STT, in **Display** and the View menu. Off only hides them | Hide Sign STT, Sign Transcripts |
+| Show Speech on Signs | A shared setting in **Display** and the View menu, on by default. Turn it off to hide Original STT, Romanized and English STT on signs. Turn it back on to see the selected transcripts again | Hide Sign STT, Sign Transcripts |
 | Spectrogram | The picture of the frequencies in the sound, below the waveform of Sub Review. **Show Spectrogram** in the View menu (`⌥⌘G`) | Sonogram, Frequency View, FFT |
 | Scene cut | The first frame of another shot, shown as one line through the waveform and the spectrogram | Keyframe, Shot change |
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
@@ -123,7 +123,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Reconstruct Editable Lyrics | Read the lyrics and syllables of a song back that came with finished `fx` rows only | Recover, Extract |
 | Carry to Other Episodes… | Copy a Song Block to where the same lyrics are in other episodes of the Show Preset, with an offset for each | Sync, Propagate |
 | Syllable Fill | How a syllable takes its color: at once (`\k`), as a sweep (`\kf`), with its outline (`\ko`), as a vertical gradient, with a second glow, or lit up and fading back. The first three are **Tag Style** on the Karaoke page. A line always has one, so removing it goes back to **Instant** | Karaoke Mode |
-| Click again to remove it | In the help of a chosen tile, icon, preset or search result of karaoke. An effect turns off, and a setting goes back to its default | Deselect, Toggle Off, Reset |
+| Click again to remove it | Help and VoiceOver hint for a selected karaoke effect, icon, preset or search result. A second click turns it off | Deselect, Toggle Off |
+| Click again to reset to … | Help and VoiceOver hint for a selected setting. Names the default, such as **Instant** for Syllable Fill or **Arc Drop** for the fall in Pop-Off | Remove effect |
 | Subtitle on Video | Draws the styled subtitle or karaoke of the line over the live video of Sub Review, and the song over the one of the Karaoke page. Turn it off for a source with burned-in text | Overlay, Caption Preview |
 | Reset | Shown on the video of Sub Review only while it is zoomed or moved: back to the whole picture. Pinch or scroll to zoom, drag to move | Fit, 100%, Zoom Out |
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |

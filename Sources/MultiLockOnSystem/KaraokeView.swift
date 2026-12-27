@@ -540,7 +540,7 @@ struct KaraokePage: View {
             }
             KaraokeThemeColors(
                 choice: $model.karaokeAnimationChoice, base: model.karaokePageColors,
-                video: model.karaokeVideoURL.map { .init(title: $0.lastPathComponent, url: $0, ms: start) }, willPick: { model.karaokePreviewPlayer.pause() },
+                video: model.karaokeVideoURL.map { .init(title: $0.lastPathComponent, url: $0, ms: start) },
                 settle: keep
             )
             KaraokeAnimationNameRow(choice: choice, name: $animationName)

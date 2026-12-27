@@ -136,6 +136,7 @@ struct KaraokeCustomizerGallery: View {
                         isOn: choice.fillMode == mode,
                         help: mode.help,
                         look: steps.look(mode.title) { $0.selectFill(mode) },
+                        resetTo: KaraokeAnimationChoice.defaultFill.title,
                         clear: mode == KaraokeAnimationChoice.defaultFill ? nil : { steps.change { $0.selectFill(KaraokeAnimationChoice.defaultFill) } }
                     ) {
                         steps.change { $0.selectFill(mode) }
@@ -261,6 +262,7 @@ struct KaraokeCustomizerGallery: View {
                         pop.physics = physics
                         $0.animation.popOff = pop
                     },
+                    resetTo: PopOffFallConfig().physics.title,
                     clear: physics == PopOffFallConfig().physics ? nil : { steps.change { $0.animation.popOff?.physics = PopOffFallConfig().physics } }
                 ) {
                     steps.change { c in
@@ -396,6 +398,7 @@ struct KaraokeCustomizerGallery: View {
             }
             .modifier(KaraokeTileCard(isOn: isOn))
         }
+        .buttonStyle(.plain)
     }
 
     // MARK: 4. Guide Movement
@@ -415,6 +418,7 @@ struct KaraokeCustomizerGallery: View {
                             $0.selectFill(.bouncingBallGuide)
                             $0.animation.setGuide(\.movement, movement)
                         },
+                        resetTo: KaraokeGuideMovement.classicHop.title,
                         clear: movement == .classicHop ? nil : { steps.change { $0.animation.setGuide(\.movement, .classicHop) } }
                     ) {
                         steps.change { c in
@@ -669,7 +673,8 @@ struct KaraokeCustomizerGallery: View {
                                 fx.setElement(style)
                                 c.animation[signature: .elementalForce] = fx
                             },
-                            clear: { steps.change { $0.animation[signature: .elementalForce] = nil } }
+                            resetTo: KaraokeAnimationChoice.defaultElement.title,
+                            clear: style == KaraokeAnimationChoice.defaultElement ? nil : { steps.change { $0.resetElement() } }
                         ) {
                             steps.change { c in
                                 var fx = c.animation[signature: .elementalForce] ?? KaraokeSignatureFX(.elementalForce)
@@ -978,6 +983,7 @@ struct KaraokeCustomizerGallery: View {
                             KaraokeAnimationEffects.setShape(&c, choice.animation.particles?.shape ?? .sparkle)
                             c.animation.particles?.path = path
                         },
+                        resetTo: KaraokeParticleLayer().path.title,
                         clear: path == KaraokeParticleLayer().path ? nil : { steps.change { $0.animation.particles?.path = KaraokeParticleLayer().path } }
                     ) {
                         steps.change { c in
@@ -1031,6 +1037,7 @@ struct KaraokeCustomizerGallery: View {
                         KaraokeAnimationEffects.setBackdrop(&c, variant)
                         c.animation.backdrop?.shape = shape
                     },
+                    resetTo: BehindSyllableBackdrop().shape.title,
                     clear: shape == BehindSyllableBackdrop().shape ? nil : { steps.change { $0.clearBackdropShape() } }
                 ) {
                     steps.change { c in
@@ -1141,18 +1148,25 @@ struct KaraokeChoiceButton<Content: View>: View {
     var value = ""
     let isOn: Bool
     let help: String
+    var resetTo: String? = nil
     /// Turns the effect off, or puts a setting back to its default. Nil for **None** and for the default itself.
     let clear: (() -> Void)?
     let use: () -> Void
     @ViewBuilder let label: Content
 
+    private var hint: String {
+        guard isOn, clear != nil else { return help }
+        let action = resetTo.map { "Click again to reset to \($0)" } ?? "Click again to remove it"
+        return "\(help). \(action)"
+    }
+
     var body: some View {
         Button { if isOn, let clear { clear() } else { use() } } label: { label }
-            .buttonStyle(.plain)
             .accessibilityLabel(title)
             .accessibilityValue(value)
             .accessibilityAddTraits(isOn ? .isSelected : [])
-            .help(isOn && clear != nil ? "\(help). Click again to remove it" : help)
+            .help(hint)
+            .accessibilityHint(hint)
     }
 }
 
@@ -1178,11 +1192,12 @@ struct KaraokeGalleryTile: View {
     let isOn: Bool
     let help: String
     let look: KaraokeOptionLook
+    var resetTo: String? = nil
     var clear: (() -> Void)? = nil
     let use: () -> Void
 
     var body: some View {
-        KaraokeChoiceButton(title: title, value: subtitle ?? "", isOn: isOn, help: help, clear: clear, use: use) {
+        KaraokeChoiceButton(title: title, value: subtitle ?? "", isOn: isOn, help: help, resetTo: resetTo, clear: clear, use: use) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 KaraokeOptionPicture(look: look)
                     .overlay(alignment: .topTrailing) {
@@ -1213,5 +1228,6 @@ struct KaraokeGalleryTile: View {
             }
             .modifier(KaraokeTileCard(isOn: isOn))
         }
+        .buttonStyle(.plain)
     }
 }

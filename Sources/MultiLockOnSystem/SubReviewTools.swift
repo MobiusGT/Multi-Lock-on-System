@@ -72,10 +72,7 @@ final class SubReviewTools {
 
     /// 21c: **Show Speech on Signs**. Off hides the transcripts of signs in every layout, and never changes them.
     var showsSpeechOnSigns: Bool {
-        didSet {
-            defaults?.set(showsSpeechOnSigns, forKey: Self.signSpeechKey)
-            mirror()
-        }
+        didSet { defaults?.set(showsSpeechOnSigns, forKey: Self.signSpeechKey) }
     }
 
     // MARK: Karaoke
@@ -129,7 +126,7 @@ final class SubReviewTools {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var stopProcess: (() -> Void)?
     /// Nil keeps tests, snapshots and the self-test away from the choices of the user.
-    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored fileprivate let defaults: UserDefaults?
 
     init(defaults: UserDefaults? = nil) {
         func style(_ key: String) -> KaraokeStyle? { defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(KaraokeStyle.self, from: $0) } }
@@ -153,7 +150,7 @@ final class SubReviewTools {
 
     private func mirror() {
         SubReviewMenuState.shared.update(
-            showsSpectrogram: showsSpectrogram, showsSpeechOnSigns: showsSpeechOnSigns,
+            showsSpectrogram: showsSpectrogram,
             hasSceneCuts: episode.flatMap { sceneCuts[$0] }?.times.isEmpty == false, activity: activity
         )
     }
@@ -184,19 +181,37 @@ final class SubReviewTools {
     func finish() async { await task?.value }
 }
 
+/// Commands can observe the stored preference directly. Write through the same UI state as Display
+/// so the visible sign rows update immediately, even when the Display menu is closed.
+struct SignSpeechCommand: View {
+    let tools: SubReviewTools
+    @AppStorage private var showsSpeech: Bool
+
+    init(tools: SubReviewTools) {
+        self.tools = tools
+        _showsSpeech = AppStorage(wrappedValue: true, SubReviewTools.signSpeechKey, store: tools.defaults)
+    }
+
+    var body: some View {
+        Toggle("Show Speech on Signs", isOn: Binding(
+            get: { tools.defaults == nil ? tools.showsSpeechOnSigns : showsSpeech },
+            set: { tools.showsSpeechOnSigns = $0 }
+        ))
+            .help("Show or hide Original STT, Romanized and English STT on signs")
+    }
+}
+
 /// Mirror for the View and Cue menus. SwiftUI `Commands` do not reliably observe `@Observable`.
 @MainActor
 final class SubReviewMenuState: ObservableObject {
     static let shared = SubReviewMenuState()
 
     @Published private(set) var showsSpectrogram = false
-    @Published private(set) var showsSpeechOnSigns = true
     @Published private(set) var hasSceneCuts = false
     @Published private(set) var activity: SubReviewTools.Activity?
 
-    func update(showsSpectrogram: Bool, showsSpeechOnSigns: Bool, hasSceneCuts: Bool, activity: SubReviewTools.Activity?) {
+    func update(showsSpectrogram: Bool, hasSceneCuts: Bool, activity: SubReviewTools.Activity?) {
         if self.showsSpectrogram != showsSpectrogram { self.showsSpectrogram = showsSpectrogram }
-        if self.showsSpeechOnSigns != showsSpeechOnSigns { self.showsSpeechOnSigns = showsSpeechOnSigns }
         if self.hasSceneCuts != hasSceneCuts { self.hasSceneCuts = hasSceneCuts }
         if self.activity != activity { self.activity = activity }
     }

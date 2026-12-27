@@ -146,7 +146,7 @@ struct KaraokeAnimationEffects: View {
             KaraokeChoiceButton(
                 title: entry.title, value: target.hasExit ? "Entry" : detail, isOn: isOn,
                 help: target.hasExit ? "Use for line entry" : target.apply == nil ? "Open \(entry.groupTitle)" : "Apply \(entry.title) and open its tab",
-                clear: target.canClear(in: choice) ? { browser.clear(entry, steps: steps) } : nil
+                resetTo: target.resetTo, clear: target.canClear(in: choice) ? { browser.clear(entry, steps: steps) } : nil
             ) { browser.select(entry, steps: steps) } label: {
                 HStack(spacing: Space.sm) {
                     if let look = Browser.look(of: entry, colors: choice.palette) { KaraokeOptionPicture(look: look) }
@@ -161,14 +161,15 @@ struct KaraokeAnimationEffects: View {
                 }
                 .contentShape(.rect)
             }
+            .buttonStyle(.plain)
             if target.hasExit {
-                Button { isExit ? browser.clear(entry, steps: steps, exit: true) : browser.select(entry, steps: steps, exit: true) } label: {
+                KaraokeChoiceButton(
+                    title: "Exit with \(entry.title)", isOn: isExit, help: "Use for line exit", resetTo: target.resetTo,
+                    clear: { browser.clear(entry, steps: steps, exit: true) }
+                ) { browser.select(entry, steps: steps, exit: true) } label: {
                     if isExit { Label("Exit", systemImage: "checkmark") } else { Text("Exit") }
                 }
                 .controlSize(.small)
-                .accessibilityLabel("Exit with \(entry.title)")
-                .accessibilityAddTraits(isExit ? .isSelected : [])
-                .help(isExit ? "Use for line exit. Click again to remove it" : "Use for line exit")
             }
         }
         .padding(.horizontal, Space.sm)
@@ -495,8 +496,6 @@ struct KaraokeThemeColors: View {
     let base: KaraokeColorPalette
     /// Nil without a video file.
     let video: Video?
-    /// Before the eyedropper opens. It has a player of its own.
-    var willPick: @MainActor () -> Void = {}
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
     /// While someone tries out shades. They are one change once the color rests.
     @State private var beforeShades: KaraokeAnimationChoice?
@@ -574,7 +573,6 @@ struct KaraokeThemeColors: View {
 
     private func pick(_ part: Part) {
         guard let video else { return }
-        willPick()
         picking = part
         request = VideoFrameColorPickerRequest(title: video.title, roleLabel: "\(part.rawValue)", videoURL: video.url, initialTimestampMs: video.ms)
     }

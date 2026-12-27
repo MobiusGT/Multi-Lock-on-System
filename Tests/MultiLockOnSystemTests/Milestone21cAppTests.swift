@@ -18,6 +18,7 @@ struct Milestone21cPlaybackTests {
         model.applyKaraokeDocument(KaraokeDocument(lines: [KaraokeLine(index: 0, startMs: 10_000, endMs: 13_000, text: "きみ", romaji: "ki mi", syllables: [
             KaraokeSyllable(text: "き", romaji: "ki ", durationCs: 150), KaraokeSyllable(text: "み", romaji: "mi", durationCs: 150),
         ])]), mediaPath: nil)
+        model.karaokeVideoURL = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString).appending(path: Self.video)
         model.karaokePreviewPlayer.setPreviewState(videoTitle: Self.video, currentMs: 11_500, durationMs: 60_000, isPlaying: isPlaying)
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_800))
         return page
@@ -45,6 +46,11 @@ struct Milestone21cPlaybackTests {
         check("An effect")
         try await page.press("Sakura") { model.karaokeAnimationChoice.palette?.name == "Sakura" }
         check("Colors")
+        try await page.wait("The eyedropper is available") { page.isEnabled("Pick Sung color from video frame") == true }
+        try await page.press("Pick Sung color from video frame") { page.window.shownSheet != nil }
+        check("Opening the eyedropper")
+        try await page.press("Cancel") { page.window.shownSheet == nil }
+        check("Closing the eyedropper")
         try await page.settle()
         check("Nothing comes later")
         #expect(model.karaokePreviewScript.contains(#"\an5"#), "The video has the new script")
@@ -115,6 +121,8 @@ struct Milestone21cClearTests {
         .init(.bounceImpact, KaraokeBounceImpactKind.activeCases[0].title, { $0.animation.guideMotion?.impact.kind == KaraokeBounceImpactKind.activeCases[0] },
               cleared: { $0.animation.guideMotion?.impact.isActive != true }),
         .init(.sungFX, KaraokeSungFXKind.allCases[0].title, { $0.animation[sung: KaraokeSungFXKind.allCases[0]] != nil }),
+        .init(.signatureAndPacks, KaraokeElementStyle.cinderEmbers.title, { $0.animation[signature: .elementalForce]?.element == .cinderEmbers },
+              cleared: { $0.animation[signature: .elementalForce]?.element == .flameTongues }),
         .init(.signatureAndPacks, KaraokeSignatureFXKind.seesaw3D.title, { $0.animation[signature: .seesaw3D] != nil }),
         .init(.signatureAndPacks, KaraokeFoodAnimalFXCategory.allCases[0].kinds[0].title, { $0.animation[foodAnimal: KaraokeFoodAnimalFXCategory.allCases[0].kinds[0]] != nil }),
         .init(.signatureAndPacks, KaraokeThematicFXCategory.allCases[0].kinds[0].title, { $0.animation[thematic: KaraokeThematicFXCategory.allCases[0].kinds[0]] != nil }),
@@ -156,7 +164,17 @@ struct Milestone21cClearTests {
             #expect(!tile.isOn(before), "\(tile.title)")
             try await click(tile.title) { tile.isOn(model.karaokeAnimationChoice) }
             let chosen = model.karaokeAnimationChoice
-            try await page.wait("\(tile.title) says that a click removes it") { page.buttons(tile.title).first.map(Self.help)?.hasSuffix("Click again to remove it") == true }
+            let resets = [
+                KaraokeFillMode.smoothSweep.title: KaraokeFillMode.instant.title,
+                KaraokeFillMode.calligraphyBrushReveal.title: KaraokeFillMode.instant.title,
+                PopOffPhysics.allCases.last!.title: PopOffFallConfig().physics.title,
+                KaraokeGuideMovement.allCases.last!.title: KaraokeGuideMovement.classicHop.title,
+                KaraokeElementStyle.cinderEmbers.title: KaraokeElementStyle.flameTongues.title,
+                KaraokeParticlePath.sineRibbon.title: KaraokeParticleLayer().path.title,
+                KaraokeBackdropShape.allCases.last!.title: BehindSyllableBackdrop().shape.title,
+            ]
+            let hint = resets[tile.title].map { "Click again to reset to \($0)" } ?? "Click again to remove it"
+            try await page.wait("\(tile.title) says what the next click does") { page.buttons(tile.title).first.map(Self.help)?.hasSuffix(hint) == true }
             try await click(tile.title) { tile.isCleared(model.karaokeAnimationChoice) }
             #expect(!tile.isOn(model.karaokeAnimationChoice), "\(tile.title)")
             try await page.wait("\(tile.title) no longer says so") { page.buttons(tile.title).first.map(Self.help)?.contains("Click again") == false }
@@ -265,6 +283,81 @@ struct Milestone21cClearTests {
         #expect(settled == 6)
     }
 
+    enum Pick: CaseIterable, Sendable { case effect, setting, fill, preset, search }
+
+    @Test("A second click in the sheet has its own undo. Apply skips locked text and makes one edit in the parent window",
+          .timeLimit(.minutes(1)), arguments: Pick.allCases)
+    func sheet(_ pick: Pick) async throws {
+        let page = try Page(lines: 3, mode: .compact), model = page.model, shelf = model.subReviewTools.animations
+        defer { page.close() }
+        let lines = Set(page.cues.map(\.uid)), locked = page.cues[1], gallery = shelf.gallery
+        var chosen = Choice(fill: .k), cleared = Choice(fill: .k)
+        let title: String
+        switch pick {
+        case .effect:
+            let kind = GlowOutlineVariant.allCases[0]
+            title = kind.title
+            chosen.animation.glowOutline = .init(kind, .init())
+        case .setting:
+            let physics = try #require(PopOffPhysics.allCases.last)
+            title = physics.title
+            chosen.animation.popOff = .init()
+            cleared = chosen
+            chosen.animation.popOff?.physics = physics
+        case .fill:
+            title = KaraokeFillMode.smoothSweep.title
+            chosen.fillMode = .smoothSweep
+        case .preset:
+            let preset = KaraokeAnimationPreset.combos[2]
+            title = preset.name
+            chosen.use(preset)
+            cleared.fill = chosen.fill
+        case .search:
+            title = KaraokeSignatureFXKind.seesaw3D.title
+            chosen.animation[signature: .seesaw3D] = .init(.seesaw3D)
+        }
+        model.spaceSyllablesEvenly(in: lines)
+        model.setKaraokeAnimation(chosen.animation, fill: chosen.fill, of: lines)
+        locked.cueLocks = .text
+        let raw = page.cues.map(\.karaokeRaw)
+        if pick != .preset { gallery.page = .customize }
+        if pick == .setting || pick == .search { await gallery.effects.prepare() }
+        model.editKaraokeAnimation(of: lines)
+        try await page.wait("The animation sheet") { page.window.shownSheet != nil }
+        let sheet = try #require(page.window.shownSheet), parent = try #require(page.window.undoManager)
+        #expect(shelf.draft?.choice == chosen)
+        if pick == .preset {
+            gallery.search = "Pop & Hop More Combinations"
+        } else {
+            // Opening Customize selects Current Settings for an active effect and clears any previous search.
+            if pick != .fill {
+                try await page.wait("Customize opened on this effect") { gallery.effects.selectedTab == .currentSettings }
+                if pick == .effect { gallery.effects.selectedTab = .beatAndOutline }
+                else { gallery.effects.search = title }
+            }
+        }
+        let hint = switch pick {
+        case .setting: "Click again to reset to " + PopOffFallConfig().physics.title
+        case .fill: "Click again to reset to " + KaraokeFillMode.instant.title
+        default: "Click again to remove it"
+        }
+        try await page.wait("Selected \(title)") { page.buttons(title).first.map(Self.help)?.hasSuffix(hint) == true }
+        try await page.press(title) { shelf.draft?.choice == cleared }
+        #expect(model.shownKaraoke(of: locked) == locked.karaoke && page.cues.map(\.karaokeRaw) == raw)
+        #expect(model.shownKaraoke(of: page.cues[0])?.animation == cleared.animation)
+        #expect(SheetUndoRouter.perform(.undo, in: sheet))
+        #expect(shelf.draft?.choice == chosen && sheet.undoManager?.canUndo == false && !parent.canUndo)
+        #expect(SheetUndoRouter.perform(.redo, in: sheet))
+        #expect(shelf.draft?.choice == cleared)
+        try await page.press("Apply") { page.window.shownSheet == nil }
+        #expect(locked.karaokeRaw == raw[1] && locked.cueLocks == .text)
+        for cue in [page.cues[0], page.cues[2]] {
+            #expect(cue.karaoke?.animation == cleared.animation && cue.karaoke?.tagStyle == cleared.fill)
+        }
+        parent.undo()
+        #expect(page.cues.map(\.karaokeRaw) == raw && !parent.canUndo)
+    }
+
     @Test("Every search result can be taken back, except defaults") func everyResult() {
         var defaults: Set<String> = []
         for entry in KaraokeEffectBrowser.entries where entry.value.apply != nil {
@@ -282,7 +375,7 @@ struct Milestone21cClearTests {
         }
         // The first option of an effect is its default. The others are the ones of a fill, a gradient, Pop-Off, particles and a backdrop.
         #expect(Set(defaults.filter { !$0.hasPrefix("option.") }) == [
-            "Fill.Classic Timing.Instant", "Fill.Multi-Color Gradients.Top to Bottom", "Beat.Pop-Off & Fall.Arc Drop", "Particles.Burst & Trail.Syllable Trail", "Backdrop.Backdrop.Ring",
+            "element.flameTongues", "Fill.Classic Timing.Instant", "Fill.Multi-Color Gradients.Top to Bottom", "Beat.Pop-Off & Fall.Arc Drop", "Particles.Burst & Trail.Syllable Trail", "Backdrop.Backdrop.Ring",
         ])
     }
 }
@@ -392,6 +485,21 @@ struct Milestone21cSignSpeechTests {
         #expect(abs(try #require(list.scrollView.documentView).frame.height - full) <= 1)
     }
 
+    @Test("Classic keeps fixed-height rows while the sign editor hides and restores speech", .timeLimit(.minutes(1)))
+    func classicRows() async throws {
+        let page = try page(.classic), tools = page.model.subReviewTools
+        defer { page.close() }
+        let list = try await page.list(), before = rows(list, page)
+        try #require(before.contains { $0.line == 1 })
+        for visible in [false, true] {
+            tools.showsSpeechOnSigns = visible
+            try await page.wait("The editor follows Display") { speech(2, page) == Array(repeating: visible, count: 3) }
+            let after = rows(list, page)
+            #expect(after.map(\.frame) == before.map(\.frame))
+            #expect(after.allSatisfy { $0.frame.height == LayoutMetric.classicRowHeight })
+        }
+    }
+
     @Test("The editors of Classic and Gallery hide it for a sign only, and a dialogue line keeps it", .timeLimit(.minutes(1)), arguments: [STTCompareViewMode.classic, .gallery])
     func editors(_ mode: STTCompareViewMode) async throws {
         let page = try page(mode), model = page.model
@@ -415,17 +523,19 @@ struct Milestone21cSignSpeechTests {
         defer { store.removePersistentDomain(forName: name); page.close() }
         page.show(VStack { STTDisplayMenuItems(isMoved: false, dismissed: 0, sort: {}, restore: {}) })
         for isOn in [false, true] {
-            try await page.toggle("Show Speech on Signs") {
-                // Other tests have a model of their own for the same menu, so it is read at once.
-                tools.showsSpeechOnSigns == isOn
-            }
-            tools.showsSpeechOnSigns = isOn
-            #expect(SubReviewMenuState.shared.showsSpeechOnSigns == isOn)
+            try await page.toggle("Show Speech on Signs") { tools.showsSpeechOnSigns == isOn }
         }
         #expect(page.model.showSTTOriginal && page.model.showSTTRomanized && page.model.showSTTEnglish)
-        #expect(SubReviewTools(defaults: store).showsSpeechOnSigns)
-        SubReviewTools(defaults: store).showsSpeechOnSigns = false
+        let persisted = SubReviewTools(defaults: store)
+        #expect(persisted.showsSpeechOnSigns)
+        page.show(SignSpeechCommand(tools: persisted))
+        try await page.toggle("Show Speech on Signs") { !persisted.showsSpeechOnSigns }
         #expect(!SubReviewTools(defaults: store).showsSpeechOnSigns)
+        persisted.showsSpeechOnSigns = true
+        try await page.wait("View follows Display") {
+            (page.buttons("Show Speech on Signs", role: .checkBox).first?.ask("accessibilityValue") as? NSNumber)?.boolValue == true
+        }
+        try await page.toggle("Show Speech on Signs") { !persisted.showsSpeechOnSigns }
         #expect(SubReviewTools().showsSpeechOnSigns, "A store for tests has none")
     }
 }
