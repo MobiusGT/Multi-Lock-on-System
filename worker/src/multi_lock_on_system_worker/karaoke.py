@@ -24,6 +24,7 @@ import numpy as np
 from multi_lock_on_system_worker.hepburn import SegmentedLine, normalize_ascii_hepburn, romanization_backend, segment_syllables
 from multi_lock_on_system_worker.memory import (
     MemoryReleaseReport,
+    mlx_to_numpy_float32,
     reclaim_mlx_memory,
     release_accelerator_memory,
 )
@@ -1172,15 +1173,14 @@ def align_slice_with_mms(
     try:
         import mlx.core as mx  # type: ignore[import-not-found]
 
-        mx_mod = mx
+        if callable(getattr(mx, "array", None)):
+            mx_mod = mx
     except Exception:
         mx_mod = None
 
     batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
     logits = model(batch_in)
-    if mx_mod is not None and isinstance(logits, mx_mod.array):
-        mx_mod.eval(logits)
-    logits_np = np.asarray(logits, dtype=np.float32)
+    logits_np = mlx_to_numpy_float32(logits)
     del batch_in, logits
     reclaim_fn()
 
@@ -1267,7 +1267,8 @@ def align_slice_with_qwen3(
     try:
         import mlx.core as mx  # type: ignore[import-not-found]
 
-        mx_mod = mx
+        if callable(getattr(mx, "array", None)):
+            mx_mod = mx
     except Exception:
         mx_mod = None
 
@@ -1277,9 +1278,7 @@ def align_slice_with_qwen3(
         input_features=input_features,
         feature_attention_mask=feature_attention_mask,
     )
-    if mx_mod is not None and isinstance(logits, mx_mod.array):
-        mx_mod.eval(logits)
-    logits_np = np.asarray(logits, dtype=np.float32)
+    logits_np = mlx_to_numpy_float32(logits)
     del input_ids_arg, logits, input_features, feature_attention_mask
     reclaim_fn()
 

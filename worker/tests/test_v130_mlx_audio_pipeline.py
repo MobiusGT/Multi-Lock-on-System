@@ -12,6 +12,8 @@ from __future__ import annotations
 import io
 import json
 import math
+import shutil
+import subprocess
 import sys
 import types
 import wave
@@ -37,6 +39,7 @@ from multi_lock_on_system_worker.karaoke import (
     QWEN3_FORCED_ALIGNER_REPO,
     QWEN3_TIMESTAMP_TOKEN_ID,
     KaraokeError,
+    align_slice_with_mms,
     align_slice_with_qwen3,
     ctc_forced_align_syllables,
     feat_extract_output_length,
@@ -49,6 +52,7 @@ from multi_lock_on_system_worker.karaoke import (
 )
 from multi_lock_on_system_worker.line_polish import build_polish_line_prompt
 from multi_lock_on_system_worker.main import handle_request
+from multi_lock_on_system_worker.memory import mlx_to_numpy_float32
 from multi_lock_on_system_worker.prompts import build_variable_batch_prompt
 from multi_lock_on_system_worker.protocol import ProtocolError, parse_request_line
 from multi_lock_on_system_worker.safety import format_moss_speaker_tag, normalize_speaker_label
@@ -1183,3 +1187,245 @@ def test_qa5_missing_separator_falls_back_to_raw_mix(tmp_path: Path, monkeypatch
     assert fallback_res["selectedSource"] == "raw"
     assert [s["text"] for s in fallback_res["syllables"]] == ["so", "ra"]
     assert any(missing_sep in w for w in fallback_res["warnings"])
+
+
+# MARK: - 21e (S-169) Shared MLX bfloat16-to-NumPy float32 Conversion
+
+
+def test_mlx_to_numpy_float32_helper_casts_bfloat16_before_numpy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deterministic unit check of the cast-and-eval contract (independent of Metal)."""
+    # Plain NumPy and Python sequence inputs pass through cleanly as float32
+    f64 = mlx_to_numpy_float32(np.array([1.25, -2.5], dtype=np.float64))
+    assert f64.dtype == np.float32 and np.allclose(f64, [1.25, -2.5])
+    seq = mlx_to_numpy_float32([3, 4])
+    assert seq.dtype == np.float32 and np.allclose(seq, [3.0, 4.0])
+
+    # Stub mlx.core without `.array` (like memory-only test doubles) never crashes
+    stub_mx = types.ModuleType("mlx.core")
+    monkeypatch.setitem(sys.modules, "mlx.core", stub_mx)
+    assert mlx_to_numpy_float32(np.array([0.5], dtype=np.float16)).dtype == np.float32
+
+    # Strict fake mlx.core whose bfloat16 array refuses PEP 3118 / __array__ until cast to float32
+    events: list[str] = []
+
+    class _FakeMLXArray:
+        def __init__(self, data: Any, dtype: str = "float32") -> None:
+            self._data = np.asarray(data, dtype=np.float32)
+            self.dtype = dtype
+            self.shape = self._data.shape
+            self.ndim = self._data.ndim
+            self.evaluated = False
+
+        def astype(self, target_dtype: str) -> "_FakeMLXArray":
+            events.append(f"astype:{self.dtype}->{target_dtype}")
+            return _FakeMLXArray(self._data, dtype=target_dtype)
+
+        def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+            if self.dtype == "bfloat16":
+                raise ValueError("'bfloat16' is not a valid PEP 3118 buffer format string")
+            if not self.evaluated:
+                raise AssertionError("mlx.core.eval() must run before exporting to NumPy")
+            return np.array(self._data, dtype=dtype or np.float32, copy=True)
+
+    fake_mx = types.ModuleType("mlx.core")
+    fake_mx.array = _FakeMLXArray  # type: ignore[attr-defined]
+    fake_mx.bfloat16 = "bfloat16"  # type: ignore[attr-defined]
+    fake_mx.float32 = "float32"  # type: ignore[attr-defined]
+
+    def _fake_eval(arr: Any) -> None:
+        if isinstance(arr, _FakeMLXArray):
+            events.append(f"eval:{arr.dtype}")
+            arr.evaluated = True
+
+    fake_mx.eval = _fake_eval  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx.core", fake_mx)
+
+    bf16 = _FakeMLXArray([1.0, -2.5], dtype="bfloat16")
+    with pytest.raises(ValueError, match="bfloat16"):
+        np.asarray(bf16, dtype=np.float32)
+
+    converted = mlx_to_numpy_float32(bf16)
+    assert converted.dtype == np.float32
+    assert np.allclose(converted, [1.0, -2.5])
+    assert events == ["astype:bfloat16->float32", "eval:float32"]
+
+    # Already-float32 MLX arrays skip redundant astype while still evaluating
+    events.clear()
+    f32 = _FakeMLXArray([0.25, 0.75], dtype="float32")
+    converted_f32 = mlx_to_numpy_float32(f32)
+    assert converted_f32.dtype == np.float32
+    assert np.allclose(converted_f32, [0.25, 0.75])
+    assert events == ["eval:float32"]
+
+
+def test_bfloat16_mlx_outputs_across_qwen3_mms_and_vocal_separation(tmp_path: Path) -> None:
+    mx = pytest.importorskip("mlx.core")
+
+    # Confirm raw NumPy export of MLX bfloat16 fails without the helper
+    sample_bf16 = mx.array([1.0, -2.5, 3.25], dtype=mx.bfloat16)
+    with pytest.raises(ValueError, match="bfloat16"):
+        np.asarray(sample_bf16, dtype=np.float32)
+
+    # Direct helper checks across MLX dtypes
+    for src_dtype in (mx.bfloat16, mx.float16, mx.float32, mx.int32):
+        arr = mx.array([1, -2, 3], dtype=src_dtype)
+        out = mlx_to_numpy_float32(arr)
+        assert isinstance(out, np.ndarray)
+        assert out.dtype == np.float32
+        assert out.base is None
+        assert np.allclose(out, [1.0, -2.0, 3.0], atol=1e-2)
+
+    # 1. Qwen3-ForcedAligner returning real mx.bfloat16 logits
+    class _BF16Qwen3Aligner(_FakeQwen3Aligner):
+        def _preprocess_audio(self, audio_np: np.ndarray) -> tuple[Any, Any, int]:
+            feats, mask, n_tok = super()._preprocess_audio(audio_np)
+            return mx.array(feats, dtype=mx.bfloat16), mx.array(mask), n_tok
+
+        def __call__(self, input_ids: Any, input_features: Any = None, feature_attention_mask: Any = None) -> Any:
+            logits_f32 = super().__call__(
+                np.asarray(input_ids, dtype=np.int64),
+                input_features=input_features,
+                feature_attention_mask=feature_attention_mask,
+            )
+            return mx.array(logits_f32, dtype=mx.bfloat16)
+
+    qwen_model = _BF16Qwen3Aligner([2, 4, 4, 6, 10, 26, 26, 29], peak_logit=10.0)
+    qwen_spans, qwen_warnings = align_slice_with_qwen3(
+        qwen_model,
+        np.zeros(64_000, dtype=np.float32),
+        ["so", "ra", "ni", "to"],
+        slice_start_seconds=10.0,
+        line_start_seconds=10.0,
+        line_end_seconds=13.0,
+        language="ja",
+        reclaim_fn=lambda: None,
+    )
+    assert not qwen_warnings
+    assert [s["text"] for s in qwen_spans] == ["so", "ra", "ni", "to"]
+    assert [round(s["endSeconds"] - s["startSeconds"], 3) for s in qwen_spans] == [0.16, 0.16, 1.28, 0.24]
+    assert all(0.9 < s["confidence"] <= 1.0 for s in qwen_spans)
+
+    # 2. MMS-300M aligner returning real mx.bfloat16 logits
+    def _bf16_mms_model(batch_in: Any) -> Any:
+        t_frames = max(60, int(batch_in.shape[1]) // 320)
+        schedule = [
+            (10, 20, MMS_VOCAB["k"]),
+            (20, 30, MMS_VOCAB["i"]),
+            (35, 45, MMS_VOCAB["m"]),
+            (45, 55, MMS_VOCAB["i"]),
+        ]
+        lp = _synthetic_ctc_log_probs(t_frames, schedule, peak_logit=8.0, blank_logit=4.0)
+        return mx.array(lp[None, :, :].astype(np.float32), dtype=mx.bfloat16)
+
+    mms_spans, mms_warnings = align_slice_with_mms(
+        _bf16_mms_model,
+        np.zeros(32_000, dtype=np.float32),
+        ["ki", "mi"],
+        vocab=dict(MMS_VOCAB),
+        blank_id=MMS_BLANK_TOKEN_ID,
+        split_morae=True,
+        slice_start_seconds=5.0,
+        line_start_seconds=5.0,
+        line_end_seconds=7.0,
+        reclaim_fn=lambda: None,
+    )
+    assert not mms_warnings
+    assert [s["text"] for s in mms_spans] == ["ki", "mi"]
+    assert mms_spans[0]["startSeconds"] == pytest.approx(5.20, abs=0.025)
+    assert mms_spans[0]["endSeconds"] == pytest.approx(5.60, abs=0.025)
+    assert mms_spans[1]["startSeconds"] == pytest.approx(5.70, abs=0.025)
+    assert mms_spans[1]["endSeconds"] == pytest.approx(6.10, abs=0.025)
+    assert all(0.85 < s["confidence"] <= 1.0 for s in mms_spans)
+
+    # 3. Vocal separation (both MelRoFormer and BS-RoFormer via shared OLA) returning real mx.bfloat16
+    t = np.arange(10_000, dtype=np.float32) / 44_100.0
+    stereo = np.stack(
+        [0.4 * np.sin(2.0 * math.pi * 440.0 * t), 0.3 * np.cos(2.0 * math.pi * 660.0 * t)],
+        axis=0,
+    ).astype(np.float32)
+
+    def _bf16_sep_loader(_kind: str, _model_dir: Path) -> Any:
+        def _sep(batch: Any) -> Any:
+            return (batch * 0.5).astype(mx.bfloat16)
+
+        _sep.config = types.SimpleNamespace(chunk_size=4096, num_overlap=2)  # type: ignore[attr-defined]
+        return _sep
+
+    mel_dir = _make_model_dir(tmp_path, MEL_ROFORMER_KIM_VOCAL_2_REPO, json_cfg={})
+    bs_dir = _make_model_dir(tmp_path, BS_ROFORMER_KARAOKE_ANVUEW_REPO, yaml_hop=512)
+    for model_dir in (mel_dir, bs_dir):
+        separated, released = separate_audio_with_mlx_model(
+            stereo,
+            str(model_dir),
+            model_loader=_bf16_sep_loader,
+            reclaim_fn=lambda: None,
+        )
+        assert released is True
+        assert isinstance(separated, np.ndarray)
+        assert separated.dtype == np.float32
+        assert separated.shape == stereo.shape
+        assert np.isfinite(separated).all()
+        assert np.allclose(separated, stereo * 0.5, atol=2e-2)
+
+
+def test_real_qwen3_forced_aligner_bf16_line_when_installed(tmp_path: Path) -> None:
+    """Runs a real end-to-end spoken line through `Qwen3-ForcedAligner-0.6B-bf16` when installed."""
+    pytest.importorskip("mlx.core")
+    try:
+        vocal_isolation.resolve_local_audio_model_dir(QWEN3_FORCED_ALIGNER_REPO)
+    except VocalIsolationError:
+        pytest.skip("Qwen3-ForcedAligner-0.6B-bf16 is not configured in MLOS_MODELS_DIR / HF cache.")
+
+    say_bin = shutil.which("say")
+    if not say_bin:
+        pytest.skip("macOS `say` is unavailable to synthesize spoken test audio.")
+
+    audio_wav = tmp_path / "real_qwen3_line.wav"
+    candidates = [
+        ("Kyoko", "そらに ひびく きみの こえ", "sora ni hibiku kimi no koe", ["so", "ra", "ni", "hi", "bi", "ku", "ki", "mi", "no", "ko", "e"], "ja"),
+        ("Samantha", "hello world today", "hello world today", ["hello", "world", "today"], "en"),
+        ("Fred", "hello world today", "hello world today", ["hello", "world", "today"], "en"),
+    ]
+    chosen: tuple[str, list[str], str, int] | None = None
+    for voice, spoken, lyric_text, syllables, lang in candidates:
+        proc = subprocess.run(
+            [say_bin, "-v", voice, "-o", str(audio_wav), "--data-format=LEI16@16000", "--file-format=WAVE", spoken],
+            check=False,
+            capture_output=True,
+        )
+        if proc.returncode != 0 or not audio_wav.is_file():
+            continue
+        with wave.open(str(audio_wav), "rb") as wf:
+            frames = wf.getnframes()
+            rate = wf.getframerate()
+        if frames >= rate // 2:
+            chosen = (lyric_text, syllables, lang, int(round((frames * 1000.0) / float(rate))))
+            break
+
+    if chosen is None:
+        pytest.skip("macOS `say` could not synthesize non-empty speech audio in this environment.")
+
+    lyric_text, syllables, lang, duration_ms = chosen
+    result = run_align_karaoke_syllables(
+        {
+            "audioPath": str(audio_wav),
+            "startMs": 0,
+            "endMs": duration_ms,
+            "text": lyric_text,
+            "syllables": syllables,
+            "model": QWEN3_FORCED_ALIGNER_REPO,
+            "language": lang,
+        }
+    )
+    assert result["model"] == QWEN3_FORCED_ALIGNER_REPO
+    assert result["selectedSource"] == "raw"
+    spans = result["syllables"]
+    assert [s["text"] for s in spans] == syllables
+    starts = [float(s["startSeconds"]) for s in spans]
+    ends = [float(s["endSeconds"]) for s in spans]
+    duration_s = duration_ms / 1000.0 + 0.01
+    assert starts == sorted(starts)
+    assert all(0.0 <= s <= e <= duration_s for s, e in zip(starts, ends))
+    positive_spans = sum(1 for s, e in zip(starts, ends) if e > s)
+    assert positive_spans >= max(1, len(syllables) // 2)
+    assert all(0.0 <= float(s["confidence"]) <= 1.0 for s in spans)

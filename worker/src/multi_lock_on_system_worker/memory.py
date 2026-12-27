@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 
 @dataclass(frozen=True)
 class MLXMemoryPolicy:
@@ -59,6 +61,26 @@ def reclaim_mlx_memory() -> None:
     """Gives the memory of a finished batch back to macOS. The model stays loaded."""
     gc.collect()
     _call_mlx("clear_cache")
+
+
+def mlx_to_numpy_float32(array: Any) -> np.ndarray:
+    """Evaluates an MLX array as `float32` on-device and returns a `float32` NumPy array.
+
+    NumPy has no PEP 3118 buffer format for `bfloat16`, so `np.asarray(mlx_bf16, dtype=np.float32)`
+    fails before casting. Casting non-`float32` MLX arrays with `.astype(mx.float32)` and evaluating
+    on-device first avoids that crash while detaching the returned NumPy buffer from MLX memory.
+    """
+    mx = sys.modules.get("mlx.core")
+    mx_array_type = getattr(mx, "array", None) if mx is not None else None
+    if isinstance(mx_array_type, type) and isinstance(array, mx_array_type):
+        mx_f32 = getattr(mx, "float32", None)
+        if mx_f32 is not None and getattr(array, "dtype", None) != mx_f32:
+            array = array.astype(mx_f32)
+        eval_fn = getattr(mx, "eval", None)
+        if callable(eval_fn):
+            eval_fn(array)
+        return np.array(array, dtype=np.float32, copy=True)
+    return np.asarray(array, dtype=np.float32)
 
 
 def prefill_options(package: str) -> dict[str, int]:

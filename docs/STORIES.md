@@ -2126,6 +2126,16 @@ As a typesetter, I can watch the design while I browse effects, edit lyrics and 
 
 Status: done
 
+### S-169 Read `bfloat16` MLX outputs cleanly in karaoke alignment and vocal separation (`21e`)
+
+As a karaoke typesetter, I can run `Qwen3-ForcedAligner-0.6B-bf16` and other `bfloat16` MLX audio models without NumPy buffer conversion errors.
+
+- One shared helper (`mlx_to_numpy_float32` in `memory.py`) casts non-`float32` MLX arrays to `mx.float32` and evaluates them on-device before copying into a `float32` NumPy array, while passing plain NumPy arrays through directly.
+- `align_slice_with_qwen3`, `align_slice_with_mms` (`karaoke.py`), and `ola_separate_stereo` (`bs_roformer.py`, shared by BS-RoFormer and Mel-RoFormer vocal separation) all convert MLX model outputs through this helper.
+- Worker tests cover the cast-before-NumPy contract, real `mx.bfloat16` outputs on Qwen3 alignment, MMS alignment, and vocal separation, and a real spoken line through `Qwen3-ForcedAligner-0.6B-bf16` when installed.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

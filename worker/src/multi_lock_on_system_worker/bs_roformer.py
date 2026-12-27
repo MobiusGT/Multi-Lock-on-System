@@ -24,6 +24,7 @@ import yaml
 from multi_lock_on_system_worker.memory import (
     NORMAL_MEMORY,
     mlx_memory_policy,
+    mlx_to_numpy_float32,
     reclaim_mlx_memory,
 )
 from multi_lock_on_system_worker.safety import read_json
@@ -602,7 +603,8 @@ def ola_separate_stereo(
     try:
         import mlx.core as mx  # type: ignore[import-not-found]
 
-        mx_mod = mx
+        if callable(getattr(mx, "array", None)):
+            mx_mod = mx
     except Exception:
         mx_mod = None
 
@@ -610,9 +612,7 @@ def ola_separate_stereo(
         batch_np = np.ascontiguousarray(chunk_2d[None, :, :], dtype=np.float32)
         chunk_in = mx_mod.array(batch_np) if mx_mod is not None else batch_np
         chunk_out = model(chunk_in)
-        if mx_mod is not None and isinstance(chunk_out, mx_mod.array):
-            mx_mod.eval(chunk_out)
-        out_np = np.asarray(chunk_out, dtype=np.float32)
+        out_np = mlx_to_numpy_float32(chunk_out)
         del chunk_in, chunk_out
         if out_np.ndim == 3:
             out_np = out_np[0]

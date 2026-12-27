@@ -296,6 +296,33 @@ def test_ola_separate_stereo_hann_reconstructs_and_reclaims_memory_per_chunk() -
     assert np.allclose(out, stereo * 0.75, atol=1e-4)
 
 
+def test_ola_separate_stereo_handles_bfloat16_mlx_output() -> None:
+    mx = pytest.importorskip("mlx.core")
+
+    def bf16_model(batch: Any) -> Any:
+        return (batch * 0.75).astype(mx.bfloat16)
+
+    for n_samples in (3_000, 10_000):  # single-chunk and multi-chunk OLA paths
+        t = np.arange(n_samples, dtype=np.float32) / 44_100.0
+        stereo = np.stack(
+            [0.5 * np.sin(2.0 * math.pi * 330.0 * t), 0.35 * np.cos(2.0 * math.pi * 660.0 * t)],
+            axis=0,
+        ).astype(np.float32)
+
+        out = ola_separate_stereo(
+            bf16_model,
+            stereo,
+            chunk_size=4096,
+            num_overlap=2,
+            reclaim_fn=lambda: None,
+        )
+        assert isinstance(out, np.ndarray)
+        assert out.dtype == np.float32
+        assert out.shape == stereo.shape
+        assert np.isfinite(out).all()
+        assert np.allclose(out, stereo * 0.75, atol=2e-2)
+
+
 def test_effective_ola_parameters_respects_tight_and_experimental_memory_policies() -> None:
     try:
         configure_mlx_memory_policy(experimental_ram=False, tight_budget=False)
