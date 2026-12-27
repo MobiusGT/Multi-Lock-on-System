@@ -52,7 +52,7 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var runTask: Task<Void, Never>?
-    @ObservationIgnored private let processBox = WorkerProcessBox()
+    @ObservationIgnored private var processBox = WorkerProcessBox()
     @ObservationIgnored private(set) var activeRunToken: UInt64 = 0
     @ObservationIgnored private(set) var activeRunDirectoryURL: URL?
 
@@ -155,10 +155,12 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
             }
         }
 
-        let box = processBox
+        let run = appModel.activity("Vocal Separation", page: .karaoke, jobUID: jobUID) { [weak self] in self?.cancelRun() }
+        let box = run.workerBox()
+        processBox = box
         let resolvedWorkerLaunch = workerLaunch
         let initialMessage = "Preparing \(durationMs / 1000)-second stereo audio clip…"
-        launchShootoutTask(initialProgressMessage: initialMessage) { onProgress in
+        launchShootoutTask(initialProgressMessage: initialMessage, activity: run) { onProgress in
             try await Self.executeShootout(
                 jobUID: jobUID,
                 mediaPath: mediaPath,
@@ -181,6 +183,7 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
     /// task can never clobber `isRunning`, progress, report, or error state of a newer run.
     func launchShootoutTask(
         initialProgressMessage: String = "Preparing shootout…",
+        activity: ActivityCenter.Run? = nil,
         operation: @escaping @Sendable (@escaping @Sendable (Double, String) -> Void) async throws -> (report: VocalShootoutReport, runRoot: URL?)
     ) {
         cancelRun()
@@ -200,10 +203,12 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
         progressMessage = initialProgressMessage
 
         runTask = Task { [weak self] in
+            defer { activity?.finish() }
             do {
                 let outcome = try await operation { [weak self] fraction, message in
                     Task { @MainActor [weak self] in
                         guard let self, self.activeRunToken == token, self.isRunning else { return }
+                        activity?.report(message, fraction: fraction)
                         self.progressFraction = fraction
                         self.progressMessage = message
                     }
@@ -229,6 +234,7 @@ final class VocalShootoutController: NSObject, AVAudioPlayerDelegate, AudioTrans
                 self.runTask = nil
             } catch {
                 guard let self, self.activeRunToken == token, !Task.isCancelled else { return }
+                activity?.fail(error)
                 self.errorMessage = error.localizedDescription
                 self.isRunning = false
                 self.runTask = nil

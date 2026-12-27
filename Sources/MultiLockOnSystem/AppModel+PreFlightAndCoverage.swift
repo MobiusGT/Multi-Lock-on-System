@@ -43,11 +43,10 @@ extension AppModel {
 
     func cancelSourcePreFlight() {
         preFlightID = UUID()
+        activityCenter.preFlight?.finish()
         preFlightTask?.cancel()
         preFlightTask = nil
         isRunningPreFlight = false
-        preFlightProgressFraction = 0
-        preFlightProgressText = ""
     }
 
     /// Runs Full Source Pre-Flight off `@MainActor` (CropBlock letterbox/pillarbox detection,
@@ -67,8 +66,6 @@ extension AppModel {
 
         preFlightErrorMessage = nil
         isRunningPreFlight = true
-        preFlightProgressFraction = 0.04
-        preFlightProgressText = "Preparing Source Pre-Flight…"
 
         let preset = resolvedPreset(for: job)
         let preferredLang = preset?.sourceLanguage ?? "jpn"
@@ -122,25 +119,25 @@ extension AppModel {
     func startPreFlightWork(jobUID: UUID, run: @escaping @Sendable (
         @escaping @Sendable (Double, String) -> Void
     ) async throws -> SourcePreFlightReport) {
+        activityCenter.preFlight?.finish()
         preFlightTask?.cancel()
         let id = UUID()
         preFlightID = id
         isRunningPreFlight = true
-        preFlightTask = Task { @MainActor [weak self] in
+        let runActivity = activity("Source Pre-Flight", page: .captureQueue, jobUID: jobUID) { [weak self] in self?.cancelSourcePreFlight() }
+        activityCenter.preFlight = runActivity
+        preFlightTask = runActivity.task { [weak self] in
             guard let model = self else { return }
             do {
                 let report = try await run { [weak model] fraction, status in
                     Task { @MainActor in
                         guard let model, model.preFlightID == id, model.isRunningPreFlight else { return }
-                        model.preFlightProgressFraction = fraction
-                        model.preFlightProgressText = status
+                        runActivity.report(status, fraction: fraction)
                     }
                 }
                 guard !Task.isCancelled, model.preFlightID == id else { return }
                 model.preFlightReportByJobUID[jobUID] = report
                 model.isRunningPreFlight = false
-                model.preFlightProgressFraction = 1.0
-                model.preFlightProgressText = "Pre-Flight complete"
                 model.preFlightTask = nil
             } catch is CancellationError {
                 guard model.preFlightID == id else { return }
@@ -149,6 +146,7 @@ extension AppModel {
             } catch {
                 guard model.preFlightID == id else { return }
                 model.isRunningPreFlight = false
+                runActivity.fail(error)
                 model.preFlightErrorMessage = error.localizedDescription
                 model.preFlightTask = nil
             }
@@ -463,10 +461,10 @@ extension AppModel {
 
     func cancelSoundEventScan() {
         soundEventID = UUID()
+        activityCenter.soundScan?.finish()
         soundEventTask?.cancel()
         soundEventTask = nil
         isScanningSoundEvents = false
-        soundEventScanProgress = 0
     }
 
     func runSoundEventScan(for scope: CoverageInspectorScope) {
@@ -483,7 +481,6 @@ extension AppModel {
         let existingWindows = existingCueTextWindows(for: scope)
         let keyID = scope.storageKeyID
         isScanningSoundEvents = true
-        soundEventScanProgress = 0.02
 
         startSoundScanWork(keyID: keyID) { progress in
             try await SoundAnalysisSDHService.scanSDHEvents(
@@ -495,23 +492,25 @@ extension AppModel {
     func startSoundScanWork(keyID: UUID, run: @escaping @Sendable (
         @escaping @Sendable (Double) -> Void
     ) async throws -> [SoundEventCue]) {
+        activityCenter.soundScan?.finish()
         soundEventTask?.cancel()
         let id = UUID()
         soundEventID = id
         isScanningSoundEvents = true
-        soundEventTask = Task { @MainActor [weak self] in
+        let runActivity = activity("Sound Events", page: .captureQueue, jobUID: keyID) { [weak self] in self?.cancelSoundEventScan() }
+        activityCenter.soundScan = runActivity
+        soundEventTask = runActivity.task { [weak self] in
             guard let model = self else { return }
             do {
                 let events = try await run { [weak model] fraction in
                     Task { @MainActor in
                         guard let model, model.soundEventID == id, model.isScanningSoundEvents else { return }
-                        model.soundEventScanProgress = fraction
+                        runActivity.report("Listening for sound events…", fraction: fraction)
                     }
                 }
                 guard !Task.isCancelled, model.soundEventID == id else { return }
                 model.soundEventsByScopeID[keyID] = events
                 model.isScanningSoundEvents = false
-                model.soundEventScanProgress = 1.0
                 model.soundEventStatusMessage = events.isEmpty
                     ? "On-device SoundAnalysis found no non-speech SDH sound events clearing the confidence threshold."
                     : "Detected \(events.count) on-device sound \(events.count == 1 ? "event" : "events"). Review and click Apply Selected SDH Cues (⌘Z) to insert."
@@ -523,6 +522,7 @@ extension AppModel {
             } catch {
                 guard model.soundEventID == id else { return }
                 model.isScanningSoundEvents = false
+                runActivity.fail(error)
                 model.soundEventErrorMessage = error.localizedDescription
                 model.soundEventTask = nil
             }

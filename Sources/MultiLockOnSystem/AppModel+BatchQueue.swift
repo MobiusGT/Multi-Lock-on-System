@@ -305,9 +305,21 @@ extension AppModel {
         extractionErrorMessage = nil
         persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
 
+        let targetUIDs = batchJobUIDs
+        let runs = targets.map { job in
+            let uid = job.uid
+            return activityCenter.start("Batch Queue", page: .captureQueue, jobUID: uid, episode: job.title,
+                                 waiting: "Queued") { [weak self] in
+                guard let self else { return }
+                batchJobUIDs.removeAll { $0 == uid }
+                if extractionJobUID == uid { stopExtraction() }
+                persistBatchQueueState(wasRunningOrPaused: true)
+            }
+        }
+        activityCenter.batch = Dictionary(uniqueKeysWithValues: zip(targetUIDs, runs))
         batchTask = Task { [weak self] in
             guard let self else { return }
-            await self.runSequentialBatchLoop()
+            await self.runSequentialBatchLoop(targetUIDs, runs: runs)
         }
     }
 
@@ -359,6 +371,7 @@ extension AppModel {
         isBatchPausedRateLimited = false
         capturePipeline.cancelPauseAfterCurrentStage()
         batchTask?.cancel()
+        activityCenter.closeBatch()
         batchTask = nil
         stopExtraction()
         isBatchRunning = false
@@ -490,12 +503,12 @@ extension AppModel {
         await batchTask?.value
     }
 
-    private func runSequentialBatchLoop() async {
+    private func runSequentialBatchLoop(_ targetUIDs: [UUID], runs: [ActivityCenter.Run]) async {
         // 18g: a GPU memory limit that one episode needs stays for the next ones, so a queue asks for the password once.
-        await MetalWiredLimitLeaseManager.keepingLimit { await runBatchJobs() }
+        await MetalWiredLimitLeaseManager.keepingLimit { await runBatchJobs(targetUIDs, runs: runs) }
     }
 
-    private func runBatchJobs() async {
+    private func runBatchJobs(_ targetUIDs: [UUID], runs: [ActivityCenter.Run]) async {
         defer {
             // A stopped batch may already have been replaced while the old task unwinds.
             if !Task.isCancelled {
@@ -507,14 +520,21 @@ extension AppModel {
             }
         }
 
-        let targetUIDs = batchJobUIDs
+        defer {
+            for (uid, run) in zip(targetUIDs, runs) {
+                run.finish()
+                if activityCenter.batch[uid] === run { activityCenter.batch[uid] = nil }
+            }
+        }
         for (idx, jobUID) in targetUIDs.enumerated() {
             if Task.isCancelled { break }
             if isBatchPausedAfterCurrent && idx > 0 {
                 break
             }
 
-            guard let job = fetchJob(uid: jobUID) else { continue }
+            let run = runs[idx]
+            guard !run.stopped, let job = fetchJob(uid: jobUID) else { continue }
+            run.beginStep("Batch Queue", step: "Checking source…")
             batchCurrentIndex = idx + 1
             selectedJobUID = job.uid
             let title = job.title
@@ -522,8 +542,15 @@ extension AppModel {
             try? container.mainContext.save()
             persistBatchQueueState(wasRunningOrPaused: true, pauseReason: "")
 
-            let outcome = await runSingleJobInBatch(jobUID: jobUID)
+            var outcome = BatchSingleJobOutcome.cancelled
+            let episode = run.task {
+                guard !Task.isCancelled else { return }
+                outcome = await self.runSingleJobInBatch(jobUID: jobUID)
+                if case .failed(let message) = outcome, !Task.isCancelled { run.finish(error: message) }
+            }
+            await withTaskCancellationHandler { await episode.value } onCancel: { episode.cancel() }
             if Task.isCancelled { break }
+            if run.stopped { continue }
 
             switch outcome {
             case .completed:
@@ -726,6 +753,7 @@ extension AppModel {
         guard let autoExport = fetchJob(uid: jobUID)?.autoExportOnCompletion else { return .cancelled }
         var summary: String?
         if autoExport {
+            activityCenter.batch[jobUID]?.beginStep("Export", step: "Writing subtitles…")
             do {
                 let snapshot = try makeExportContext(jobUID: jobUID)
                 var request = try await snapshot.prepare(container: container)
@@ -739,6 +767,7 @@ extension AppModel {
                 )
                 summary = "Completed & Exported"
             } catch {
+                activityCenter.batch[jobUID]?.fail(error)
                 summary = "Completed (Export error: \(error.localizedDescription))"
             }
         }

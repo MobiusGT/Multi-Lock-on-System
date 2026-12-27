@@ -8,6 +8,7 @@ import SwiftUI
 
 struct SourcePreFlightSheetView: View {
     @Environment(AppModel.self) private var model
+    private var progress: ActivityCenter.Item? { model.activityCenter.sheetPreFlight }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.undoManager) private var undoManager
 
@@ -187,14 +188,14 @@ struct SourcePreFlightSheetView: View {
                 HStack {
                     ProgressView()
                         .controlSize(.small)
-                    Text(model.preFlightProgressText.isEmpty ? "Running Source Pre-Flight…" : model.preFlightProgressText)
+                    Text(progress?.summary ?? "Running Source Pre-Flight…")
                         .font(.callout.weight(.medium))
                     Spacer()
-                    Text("\(Int((model.preFlightProgressFraction * 100.0).rounded()))%")
+                    Text("\(Int(((progress?.fraction ?? 0) * 100.0).rounded()))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                ProgressView(value: model.preFlightProgressFraction)
+                ProgressView(value: (progress?.fraction ?? 0))
             }
         }
     }

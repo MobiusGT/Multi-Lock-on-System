@@ -202,9 +202,6 @@ struct AIDraftsPage: View {
                             playerPreviewCard
                         }
 
-                        if model.aiDraftsIsGenerating {
-                            generatingProgressCard
-                        }
 
                         if !model.aiDraftsRows.isEmpty {
                             draftRowsSection
@@ -332,24 +329,6 @@ struct AIDraftsPage: View {
             }
         }
         .gridProbe("ai-drafts-player", area: "page")
-    }
-
-    private var generatingProgressCard: some View {
-        SectionCard {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(model.aiDraftsProgressText.isEmpty ? "Generating AI Draft…" : model.aiDraftsProgressText)
-                        .font(.callout.weight(.medium))
-                    Spacer()
-                    Text("\(Int((model.aiDraftsProgressFraction * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                ProgressView(value: model.aiDraftsProgressFraction, total: 1.0)
-            }
-        }
     }
 
     // MARK: - Side-by-Side Source / English / Romaji Table

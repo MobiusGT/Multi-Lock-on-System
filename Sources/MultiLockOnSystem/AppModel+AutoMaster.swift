@@ -211,7 +211,8 @@ extension AppModel {
         let container = container
         let root = presetAssetsRootDirectory
 
-        session.dryRunTask = Task { [weak self, weak session] in
+        let run = activity("Season Auto-Master", page: .captureQueue, step: "Checking export plan…") { [weak session] in session?.isBuildingDryRun = false }
+        session.dryRunTask = run.task { [weak self, weak session] in
             do {
                 await self?.waitForCacheWrites()
                 try Task.checkCancellation()
@@ -234,6 +235,7 @@ extension AppModel {
                 return
             } catch {
                 guard let session, session.dryRunGeneration == generation else { return }
+                run.fail(error)
                 session.errorMessage = error.localizedDescription
                 session.isBuildingDryRun = false
                 session.dryRunTask = nil
@@ -287,13 +289,19 @@ extension AppModel {
         }
         let preserved = priorPreserved
 
-        session.queueTask = Task { [weak self, weak session] in
+        let run = activity("Season Auto-Master", page: .captureQueue, step: session.progressDetail)
+        session.queueTask = run.task { [weak self, weak session] in
             var resultsByJob = preserved
             var wasCancelled = false
 
             defer {
                 if let self, let session, self.seasonAutoMasterSession === session {
                     let ordered = dryRun.episodes.compactMap { resultsByJob[$0.jobID] }
+                    let failures = ordered.compactMap { result -> String? in
+                        guard case .failed(let reason) = result.outcome else { return nil }
+                        return "\(result.episodeTitle) — \(reason)"
+                    }
+                    if !failures.isEmpty { run.finish(error: failures.joined(separator: "\n")) }
                     session.runSummary = SeasonAutoMasterRunSummary(
                         startedAtMs: startedAtMs,
                         finishedAtMs: EpisodeCheckpoint.milliseconds(since1970: .now),
@@ -335,6 +343,7 @@ extension AppModel {
                     continue
                 }
 
+                run.report("Checking \(dryRunEpisode.episodeTitle)…", fraction: Double(offset) / Double(targetEpisodes.count))
                 // 1. Thermal & Low Power Mode pacing before starting this episode.
                 do {
                     try await self.waitForThermalAndBatteryClearance(session: session, config: config)
@@ -422,6 +431,7 @@ extension AppModel {
                         ? "Mastering & verifying \(dryRunEpisode.episodeTitle)…"
                         : "Mastering \(dryRunEpisode.episodeTitle)…"
 
+                    run.report(session.progressDetail)
                     let epResult = try await Self.executeSingleEpisodeAutoMasterOffMain(
                         snapshot: liveSnapshot,
                         digest: liveDigest,
@@ -575,7 +585,8 @@ extension AppModel {
         let jobIDs = rows.rows.map(\.jobID)
         let root = presetAssetsRootDirectory
 
-        Task { [weak self] in
+        let run = activity("Season Release Report", page: .captureQueue, step: "Reading episode exports…")
+        _ = run.task { [weak self] in
             do {
                 let effectiveRecords: [UUID: EpisodeExportRecord] = try await BackgroundIO.run {
                     var map: [UUID: EpisodeExportRecord] = [:]
@@ -588,12 +599,13 @@ extension AppModel {
                     }
                     return map
                 }
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 let report = SeasonReleaseReportGenerator.buildReport(
                     seasonTitle: seasonTitle,
                     from: rows,
                     effectiveRecordsByJob: effectiveRecords
                 )
+                run.finish()
                 self.saveSeasonReleaseReportWithPanel(
                     report,
                     format: format,
@@ -611,6 +623,7 @@ extension AppModel {
             } catch is CancellationError {
                 return
             } catch {
+                run.fail(error)
                 let message = "Could not build release report: \(error.localizedDescription)"
                 if let onFailure {
                     onFailure(message)
@@ -639,7 +652,8 @@ extension AppModel {
 
         guard panel.runModal() == .OK, let destination = panel.url else { return }
 
-        Task {
+        let run = activity("Season Release Report", page: .captureQueue, step: "Writing report…")
+        _ = run.task {
             do {
                 try await BackgroundIO.run {
                     let payload: Data
@@ -649,10 +663,13 @@ extension AppModel {
                     case .json:
                         payload = try SeasonReleaseReportGenerator.renderJSONData(report)
                     }
+                    try Task.checkCancellation()
                     try payload.write(to: destination, options: .atomic)
                 }
                 onSuccess(destination)
             } catch {
+                guard !Task.isCancelled else { return }
+                run.fail(error)
                 onFailure("Could not save release report to \(destination.lastPathComponent): \(error.localizedDescription)")
             }
         }

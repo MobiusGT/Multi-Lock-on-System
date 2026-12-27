@@ -308,7 +308,9 @@ extension AppModel {
         if url.pathExtension.lowercased() != format.fileExtension {
             url.appendPathExtension(format.fileExtension)
         }
-        Task {
+        let uid: UUID? = if case .job(let id) = scope { id } else { nil }
+        let run = activity("Export Spreadsheet", page: uid == nil ? .subCompare : .sttCompare, jobUID: uid)
+        _ = run.task { [self] in
             do {
                 try await exportSpreadsheet(for: scope, format: format, to: url)
                 projectArchiveNotice = ProjectArchiveNotice(
@@ -317,6 +319,7 @@ extension AppModel {
                     isError: false
                 )
             } catch {
+                run.fail(error)
                 projectArchiveNotice = ProjectArchiveNotice(
                     title: "Spreadsheet Export Failed",
                     message: error.localizedDescription,

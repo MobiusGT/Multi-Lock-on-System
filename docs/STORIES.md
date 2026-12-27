@@ -2178,6 +2178,17 @@ As a karaoke typesetter, whatever flies loosely around a line stays behind its l
 
 Status: done
 
+### S-174 One progress bar for long jobs on every page (`21j`)
+
+I can keep editing while a job runs, see what it is doing from any page, and stop just that job.
+
+- The window reserves 32 pt at the bottom, including in Theater QC. **Ready** occupies the same space as a running job. Song and noise notices appear above it.
+- The bar shows the episode, step, available percentage and time left. Click the job to return to its page or the count to see the queue. Each episode in a batch has its own **Stop**. **Pause** and **Resume** stay in Capture & Queue.
+- A local model wait names the job holding the model. A failed job keeps its message and **Details** until **Dismiss**, even as the queue continues.
+- The activity center coalesces updates to 10 Hz. The pages do not observe progress. Cue timing excludes model warmup and a resumed stage keeps the fraction it reached. Sheets keep their own progress controls.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

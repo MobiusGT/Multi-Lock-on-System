@@ -216,7 +216,11 @@ extension AppModel {
         isAuditingSeason = true
         let container = container
         let snapshot = episodes
-        seasonConsistencyTask = Task { [weak self] in
+        let run = activity("Season Consistency", page: .captureQueue, step: "Checking episodes…") { [weak self] in
+            self?.seasonConsistencyGeneration &+= 1
+            self?.isAuditingSeason = false
+        }
+        seasonConsistencyTask = run.task { [weak self] in
             do {
                 let jobCues = try await SeasonCueReader(modelContainer: container).read(jobUIDs: jobUIDs)
                 var episodes = snapshot
@@ -232,6 +236,7 @@ extension AppModel {
                 return
             } catch {
                 guard let self, self.seasonConsistencyGeneration == generation else { return }
+                run.fail(error)
                 self.seasonConsistencyErrorMessage = error.localizedDescription
                 self.isAuditingSeason = false
                 self.seasonConsistencyTask = nil
@@ -304,7 +309,10 @@ extension AppModel {
         let root = presetAssetsRootDirectory
         let snapshots = episodeSnapshots
 
-        seasonIntelligenceTask = Task { [weak self] in
+        let run = activity("Season Intelligence", page: .captureQueue, step: "Checking recaps and songs…") { [weak self] in
+            self?.cancelSeasonIntelligence()
+        }
+        seasonIntelligenceTask = run.task { [weak self] in
             do {
                 let jobCues = try await SeasonCueReader(modelContainer: container).readIntelligenceCues(jobUIDs: jobUIDs)
                 let computed = try await Self.computeSeasonIntelligence(
@@ -325,6 +333,7 @@ extension AppModel {
                 return
             } catch {
                 guard let self, self.seasonIntelligenceGeneration == generation else { return }
+                run.fail(error)
                 self.isComputingSeasonIntelligence = false
                 self.seasonIntelligenceTask = nil
             }

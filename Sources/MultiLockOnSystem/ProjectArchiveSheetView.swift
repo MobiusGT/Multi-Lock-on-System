@@ -168,7 +168,8 @@ struct ProjectArchiveExportSheetView: View {
         session.isExporting = true
         session.errorMessage = nil
         let includeSC = session.includeActiveSubCompare
-        Task {
+        let run = model.activity("Export Project Archive", page: .captureQueue, jobUID: job.uid)
+        _ = run.task {
             do {
                 let manifest = try await model.exportProjectArchive(
                     for: job,
@@ -183,6 +184,7 @@ struct ProjectArchiveExportSheetView: View {
                 dismiss()
             } catch {
                 session.isExporting = false
+                run.fail(error)
                 session.errorMessage = error.localizedDescription
             }
         }
@@ -397,7 +399,8 @@ struct ProjectArchiveRestoreSheetView: View {
         session.errorMessage = nil
         let url = session.archiveURL
         let policy = session.policy
-        session.task = Task {
+        let run = model.activity("Restore Project Archive", page: .captureQueue)
+        session.task = run.task {
             do {
                 let job = try await model.restoreProjectArchive(from: url, policy: policy, undoManager: undoManager)
                 model.projectArchiveNotice = ProjectArchiveNotice(
@@ -410,6 +413,7 @@ struct ProjectArchiveRestoreSheetView: View {
                 dismiss()
             } catch {
                 session.isRestoring = false
+                run.fail(error)
                 session.errorMessage = error.localizedDescription
             }
         }

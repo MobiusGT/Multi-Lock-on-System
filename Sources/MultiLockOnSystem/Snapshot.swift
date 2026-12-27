@@ -103,8 +103,8 @@ enum Snapshot {
                     model.batchTotalCount = max(3, ordered.count)
                     model.batchCompletedCount = 1
                     model.batchFailedCount = 1
-                    model.extractionProgressFraction = 0.62
-                    model.extractionProgressText = "Stage 2 Vision OCR · Sheet 2 / 3"
+                    let sample = model.activity("Vision OCR", page: .captureQueue, jobUID: job2?.uid)
+                    sample.report("Sheet 2 / 3", fraction: 0.62)
                     if let job2 {
                         job2.status = .extracting
                         job2.activeStageSummary = "Running Stage 2 Vision OCR…"
@@ -123,8 +123,7 @@ enum Snapshot {
                     model.batchTotalCount = 0
                     model.batchCompletedCount = 0
                     model.batchFailedCount = 0
-                    model.extractionProgressFraction = 0
-                    model.extractionProgressText = ""
+                    sample.finish()
                     if let job2, let prevStatus2, let prevSummary2 {
                         job2.status = prevStatus2
                         job2.activeStageSummary = prevSummary2

@@ -81,9 +81,6 @@ struct SubtitleTranslatorWorkspaceView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.md) {
-                        if model.relayIsTranslating {
-                            translatingProgressCard
-                        }
 
                         if !model.relayOmittedIntervals.isEmpty {
                             omittedTranscriptCard
@@ -398,26 +395,6 @@ struct SubtitleTranslatorWorkspaceView: View {
     }
 
     // MARK: - Progress, Omissions & Review List
-
-    private var translatingProgressCard: some View {
-        SectionCard {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(model.relayProgressText.isEmpty ? "Translating subtitles…" : model.relayProgressText)
-                        .font(.callout.weight(.medium))
-                    Spacer()
-                    if model.relayTotalCues > 0 {
-                        Text("\(model.relayCompletedCues) / \(model.relayTotalCues)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                ProgressView(value: model.relayProgressFraction, total: 1.0)
-            }
-        }
-    }
 
     private var omittedTranscriptCard: some View {
         SectionCard {

@@ -197,11 +197,9 @@ struct ContentView: View {
         }
     }
 
-    var body: some View {
-        @Bindable var model = model
+    private var workspaceWithTheater: some View {
         let showsTheaterQC = model.isTheaterQCEmbedded
-        workspace
-        .background { ShortcutSheetKeyMonitor() }
+        return workspace
         // Theater QC covers the workspace inside the window. A sheet would keep its own fixed size and stop the
         // window from resizing with it.
         .disabled(showsTheaterQC)
@@ -218,6 +216,16 @@ struct ContentView: View {
             }
         }
         .kitMotion(.smooth, value: showsTheaterQC)
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            workspaceWithTheater
+            ActivityBar()
+        }
+        .gridArea("window", inset: 0)
+        .background { ShortcutSheetKeyMonitor() }
         .sheet(
             item: Binding(
                 get: { model.zgmfxImportSession },

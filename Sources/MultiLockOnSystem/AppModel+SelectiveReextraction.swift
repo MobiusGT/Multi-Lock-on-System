@@ -108,6 +108,7 @@ extension AppModel {
         launchOverride: WorkerLaunchConfiguration? = nil,
         mockBatchResponses: [String]? = nil,
         mockChunkResponses: [String]? = nil,
+        activity: ActivityCenter.Run? = nil,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> SelectiveReextractionRunResult {
         flushPendingCueEdits()
@@ -284,7 +285,7 @@ extension AppModel {
         let resolvedRange = target.resolvedTimeRangeMs(in: snapshotRecords, paddingMs: 400)
         let characterSheetContext = preset.characterSheet.flatMap { CharacterSheetPromptFormatter.translationQAContext(for: $0) }
         let finalLaunch = launch!
-        let processBox = WorkerProcessBox()
+        let processBox = activity?.workerBox() ?? WorkerProcessBox()
         selectiveReextractProcessBox = processBox
         let engineLabel = "\(finalEngineSlug) · \(finalModel)"
         let mediaResolution = engines.configuration.stage2MediaResolution.rawValue
@@ -731,6 +732,7 @@ extension AppModel {
         mode: EngineShootoutMode,
         candidates: [EngineShootoutCandidateSpec],
         cues: [EngineShootoutCueInput],
+        activity: ActivityCenter.Run? = nil,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> EngineShootoutExecutionResult {
         guard !cues.isEmpty else { throw SelectiveReextractionServiceError.emptySelection }
@@ -763,6 +765,7 @@ extension AppModel {
                         qaEngine: .disabled,
                         qaModel: "",
                         vocalIsolationMode: .off,
+                        activity: activity,
                         onProgress: { frac, msg in
                             onProgress(baseFrac + frac * spanFrac, "[\(spec.label)] \(msg)")
                         }
@@ -780,6 +783,7 @@ extension AppModel {
                         qaEngine: .disabled,
                         qaModel: "",
                         vocalIsolationMode: spec.vocalIsolationMode ?? .off,
+                        activity: activity,
                         onProgress: { frac, msg in
                             onProgress(baseFrac + frac * spanFrac, "[\(spec.label)] \(msg)")
                         }

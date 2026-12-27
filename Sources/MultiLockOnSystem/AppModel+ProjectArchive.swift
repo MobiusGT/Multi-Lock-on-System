@@ -363,7 +363,8 @@ extension AppModel {
 
         let session = ProjectArchiveRestoreSession(archiveURL: url)
         projectArchiveRestoreSession = session
-        session.task = Task { [weak self, weak session] in
+        let run = activity("Inspect Project Archive", page: .captureQueue) { [weak session] in session?.isInspecting = false }
+        session.task = run.task { [weak self, weak session] in
             guard let self, let session else { return }
             do {
                 let preview = try await self.inspectProjectArchive(at: url)
@@ -372,6 +373,7 @@ extension AppModel {
                 session.isInspecting = false
             } catch {
                 guard !Task.isCancelled, self.projectArchiveRestoreSession === session else { return }
+                run.fail(error)
                 session.errorMessage = error.localizedDescription
                 session.isInspecting = false
             }

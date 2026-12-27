@@ -111,7 +111,11 @@ extension AppModel {
         panel.nameFieldStringValue = "Sub Compare.pdf"
         guard await panel.begin() == .OK, let url = panel.url else { return false }
         try Task.checkCancellation()
-        try await exporter.export(to: url, options: options)
+        let task = Task { try await exporter.export(to: url, options: options) }
+        let run = activity("Export PDF", page: .subCompare, step: "Writing comparison…") { task.cancel() }
+        defer { run.finish() }
+        do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
+        catch { run.fail(error); throw error }
         return true
     }
 
@@ -608,7 +612,8 @@ extension AppModel {
         subCompareAlignmentTask?.cancel()
         let revision = subCompareTrackRevision
         let ignoreNoise = subCompareRows.first?.ignorePunctuationAndCasingNoise ?? false
-        subCompareAlignmentTask = Task { [weak self, weak undoManager] in
+        let run = activity("Align Tracks", page: .subCompare, step: "Matching cues…") { [weak self] in self?.subCompareAlignmentTask = nil }
+        subCompareAlignmentTask = run.task { [weak self, weak undoManager] in
             guard !Task.isCancelled else { return }
             let result = await BackgroundIO.run {
                 SubCompareAligner.align(tracks: tracks, anchorSlotIndex: anchor, mode: mode,
@@ -1516,7 +1521,8 @@ extension AppModel {
         let sessionID = subCompareSessionID
         let box = LocalProcessBox()
         subCompareAttachProcessBox = box
-        subCompareAttachTask = Task { @MainActor [weak self] in
+        let run = activity("Scene Cuts", page: .subCompare, step: "Reading video…") { box.cancel() }
+        subCompareAttachTask = run.task { [weak self] in
             guard let self, self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
             defer {
                 if self.subCompareAttachProcessBox === box { self.subCompareAttachTask = nil }
@@ -1573,8 +1579,10 @@ extension AppModel {
             if let cached = cachedCuts {
                 cuts = cached
             } else if let ffmpegPath, !ffmpegPath.isEmpty {
-                guard let detected = try? await Self.detectSceneCuts(video: url, ffmpeg: ffmpegPath, box: box),
-                      self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
+                let detected: [SceneCutBoundary]
+                do { detected = try await Self.detectSceneCuts(video: url, ffmpeg: ffmpegPath, box: box) }
+                catch { run.fail(error); return }
+                guard self.subCompareSessionID == sessionID, !Task.isCancelled else { return }
                 cuts = detected
                 await BackgroundIO.run {
                     SceneCutDetector.saveCachedSceneBoundaries(detected, in: directory, videoURL: url)
@@ -1970,11 +1978,15 @@ extension AppModel {
             ? "Transcribing audio to anchor JP CC pairing (Stage 1.5 STT)…"
             : "Transcribing original-language audio (Stage 1.5 STT)…"
         let capturedSessionID = subCompareSessionID
-        let procBox = WorkerProcessBox()
+        let run = activity("Audio STT", page: .subCompare) { [weak self] in
+            self?.isSubCompareBusy = false
+            self?.subCompareAudioProcessBox.terminateAndClear()
+        }
+        let procBox = run.workerBox()
         subCompareSTTProcessBox = procBox
         let ffmpegBox = ActiveProcessBox()
         subCompareAudioProcessBox = ffmpegBox
-        subCompareSTTTask = Task { @MainActor [weak self] in
+        subCompareSTTTask = run.task { [weak self] in
             guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
             defer {
                 if self.subCompareSTTProcessBox === procBox { self.subCompareSTTTask = nil }
@@ -1983,7 +1995,7 @@ extension AppModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareSTTProcessBox === procBox, self.subCompareSTTTask != nil else { return }
-                    self.subCompareStatusMessage = update.message
+                    run.report(update.message, fraction: update.fraction)
                 }
             }
             do {
@@ -2042,6 +2054,7 @@ extension AppModel {
                     )
                 }
             } catch {
+                run.fail(error)
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
                 self.subCompareErrorMessage = error.localizedDescription
@@ -2114,9 +2127,12 @@ extension AppModel {
         subCompareErrorMessage = nil
         subCompareStatusMessage = "Generating Romaji & AI English reference for \(sourceLabel)…"
         let capturedSessionID = subCompareSessionID
-        let procBox = WorkerProcessBox()
+        let run = activity("Translate & Romanize", page: .subCompare) { [weak self] in
+            self?.isSubCompareBusy = false
+        }
+        let procBox = run.workerBox()
         subCompareEnrichProcessBox = procBox
-        subCompareEnrichTask = Task { @MainActor [weak self] in
+        subCompareEnrichTask = run.task { [weak self] in
             guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
             defer {
                 if self.subCompareEnrichProcessBox === procBox { self.subCompareEnrichTask = nil }
@@ -2125,7 +2141,7 @@ extension AppModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareEnrichProcessBox === procBox, self.subCompareEnrichTask != nil else { return }
-                    self.subCompareStatusMessage = update.message
+                    run.report(update.message, fraction: update.fraction)
                 }
             }
             do {
@@ -2151,6 +2167,7 @@ extension AppModel {
                 self.subCompareErrorMessage = WorkerStage25MissingLine.notice(for: outcome.missingLines, again: "Choose Translate & Romanize")
                 self.notifySubCompareMutated()
             } catch {
+                run.fail(error)
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
                 self.subCompareErrorMessage = error.localizedDescription
@@ -2199,12 +2216,15 @@ extension AppModel {
         }
         let rows = subCompareRows
         let capturedSessionID = subCompareSessionID
-        let box = WorkerProcessBox()
+        let run = activity("AI Conflict Judge", page: .subCompare) { [weak self] in
+            self?.isSubCompareBusy = false
+        }
+        let box = run.workerBox()
         subCompareJudgeProcessBox = box
         isSubCompareBusy = true
         subCompareErrorMessage = nil
         subCompareStatusMessage = "Judging conflicts with \(target.model)…"
-        subCompareJudgeTask = Task { @MainActor [weak self] in
+        subCompareJudgeTask = run.task { [weak self] in
             guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
             defer {
                 if self.subCompareJudgeProcessBox === box {
@@ -2217,7 +2237,7 @@ extension AppModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subCompareJudgeProcessBox === box, self.subCompareJudgeTask != nil else { return }
-                    self.subCompareStatusMessage = message
+                    run.report(message, fraction: event.fraction)
                 }
             }
             do {
@@ -2236,6 +2256,7 @@ extension AppModel {
                 self.subCompareStatusMessage = "AI Judge returned \(self.subCompareVerdicts.count) picks for \(current.count) conflicts."
                 self.notifySubCompareMutated()
             } catch {
+                run.fail(error)
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled,
                       self.subCompareJudgeProcessBox === box else { return }
                 self.subCompareStatusMessage = nil
@@ -2328,9 +2349,12 @@ extension AppModel {
         subCompareErrorMessage = nil
         subCompareStatusMessage = "Polishing row #\(row.rowIndex) with \(target.model)…"
         let capturedSessionID = subCompareSessionID
-        let procBox = WorkerProcessBox()
+        let run = activity("Dialogue Polish", page: .subCompare) { [weak self] in
+            self?.subComparePolishingRowID = nil
+        }
+        let procBox = run.workerBox()
         subComparePolishProcessBox = procBox
-        subComparePolishTask = Task { @MainActor [weak self] in
+        subComparePolishTask = run.task { [weak self] in
             guard let self, self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
             defer {
                 if self.subComparePolishProcessBox === procBox { self.subComparePolishTask = nil }
@@ -2339,7 +2363,7 @@ extension AppModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.subCompareSessionID == capturedSessionID,
                           self.subComparePolishProcessBox === procBox, self.subComparePolishTask != nil else { return }
-                    self.subCompareStatusMessage = msg
+                    run.report(msg)
                 }
             }
             do {
@@ -2350,6 +2374,7 @@ extension AppModel {
                 self.subComparePolishSuggestions[rowID] = outcome.suggestions
                 self.subCompareStatusMessage = "Generated \(outcome.suggestions.count) English suggestions for row #\(row.rowIndex)."
             } catch {
+                run.fail(error)
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.subComparePolishingRowID = nil
                 self.subCompareErrorMessage = error.localizedDescription

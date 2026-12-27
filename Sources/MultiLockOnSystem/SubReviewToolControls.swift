@@ -212,19 +212,14 @@ struct TimingToolCommands: View {
 
 // MARK: - What is going on
 
-/// The work of a tool with a button to stop it, or why it failed. It is a view of its own, so the page does not follow it.
+/// Local recovery information. Running tools are shown in the window activity bar.
 struct SubReviewToolBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let tools = model.subReviewTools
         Group {
-            if let activity = tools.activity {
-                InlineBanner(
-                    symbol: activity == .findingSceneCuts ? "film" : "metronome", title: activity.title, detail: activity.detail, tone: .info,
-                    actionTitle: "Stop", actionHelp: "Stop now. No line changes"
-                ) { tools.stop() }
-            } else if let failure = tools.failure {
+            if let failure = tools.failure {
                 InlineBanner(
                     symbol: "exclamationmark.triangle.fill", title: failure.title, detail: failure.detail, tone: .error,
                     actionTitle: "Dismiss", actionHelp: "Hide this message"
@@ -235,24 +230,6 @@ struct SubReviewToolBanner: View {
         .padding(.horizontal, Space.margin)
         .padding(.vertical, Space.sm)
         .overlay(alignment: .bottom) { Divider() }
-    }
-}
-
-extension SubReviewTools.Activity {
-    var title: String {
-        switch self {
-        case .findingSceneCuts: "Finding Scene Cuts"
-        case .separatingVocals(let model): "Separating Vocals (\(model))"
-        case .timingSyllables: "Timing Syllables"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .findingSceneCuts: "Reading the whole video once. You can keep editing."
-        case .separatingVocals: "Running native Core ML vocal separation before syllable alignment."
-        case .timingSyllables(let line, let count): count == 1 ? "Listening to the line." : "Line \(line) of \(count)"
-        }
     }
 }
 

@@ -10,7 +10,7 @@ struct MenuBarMonitorLabel: View {
 
     var body: some View {
         let active = model.isExtracting || model.isBatchRunning
-        let percent = Int((min(1.0, max(0.0, model.extractionProgressFraction)) * 100.0).rounded())
+        let percent = Int((min(1.0, max(0.0, (model.activityCenter.menuExtraction?.fraction ?? 0))) * 100.0).rounded())
 
         HStack(spacing: Space.xs) {
             Image(systemName: statusSymbol(active: active))
@@ -182,7 +182,7 @@ private struct MenuBarProgressLeaf: View {
 
     var body: some View {
         let batchLabel: String? = if model.isBatchRunning && model.batchTotalCount > 0 {
-            "Job \(min(model.batchTotalCount, max(1, model.batchCurrentIndex + 1))) of \(model.batchTotalCount)"
+            "Job \(min(model.batchTotalCount, max(1, model.batchCurrentIndex))) of \(model.batchTotalCount)"
         } else {
             nil
         }
@@ -194,11 +194,11 @@ private struct MenuBarProgressLeaf: View {
                 isBatchRunning: model.isBatchRunning,
                 isRateLimited: model.isRateLimitWaiting
             ),
-            fraction: model.extractionProgressFraction,
+            fraction: (model.activityCenter.menuExtraction?.fraction ?? 0),
             episodeTitle: activeEpisodeTitle,
             stageSummary: stageSummary,
             batchLabel: batchLabel,
-            detail: rateNote.isEmpty ? model.extractionProgressText : rateNote,
+            detail: rateNote.isEmpty ? model.activityCenter.menuExtraction?.summary ?? "" : rateNote,
             detailIsWarning: !rateNote.isEmpty
         )
     }

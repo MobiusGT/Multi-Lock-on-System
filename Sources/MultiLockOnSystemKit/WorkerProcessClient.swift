@@ -295,7 +295,11 @@ public final class WorkerProcessBox: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private static let active = OSAllocatedUnfairLock<[UUID: WorkerProcessBox]>(initialState: [:])
 
-    public init() {}
+    fileprivate let onModelWait: (@Sendable (String?) -> Void)?
+
+    public init(onModelWait: (@Sendable (String?) -> Void)? = nil) {
+        self.onModelWait = onModelWait
+    }
 
     public static var hasActiveWorkers: Bool { active.withLock { !$0.isEmpty } }
 
@@ -405,12 +409,17 @@ public enum WorkerProcessClient: Sendable {
             do {
                 // 18j: the next model loads only after `runBlocking` saw the last process of this one end.
                 let started = ContinuousClock.now
-                let turn = try await request.loadsLocalModel ? localModels.enter { processBox.isCancelled } onWait: {
+                let turn = try await request.loadsLocalModel ? localModels.enter(kind: request.command.activityName) { processBox.isCancelled } onWait: { message in
+                    if let onWait = processBox.onModelWait {
+                        onWait(message)
+                        return
+                    }
                     onEvent?(WorkerEvent(
                         requestID: request.requestID, command: request.command, kind: .progress,
-                        message: "Waiting until the local model of another job is unloaded…"
+                        message: message
                     ))
                 } : nil
+                if turn != nil { processBox.onModelWait?(nil) }
                 // The time limit is for the job itself, not for the wait.
                 let deadline = deadline.map { $0 + (ContinuousClock.now - started) / .seconds(1) }
                 result = await withCheckedContinuation { continuation in

@@ -20,7 +20,6 @@ struct CaptureQueueStepperCard: View {
             stageStates: states,
             manifest: manifest,
             activeStage: activeStage,
-            activeFraction: isRunningThisJob ? model.extractionProgressFraction : 0,
             pausedAfterStage: pipeline.pausedAfterStageByJob[job.uid],
             failedStage: pipeline.failedStageByJob[job.uid],
             stage3Completed: job.status == .completed && job.cueCount > 0
@@ -42,10 +41,6 @@ struct CaptureQueueStepperCard: View {
                     tip: OnboardingTips.capturePipelineStepper,
                     guideChapter: .captureAndQueue
                 )
-
-                if isRunningThisJob {
-                    liveProgressRow(pipeline: pipeline)
-                }
 
                 if let notice = pipeline.lastCleanupNotice {
                     HStack(spacing: Space.sm) {
@@ -105,14 +100,7 @@ struct CaptureQueueStepperCard: View {
 
             Spacer()
 
-            if isRunningThisJob {
-                StatusBadge(
-                    title: model.capturePipeline.formattedETA,
-                    symbol: "clock.arrow.circlepath",
-                    tone: .info
-                )
-                .fixedSize()
-            } else if let pausedStage = stepper.pausedAfterStage {
+            if !isRunningThisJob, let pausedStage = stepper.pausedAfterStage {
                 StatusBadge(
                     title: "Paused after \(CapturePipelineStep(stage: pausedStage).badgeNumber)",
                     symbol: "pause.circle.fill",
@@ -182,26 +170,6 @@ struct CaptureQueueStepperCard: View {
         .help("\(item.step.fullTitle) — \(item.detail)")
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(item.step.fullTitle), \(item.state.label)")
-    }
-
-    // MARK: - Live Progress + EWMA ETA
-
-    private func liveProgressRow(pipeline: CaptureQueuePipelineController) -> some View {
-        VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.sm) {
-                Text(model.extractionProgressText.isEmpty ? "Running…" : model.extractionProgressText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer()
-                Text(String(format: "%.0f%%", min(100, max(0, model.extractionProgressFraction * 100))))
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            ProgressView(value: model.extractionProgressFraction, total: 1.0)
-                .progressViewStyle(.linear)
-        }
     }
 
     // MARK: - Actions: Pause After Stage, Resume, Orphan Cleanup

@@ -533,7 +533,8 @@ struct SelectiveReextractionSheetView: View {
 
         let id = UUID()
         runID = id
-        runTask = Task {
+        let run = model.activity(operation.shortTitle, page: model.sidebar ?? .captureQueue, jobUID: request.jobUID, step: progressMessage)
+        runTask = run.task {
             defer {
                 if runID == id {
                     runID = nil
@@ -552,18 +553,21 @@ struct SelectiveReextractionSheetView: View {
                     sttModel: curSTTModel,
                     qaEngine: curQAEngine,
                     qaModel: curQAModel,
-                    vocalIsolationMode: curVocal
+                    vocalIsolationMode: curVocal,
+                    activity: run
                 ) { frac, msg in
                     DispatchQueue.main.async {
                         guard runID == id else { return }
                         progressFraction = frac
                         progressMessage = msg
+                        run.report(msg, fraction: frac)
                     }
                 }
                 guard runID == id, !Task.isCancelled else { return }
                 runResult = result
                 editableItems = result.plan.diffItems
             } catch {
+                run.fail(error)
                 guard runID == id, !Task.isCancelled, !(error is CancellationError) else { return }
                 errorMessage = error.localizedDescription
             }

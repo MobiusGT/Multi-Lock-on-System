@@ -38,12 +38,13 @@ extension AppModel {
         captureZoneRunID = runID
         captureZoneStatus = .init(jobUID: jobUID, phase: .running(finished: 0, total: times.count))
 
-        captureZoneTask = Task { [weak self, weak undoManager] in
+        let run = activity("Auto-Detect Zones", page: .captureQueue, jobUID: jobUID)
+        captureZoneTask = run.task { [weak self, weak undoManager] in
             do {
                 let detection = try await CaptureZoneSampler.detect(
                     times: times, exclusionMasks: masks, frames: CaptureZoneSampler.frames(from: source, mode: mode)
-                ) { [weak self] finished, total in
-                    await self?.updateCaptureZoneProgress(runID, finished: finished, total: total)
+                ) { finished, total in
+                    await run.report("Frame \(finished) / \(total)", fraction: Double(finished) / Double(max(1, total)))
                 }
                 guard let self, !Task.isCancelled, captureZoneRunID == runID else { return }
                 captureZoneTask = nil
@@ -57,6 +58,7 @@ extension AppModel {
             } catch {
                 guard let self, captureZoneRunID == runID else { return }
                 captureZoneTask = nil
+                run.fail(error)
                 captureZoneStatus = Task.isCancelled || error is CancellationError
                     ? nil : .init(jobUID: jobUID, phase: .failed(error.localizedDescription))
             }
@@ -68,11 +70,6 @@ extension AppModel {
         captureZoneTask?.cancel()
         captureZoneTask = nil
         captureZoneStatus = nil
-    }
-
-    private func updateCaptureZoneProgress(_ runID: UUID, finished: Int, total: Int) {
-        guard captureZoneRunID == runID, case .running(let shown, _) = captureZoneStatus?.phase, finished > shown else { return }
-        captureZoneStatus?.phase = .running(finished: finished, total: total)
     }
 
     /// Applies every detected zone in one save and one Undo step. A band without recurring text keeps its

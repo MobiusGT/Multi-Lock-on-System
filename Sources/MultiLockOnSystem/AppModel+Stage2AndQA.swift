@@ -171,9 +171,9 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage2VisionOCR
-        extractionProgressText = "Preparing Stage 2 Vision OCR…"
+        activityCenter.extraction?.report("Preparing Stage 2 Vision OCR…")
         capturePipeline.beginStage(.stage2VisionOCR, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 2 Vision OCR…"
         try? container.mainContext.save()
@@ -183,14 +183,16 @@ extension AppModel {
         let progressHandler: @Sendable (Stage2ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
-                self.extractionProgressText = update.message
+                self.reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
                 if let rows = update.completion?.cues, !rows.isEmpty {
                     self.applyOCRCheckpoint(rows, jobUID: jobUID)
                 }
                 // Switch Dock icon back to standby during prolonged rate-limit waits.
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
-                self.isRateLimitWaiting = longWait
+                if self.isRateLimitWaiting != longWait {
+                    self.isRateLimitWaiting = longWait
+                    self.activityCenter.extraction?.wait(longWait ? update.message : nil)
+                }
             }
         }
 
@@ -269,7 +271,7 @@ extension AppModel {
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
-        extractionProgressText = ""
+        defer { endExtractionActivity() }
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
@@ -499,6 +501,10 @@ extension AppModel {
                 return lhs.index < rhs.index
             }
         guard !cues.isEmpty else { return }
+
+        let run = activityCenter.batch[jobUID] ?? activity("Stage 3 Cleanup", page: .captureQueue, jobUID: jobUID)
+        run.beginStep("Stage 3 Cleanup", step: "Checking cues…")
+        defer { if activityCenter.batch[jobUID] == nil { run.finish() } }
 
         // 1. Polish cue timings per zone (min display time, micro-gap snap, overlap resolution).
         let windows = cues.map { cue in
@@ -741,10 +747,10 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage35TranslationQA
-        extractionProgressText = "Preparing Stage 3.5 Translation QA…"
+        activityCenter.extraction?.report("Preparing Stage 3.5 Translation QA…")
         let checkpoint = capturePipeline.appleCheckpoint(.stage35TranslationQA, jobUID: jobUID, fingerprint: fingerprints.stage35)
         capturePipeline.beginStage(.stage35TranslationQA, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 3.5 Translation QA…"
         try? container.mainContext.save()
@@ -754,10 +760,12 @@ extension AppModel {
         let progressHandler: @Sendable (Stage35ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
-                self.extractionProgressText = update.message
+                self.reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
-                self.isRateLimitWaiting = longWait
+                if self.isRateLimitWaiting != longWait {
+                    self.isRateLimitWaiting = longWait
+                    self.activityCenter.extraction?.wait(longWait ? update.message : nil)
+                }
             }
         }
 
@@ -817,7 +825,7 @@ extension AppModel {
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
-        extractionProgressText = ""
+        defer { endExtractionActivity() }
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1

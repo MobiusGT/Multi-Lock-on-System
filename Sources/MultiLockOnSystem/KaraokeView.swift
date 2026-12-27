@@ -108,14 +108,15 @@ struct KaraokePage: View {
             GeometryReader { area in
                 let available = area.size.height - LayoutMetric.karaokeStageReserve
                 let compact = available < KaraokeStageSolver.minVideoHeight
-                VStack(alignment: .leading, spacing: Space.sm) {
+                // Keep the full preview strip and first tile row above the window bar even with a wrapped toolbar.
+                VStack(alignment: .leading, spacing: compact ? Space.xs : Space.sm) {
                     liveStage(compact: compact, limit: available, windowSize: area.size)
                         .padding(.horizontal, Space.margin)
                     sectionPicker
                         .padding(.horizontal, Space.margin)
                     sectionScroll(compact: compact)
                 }
-                .padding(.top, Space.sm)
+                .padding(.top, compact ? 0 : Space.sm)
             }
         }
         .onAppear {
@@ -243,7 +244,6 @@ struct KaraokePage: View {
                             }
                             if model.magneticTimelinePreferences.showInKaraoke { SectionCard { magneticLane } }
                         }
-                        if model.karaokeIsAligning { alignmentProgressCard }
                         linesSection
                     }
                 }
@@ -706,18 +706,6 @@ struct KaraokePage: View {
                 model.applyKaraokeMagneticEdits(updates, mode: mode, undoManager: undoManager)
             }
         )
-    }
-
-    private var alignmentProgressCard: some View {
-        SectionCard {
-            HStack(spacing: Space.sm) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(model.karaokeProgressText.isEmpty ? "Aligning lyrics…" : model.karaokeProgressText)
-                    .font(.callout.weight(.medium))
-                Spacer()
-            }
-        }
     }
 
     // MARK: - Line & Syllable Inspector

@@ -33,7 +33,6 @@ final class SubReviewTools {
     /// Work that takes longer than a moment. There is one at a time.
     enum Activity: Equatable {
         case findingSceneCuts
-        case separatingVocals(model: String)
         case timingSyllables(line: Int, of: Int)
     }
 
@@ -166,10 +165,6 @@ final class SubReviewTools {
         }
     }
 
-    func advance(to activity: Activity) {
-        if self.activity != nil { self.activity = activity }
-    }
-
     /// Nothing that was found so far reaches a line.
     func stop() {
         task?.cancel()
@@ -297,7 +292,10 @@ extension AppModel {
             return
         }
         let folder = sceneCutDirectory, video = URL(fileURLWithPath: path), box = LocalProcessBox()
-        subReviewTools.run(.findingSceneCuts, process: { box.cancel() }) { [weak self] in
+        guard subReviewTools.activity == nil else { return }
+        let run = activity("Scene Cuts", page: .sttCompare, jobUID: jobUID, step: "Reading video…") { [weak self] in self?.subReviewTools.stop() }
+        subReviewTools.run(.findingSceneCuts, process: { run.finish(); box.cancel() }) { [weak self] in
+            defer { run.finish() }
             do {
                 let found = try await Self.detectTimingFixerSceneCuts(video: video, ffmpeg: ffmpeg, box: box)
                 try Task.checkCancellation()
@@ -308,6 +306,7 @@ extension AppModel {
                 reportTool(times.isEmpty ? "No scene cuts found" : "\(times.count) scene \(times.count == 1 ? "cut" : "cuts") found", on: subReviewTargets)
             } catch {
                 guard !Task.isCancelled else { return }
+                run.fail(error)
                 self?.subReviewTools.failure = .init(title: title, detail: "FFmpeg could not read the video. Check that it plays.")
             }
         }

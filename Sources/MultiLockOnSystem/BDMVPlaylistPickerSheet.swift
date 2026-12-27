@@ -1085,10 +1085,12 @@ struct BDMVPlaylistPickerSheet: View {
         let undo = undoManager
 
         let selection = safetySelection
-        model.bdmvRemuxTask = Task { @MainActor in
+        let run = model.activity("Blu-ray Remux", page: .captureQueue)
+        model.bdmvRemuxTask = run.task {
             var remaining = targets
             defer {
                 isRemuxing = false
+                if !Task.isCancelled { run.finish(error: remuxErrorMessage) }
                 model.bdmvRemuxTask = nil
             }
 
@@ -1104,6 +1106,7 @@ struct BDMVPlaylistPickerSheet: View {
                     return
                 }
                 remuxCurrentIndex = idx + 1
+                run.report(target.displayTitle, fraction: Double(idx) / Double(targets.count))
                 remuxActiveTitle = target.displayTitle
                 remuxProgressFraction = 0
 
@@ -1143,6 +1146,7 @@ struct BDMVPlaylistPickerSheet: View {
                 do {
                     let report = try await AppModel.runBDMVLosslessRemux(target: target) { fraction in
                         Task { @MainActor in
+                            run.report(target.displayTitle, fraction: (Double(idx) + fraction) / Double(targets.count))
                             remuxProgressFraction = fraction
                         }
                     }

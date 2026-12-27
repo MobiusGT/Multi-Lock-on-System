@@ -398,7 +398,13 @@ struct RawSignTranslationSheetView: View {
         let lang = targetLanguage
 
         runTask?.cancel()
-        runTask = Task {
+        let uid: UUID? = switch request.scope {
+        case .job(let id): id
+        case .subCompare(_, let linked): linked
+        }
+        let run = model.activity("Sign Translation", page: model.sidebar ?? .captureQueue, jobUID: uid, step: progressMessage)
+        model.rawSignProcessBox = run.workerBox()
+        runTask = run.task {
             do {
                 let outcome = try await model.runRawSignTranslation(
                     request: request,
@@ -407,6 +413,7 @@ struct RawSignTranslationSheetView: View {
                 ) { fraction, message in
                     progressFraction = fraction
                     progressMessage = message
+                    run.report(message, fraction: fraction)
                 }
                 guard !Task.isCancelled else { return }
                 drafts = outcome.drafts
@@ -418,6 +425,7 @@ struct RawSignTranslationSheetView: View {
                 isRunning = false
                 progressMessage = "Cancelled."
             } catch {
+                run.fail(error)
                 isRunning = false
                 errorMessage = error.localizedDescription
             }

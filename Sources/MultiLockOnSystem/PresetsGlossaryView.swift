@@ -1132,15 +1132,6 @@ private struct PresetDetailEditor: View {
                     }
                 }
 
-                if model.isExtractingGlossary {
-                    HStack(spacing: Space.sm) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(model.glossaryExtractProgressText.isEmpty ? "Extracting glossary candidates…" : model.glossaryExtractProgressText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
 
                 if let error = model.glossaryExtractErrorMessage {
                     HStack(spacing: Space.xs) {

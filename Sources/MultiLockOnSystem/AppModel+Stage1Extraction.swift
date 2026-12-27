@@ -95,22 +95,20 @@ extension AppModel {
 
             isExtracting = true
             activeRunningStage = .stage1CueDetection
-            extractionProgressText = "Decoding DVD bitmap subtitles…"
+            activityCenter.extraction?.report("Decoding DVD bitmap subtitles…")
             capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
-            extractionProgressFraction = capturePipeline.stageFraction
+            activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
             job.status = .extracting
             job.activeStageSummary = "Decoding DVD bitmaps…"
             try? container.mainContext.save()
             cacheRevision &+= 1
 
             extractionJobUID = jobUID
-            workerProcessBox = WorkerProcessBox()
             let processBox = workerProcessBox
             let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                    self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
-                    self.extractionProgressText = update.message
+                    self.reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
                 }
             }
             extractionTask = Task { [weak self] in
@@ -169,9 +167,9 @@ extension AppModel {
 
         isExtracting = true
         activeRunningStage = .stage1CueDetection
-        extractionProgressText = "Preparing Stage 1 scan…"
+        activityCenter.extraction?.report("Preparing Stage 1 scan…")
         capturePipeline.beginStage(.stage1CueDetection, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
         job.status = .extracting
         job.activeStageSummary = "Scanning Stage 1…"
         try? container.mainContext.save()
@@ -226,8 +224,7 @@ extension AppModel {
         // The first real frame or cue shortens the startup sleep. Later progress can extend the existing timer
         // without creating a task for every frame.
         if let previous, let deadline = scanTimeout?.deadline, deadline < previous { armScanWatchdog(token: token) }
-        extractionProgressFraction = capturePipeline.observeProgress(update.fraction, completion: update.completion)
-        extractionProgressText = update.message
+        reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
     }
 
     func startScanWatchdog(token: UInt64, usesVision: Bool) {
@@ -247,8 +244,8 @@ extension AppModel {
                       let timer = self.scanTimeout else { return }
                 // Progress during the pause moved the deadline, so wait for the new one.
                 guard timer.deadline == deadline, timer.expired(now: .now) else { continue }
-                self.stopExtraction()
                 self.extractionErrorMessage = "Stage 1 stopped after \(timer.allowance.components.seconds) seconds without scan progress."
+                self.stopExtraction()
                 return
             }
         }
@@ -267,6 +264,7 @@ extension AppModel {
         capturePipeline.pause(stage, jobUID: uid)
         if isBatchRunning {
             batchTask?.cancel()
+            activityCenter.closeBatch()
             batchTask = nil
             isBatchRunning = false
             isBatchPausedAfterCurrent = false
@@ -300,7 +298,7 @@ extension AppModel {
             capturePipeline.cancelPauseAfterCurrentStage()
             isExtracting = false
             activeRunningStage = nil
-            extractionProgressText = ""
+            endExtractionActivity()
             if let uid = stoppedJobUID, let job = fetchJob(uid: uid), job.status == .extracting {
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
@@ -330,7 +328,7 @@ extension AppModel {
         extractionTask = nil
         isExtracting = false
         activeRunningStage = nil
-        extractionProgressText = ""
+        defer { endExtractionActivity() }
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1

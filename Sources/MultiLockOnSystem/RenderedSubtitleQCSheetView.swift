@@ -477,6 +477,7 @@ struct RenderedSubtitleQCSheetRequest: Identifiable, Sendable {
 /// 2. 3-State Font Portability Simulator (`allowSystemFontFallback: false` vs `true`)
 /// 3. Subtitle Visual Variant Comparison (`diffASSVisuals` with connected regions & on-demand RGBA highlight preview)
 struct RenderedSubtitleQCSheetView: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     let request: RenderedSubtitleQCSheetRequest
@@ -1016,7 +1017,8 @@ struct RenderedSubtitleQCSheetView: View {
         isRunningQC = true
         qcError = nil
         let req = request
-        workTask = Task {
+        let run = model.activity("Rendered Subtitle QC", page: model.sidebar ?? .captureQueue, jobUID: model.selectedJobUID)
+        workTask = run.task {
             defer { isRunningQC = false }
             do {
                 let fonts = RenderedSubtitleQCEngine.loadFontSources(from: req.fontAttachmentPaths)
@@ -1033,6 +1035,7 @@ struct RenderedSubtitleQCSheetView: View {
             } catch is CancellationError {
                 return
             } catch {
+                run.fail(error)
                 qcError = error.localizedDescription
             }
         }
@@ -1043,7 +1046,8 @@ struct RenderedSubtitleQCSheetView: View {
         isRunningPortability = true
         portabilityError = nil
         let req = request
-        workTask = Task {
+        let run = model.activity("Font Portability", page: model.sidebar ?? .captureQueue, jobUID: model.selectedJobUID)
+        workTask = run.task {
             defer { isRunningPortability = false }
             do {
                 let fonts = RenderedSubtitleQCEngine.loadFontSources(from: req.fontAttachmentPaths)
@@ -1061,6 +1065,7 @@ struct RenderedSubtitleQCSheetView: View {
             } catch is CancellationError {
                 return
             } catch {
+                run.fail(error)
                 portabilityError = error.localizedDescription
             }
         }
@@ -1072,7 +1077,8 @@ struct RenderedSubtitleQCSheetView: View {
         isRunningDiff = true
         diffError = nil
         let req = request
-        workTask = Task {
+        let run = model.activity("Visual Diff", page: model.sidebar ?? .captureQueue, jobUID: model.selectedJobUID)
+        workTask = run.task {
             defer { isRunningDiff = false }
             do {
                 let fonts = RenderedSubtitleQCEngine.loadFontSources(from: req.fontAttachmentPaths)
@@ -1092,6 +1098,7 @@ struct RenderedSubtitleQCSheetView: View {
             } catch is CancellationError {
                 return
             } catch {
+                run.fail(error)
                 diffError = error.localizedDescription
             }
         }

@@ -113,7 +113,10 @@ final class DependencyManager {
         commandLog.removeAll()
     }
 
+    @ObservationIgnored private(set) var stopCount: UInt64 = 0
+
     func stopActiveCommand() {
+        stopCount &+= 1
         runner.cancelCurrent()
         runningTask?.cancel()
         runningTask = nil

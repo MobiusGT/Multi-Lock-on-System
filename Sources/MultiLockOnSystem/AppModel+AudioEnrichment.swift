@@ -182,9 +182,9 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage15AudioSTT
-        extractionProgressText = "Preparing Stage 1.5 Audio STT…"
+        activityCenter.extraction?.report("Preparing Stage 1.5 Audio STT…")
         capturePipeline.beginStage(.stage15AudioSTT, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 1.5 Audio STT…"
         try? container.mainContext.save()
@@ -195,10 +195,12 @@ extension AppModel {
         let progressHandler: @Sendable (Stage15ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
-                self.extractionProgressText = update.message
+                self.reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
-                self.isRateLimitWaiting = longWait
+                if self.isRateLimitWaiting != longWait {
+                    self.isRateLimitWaiting = longWait
+                    self.activityCenter.extraction?.wait(longWait ? update.message : nil)
+                }
             }
         }
 
@@ -260,7 +262,7 @@ extension AppModel {
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
-        extractionProgressText = ""
+        defer { endExtractionActivity() }
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1
@@ -461,10 +463,10 @@ extension AppModel {
         extractionJobUID = jobUID
         isExtracting = true
         activeRunningStage = .stage25Enrichment
-        extractionProgressText = "Preparing Stage 2.5 STT Enrichment…"
+        activityCenter.extraction?.report("Preparing Stage 2.5 STT Enrichment…")
         let checkpoint = capturePipeline.appleCheckpoint(.stage25Enrichment, jobUID: jobUID, fingerprint: fingerprints.stage25)
         capturePipeline.beginStage(.stage25Enrichment, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        activityCenter.extraction?.report(fraction: capturePipeline.stageFraction, estimate: false)
         job.status = .extracting
         job.activeStageSummary = "Running Stage 2.5 STT Enrichment…"
         try? container.mainContext.save()
@@ -474,10 +476,12 @@ extension AppModel {
         let progressHandler: @Sendable (Stage25ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.extractionRunToken == token, self.isExtracting else { return }
-                self.extractionProgressFraction = self.capturePipeline.observeProgress(update.fraction, completion: update.completion)
-                self.extractionProgressText = update.message
+                self.reportExtraction(update.message, fraction: update.fraction, completion: update.completion)
                 let longWait = update.isRateLimited && ((update.retryAfterSeconds ?? 0) >= 10 || update.quotaScope == "daily")
-                self.isRateLimitWaiting = longWait
+                if self.isRateLimitWaiting != longWait {
+                    self.isRateLimitWaiting = longWait
+                    self.activityCenter.extraction?.wait(longWait ? update.message : nil)
+                }
             }
         }
 
@@ -537,7 +541,7 @@ extension AppModel {
         isRateLimitWaiting = false
         isExtracting = false
         activeRunningStage = nil
-        extractionProgressText = ""
+        defer { endExtractionActivity() }
 
         guard let job = fetchJob(uid: jobUID) else {
             cacheRevision &+= 1

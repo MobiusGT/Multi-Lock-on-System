@@ -2192,8 +2192,10 @@ struct ExportSheetView: View {
         if !context.isComparison, let job = model.fetchJob(uid: context.id) {
             isDetectingVDSPChapters = true
             vdspChaptersTask?.cancel()
-            vdspChaptersTask = Task {
+            let run = model.activity("Detect Chapters", page: model.sidebar ?? .captureQueue, jobUID: context.id, step: "Matching theme signatures…")
+            vdspChaptersTask = run.task {
                 defer {
+                    if !Task.isCancelled { run.finish(error: chapterAIErrorMessage) }
                     isDetectingVDSPChapters = false
                     vdspChaptersTask = nil
                 }
@@ -2296,17 +2298,21 @@ struct ExportSheetView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let drafts = chapterDrafts
         let duration = context?.effectiveDurationMs ?? 0
-        Task {
+        let run = model.activity("Export Chapters", page: model.sidebar ?? .captureQueue, jobUID: context?.id, step: "Writing chapters…")
+        _ = run.task {
             do {
                 try await BackgroundIO.run {
                     let content = asXML
                         ? ChapterMetadataEngine.serializeMatroskaXMLChapters(drafts, durationMs: duration > 0 ? duration : nil)
                         : ChapterMetadataEngine.serializeOGMChapters(drafts, durationMs: duration > 0 ? duration : nil)
+                    try Task.checkCancellation()
                     try Data(content.utf8).write(to: url, options: .atomic)
                 }
                 chapterAIErrorMessage = nil
                 chapterAIStatusMessage = "Exported \(drafts.count) chapter\(drafts.count == 1 ? "" : "s") to \(url.lastPathComponent)."
             } catch {
+                guard !Task.isCancelled else { return }
+                run.fail(error)
                 chapterAIErrorMessage = error.localizedDescription
             }
         }
@@ -2384,7 +2390,8 @@ struct ExportSheetView: View {
             return
         }
 
-        let procBox = WorkerProcessBox()
+        let run = model.activity("AI Chapters", page: model.sidebar ?? .captureQueue, jobUID: context.id)
+        let procBox = run.workerBox()
         model.chapterGenerationProcessBox = procBox
         isGeneratingChaptersAI = true
         chapterAIErrorMessage = nil
@@ -2392,7 +2399,7 @@ struct ExportSheetView: View {
         chapterAIProgressText = mode == .renameExisting ? "Renaming chapters…" : "Generating chapters…"
 
         chapterAITask?.cancel()
-        chapterAITask = Task {
+        chapterAITask = run.task {
             defer {
                 if model.chapterGenerationProcessBox === procBox {
                     isGeneratingChaptersAI = false
@@ -2407,6 +2414,7 @@ struct ExportSheetView: View {
                 ) { message in
                     Task { @MainActor in
                         if model.chapterGenerationProcessBox === procBox, isGeneratingChaptersAI {
+                            run.report(message)
                             chapterAIProgressText = message
                         }
                     }
@@ -2425,6 +2433,7 @@ struct ExportSheetView: View {
                 chapterAIStatusMessage = "AI chapter generation cancelled."
             } catch {
                 guard !Task.isCancelled, model.chapterGenerationProcessBox === procBox else { return }
+                run.fail(error)
                 chapterAIErrorMessage = error.localizedDescription
             }
         }
@@ -3050,7 +3059,9 @@ struct ExportSheetView: View {
                 durationMs: request.effectiveDurationMs > 0 ? request.effectiveDurationMs : nil
             )
             : nil
-        exportTask = Task { [request] in
+        let run = model.activity("Export", page: request.isComparison ? .subCompare : model.sidebar ?? .captureQueue,
+                                 jobUID: request.isComparison ? nil : request.id, step: "Writing subtitles…")
+        exportTask = run.task { [request] in
             defer {
                 isMuxing = false
                 isVerifyingMaster = false
@@ -3066,6 +3077,8 @@ struct ExportSheetView: View {
                     includeKaraoke: karaoke, mastering: mastering, purgeCache: cache,
                     onPGSProgress: { progress in
                         Task { @MainActor in
+                            let fraction = progress.estimatedTotalSpans.flatMap { $0 > 0 ? Double(progress.rasterizedSpans) / Double($0) : nil }
+                            run.report(progress.message, fraction: fraction)
                             pgsProgressText = progress.message
                         }
                     }
@@ -3142,6 +3155,7 @@ struct ExportSheetView: View {
                 var finalVerificationReport: MasterVerificationReport? = nil
 
                 if let source = muxSource, single != nil || !muxTracks.isEmpty || !builtMuxSidecars.isEmpty {
+                    run.beginStep("Export", step: "Muxing MKV…")
                     isMuxing = true
                     let output = plannedMKVURL.map {
                         MasteringOperationsEngine.safeMKVOutputURL(
@@ -3203,7 +3217,10 @@ struct ExportSheetView: View {
                                 ffprobePath: ffprobe,
                                 sourceHasOrderedChapters: hasOrdered
                             ) { stagedURL, _ in
-                                await MainActor.run { isVerifyingMaster = true }
+                                await MainActor.run {
+                                    run.report("Verifying master…")
+                                    isVerifyingMaster = true
+                                }
                                 return try await VerifiedMasterEngine.verifyStagedMKVWithPsychoFrame(
                                     at: stagedURL,
                                     expectation: expectation,
@@ -3307,6 +3324,7 @@ struct ExportSheetView: View {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
+                run.fail(error)
                 if isMuxing {
                     muxErrorMessage = error.localizedDescription
                 } else {

@@ -110,7 +110,12 @@ extension AppModel {
         extractionErrorMessage = nil
         activeRunningStage = stage
         capturePipeline.prepareProgress(stage, jobUID: jobUID)
-        extractionProgressFraction = capturePipeline.stageFraction
+        let run = activityCenter.batch[jobUID] ?? activity(stage.title, page: job.inputSourceKind.isBitmapSubtitle ? .bitmapSubs : .captureQueue, jobUID: jobUID) { [weak self] in
+            self?.stopExtraction()
+        }
+        activityCenter.extraction = run
+        run.beginStep(stage.title, step: "Checking cache and engines…")
+        workerProcessBox = run.workerBox()
         isExtracting = true
         extractionTask = Task { [weak self, stageCache] in
             await prior?.value
@@ -128,6 +133,7 @@ extension AppModel {
             self.extractionTask = nil
             defer {
                 if self.extractionTask == nil {
+                    self.endExtractionActivity()
                     self.extractionJobUID = nil
                     self.activeRunningStage = nil
                     self.isExtracting = false

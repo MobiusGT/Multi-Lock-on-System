@@ -397,9 +397,10 @@ struct SubtitleCoverageInspectorSheetView: View {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     HStack(spacing: Space.sm) {
                         if model.isScanningSoundEvents {
-                            ProgressView(value: model.soundEventScanProgress)
+                            let fraction = model.activityCenter.sheetSoundScan?.fraction ?? 0
+                            ProgressView(value: fraction)
                                 .frame(maxWidth: 200)
-                            Text("\(Int((model.soundEventScanProgress * 100.0).rounded()))%")
+                            Text("\(Int((fraction * 100.0).rounded()))%")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                             Button("Cancel") {

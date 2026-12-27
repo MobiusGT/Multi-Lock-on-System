@@ -380,7 +380,6 @@ extension AppModel {
         karaokeTask = nil
         karaokeProcessBox.terminateTreeAndClear()
         karaokeIsAligning = false
-        karaokeProgressText = ""
     }
 
     /// Runs `align_karaoke` in the worker with Stage 1.5 transcript anchors from the selected job.
@@ -433,15 +432,17 @@ extension AppModel {
         let isFromEpisode = !cueRows.isEmpty && cueRows.count * 2 >= lyrics.count
         let cutMode = isFromEpisode ? .fullSize : requestedCutMode
         let mediaPath = karaokeVideoURL?.path
-        let box = WorkerProcessBox()
+        let run = activity("Karaoke Alignment", page: .karaoke, jobUID: jobUID, step: "Aligning \(lyrics.count) lyric lines…") { [weak self] in
+            self?.cancelKaraokeAlignment()
+        }
+        let box = run.workerBox()
         karaokeProcessBox = box
         karaokeIsAligning = true
         karaokeErrorMessage = nil
         karaokeStatusMessage = nil
-        karaokeProgressText = "Aligning \(lyrics.count) lyric lines…"
 
         karaokeTask?.cancel()
-        karaokeTask = Task { [weak self] in
+        karaokeTask = run.task { [weak self] in
             let (anchors, leftOutOutdated) = await BackgroundIO.run { () -> ([WorkerKaraokeASRSegment], Bool) in
                 guard let jobUID, let transcript else { return ([], false) }
                 let current = cache.currentStage15Segments(
@@ -458,7 +459,6 @@ extension AppModel {
                 if self.karaokeProcessBox === box {
                     self.karaokeTask = nil
                     self.karaokeIsAligning = false
-                    self.karaokeProgressText = ""
                 }
             }
             let payload = WorkerAlignKaraokePayload(
@@ -472,7 +472,7 @@ extension AppModel {
                         guard let self, self.karaokeProcessBox === box, self.karaokeIsAligning,
                               let message = event.message, !message.isEmpty
                         else { return }
-                        self.karaokeProgressText = message
+                        run.report(message, fraction: event.fraction.map { $0 * (shouldRunForcedAlignment ? 0.5 : 1) })
                     }
                 }
                 guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
@@ -521,9 +521,10 @@ extension AppModel {
                             source: audioSource,
                             pipeline: effectivePipeline,
                             launch: syllableLaunch,
-                            box: box
-                        ) { [weak self] done, total in
-                            self?.karaokeProgressText = "Forced-aligning syllables (\(done) / \(total))…"
+                            box: box,
+                            activity: run
+                        ) { done, total in
+                            run.report("Timing syllables (\(done) / \(total))…", fraction: 0.5 + 0.5 * Double(done - 1) / Double(total))
                         }
                         guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
                         for idx in document.lines.indices {
@@ -554,6 +555,7 @@ extension AppModel {
                 self.karaokeStatusMessage = "Karaoke alignment stopped."
             } catch {
                 guard self.karaokeProcessBox === box else { return }
+                run.fail(error)
                 self.karaokeErrorMessage = error.localizedDescription
             }
         }
@@ -944,7 +946,10 @@ extension AppModel {
         karaokeShotCutProcessBox = box
         isDetectingKaraokeShotCuts = true
         karaokeShotCutMessage = nil
-        karaokeShotCutTask = Task { [weak self] in
+        let run = activity("Scene Cuts", page: .karaoke, jobUID: karaokeJobUID, step: "Reading video…") { [weak self] in
+            self?.cancelKaraokeShotCutDetection()
+        }
+        karaokeShotCutTask = run.task { [weak self] in
             var boundaries = await BackgroundIO.run { SceneCutDetector.loadCachedSceneBoundaries(in: cutDir, videoURL: url) }
             var failure: String?
             if boundaries == nil, !Task.isCancelled {
@@ -973,6 +978,7 @@ extension AppModel {
                 self.karaokeSceneCutMs = cuts
                 self.karaokeShotCutMessage = cuts.isEmpty ? "No major shot cuts found" : "\(cuts.count) shot cuts"
             } else {
+                run.finish(error: failure)
                 self.karaokeShotCutMessage = failure
             }
         }
@@ -1021,8 +1027,9 @@ extension AppModel {
         }
 
         let config = karaokeRenderInputConfig()
-        Task { [weak self] in
-            guard let output = await KaraokeRenderJob.render(document, songs: songs, config: config) else { return }
+        let run = activity("Export Karaoke", page: .karaoke, jobUID: karaokeJobUID, step: "Rendering subtitles…")
+        _ = run.task { [weak self] in
+            guard let output = await KaraokeRenderJob.render(document, songs: songs, config: config), !Task.isCancelled else { return }
             let parts = [document.map(\.lines.count).map { "\($0) karaoke lines" }, songs.isEmpty ? nil : songs.map(\.name).joined(separator: ", ")]
             do {
                 try await BackgroundIO.run {
@@ -1030,6 +1037,7 @@ extension AppModel {
                 }
                 self?.karaokeStatusMessage = "Exported \(parts.compactMap(\.self).joined(separator: " and ")) to \(destination.lastPathComponent)."
             } catch {
+                run.fail(error)
                 self?.karaokeErrorMessage = error.localizedDescription
             }
         }

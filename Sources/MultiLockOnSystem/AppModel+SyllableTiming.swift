@@ -305,14 +305,18 @@ extension AppModel {
             return
         }
         launch.clearEndpointCredentials()
-        let worker = launch, box = WorkerProcessBox(), pipeline = effectivePipeline
+        let run = activity("Timing Syllables", page: reportToKaraokePage ? .karaoke : .sttCompare, jobUID: episode) { [weak self] in
+            self?.subReviewTools.stop()
+        }
+        let worker = launch, box = run.workerBox(), pipeline = effectivePipeline
         let initialWarnings = preRunWarnings
         let subRoformerModelDir = pipeline.vocalIsolation == .fourStems
             ? modelCache.localModelDirectoryURL(forRepoID: SubRoformerModelBundle.repositoryID)
             : nil
         // The worker makes the folder only when it has a voice to keep.
         let vocals = pipeline.isolatesVocals ? episode.map { stageCache.stage15VocalIsolatedDirectory(for: $0, create: false) } : nil
-        subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { box.terminateTreeAndClear() }) { [weak self] in
+        subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { run.finish(); box.terminateTreeAndClear() }) { [weak self] in
+            defer { run.finish() }
             var found: [SyllableRequest.Target: SyllableTiming] = [:]
             var rejected: [SyllableRequest.Target: String] = [:]
             var collectedWarnings = initialWarnings
@@ -355,7 +359,7 @@ extension AppModel {
                                 "Download archimickey/SubRoformer in Settings > Dependencies before aligning with SubRoformer."
                             )
                         }
-                        self?.subReviewTools.advance(to: .separatingVocals(model: "SubRoformer Core ML"))
+                        run.report("Separating vocals with SubRoformer Core ML…")
                         let durationSeconds = await BackgroundIO.run { AudioTrackExtractor.waveDurationSeconds(at: episodeWav) } ?? 0
                         let timeoutSeconds = AudioTrackExtractor.autoTimeTimeoutSeconds(
                             audioDurationSeconds: durationSeconds,
@@ -365,7 +369,8 @@ extension AppModel {
                             inputWAV: episodeWav,
                             outputWAV: cachedSubPath,
                             modelDirectory: modelDir,
-                            timeoutSeconds: timeoutSeconds
+                            timeoutSeconds: timeoutSeconds,
+                            activity: run
                         )
                         try Task.checkCancellation()
                         try await BackgroundIO.run {
@@ -377,7 +382,7 @@ extension AppModel {
                 var recordedEpisodeVocalMarker = pipeline.vocalIsolation == .fourStems || song != nil
                 for (place, request) in requests.enumerated() {
                     try Task.checkCancellation()
-                    self?.subReviewTools.advance(to: .timingSyllables(line: place + 1, of: requests.count))
+                    run.report("Line \(place + 1) of \(requests.count)", fraction: Double(place) / Double(requests.count))
                     do {
                         let timing = try await Self.timing(
                             of: request,
@@ -388,7 +393,8 @@ extension AppModel {
                             song: song,
                             subRoformerModelDir: subRoformerModelDir,
                             launch: worker,
-                            box: box
+                            box: box,
+                            activity: run
                         )
                         found[request.target] = timing
                         for warning in timing.warnings where !collectedWarnings.contains(warning) {
@@ -428,6 +434,7 @@ extension AppModel {
                 finish(found, rejected, collectedWarnings)
             } catch {
                 guard !Task.isCancelled else { return }
+                run.fail(error)
                 let detail = error.localizedDescription
                 self?.subReviewTools.failure = .init(title: title, detail: detail)
                 if reportToKaraokePage { self?.karaokeErrorMessage = detail }
@@ -445,6 +452,7 @@ extension AppModel {
         pipeline: KaraokePipelineConfiguration,
         launch: WorkerLaunchConfiguration,
         box: WorkerProcessBox,
+        activity: ActivityCenter.Run? = nil,
         onLineProgress: @escaping @MainActor (Int, Int) -> Void
     ) async throws -> SyllableSynthesisOutcome {
         let requests = lines.compactMap { line -> SyllableRequest? in
@@ -486,7 +494,8 @@ extension AppModel {
                     song: song,
                     subRoformerModelDir: subRoformerModelDir,
                     launch: launch,
-                    box: box
+                    box: box,
+                    activity: activity
                 )
                 if case .line(let idx) = request.target {
                     outcome.timings[idx] = timing
@@ -512,14 +521,19 @@ extension AppModel {
         inputWAV: URL,
         outputWAV: URL,
         modelDirectory: URL,
-        timeoutSeconds: Int
+        timeoutSeconds: Int,
+        activity: ActivityCenter.Run?
     ) async throws {
         try Task.checkCancellation()
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 try Task.checkCancellation()
                 let (engine, maskModel, _) = try SubRoformerEngine.load(fromModelDirectory: modelDirectory)
-                _ = try engine.separateToWAV(inputAudioURL: inputWAV, outputWavURL: outputWAV, maskModel: maskModel)
+                _ = try engine.separateToWAV(inputAudioURL: inputWAV, outputWavURL: outputWAV, maskModel: maskModel) { fraction, _, _ in
+                    Task { @MainActor in
+                        activity?.report("Separating vocals with SubRoformer Core ML (\(Int(fraction * 100))%)…")
+                    }
+                }
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(timeoutSeconds))
@@ -534,7 +548,8 @@ extension AppModel {
 
     private nonisolated static func timing(
         of request: SyllableRequest, language: String?, source: AudioPCMSource, pipeline: KaraokePipelineConfiguration, vocals: URL?,
-        song: KaraokeSongSound?, subRoformerModelDir: URL?, launch: WorkerLaunchConfiguration, box: WorkerProcessBox
+        song: KaraokeSongSound?, subRoformerModelDir: URL?, launch: WorkerLaunchConfiguration, box: WorkerProcessBox,
+        activity: ActivityCenter.Run?
     ) async throws -> SyllableTiming {
         let sound = if let song { song.sound } else { try await SyllableSound.make(for: request, from: source) }
         defer { sound.remove() }
@@ -584,7 +599,8 @@ extension AppModel {
                     inputWAV: sound.url,
                     outputWAV: stemURL,
                     modelDirectory: modelDir,
-                    timeoutSeconds: timeoutSeconds
+                    timeoutSeconds: timeoutSeconds,
+                    activity: activity
                 )
                 try Task.checkCancellation()
                 try AudioTrackExtractor.writeVocalStemSourceMarker(for: stemURL, fingerprint: stemFingerprint)
@@ -605,7 +621,10 @@ extension AppModel {
             launch: launch,
             processBox: box,
             deadline: .now() + .seconds(timeoutSeconds)
-        )
+        ) { event in
+            guard event.kind == .progress, let message = event.message else { return }
+            Task { @MainActor in activity?.report(message) }
+        }
         let timing = try result.timing(of: request.syllables.count, startMs: payload.startMs, endMs: payload.endMs)
         if let weakReason = KaraokeAlignmentQualityPolicy.rejectionReason(for: result, durations: timing.durations) {
             throw KaraokeSyllableAlignmentError.weakAlignment(weakReason)

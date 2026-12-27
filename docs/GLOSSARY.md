@@ -158,7 +158,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Add Video… | Choose one or more video files to add to the Queue | Import, Load, Open Video |
 | Extract | Run the extraction pipeline for the selected job (reusing valid cached stages) | Run, Start, Process, OCR |
 | Re-run from Stage… | Invalidate one stage and downstream caches, then re-run from that stage | Retry Stage, Rebuild Cache |
-| Stop | Cancel the active extraction stage cleanly | Abort, Kill, Halt |
+| Ready | The bottom bar when there are no jobs or failures to review | Idle |
+| Stop | Cancel the indicated job or remove a waiting episode from this run. Other jobs continue | Abort, Kill, Halt |
+| Details | Read the full message for a failed job in the bottom bar | Dump, Trace |
+| Dismiss | Clear a failure from the bottom bar after reviewing it | Clear All |
 | Pause After Stage | Finish the active extraction stage and pause before the next stage begins so you can inspect results or **Resume** later | Soft Stop, Breakpoint |
 | Clean Orphans | Remove abandoned temporary files, stale completed checkpoints, and orphaned job folders under `Cache/` without touching `Projects/` or source media | Purge Cache, Wipe Temp |
 | MOSS [Sxx] Speaker Mapping | Link canonical `[S01]`, `[S02]`, … diarization tags to Character Sheet entries or custom names across unlocked cues and Song Block vocalists in one `⌘Z` step while preserving raw `[Sxx]` tags for re-mapping | Speaker Rename, Tag Replace |

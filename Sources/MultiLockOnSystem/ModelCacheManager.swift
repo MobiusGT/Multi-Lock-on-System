@@ -7,6 +7,7 @@ import Observation
 /// verification, downloading, and deletion.
 @Observable
 final class ModelCacheManager {
+    @ObservationIgnored weak var activityCenter: ActivityCenter?
     private static let budgetModeKey = "models.memoryBudgetMode"
     private static let customBudgetKey = "models.customBudgetGB"
     private static let customModelsKey = "models.customSpecs"
@@ -468,6 +469,11 @@ final class ModelCacheManager {
         downloadProgress = ModelDownloadProgress()
         modelMessages[spec.id] = nil
 
+        let run = activityCenter?.start("Download Model", page: nil, episode: spec.displayName, settings: .dependencies, step: "Downloading…") { [weak dependencies] in
+            dependencies?.stopActiveCommand()
+        }
+        var diagnostics: [String] = []
+        let stopCount = dependencies.stopCount
         let args = ModelCacheScanner.downloadCommandArguments(spec: spec, destinationDirectory: destination)
         let ok = await dependencies.runExternalCommand(
             summary: "Downloading \(spec.displayName)…",
@@ -477,13 +483,26 @@ final class ModelCacheManager {
             consumeLine: { [weak self] line in
                 guard let self else { return false }
                 var next = downloadProgress
-                guard next.consume(line) else { return false }
+                guard next.consume(line) else {
+                    diagnostics.append(line)
+                    if diagnostics.count > 600 { diagnostics.removeFirst() }
+                    return false
+                }
                 // A line can arrive just after its download ended.
-                if downloadingModelID == spec.id { downloadProgress = next }
+                if downloadingModelID == spec.id {
+                    downloadProgress = next
+                    run?.report(next.bytesText, fraction: next.fraction)
+                }
                 return true
             }
         )
 
+        if !ok && !Task.isCancelled && dependencies.stopCount == stopCount {
+            let message = ["Download failed. Open Settings › Dependencies for the command log."] + diagnostics
+            run?.finish(error: message.joined(separator: "\n"))
+        } else {
+            run?.finish()
+        }
         scanRevision &+= 1
         if ok {
             downloadProgress.finish()

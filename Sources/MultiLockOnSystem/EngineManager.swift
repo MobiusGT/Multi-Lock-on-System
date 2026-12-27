@@ -10,6 +10,7 @@ import Observation
 @MainActor
 @Observable
 final class EngineManager {
+    @ObservationIgnored weak var activityCenter: ActivityCenter?
     private static let configDefaultsKey = "engines.configuration"
     private static let migrationNoticeKey = "engines.modelMigrationNotice"
     private static let customSnapshotKey = "engines.lastCustomConfiguration"
@@ -777,27 +778,40 @@ final class EngineManager {
         speechInventory = inventory
     }
 
+    @ObservationIgnored private var speechObservation: NSKeyValueObservation?
+
     func downloadSpeechModel(_ locale: String) {
         guard speechDownload == nil, speechInventory?.check(locale).status == .weightsNotDownloaded else { return }
         downloadingSpeechLocale = locale
         speechMessage = nil
+        let run = activityCenter?.start("Download Speech Model", page: nil, settings: .engines, step: locale) { [weak self] in self?.cancelSpeechDownload() }
         speechDownload = Task { [weak self] in
+            defer { run?.finish() }
             guard let self else { return }
             defer {
+                speechObservation = nil
                 speechProgress = nil
                 downloadingSpeechLocale = nil
                 speechDownload = nil
             }
             do {
                 try await AppleSpeechAnalyzerRunner.download(locale) { progress in
-                    await MainActor.run { self.speechProgress = progress }
+                    await MainActor.run {
+                        self.speechProgress = progress
+                        self.speechObservation = progress.observe(\.fractionCompleted, options: [.initial, .new]) { value, _ in
+                            let fraction = value.fractionCompleted
+                            Task { @MainActor in run?.report(fraction: fraction) }
+                        }
+                    }
                 }
                 try Task.checkCancellation()
                 speechInventory = await AppleSpeechAnalyzerRunner.inventory()
                 if speechInventory?.check(locale).status.isReady != true {
                     speechMessage = "macOS has not confirmed installation for \(locale). Test Engine again."
+                    run?.finish(error: speechMessage)
                 }
             } catch {
+                run?.fail(error)
                 speechMessage = Task.isCancelled ? "Download cancelled." : error.localizedDescription
             }
         }

@@ -632,7 +632,8 @@ extension AppModel {
         let box = LocalProcessBox()
         timingFixerAttachProcessBox = box
 
-        timingFixerAttachTask = Task { @MainActor [weak self] in
+        let run = activity("Timing Fixer", page: .timingFixer, step: "Finding scene cuts…") { box.cancel() }
+        timingFixerAttachTask = run.task { [weak self] in
             guard let self, self.timingFixerSessionID == sessionID, !Task.isCancelled else { return }
             defer {
                 if self.timingFixerAttachProcessBox === box {
@@ -659,19 +660,20 @@ extension AppModel {
             if let cachedCuts {
                 self.timingFixerSceneBoundaries = cachedCuts
             } else if let ffmpegPath, !ffmpegPath.isEmpty, !Store.isOverridden {
-                if let detected = try? await Self.detectTimingFixerSceneCuts(video: url, ffmpeg: ffmpegPath, box: box),
-                   self.timingFixerSessionID == sessionID, !Task.isCancelled
-                {
+                do {
+                    let detected = try await Self.detectTimingFixerSceneCuts(video: url, ffmpeg: ffmpegPath, box: box)
+                    guard self.timingFixerSessionID == sessionID, !Task.isCancelled else { return }
                     self.timingFixerSceneBoundaries = detected
                     await BackgroundIO.run {
                         SceneCutDetector.saveCachedSceneBoundaries(detected, in: cutDir, videoURL: url)
                     }
-                }
+                } catch { run.fail(error) }
             }
 
             guard self.timingFixerSessionID == sessionID, !Task.isCancelled else { return }
             self.runTimingFixerAudit()
 
+            run.report("Checking speech intervals…")
             // 2. Extract local waveform RMS speech envelopes via PsychoFrame (zero Cloud AI).
             if !Store.isOverridden {
                 do {
@@ -1460,16 +1462,20 @@ extension AppModel {
             preset: preset
         )
 
-        let rendered = asASS
-            ? ASSExporter.render(exportables, options: options)
-            : SRTExporter.render(exportables)
-
-        do {
+        exportInBackground("Export Fixed Subtitles", page: .timingFixer) {
+            let rendered = asASS
+                ? ASSExporter.render(exportables, options: options)
+                : SRTExporter.render(exportables)
+            try Task.checkCancellation()
             try rendered.write(to: dest, atomically: true, encoding: .utf8)
-            timingFixerStatusMessage = "Exported \(exportables.count) cues to \(dest.lastPathComponent)."
-            timingFixerErrorMessage = nil
-        } catch {
-            timingFixerErrorMessage = "Could not export subtitles: \(error.localizedDescription)"
+        } completed: { [weak self] outcome in
+            switch outcome {
+            case .success:
+                self?.timingFixerStatusMessage = "Exported \(exportables.count) cues to \(dest.lastPathComponent)."
+                self?.timingFixerErrorMessage = nil
+            case .failure(let error):
+                self?.timingFixerErrorMessage = "Could not export subtitles: \(error.localizedDescription)"
+            }
         }
     }
 

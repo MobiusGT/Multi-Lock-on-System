@@ -10,7 +10,7 @@ import Observation
 @Observable
 final class CaptureQueuePipelineController {
     private(set) var etaEstimator = EWMAETAEstimator()
-    private(set) var currentETASeconds: Double? = nil
+    @ObservationIgnored private(set) var currentETASeconds: Double? = nil
     var pauseAfterCurrentStage: Bool = false
     private(set) var pausedAfterStageByJob: [UUID: PipelineStage] = [:]
     private(set) var failedStageByJob: [UUID: PipelineStage] = [:]
@@ -64,7 +64,7 @@ final class CaptureQueuePipelineController {
         return checkpoint
     }
 
-    private(set) var stageFraction = 0.0
+    @ObservationIgnored private(set) var stageFraction = 0.0
     private(set) var pausedDuringStage: [UUID: PipelineStage] = [:]
     @ObservationIgnored var visionCheckpoints: [UUID: VisionCheckpoint] = [:]
     private var pausedFraction: [UUID: Double] = [:]

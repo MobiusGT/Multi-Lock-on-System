@@ -148,6 +148,7 @@ struct MagneticTimelinePreferences: Equatable {
 final class AppModel {
     let container: ModelContainer
     let assetsRootOverride: URL?
+    let activityCenter = ActivityCenter()
     let dependencies = DependencyManager()
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
@@ -716,8 +717,6 @@ final class AppModel {
     var aiDraftsRows: [AIDraftCueRow] = []
     var aiDraftsSelectedRowID: String? = nil
     var aiDraftsIsGenerating: Bool = false
-    var aiDraftsProgressText: String = ""
-    var aiDraftsProgressFraction: Double = 0
     var aiDraftsErrorMessage: String? = nil
     var aiDraftsStatusMessage: String? = nil
     var aiDraftsWarningDismissed: Bool = false
@@ -764,10 +763,6 @@ final class AppModel {
     var relayOmittedIntervals: [RelayOmittedTranscriptInterval] = []
     var relaySelectedCueID: UUID? = nil
     var relayIsTranslating: Bool = false
-    var relayProgressText: String = ""
-    var relayProgressFraction: Double = 0
-    var relayCompletedCues: Int = 0
-    var relayTotalCues: Int = 0
     var relayLastProviderLabel: String = ""
     var relayStatusMessage: String? = nil
     var relayErrorMessage: String? = nil
@@ -825,7 +820,6 @@ final class AppModel {
     var karaokeResolvedConfig: KaraokeRenderConfig? = nil
     var karaokeSelectedLineIndex: Int? = nil
     var karaokeIsAligning: Bool = false
-    var karaokeProgressText: String = ""
     var karaokeStatusMessage: String? = nil
     var karaokeErrorMessage: String? = nil
     @ObservationIgnored var karaokeUndoEpoch: UInt64 = 0
@@ -854,7 +848,6 @@ final class AppModel {
     var glossaryExtractCandidates: [ExtractedGlossaryCandidate] = []
     var glossaryExtractTargetPresetUID: UUID? = nil
     var isExtractingGlossary: Bool = false
-    var glossaryExtractProgressText: String = ""
     var glossaryExtractErrorMessage: String? = nil
     var glossaryExtractStatusMessage: String? = nil
     var activeGlossarySnippetTimestampMs: Int? = nil
@@ -1032,8 +1025,6 @@ final class AppModel {
     var batchFailedCount: Int = 0
     var batchJobUIDs: [UUID] = []
     var activeRunningStage: PipelineStage? = nil
-    var extractionProgressText: String = ""
-    var extractionProgressFraction: Double = 0
     var extractionErrorMessage: String? = nil {
         didSet { AppDiagnostics.logIssue("extraction_issue", extractionErrorMessage, after: oldValue) }
     }
@@ -1121,8 +1112,6 @@ final class AppModel {
     // MARK: - 12-21a Source Pre-Flight, Broadcast Captions, SoundAnalysis SDH & Coverage Inspector
     var preFlightReportByJobUID: [UUID: SourcePreFlightReport] = [:]
     var isRunningPreFlight: Bool = false
-    var preFlightProgressFraction: Double = 0
-    var preFlightProgressText: String = ""
     var preFlightErrorMessage: String? = nil
     @ObservationIgnored var preFlightID = UUID()
     @ObservationIgnored var preFlightTask: Task<Void, Never>? = nil
@@ -1131,7 +1120,6 @@ final class AppModel {
     var broadcastCCSourceLabelByScopeID: [UUID: String] = [:]
     var soundEventsByScopeID: [UUID: [SoundEventCue]] = [:]
     var isScanningSoundEvents: Bool = false
-    var soundEventScanProgress: Double = 0
     var soundEventStatusMessage: String? = nil
     var soundEventErrorMessage: String? = nil
     @ObservationIgnored var soundEventID = UUID()
@@ -1300,6 +1288,8 @@ final class AppModel {
                 self.cacheFiles.sync {}
             }
         })
+        engines.activityCenter = activityCenter
+        modelCache.activityCenter = activityCenter
         self.engines.workerSync = workerSync
         self.workerSync.modelCache = modelCache
         self.engines.onConfigurationChanged = { [weak self] in

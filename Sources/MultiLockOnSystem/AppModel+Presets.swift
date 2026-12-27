@@ -1616,7 +1616,6 @@ extension AppModel {
         glossaryExtractTask = nil
         glossaryExtractProcessBox.terminateTreeAndClear()
         isExtractingGlossary = false
-        glossaryExtractProgressText = ""
     }
 
     /// Collects cues from the active job and optional Sub Compare tracks for glossary scanning.
@@ -1789,19 +1788,18 @@ extension AppModel {
         isExtractingGlossary = true
         glossaryExtractErrorMessage = nil
         glossaryExtractStatusMessage = nil
-        glossaryExtractProgressText = "Extracting glossary terms with \(target.model)…"
-
-        let procBox = WorkerProcessBox()
+        let run = activity("Extract Glossary", page: .presetsGlossary, step: "Extracting terms with \(target.model)…")
+        let procBox = run.workerBox()
         glossaryExtractProcessBox = procBox
 
         glossaryExtractTask?.cancel()
-        glossaryExtractTask = Task { @MainActor [weak self] in
+        glossaryExtractTask = run.task { [weak self] in
             guard let self else { return }
             defer {
                 if self.glossaryExtractProcessBox === procBox {
                     self.glossaryExtractTask = nil
                     self.isExtractingGlossary = false
-                    self.glossaryExtractProgressText = ""
+                    if !Task.isCancelled { run.finish(error: self.glossaryExtractErrorMessage) }
                 }
             }
 
@@ -1816,9 +1814,7 @@ extension AppModel {
                     ) { [weak self] event in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.glossaryExtractProcessBox === procBox, self.isExtractingGlossary else { return }
-                            if let msg = event.message, !msg.isEmpty {
-                                self.glossaryExtractProgressText = msg
-                            }
+                            run.report(event.message, fraction: event.fraction)
                         }
                     }
                     guard let response = execution.terminalEvent.glossaryExtractResult else {

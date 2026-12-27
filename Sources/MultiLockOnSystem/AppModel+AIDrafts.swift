@@ -286,17 +286,16 @@ extension AppModel {
         aiDraftsIsGenerating = true
         aiDraftsErrorMessage = nil
         aiDraftsStatusMessage = nil
-        aiDraftsProgressFraction = 0.05
-        aiDraftsProgressText = "Starting AI Draft (\(collected.cues.count) cues) with \(target.model)…"
-
-        let procBox = WorkerProcessBox()
+        let run = activity("AI Draft", page: .aiDrafts, jobUID: selectedJobUID, step: "Generating \(collected.cues.count) cues with \(target.model)…")
+        let procBox = run.workerBox()
         aiDraftsProcessBox = procBox
 
         aiDraftsTask?.cancel()
-        aiDraftsTask = Task { @MainActor [weak self] in
+        aiDraftsTask = run.task { [weak self] in
             guard let self else { return }
             defer {
                 if self.aiDraftsProcessBox === procBox {
+                    if !Task.isCancelled { run.finish(error: self.aiDraftsErrorMessage) }
                     self.aiDraftsTask = nil
                     self.aiDraftsIsGenerating = false
                 }
@@ -316,12 +315,7 @@ extension AppModel {
                     ) { [weak self] event in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.aiDraftsProcessBox === procBox, self.aiDraftsIsGenerating else { return }
-                            if let frac = event.fraction {
-                                self.aiDraftsProgressFraction = frac
-                            }
-                            if let msg = event.message, !msg.isEmpty {
-                                self.aiDraftsProgressText = msg
-                            }
+                            run.report(event.message, fraction: event.fraction)
                         }
                     }
                     guard let response = execution.terminalEvent.aiDraftResult else {
@@ -337,18 +331,14 @@ extension AppModel {
                 self.aiDraftsRows = result.cues.map(AIDraftCueRow.init(output:))
                 self.aiDraftsSelectedRowID = self.aiDraftsRows.first?.id
                 self.aiDraftsLastModelLabel = "\(result.provider) · \(result.model)"
-                self.aiDraftsProgressFraction = 1.0
-                self.aiDraftsProgressText = ""
                 self.aiDraftsStatusMessage = "Generated \(self.aiDraftsRows.count) English + ASCII Modified Hepburn Romaji draft cues using \(result.model)."
                 self.ensureAIDraftsCompanionVideoLoadedIfAvailable()
                 self.syncAIDraftsLiveASSPreview()
             } catch is CancellationError {
                 guard self.aiDraftsProcessBox === procBox else { return }
-                self.aiDraftsProgressText = ""
                 self.aiDraftsStatusMessage = "AI Draft generation cancelled."
             } catch {
                 guard self.aiDraftsProcessBox === procBox else { return }
-                self.aiDraftsProgressText = ""
                 self.aiDraftsErrorMessage = error.localizedDescription
             }
         }
@@ -636,10 +626,10 @@ extension AppModel {
         let sourcePaths = (job?.exportInputPaths ?? []) + subCompareTracks.compactMap(\.sourcePath)
         options.protectedInputURLs = sourcePaths.map { URL(fileURLWithPath: $0) } +
             [aiDraftsImportedSourceURL, aiDraftsVideoURL, subCompareVideoURL].compactMap { $0 }
-        do {
+        exportInBackground("Export AI Draft", page: .aiDrafts, jobUID: job?.uid) { [options] in
             let directory = destinationURL.deletingLastPathComponent()
             let chosenStem = destinationURL.deletingPathExtension().lastPathComponent
-            let result = try SubtitleExporter.export(
+            return try SubtitleExporter.export(
                 cues: cues,
                 revisions: [],
                 stem: chosenStem,
@@ -647,11 +637,14 @@ extension AppModel {
                 options: options,
                 format: .ass
             )
-            if let exported = result.assURL {
-                aiDraftsStatusMessage = "Exported .ass AI Draft (\(result.exportedCueCount) cues) to \(exported.lastPathComponent)."
+        } completed: { [weak self] outcome in
+            switch outcome {
+            case .success(let result):
+                if let exported = result.assURL {
+                    self?.aiDraftsStatusMessage = "Exported .ass AI Draft (\(result.exportedCueCount) cues) to \(exported.lastPathComponent)."
+                }
+            case .failure(let error): self?.aiDraftsErrorMessage = error.localizedDescription
             }
-        } catch {
-            aiDraftsErrorMessage = error.localizedDescription
         }
     }
 

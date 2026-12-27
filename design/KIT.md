@@ -5,6 +5,14 @@ Custom SwiftUI parts under `Sources/MultiLockOnSystem/DesignKit/` are **strictly
 ## Feel
 **Calm, precise, studio-grade.** Visual weight belongs to the video frame, cropped subtitle image, and text under review—never decorative chrome.
 
+## Window activity
+
+`ActivityBar` uses native controls in a 32 pt row (`LayoutMetric.activityBarHeight`) below the workspace and Theater QC. Its height stays fixed for **Ready**, a running job, a wait and a failure. Keep the song and noise notices inside the workspace above the row. At 880×560 the compact Karaoke preview and a full row of choices must remain visible.
+
+The oldest running job comes first, followed by waiting jobs and unresolved failures. The count opens a list with per-job navigation and **Stop**. The failure message opens through **Details** and stays until **Dismiss**. Capture & Queue owns **Pause** and **Resume**. Modal sheets retain their progress indicators.
+
+Only the bar reads the queue snapshot. `ActivityCenter` publishes at most once per 100 ms and has no idle timer. Keep progress, ETA and per-line counters out of page bodies. An estimate starts with completed work and excludes warmup and waits.
+
 ## Tokens
 All 5 DesignKit parts read `Space`, `Radius`, `Surface`, `Palette`, and `Motion` from `Sources/MultiLockOnSystem/UI/` plus the specialized overlay inks below (every color defines light, dark, high-contrast light, and high-contrast dark values):
 

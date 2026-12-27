@@ -234,6 +234,8 @@ extension AppModel {
     // MARK: - Cancellation & Availability Check
 
     func cancelRelayTranslation() {
+        activityCenter.translation?.finish()
+        activityCenter.translation = nil
         relayTask?.cancel()
         relayTask = nil
         relayAvailabilityTask?.cancel()
@@ -255,14 +257,17 @@ extension AppModel {
         relaySelectedCueID = nil
         relayErrorMessage = nil
         relayStatusMessage = nil
-        relayProgressText = ""
-        relayProgressFraction = 0
-        relayCompletedCues = 0
-        relayTotalCues = 0
+        activityCenter.translatedCount = 0
     }
 
     func beginRelayRun() -> RelayRun {
         let run = RelayRun(request: buildCurrentRelayRequest(), scope: resolvedRelayApplyScope, epoch: subCompareUndoEpoch)
+        activityCenter.translation?.finish()
+        let uid: UUID? = if case .job(let id) = run.scope { id } else { nil }
+        activityCenter.translation = activity("Subtitle Translation", page: .aiDrafts, jobUID: uid) { [weak self] in
+            self?.cancelRelayTranslation()
+        }
+        activityCenter.translatedCount = 0
         relayRun = run
         relayPendingDiffApply = nil
         relayIsTranslating = true
@@ -277,25 +282,24 @@ extension AppModel {
 
     func relayProgress(_ run: RelayRun, completed: Int, total: Int) {
         guard relayRun?.id == run.id, relayIsTranslating, matchesDestination(run) else { return }
-        relayCompletedCues = completed
-        relayTotalCues = total
-        relayProgressFraction = total > 0 ? Double(completed) / Double(total) : 1.0
-        relayProgressText = "Translated \(completed) / \(total) cues…"
+        activityCenter.translatedCount = completed
+        activityCenter.translation?.report("Translated \(completed) / \(total) cues…", fraction: total > 0 ? Double(completed) / Double(total) : 1)
     }
 
     /// One batch can take minutes on a local model, so its own progress shows between the cue counts.
     private func relayProgress(_ run: RelayRun, message: String) {
         guard relayRun?.id == run.id, relayIsTranslating, matchesDestination(run) else { return }
-        relayProgressText = message
+        activityCenter.translation?.report(message)
     }
 
     func endRelayRun(_ run: RelayRun, error: (any Error)? = nil) {
         guard relayRun?.id == run.id else { return }
+        activityCenter.translation?.finish(error: error is CancellationError ? nil : error?.localizedDescription)
+        activityCenter.translation = nil
         relayTask = nil
         relayRun = nil
         relayIsTranslating = false
         guard matchesDestination(run), let error else { return }
-        relayProgressText = ""
         if error is CancellationError { relayStatusMessage = "Subtitle translation cancelled." }
         else { relayErrorMessage = error.localizedDescription }
     }
@@ -559,10 +563,7 @@ extension AppModel {
 
         if backend == .appleOnDeviceTranslation {
             _ = beginRelayRun()
-            relayCompletedCues = 0
-            relayTotalCues = relayPrimaryCues.count
-            relayProgressFraction = 0.02
-            relayProgressText = "Preparing Apple On-Device Translation…"
+            activityCenter.translation?.report("Preparing Apple On-Device Translation…")
             if relayAppleTranslationConfiguration == nil {
                 relayAppleTranslationConfiguration = AppleSubtitleTranslationService.makeConfiguration(
                     sourceLanguageCode: relaySourceLanguageCode,
@@ -590,13 +591,10 @@ extension AppModel {
 
         let run = beginRelayRun()
         let request = run.request
-        let procBox = WorkerProcessBox()
+        let procBox = activityCenter.translation?.workerBox() ?? WorkerProcessBox()
         relayProcessBox = procBox
         relayIsTranslating = true
-        relayCompletedCues = 0
-        relayTotalCues = request.primaryCues.count
-        relayProgressFraction = 0.04
-        relayProgressText = "Translating \(request.primaryCues.count) cues with \(target.model)…"
+        activityCenter.translation?.report("Translating \(request.primaryCues.count) cues with \(target.model)…")
 
         let provider = MLSWorkerSubtitleTranslationProvider(
             target: target,
@@ -650,8 +648,6 @@ extension AppModel {
         relayOmittedIntervals = result.omittedTranscriptIntervals
         relaySelectedCueID = result.items.first?.cueID
         relayLastProviderLabel = result.providerLabel
-        relayProgressFraction = 1.0
-        relayProgressText = ""
         let divNote = result.divergenceCount > 0 ? " • \(result.divergenceCount) flagged" : ""
         let signNote = result.skippedSignCount > 0 ? " • \(result.skippedSignCount) signs kept untouched" : ""
         relayStatusMessage = "Translated \(result.items.count) cues into \(result.targetLanguage.displayName) (\(result.mode.title))\(divNote)\(signNote)."
@@ -953,26 +949,34 @@ extension AppModel {
         )
 
         options.protectedInputURLs = relayPrimaryInputURLs + relayTranscriptInputURLs
-        do {
-            let result = try SubtitleRelayTranslationEngine.exportStandalone(
+        let language = relayTargetLanguage
+        let policy = preset?.honorificsPolicy ?? .flagMismatches
+        let custom = preset?.customHonorifics ?? []
+        let glossary = preset?.glossaryEntries ?? []
+        let languages = NSSpellChecker.shared.availableLanguages
+        exportInBackground("Export Translation", page: .aiDrafts) { [options, chosenStem, relayDraftItems, effectiveRelayMode, relayEffectiveDualHonorifics] in
+            try SubtitleRelayTranslationEngine.exportStandalone(
                 items: relayDraftItems,
                 mode: effectiveRelayMode,
-                targetLanguage: relayTargetLanguage,
+                targetLanguage: language,
                 dualHonorificsEnabled: relayEffectiveDualHonorifics,
                 format: format,
                 stem: chosenStem,
                 to: directory,
                 options: options,
-                honorificsPolicy: preset?.honorificsPolicy ?? .flagMismatches,
-                customHonorifics: preset?.customHonorifics ?? [],
-                glossary: preset?.glossaryEntries ?? [],
-                availableSpellcheckLanguages: NSSpellChecker.shared.availableLanguages
+                honorificsPolicy: policy,
+                customHonorifics: custom,
+                glossary: glossary,
+                availableSpellcheckLanguages: languages
             )
-            let names = result.exportedURLs.map(\.lastPathComponent).joined(separator: ", ")
-            let spellNote = relayTargetLanguage.isEnglish ? "" : " • Spellcheck: \(result.resolvedSpellcheckLanguage)"
-            relayStatusMessage = "Exported \(names)\(spellNote)."
-        } catch {
-            relayErrorMessage = error.localizedDescription
+        } completed: { [weak self] outcome in
+            switch outcome {
+            case .success(let result):
+                let names = result.exportedURLs.map(\.lastPathComponent).joined(separator: ", ")
+                let spellNote = language.isEnglish ? "" : " • Spellcheck: \(result.resolvedSpellcheckLanguage)"
+                self?.relayStatusMessage = "Exported \(names)\(spellNote)."
+            case .failure(let error): self?.relayErrorMessage = error.localizedDescription
+            }
         }
     }
 }

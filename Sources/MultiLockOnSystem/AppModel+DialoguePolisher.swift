@@ -428,10 +428,11 @@ extension AppModel {
         dialoguePolisherSession = session
 
         let sessionID = session.id
-        let procBox = WorkerProcessBox()
+        let run = activity("Dialogue Polish", page: sidebar ?? .sttCompare, jobUID: selectedJobUID, step: session.progressText)
+        let procBox = run.workerBox()
         dialoguePolisherProcessBox = procBox
 
-        dialoguePolisherTask = Task { @MainActor [weak self] in
+        dialoguePolisherTask = run.task { [weak self] in
             guard let self else { return }
             defer {
                 if self.dialoguePolisherProcessBox === procBox {
@@ -445,6 +446,7 @@ extension AppModel {
                           self.dialoguePolisherProcessBox === procBox,
                           self.dialoguePolisherSession?.id == sessionID
                     else { return }
+                    run.report(msg)
                     self.dialoguePolisherSession?.progressText = msg
                 }
             }
@@ -475,6 +477,7 @@ extension AppModel {
                 else { return }
                 self.dialoguePolisherSession?.isGenerating = false
                 self.dialoguePolisherSession?.progressText = ""
+                run.fail(error)
                 self.dialoguePolisherSession?.errorMessage = error.localizedDescription
             }
         }

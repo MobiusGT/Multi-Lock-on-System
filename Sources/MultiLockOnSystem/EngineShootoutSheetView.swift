@@ -664,17 +664,20 @@ struct EngineShootoutSheetView: View {
 
         let chosenMode = mode
         let chosenSpecs = selectedCandidates
-        runTask = Task {
+        let run = model.activity("Engine Shootout", page: model.sidebar ?? .captureQueue, jobUID: request.jobUID, step: progressMessage)
+        runTask = run.task {
             do {
                 let res = try await model.runEngineShootout(
                     jobUID: request.jobUID,
                     mode: chosenMode,
                     candidates: chosenSpecs,
-                    cues: cues
+                    cues: cues,
+                    activity: run
                 ) { frac, msg in
                     DispatchQueue.main.async {
                         progressFraction = frac
                         progressMessage = msg
+                        run.report(msg, fraction: frac)
                     }
                 }
                 guard !Task.isCancelled else { return }
@@ -683,6 +686,7 @@ struct EngineShootoutSheetView: View {
             } catch is CancellationError {
                 isRunning = false
             } catch {
+                run.fail(error)
                 errorMessage = error.localizedDescription
                 isRunning = false
             }

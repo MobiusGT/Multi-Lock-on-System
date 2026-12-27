@@ -66,7 +66,8 @@ enum ZGMFXBundlePanels {
 
         model.zgmfxNotice = nil
         model.isExportingZGMFX = true
-        Task {
+        let run = model.activity("Export Project Bundle", page: .captureQueue, jobUID: job.uid)
+        _ = run.task {
             defer { model.isExportingZGMFX = false }
             do {
                 try await model.exportZGMFXBundle(for: job, to: url)
@@ -74,6 +75,7 @@ enum ZGMFXBundlePanels {
             } catch is CancellationError {
                 return
             } catch {
+                run.fail(error)
                 model.zgmfxNotice = ZGMFXNotice(message: "Couldn't export the .zgmfx bundle. \(describe(error))", isError: true)
             }
         }
@@ -353,7 +355,8 @@ struct ZGMFXSyncSheetView: View {
         let session = session
         session.isApplying = true
         session.applyError = nil
-        session.task = Task {
+        let run = model.activity("Import Project Bundle", page: .captureQueue, jobUID: job.uid)
+        session.task = run.task {
             do {
                 try await model.applyZGMFXBundle(bundle, mode: mode, to: job, undoManager: undoManager)
                 model.invalidateExportContext()
@@ -368,6 +371,7 @@ struct ZGMFXSyncSheetView: View {
                 session.isApplying = false
             } catch {
                 session.isApplying = false
+                run.fail(error)
                 session.applyError = "Couldn't apply the bundle. \(ZGMFXBundlePanels.describe(error))"
             }
         }

@@ -335,8 +335,6 @@ struct CaptureQueuePage: View {
                         zgmfxNoticeBanner
                         bdmvAndRelinkBanners
                         SeriesOfferBanner()
-                        ExtractionProgressCard()
-                            .kitMotion(.gentle, value: model.isExtracting)
 
                         if let job = selectedJob, job.status == .completed, !job.isAIDraft, !model.isExtracting {
                             NextStepBanner(job: job)
@@ -1633,15 +1631,7 @@ private struct CaptureZoneStatusLabel: View {
 
     var body: some View {
         switch phase {
-        case .running(let finished, let total):
-            HStack(spacing: Space.sm) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Frame \(finished.formatted()) / \(total.formatted())")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
+        case .running: EmptyView()
         case .found(let message):
             result(message, symbol: "checkmark.circle.fill", color: Surface.success)
         case .notFound(let message):
@@ -1714,44 +1704,6 @@ private struct NextStepBanner: View {
         case .flaggedReview: model.sidebar = .flaggedReview
         case .theaterQC: model.openTheaterQC(scope: .job(job.uid))
         case .export: model.exportTriggerCount += 1
-        }
-    }
-}
-
-private struct ExtractionProgressCard: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if model.isExtracting && !model.isBatchRunning {
-            SectionCard {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    HStack(spacing: Space.sm) {
-                        Label(
-                            model.activeRunningStage?.title ?? "Extracting…",
-                            systemImage: "arrow.trianglehead.2.clockwise"
-                        )
-                        .font(.callout.weight(.semibold))
-                        StatusBadge(
-                            title: model.capturePipeline.formattedETA,
-                            symbol: "clock.arrow.circlepath",
-                            tone: .neutral
-                        )
-                        Spacer()
-                        Text(model.extractionProgressText)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button("Stop", systemImage: "stop.fill") {
-                            model.stopExtraction()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Stop the active extraction stage immediately (Command-Period)")
-                    }
-                    ProgressView(value: model.extractionProgressFraction, total: 1.0)
-                        .progressViewStyle(.linear)
-                }
-            }
-            .gridProbe("extract-progress", area: "page")
         }
     }
 }

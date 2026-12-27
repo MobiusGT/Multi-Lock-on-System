@@ -13,6 +13,7 @@ enum LayoutMetric {
     static let settingsWidth: CGFloat = 520
     static let settingsMaxHeight: CGFloat = 640
 
+    static let activityBarHeight: CGFloat = 32
     static let windowMinWidth: CGFloat = 880
     static let windowMinHeight: CGFloat = 560
     static let windowDefaultWidth: CGFloat = 1160

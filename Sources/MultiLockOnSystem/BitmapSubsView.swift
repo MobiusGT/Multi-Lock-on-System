@@ -98,12 +98,6 @@ struct BitmapSubsPage: View {
                 .gridArea("page")
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if model.isExtracting, selectedJob != nil {
-                BitmapProgressPill().padding(.bottom, Space.sm)
-            }
-        }
-        .kitMotion(.gentle, value: model.isExtracting)
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
@@ -939,22 +933,5 @@ private struct SpatialPlacementMinimap: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
-    }
-}
-
-private struct BitmapProgressPill: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: Space.sm) {
-            ProgressView(value: model.extractionProgressFraction)
-                .frame(width: Space.section * 2)
-            Text(model.extractionProgressText)
-                .font(.caption.monospacedDigit())
-                .lineLimit(1)
-        }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.sm)
-        .kitGlassPill()
     }
 }
