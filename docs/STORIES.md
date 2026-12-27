@@ -2136,6 +2136,16 @@ As a karaoke typesetter, I can run `Qwen3-ForcedAligner-0.6B-bf16` and other `bf
 
 Status: done
 
+### S-170 Keep Karaoke Design Preview framed around the full line and steady in text size (`21f`)
+
+As a karaoke typesetter, I can see the full line without start/end clipping across every video width, without stale scroll-zoom surviving a resize, and without letters shrinking when **Rising Gauge** or a **Line Scene** is active.
+
+- `KaraokeBackdropFilm` frames a song line around its full resting text box (`KaraokeEngine.restingScript` via a single static libass raster pass that preserves vertical columns and dual-row lane placement without motion, departure, arrival, particles, neighbors, or scene graphics) instead of a single midpoint bitmap, preventing start/end cutoff at every video width including 50% full size for effects like **Departing Souls**, arrivals, pop-offs, and transitions.
+- `KaraokeDesignLoopView` resets `VideoZoom` cleanly on stage and window resize (both viewport geometry changes and window size changes in `KaraokePage`) so stale scroll-zoom never leaves the preview cropped while keeping pinch/pan/reset zoom on both viewports intact.
+- `KaraokePreviewSample` keeps font size `60` (version `23`) and `KaraokeBackdropFilm` keeps steady `.sample` and `.song` framing when **Rising Gauge** or **Line Scenes** are active, letting wide scene graphics extend cleanly past the preview edges while exported `.ass` scripts and font sizes remain byte-for-byte identical.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -31,7 +31,7 @@ struct Milestone20lKitTests {
         #expect(Kind.Group.allCases.prefix(12).flatMap(\.kinds) == Array(Kind.allCases.prefix(86)))
         #expect(Self.batch.compactMap(\.number) == Array(1...60))
         #expect(KaraokePresetCategory.allCases[51] == .transitionPack && KaraokePresetCategory.allCases.count == 53)
-        #expect(KaraokePreviewSample.version == 22 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 23 && Self.shows.count == 20)
         let all = KaraokeAnimationPreset.curated
         #expect(all.count == 619 && Array(all[579..<599]) == Self.shows)
         #expect(Set(all.map(\.animation)).count == 619 && Set(all.map(\.name)).count == 619)

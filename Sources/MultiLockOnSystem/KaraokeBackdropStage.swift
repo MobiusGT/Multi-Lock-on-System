@@ -47,6 +47,13 @@ nonisolated struct KaraokeSongLoop: Equatable, Sendable {
         document.sound = sound
         return KaraokeEngine.script(document, config: config)
     }
+
+    /// 21f: static resting script for `line` alone (no animation or scene graphics), used to frame the full line cleanly.
+    func restingScript() -> String {
+        var config = config
+        config.applyMeasuredAdvanceRatios()
+        return KaraokeEngine.restingScript(for: line, neighbors: neighbors, config: config)
+    }
 }
 
 /// The pictures of a scene, drawn by libass as the video would show them. A picture holds only the part that has something on it.
@@ -134,28 +141,67 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
             )))
         }
         guard !frames.isEmpty else { return nil }
+        var restingPlace: CGRect?
+        if case .song(let loop) = scene {
+            restingPlace = try await Self.restingPlace(of: loop, canvasSize: size)
+        }
         var film = Self(frames: frames, frameMs: frameMs, aspectRatio: shape.width / shape.height)
-        film.focus = film.focus(of: scene)
+        film.focus = film.focus(of: scene, resting: restingPlace)
         return film
     }
 
+    /// 21f: rasterizes one static frame of the line at rest so framing covers the full line regardless of departing/arriving effects or wide scenes.
+    @concurrent
+    private static func restingPlace(of loop: KaraokeSongLoop, canvasSize size: VideoSize) async throws -> CGRect? {
+        try Task.checkCancellation()
+        let midSeconds = Double(loop.line.startMs + max(loop.line.endMs, loop.line.startMs + 10)) / 2_000
+        let request = ASSBitmapRasterizationRequest(
+            script: .string(loop.restingScript()),
+            canvasSize: size,
+            times: .seconds([midSeconds]),
+            configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
+        )
+        for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) {
+            try Task.checkCancellation()
+            let place = frame.placementRect
+            guard !place.isEmpty else { return nil }
+            return CGRect(
+                x: place.minX / CGFloat(size.width),
+                y: place.minY / CGFloat(size.height),
+                width: place.width / CGFloat(size.width),
+                height: place.height / CGFloat(size.height)
+            )
+        }
+        return nil
+    }
+
     /// A word of the app is always in the same place, so the loop never jumps when an effect is wider than another one. A line of the
-    /// song is where its style puts it.
-    private func focus(of scene: KaraokeBackdropScene) -> CGRect {
+    /// song is framed around its full resting box so departing/arriving effects never clip it and wide scenes never shrink the letters.
+    private func focus(of scene: KaraokeBackdropScene, resting: CGRect?) -> CGRect {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         switch scene {
         case .line: return whole
-        case .sample(let sample):
-            // 20e: a scene is as wide as the picture.
-            let width = sample.animation.isStaged ? 0.625 : 0.375
+        case .sample:
+            // 21f: keep sample framing steady (never widen for Rising Gauge or Line Scenes); wide scene graphics extend cleanly past preview edges.
+            let width = 0.375
             return CGRect(x: 0.5 - width / 2, y: 0.5 - width / 2, width: width, height: width)
         case .song(let loop):
-            guard !loop.config.animation.isStaged, frames.indices.contains(restPlace), !frames[restPlace].place.isEmpty else { return whole }
-            let text = frames[restPlace].place
+            let text: CGRect
+            if let resting, !resting.isEmpty {
+                text = resting
+            } else if !loop.config.animation.isStaged {
+                let union = frames.reduce(CGRect.null) { box, frame in
+                    frame.place.isEmpty ? box : box.union(frame.place)
+                }
+                guard !union.isNull, !union.isEmpty else { return whole }
+                text = union
+            } else {
+                return whole
+            }
             // The size goes in steps, so a glow that is a little wider moves nothing. The middle has finer ones, or the text sits beside it.
             let width = min(1, max(0.35, (text.width * 1.2 * 20).rounded(.up) / 20)), height = min(1, max(0.2, (text.height * 1.6 * 20).rounded(.up) / 20))
             let x = (text.midX * 100).rounded() / 100, y = (text.midY * 100).rounded() / 100
-            return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
+            return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height).union(text)
         }
     }
 

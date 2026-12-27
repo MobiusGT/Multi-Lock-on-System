@@ -539,6 +539,129 @@ public enum KaraokeEngine: Sendable {
         return ASSNonDialoguePackage(playResX: rendered.playResX, playResY: rendered.playResY,
                                      rawStyleLines: rendered.styleLines, events: rendered.events)
     }
+
+    /// 21f: standalone `.ass` script rendering only `line` at rest (no motion, departure, arrival, particles,
+    /// or scene graphics) while preserving vertical column metrics and dual-row lane placement from `neighbors`.
+    public static func restingScript(
+        for line: KaraokeLine,
+        neighbors: [KaraokeLine] = [],
+        config: KaraokeRenderConfig = KaraokeRenderConfig()
+    ) -> String {
+        let choreography = config.animation.choreography
+        var staticConfig = config
+        staticConfig.animation = .none
+        staticConfig.tagStyle = .k
+
+        let allLines = (neighbors + [line]).sorted { ($0.startMs, $0.index) < ($1.startMs, $1.index) }
+        let targetIndex = allLines.firstIndex { $0.index == line.index && $0.startMs == line.startMs } ?? 0
+        let m = Metrics(staticConfig)
+        let prepared = allLines.map { item -> (leadCs: Int, durations: [Int], blocks: [Block]) in
+            let resolved = resolvedTiming(for: item)
+            return (resolved.leadCs, resolved.durations, japaneseBlocks(item, durations: resolved.durations, vertical: staticConfig.layout.isVertical))
+        }
+        let drawsJapanese = staticConfig.showJapanese && prepared.contains { !$0.blocks.isEmpty }
+        let rubyLane = drawsJapanese && allLines.contains { $0.rubySpans.contains { displaysRuby($0, staticConfig) } }
+
+        var frame: VerticalFrame?
+        var region = (left: m.marginX, right: m.marginX)
+        if drawsJapanese, staticConfig.layout.isVertical {
+            let columns = prepared.map { columnCount($0.blocks, metrics: m) }.max() ?? 1
+            let built = VerticalFrame(layout: staticConfig.layout, columns: columns, rubyLane: rubyLane, metrics: m)
+            region = built.textRegion
+            frame = built
+        }
+        let available = Double(m.width - region.left - region.right)
+        let translations = allLines.map { item -> (text: String, lines: Int, size: Int) in
+            let text = staticConfig.showTranslation ? assText(item.translation) : ""
+            return text.isEmpty ? ("", 0, m.translationSize) : fitTranslation(text, available: available, metrics: m)
+        }
+        let translationLines = translations.map(\.lines).max() ?? 0
+
+        let hasLanes = choreography?.hasLanes == true && frame == nil
+        var romajiLaneShift = 0.0
+        var japaneseLaneShift = 0.0
+        if hasLanes, let choreography {
+            let places = KaraokeLinePlace.places(of: allLines.map { item in
+                KaraokeLinePlace.Span(
+                    startMs: centiseconds(item.startMs) * 10,
+                    endMs: centiseconds(eventEnd(item)) * 10,
+                    hasLanes: true,
+                    choreography: choreography
+                )
+            })
+            if places.indices.contains(targetIndex), choreography.lane(at: places[targetIndex]) == 1 {
+                romajiLaneShift = CueKaraokeStyles.laneStep(Double(m.romajiSize))
+                japaneseLaneShift = CueKaraokeStyles.laneStep(Double(m.japaneseSize + (rubyLane ? m.rubySize : 0)))
+            }
+        }
+
+        let target = allLines[targetIndex]
+        let start = target.startMs
+        let end = eventEnd(target)
+        let (leadCs, durations, blocks) = prepared[targetIndex]
+        var events: [ASSNonDialogueEvent] = []
+        func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil, marginV: Int = 0) {
+            if staticConfig.hasGlow, style != translationStyle, !style.hasSuffix(glowSuffix) {
+                emit(0, style + glowSuffix, m.glowTag + text, margins, marginV: marginV)
+            }
+            events.append(ASSNonDialogueEvent(
+                layer: layer, startMs: start, endMs: end, style: style,
+                marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0),
+                marginV: String(marginV), rawText: text
+            ))
+        }
+
+        if drawsJapanese, !blocks.isEmpty {
+            if let frame {
+                appendVertical(target, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame,
+                               config: staticConfig, metrics: m) { part in
+                    emit(part.layer, part.style, part.text(.k))
+                }
+            } else {
+                let lane = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
+                let bottom = m.height - m.marginY - lane - Int(japaneseLaneShift.rounded())
+                appendClassic(target, blocks: blocks, durations: durations, leadCs: leadCs, bottom: bottom,
+                              config: staticConfig, metrics: m) { part in
+                    emit(part.layer, part.style, part.text(.k))
+                }
+            }
+        }
+        let margins = frame == nil ? nil : region
+        if staticConfig.showRomaji {
+            let romaji = romajiBlocks(target, durations: durations)
+            if romaji.contains(where: { !$0.display.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                let part = Part(layer: 1, style: romajiStyle, blocks: romaji, delayCs: leadCs, size: m.romajiSize, place: .top)
+                let marginV = romajiLaneShift > 0 ? m.marginY + Int(romajiLaneShift.rounded()) : 0
+                emit(part.layer, part.style, part.text(.k), margins, marginV: marginV)
+            }
+        }
+
+        let title = fontField(staticConfig.title).isEmpty ? "Karaoke" : fontField(staticConfig.title)
+        var lines = [
+            "[Script Info]",
+            "; Script generated by Multi Lock-on System (S-057 Bilingual Karaoke)",
+            "Title: \(title)",
+            "ScriptType: v4.00+",
+            "WrapStyle: 0",
+            "ScaledBorderAndShadow: yes",
+            "YCbCr Matrix: TV.709",
+            "PlayResX: \(m.width)",
+            "PlayResY: \(m.height)",
+            "LayoutResX: \(m.width)",
+            "LayoutResY: \(m.height)",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        ]
+        lines += styleLines(staticConfig, metrics: m)
+        lines += ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+        for event in events {
+            let startStamp = ASSExporter.formatTimestamp(event.startMs)
+            let endStamp = ASSExporter.formatTimestamp(event.endMs)
+            lines.append("Dialogue: \(event.layer),\(startStamp),\(endStamp),\(event.style),\(event.name),\(event.marginL),\(event.marginR),\(event.marginV),\(event.effect),\(event.rawText)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
 }
 
 // MARK: - Measured font metrics

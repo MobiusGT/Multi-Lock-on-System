@@ -209,6 +209,6 @@ struct LiveQA2KitTests {
             let x = stride(from: 0, to: numbers.count, by: 2).map { numbers[$0] }, y = stride(from: 1, to: numbers.count, by: 2).map { numbers[$0] }
             #expect(x.min() == 0 && y.min() == 0, "\(path)")
         }
-        #expect(KaraokePreviewSample.version == 22, "Cards on disk show what was wrong")
+        #expect(KaraokePreviewSample.version == 23, "Cards on disk show what was wrong")
     }
 }

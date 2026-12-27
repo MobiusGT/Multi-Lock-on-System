@@ -46,12 +46,26 @@ struct KaraokePage: View {
         let songID: String?
     }
 
+    private struct PreviewZoomResetKey: Hashable {
+        let base: StageZoomResetKey
+        let width: Int
+        let height: Int
+    }
+
     private var stageZoomResetKey: StageZoomResetKey {
         StageZoomResetKey(
             jobUID: model.karaokeJobUID,
             videoURL: model.karaokeVideoURL,
             lineIndex: selectedLine?.index,
             songID: model.karaokeCues.imported?.id
+        )
+    }
+
+    private func previewZoomResetKey(for size: CGSize) -> PreviewZoomResetKey {
+        PreviewZoomResetKey(
+            base: stageZoomResetKey,
+            width: Int(size.width.rounded()),
+            height: Int(size.height.rounded())
         )
     }
 
@@ -95,7 +109,7 @@ struct KaraokePage: View {
                 let available = area.size.height - LayoutMetric.karaokeStageReserve
                 let compact = available < KaraokeStageSolver.minVideoHeight
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    liveStage(compact: compact, limit: available)
+                    liveStage(compact: compact, limit: available, windowSize: area.size)
                         .padding(.horizontal, Space.margin)
                     sectionPicker
                         .padding(.horizontal, Space.margin)
@@ -536,7 +550,7 @@ struct KaraokePage: View {
     // MARK: - Live PsychoFrame Preview
 
     /// 20n-QA2: the video has exactly the shape of its picture, and the tools for the design take the rest of the row.
-    private func liveStage(compact: Bool, limit: CGFloat) -> some View {
+    private func liveStage(compact: Bool, limit: CGFloat, windowSize: CGSize) -> some View {
         let config = model.karaokeRenderConfig
 
         return VStack(alignment: .leading, spacing: Space.sm) {
@@ -593,7 +607,13 @@ struct KaraokePage: View {
                         stageVideoHeight = Double(KaraokeStageSolver.defaultVideoHeight)
                     }
                 ),
-                companion: AnyView(KaraokeStageTools(loop: loop, compact: compact, animationName: $animationName, zoomResetID: stageZoomResetKey, customize: customizeAnimation)),
+                companion: AnyView(KaraokeStageTools(
+                    loop: loop,
+                    compact: compact,
+                    animationName: $animationName,
+                    zoomResetID: previewZoomResetKey(for: windowSize),
+                    customize: customizeAnimation
+                )),
                 allowsZoom: true,
                 zoomResetID: stageZoomResetKey
             )

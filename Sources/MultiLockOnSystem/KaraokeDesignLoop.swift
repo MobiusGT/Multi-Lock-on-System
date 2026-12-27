@@ -109,6 +109,18 @@ struct KaraokeDesignLoopView: View {
     @State private var stoppedAt: Date?
     @State private var zoom = VideoZoom()
 
+    private nonisolated struct ViewportSize: Equatable, Sendable {
+        let width: Int
+        let height: Int
+
+        init(_ size: CGSize) {
+            width = Int(size.width.rounded())
+            height = Int(size.height.rounded())
+        }
+
+        var isEmpty: Bool { width <= 0 || height <= 0 }
+    }
+
     private var isPlaying: Bool { !(isStopped ?? reducesMotion) }
 
     var body: some View {
@@ -144,6 +156,9 @@ struct KaraokeDesignLoopView: View {
             .padding(Space.sm)
             .disabled(loop.film == nil)
             .help(isPlaying ? "Stop the design preview" : "Play your design over and over")
+        }
+        .onGeometryChange(for: ViewportSize.self) { ViewportSize($0.size) } action: { oldSize, newSize in
+            if !oldSize.isEmpty, oldSize != newSize { zoom.reset() }
         }
         .onChange(of: resetID) { zoom.reset() }
         .onDisappear { zoom.reset() }
