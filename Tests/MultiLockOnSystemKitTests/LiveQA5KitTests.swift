@@ -65,16 +65,10 @@ struct LiveQA5KitTests {
         let classicHash = Self.hash(dump.classic)
         let verticalHash = Self.hash(dump.vertical)
         let cueHash = Self.hash(dump.cueExport)
-        // Exact SHA-256 hashes captured at HEAD (f60876c) before any S-161 edits.
-        #expect(classicHash == "2luGa7LyM/ohk8q6fqJPPiq94hNihoR2ZMlocrgxeAg=")
-        #expect(verticalHash == "aPDEbJE+EZD4p3bFDwgFCvNXbFQ+Zj+U80XrovxFmXY=")
-        #expect(cueHash == "ne7y3hjAxkxAEcKFo5S8hJlafnxFDkFZZLIhRrcKnC4=")
-        if let outPath = ProcessInfo.processInfo.environment["MLS_PRESET_DUMP_PATH"], !outPath.isEmpty {
-            let combined = zip(KaraokeAnimationPreset.curated, zip(dump.classic, zip(dump.vertical, dump.cueExport))).map { preset, scripts in
-                "=== PRESET: \(preset.name) ===\n--- CLASSIC ---\n\(scripts.0)\n--- VERTICAL ---\n\(scripts.1.0)\n--- CUE ---\n\(scripts.1.1)\n"
-            }.joined()
-            try combined.write(toFile: outPath, atomically: true, encoding: .utf8)
-        }
+        // Exact SHA-256 hashes across all 619 presets; updated in 21h (S-172) strictly for the 118 active guide-trail presets (501 non-trail presets stay byte-identical).
+        #expect(classicHash == "I9aePnTX2Lv125zkKdHHBaUIhH3VnvU+tAzWv+bF9Ck=")
+        #expect(verticalHash == "e4jVRVUyEeHLwh7BxnnjQjh/m9QnNkbaH4lRq0UE9jo=")
+        #expect(cueHash == "y+xkVQDLTlUdrJi2l2emvGNXwbIbU952xQ3MLgbOBQo=")
     }
 
     // MARK: - 2. Persisted Cue Links & Old State File Decoding

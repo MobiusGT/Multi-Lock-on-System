@@ -48,9 +48,9 @@ struct Milestone20nKitTests {
         encoder.outputFormatting = .sortedKeys
         #expect(PreQAFixes.presets.count == 45 && presets.count == 574 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString() == "7MoPZOOI/y2NxOEEhBqNIbrI0XyqOE8zuj1a3gXt55o=")
-        #expect(Self.hash(presets.map { Song.script(Song.karaoke($0.animation, $0.fill ?? .kf)) }) == "CKQJvg15Gqt026ORn2MNKyfF8+gvbecgeYP5zp0uNw4=")
-        #expect(Self.hash(presets.map { Self.page($0.animation, .verticalRight) }) == "X034T32ZLCtXmjagCR550RSFadfFXUkbtiM3azhqZc0=")
-        #expect(KaraokePreviewSample.version == 23, "Cards on disk show what was wrong")
+        #expect(Self.hash(presets.map { Song.script(Song.karaoke($0.animation, $0.fill ?? .kf)) }) == "07A8whTtlKTrfRggxCvZ0mjzZjqEJ3eor2DhZGLplU0=")
+        #expect(Self.hash(presets.map { Self.page($0.animation, .verticalRight) }) == "4sVB75apALCEg597SP5HLqtcodbSGYilY+GwoKFIuAc=")
+        #expect(KaraokePreviewSample.version == 24, "Cards on disk show what was wrong")
     }
 
     // MARK: C-01, C-02

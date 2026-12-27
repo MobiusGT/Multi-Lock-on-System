@@ -40,9 +40,24 @@ extension KaraokeGuideHopArc {
         )
     }
 
-    /// Grounded trajectory hugging the contact baseline while still reflecting the active movement path.
+    /// Point on the syllable contact baseline directly beneath `point(at: share)` along the reading axis.
+    func baselinePoint(at share: Double) -> CGPoint {
+        let arc = point(at: share)
+        if path.isEmpty { return contactPoint(at: share) }
+        if isVertical {
+            let dy = contactTo.y - contactFrom.y
+            let prog = abs(dy) > 0.5 ? min(1, max(0, (arc.y - contactFrom.y) / dy)) : share
+            return CGPoint(x: contactFrom.x + (contactTo.x - contactFrom.x) * prog, y: arc.y)
+        } else {
+            let dx = contactTo.x - contactFrom.x
+            let prog = abs(dx) > 0.5 ? min(1, max(0, (arc.x - contactFrom.x) / dx)) : share
+            return CGPoint(x: arc.x, y: contactFrom.y + (contactTo.y - contactFrom.y) * prog)
+        }
+    }
+
+    /// Grounded trajectory hugging the contact baseline directly under the guide while still reflecting the active movement path.
     func lowPathPoint(at share: Double, blend: Double = 0.35) -> CGPoint {
-        let arc = point(at: share), base = contactPoint(at: share)
+        let arc = point(at: share), base = baselinePoint(at: share)
         return CGPoint(x: base.x + (arc.x - base.x) * blend, y: base.y + (arc.y - base.y) * blend)
     }
 
@@ -427,7 +442,7 @@ extension KaraokeLineAnimator {
     /// R1 Afterimages & R53 Overclocked Afterimages: clones the active guide icon (all layers up to budget) or fallback ball along the hop arc.
     func emitGuideCloneAfterimages(ctx: KaraokeGuideTrailContext, neonRainbow: Bool) -> [KaraokeAnimatedEvent] {
         guard ctx.limit > 0 else { return [] }
-        let hop = ctx.hop, span = max(1, hop.endCs - hop.startCs)
+        let hop = ctx.hop
         let icon = animation.paintedGuide
         let radius = (icon == nil ? (ctx.guide.moves ? 7 : 6) : (ctx.guide.moves ? 13 : 10)) * unit
         let usual = 10 * radius / (icon == nil ? 1 : CompositeVectorIcon.sizeFactor)
@@ -468,29 +483,32 @@ extension KaraokeLineAnimator {
             ctx.accent("#9B5CFF"),
         ]
         var out: [KaraokeAnimatedEvent] = []
-        let blurStr = Self.blurTag(min(3.2 * unit, (neonRainbow ? 1.8 : 0.9) * unit))
+        let blurPx = min(3.2 * unit, (neonRainbow ? 1.8 : 0.9) * unit)
+        let blurStr = Self.blurTag(blurPx)
 
         for idx in 0..<ghosts {
-            let share = Double(idx + 1) / Double(ghosts + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: ghosts)
             let state = hop.frameState(at: share)
-            let appear = hop.startCs + Int(Double(span) * share)
-            let fadeCs = neonRainbow ? 26 : 22
-            guard let win = clampWindow(appear, min(durationCs, appear + fadeCs)) else { continue }
-            let lifeMs = (win.1 - win.0) * 10
-            let fadeOut = min(max(40, lifeMs - 10), lifeMs)
             let ghostScale = widthBoost * (neonRainbow ? (0.86 + 0.05 * Double(idx % 3)) : (0.76 + 0.20 * share))
             let sx = max(0.45, abs(state.scale.width)) * ghostScale
             let sy = max(0.45, abs(state.scale.height)) * ghostScale
             let fscx = Self.pixels(usual * sx), fscy = Self.pixels(usual * sy)
             let rot = abs(state.angle) > 0.1 ? "\\frz\(Self.pixels(state.angle))" : ""
-            let ghostOpacity = ctx.opacity * (neonRainbow ? (0.48 + 0.34 * share) : (0.28 + 0.44 * share))
+            let ghostOpacity = ctx.opacity * (neonRainbow ? (0.58 + 0.34 * share) : (0.40 + 0.44 * share))
             let tangent = hop.tangent(at: share)
-            let lag = neonRainbow ? (Double(ghosts - idx) * 2.4 * unit) : (1.5 * unit)
-            let fromPt = CGPoint(x: state.point.x - tangent.dx * lag, y: state.point.y - tangent.dy * lag)
-            let toPt = state.point
+            // Drift strictly trailing behind the guide (never forward into the guide's path).
+            let lag = neonRainbow ? (Double(ghosts - idx) * 1.8 * unit) : 0
+            let fromPt = state.point
+            let toPt = CGPoint(x: state.point.x - tangent.dx * lag, y: state.point.y - tangent.dy * lag)
+            let halfExtent = radius * max(sx, sy) * 1.25 + ceil(blurPx * 2.5) + 4
+            let minX = min(fromPt.x, toPt.x) - halfExtent, maxX = max(fromPt.x, toPt.x) + halfExtent
+            let minY = min(fromPt.y, toPt.y) - halfExtent, maxY = max(fromPt.y, toPt.y) + halfExtent
+            let cloneBox = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            guard let sched = trailingStampSchedule(forBox: cloneBox, share: share, hop: hop) else { continue }
+            let lifeMs = (sched.endCs - sched.startCs) * 10
             let place = neonRainbow
                 ? "\\move(\(Self.pixels(fromPt.x)),\(Self.pixels(fromPt.y)),\(Self.pixels(toPt.x)),\(Self.pixels(toPt.y)))"
-                : "\\pos(\(Self.pixels(toPt.x)),\(Self.pixels(toPt.y)))"
+                : "\\pos(\(Self.pixels(fromPt.x)),\(Self.pixels(fromPt.y)))"
             let stepColor = neonPalette[(idx + ctx.hopPosition) % neonPalette.count]
             let firstOverride = (idx == 0 && ctx.customColor != nil) ? ctx.color : stepColor
 
@@ -500,8 +518,8 @@ extension KaraokeLineAnimator {
                 let alpha = Self.assAlpha(ghostOpacity)
                 let drawing = Self.fromCorner(KaraokeParticleShape.bokeh.drawing)
                 out.append(KaraokeAnimatedEvent(
-                    startCs: win.0, endCs: win.1, layer: ctx.layer,
-                    text: "{\\an5\(place)\\1c\(fillColor)\\1a\(alpha)\\bord0\\shad0\(blurStr)\\fscx\(fscx)\\fscy\(fscy)\(rot)\\fad(15,\(fadeOut))\\p1}\(drawing){\\p0}"
+                    startCs: sched.startCs, endCs: sched.endCs, layer: ctx.layer,
+                    text: "{\\an5\(place)\\1c\(fillColor)\\1a\(alpha)\\bord0\\shad0\(blurStr)\\fscx\(fscx)\\fscy\(fscy)\(rot)\\fad(0,\(lifeMs))\(sched.clipTags)\\p1}\(drawing){\\p0}"
                 ))
             } else {
                 for ink in inks {
@@ -516,8 +534,8 @@ extension KaraokeLineAnimator {
                     }
                     let alpha = Self.assAlpha(ghostOpacity * ink.opacity)
                     out.append(KaraokeAnimatedEvent(
-                        startCs: win.0, endCs: win.1, layer: ctx.layer,
-                        text: "{\\an5\(place)\\1c\(fillColor)\\1a\(alpha)\\bord0\\shad0\(blurStr)\\fscx\(fscx)\\fscy\(fscy)\(rot)\\fad(15,\(fadeOut))\\p1}\(ink.drawing){\\p0}"
+                        startCs: sched.startCs, endCs: sched.endCs, layer: ctx.layer,
+                        text: "{\\an5\(place)\\1c\(fillColor)\\1a\(alpha)\\bord0\\shad0\(blurStr)\\fscx\(fscx)\\fscy\(fscy)\(rot)\\fad(0,\(lifeMs))\(sched.clipTags)\\p1}\(ink.drawing){\\p0}"
                     ))
                 }
             }

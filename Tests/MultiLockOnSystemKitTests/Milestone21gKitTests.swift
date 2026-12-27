@@ -230,11 +230,11 @@ struct Milestone21gKitTests {
         #expect(curated.allSatisfy { $0.animation.fillEffect != .bouncingBallGuide })
         #expect(guidePresets.allSatisfy { $0.animation.fillEffect == nil && $0.fill != nil })
 
-        // Verify byte-for-byte ASS export parity across all 619 presets against pre-21g baseline hashes.
+        // Verify byte-for-byte ASS export parity across all 619 presets; updated in 21h (S-172) strictly for the 118 active guide-trail presets.
         let dump = LiveQA5KitTests.presetScriptsDump()
-        #expect(Self.sha256(dump.classic) == "2luGa7LyM/ohk8q6fqJPPiq94hNihoR2ZMlocrgxeAg=")
-        #expect(Self.sha256(dump.vertical) == "aPDEbJE+EZD4p3bFDwgFCvNXbFQ+Zj+U80XrovxFmXY=")
-        #expect(Self.sha256(dump.cueExport) == "ne7y3hjAxkxAEcKFo5S8hJlafnxFDkFZZLIhRrcKnC4=")
+        #expect(Self.sha256(dump.classic) == "I9aePnTX2Lv125zkKdHHBaUIhH3VnvU+tAzWv+bF9Ck=")
+        #expect(Self.sha256(dump.vertical) == "e4jVRVUyEeHLwh7BxnnjQjh/m9QnNkbaH4lRq0UE9jo=")
+        #expect(Self.sha256(dump.cueExport) == "y+xkVQDLTlUdrJi2l2emvGNXwbIbU952xQ3MLgbOBQo=")
     }
 
     // MARK: - 5. Non-Karaoke Golden ASSExporter Parity

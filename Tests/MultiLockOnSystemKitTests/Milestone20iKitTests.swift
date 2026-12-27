@@ -139,7 +139,8 @@ struct Milestone20iKitTests {
         let first475 = Array(KaraokeAnimationPreset.curated.prefix(475))
         var scripts475 = SHA256()
         for preset in first475 { scripts475.update(data: Data(Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf)).utf8)) }
-        #expect(Data(scripts475.finalize()).base64EncodedString() == "HEkrPFDrwFEv2IVFvFRGBdeR86j4XhoBg/8yIuYtV/c=")
+        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
+        #expect(Data(scripts475.finalize()).base64EncodedString() == "g2IJSNZO94ex0rCwmGMid6WMTdvvsrxcZlabwwGLVIc=")
         #expect(Data(SHA256.hash(data: try encoder.encode(first475))).base64EncodedString() == "ZaVJp0qm0bh6iEYC6k8LfUwId68tT2htckrlxBTk550=")
 
         let tail48 = Array(KaraokeAnimationPreset.curated[475..<523])
@@ -160,7 +161,7 @@ struct Milestone20iKitTests {
     func sixteenCuratedStylizedGuidePresets() throws {
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[48] == .stylizedGuides)
         #expect(KaraokePresetCategory.stylizedGuides.title == "Stylized Guides")
-        #expect(KaraokePreviewSample.version == 23)
+        #expect(KaraokePreviewSample.version == 24)
         #expect(Self.showcases.count == 16 && KaraokeAnimationPreset.curated.count == 619)
         #expect(Array(KaraokeAnimationPreset.curated[523..<539]) == Self.showcases)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)

@@ -529,7 +529,11 @@ extension KaraokeLineAnimator {
         let trackEvents: [KaraokeAnimatedEvent]
         if guide.trackKind != .none {
             let free = max(0, totalRoom - events.count - followers.count)
-            let budget = detail.bands <= 1 ? min(free, max(1, hopArcs.count)) : (detail.isThin ? free / 2 : free)
+            let baseBudget = detail.bands <= 1 ? min(free, max(1, hopArcs.count)) : (detail.isThin ? free / 2 : free)
+            // 21h: when a multi-guide movement + rich icon is already near the 1,500-event playback warning threshold,
+            // trim segmented trail density gracefully while keeping >= 2 events per hop.
+            let warningHeadroom = KaraokeEventBudget.playbackWarningThreshold - 120 - events.count - followers.count
+            let budget = events.count > 650 ? min(baseBudget, max(hopArcs.count * 2, warningHeadroom)) : baseBudget
             trackEvents = guideTrackEvents(hops: hopArcs, guide: guide, look: look, sungColor: sungColor, budget: budget)
         } else {
             trackEvents = []

@@ -76,7 +76,8 @@ struct Milestone20fKitTests {
         let first475 = Array(KaraokeAnimationPreset.curated.prefix(475))
         var scripts475 = SHA256()
         for preset in first475 { scripts475.update(data: Data(Song.script(Song.karaoke(preset.animation, preset.fill ?? .kf)).utf8)) }
-        #expect(Data(scripts475.finalize()).base64EncodedString() == "HEkrPFDrwFEv2IVFvFRGBdeR86j4XhoBg/8yIuYtV/c=")
+        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
+        #expect(Data(scripts475.finalize()).base64EncodedString() == "g2IJSNZO94ex0rCwmGMid6WMTdvvsrxcZlabwwGLVIc=")
         #expect(Data(SHA256.hash(data: try encoder.encode(first475))).base64EncodedString() == "ZaVJp0qm0bh6iEYC6k8LfUwId68tT2htckrlxBTk550=")
 
         // Verify all 8 Line Scene presets (indices 475..<483) also stay byte-for-byte intact and deterministic.
@@ -187,7 +188,7 @@ struct Milestone20fKitTests {
     @Test("12 curated handoff presets append last (495 total), pass PlayerRules and .gatx, with zero audioReactive")
     func showcasePresets() throws {
         let presets = KaraokePresetCategory.twoLineHandoffs.presets
-        #expect(KaraokePresetCategory.allCases[45] == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 23)
+        #expect(KaraokePresetCategory.allCases[45] == .twoLineHandoffs && KaraokePresetCategory.allCases.count == 53 && KaraokePreviewSample.version == 24)
         #expect(presets.count == 12 && KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[483..<495]) == presets)
         #expect(Set(KaraokeAnimationPreset.builtIn.map(\.name)).count == KaraokeAnimationPreset.builtIn.count)
         #expect(Set(KaraokeAnimationPreset.curated.map(\.animation)).count == 619)

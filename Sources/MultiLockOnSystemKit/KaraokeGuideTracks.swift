@@ -444,6 +444,8 @@ struct KaraokeGuideHopArc {
     var apexHeight: Double
     var isVertical: Bool
     var path: [KaraokeGuideFrame] = []
+    /// Duration (cs) of the following hop in the same line, used to catch up the tail cleanly on landing.
+    var nextHopLengthCs: Int? = nil
 
     func point(at share: Double) -> CGPoint {
         if let first = path.first {
@@ -494,10 +496,15 @@ extension KaraokeLineAnimator {
         let trackLayer = look.layer + 1
         let engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0)
 
-        var out: [KaraokeAnimatedEvent] = []
-        let perHopCap = max(1, budget / max(1, hops.count))
+        var scheduledHops = hops
+        for idx in scheduledHops.indices where idx + 1 < scheduledHops.count {
+            scheduledHops[idx].nextHopLengthCs = scheduledHops[idx + 1].length
+        }
 
-        for (hopPos, hop) in hops.enumerated() {
+        var out: [KaraokeAnimatedEvent] = []
+        let perHopCap = max(1, budget / max(1, scheduledHops.count))
+
+        for (hopPos, hop) in scheduledHops.enumerated() {
             let remaining = budget - out.count
             guard remaining > 0 else { break }
             let hopLimit = min(remaining, max(1, perHopCap))
@@ -537,7 +544,7 @@ extension KaraokeLineAnimator {
                 made = emitHeartbeatWaveform(hop: hop, color: primaryColor, opacity: baseOpacity, width: baseWidth, layer: trackLayer, limit: hopLimit)
             default:
                 let ctx = KaraokeGuideTrailContext(
-                    hops: hops, hop: hop, hopPosition: hopPos, isFirstHop: hopPos == 0, isLastHop: hopPos == hops.count - 1,
+                    hops: scheduledHops, hop: hop, hopPosition: hopPos, isFirstHop: hopPos == 0, isLastHop: hopPos == scheduledHops.count - 1,
                     color: primaryColor, customColor: customColor, opacity: baseOpacity, width: baseWidth,
                     layer: trackLayer, engine: engine, guide: guide, sungColor: sungColor, limit: hopLimit
                 )
@@ -749,15 +756,16 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, max(2, detail.isThin ? 3 : 5))
-        let span = max(1, hop.endCs - hop.startCs)
         let dotR = max(1.6 * unit, width * 0.72)
         var events: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let center = hop.point(at: share)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, hop.endCs + 26) else { continue }
-            if let ev = staticEvent(window: win, layer: layer, contours: [Self.discPoints(center: center, radius: dotR, sides: 8)], color: color, opacity: opacity, blur: 0.4 * unit, fadeInMs: 30, fadeOutMs: 200) {
+            if let ev = trailingStampEvent(
+                share: share, hop: hop, layer: layer,
+                contours: [Self.discPoints(center: center, radius: dotR, sides: 8)],
+                color: color, opacity: opacity, blur: 0.4 * unit
+            ) {
                 events.append(ev)
             }
         }
@@ -767,54 +775,71 @@ extension KaraokeLineAnimator {
     private func emitCometRibbon(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 24) else { return [] }
-        let steps = 12
-        let pts = (0...steps).map { hop.point(at: Double($0) / Double(steps)) }
-        // Tapered comet profile: slim tail to bright head.
-        let outerWidths = (0...steps).map { i -> Double in
-            let t = Double(i) / Double(steps)
-            return width * (0.35 + 1.15 * pow(t, 0.75))
-        }
-        let coreWidths = outerWidths.map { $0 * 0.45 }
+        let twoLayers = limit >= 2
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: twoLayers ? 2 : 1, limit: limit, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
         var out: [KaraokeAnimatedEvent] = []
-        if let glow = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: outerWidths)],
-            color: color, opacity: opacity * 0.55, blur: min(7 * unit, width * 1.6), fadeInMs: 50, fadeOutMs: 200
-        ) { out.append(glow) }
-        if limit >= 2, let core = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: coreWidths)],
-            color: "&HFFFFFF&", opacity: min(1, opacity * 0.92), blur: 0.6 * unit, fadeInMs: 40, fadeOutMs: 170
-        ) { out.append(core) }
+        let subSteps = 4
+        for seg in segs {
+            guard out.count < limit else { break }
+            let s0 = seg.sampleStart, s1 = seg.s1
+            let pts = (0...subSteps).map { i -> CGPoint in
+                let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                return hop.point(at: t)
+            }
+            let outerWidths = (0...subSteps).map { i -> Double in
+                let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                return width * (0.42 + 1.08 * pow(t, 0.75))
+            }
+            let coreWidths = outerWidths.map { $0 * 0.45 }
+            if let glow = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: outerWidths)],
+                color: color, opacity: opacity * 0.62, blur: min(7 * unit, width * 1.6)
+            ) { out.append(glow) }
+            if twoLayers, out.count < limit, let core = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: coreWidths)],
+                color: "&HFFFFFF&", opacity: min(1, opacity * 0.95), blur: 0.6 * unit
+            ) { out.append(core) }
+        }
         return out
     }
 
     private func emitPrismaticRainbow(
         hop: KaraokeGuideHopArc, customColor: String?, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 26) else { return [] }
         let palette = ["#FF5E7E", "#FFAF45", "#5EE6A0", "#4FD4FF", "#B57CFF"].compactMap { ASSExporter.assColorCode(fromHex: $0) }
         let bandCount = min(limit, detail.isThin ? 3 : 5)
         let chosenColors: [String] = (0..<bandCount).map { idx in
             if idx == 0, let customColor { return customColor }
             return palette[(idx * palette.count / max(1, bandCount)) % palette.count]
         }
-        let steps = 10
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: bandCount, limit: limit, preferred: 5)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
+        let subSteps = 4
         let bandHalf = max(0.8 * unit, width * 0.36)
         let spacing = bandHalf * 1.85
         var out: [KaraokeAnimatedEvent] = []
-        for (idx, bandColor) in chosenColors.enumerated() {
-            let offset = (Double(idx) - Double(bandCount - 1) / 2) * spacing
-            let pts = (0...steps).map { i -> CGPoint in
-                let t = Double(i) / Double(steps)
-                let p = hop.point(at: t), n = hop.normal(at: t)
-                return CGPoint(x: p.x + n.dx * offset, y: p.y + n.dy * offset)
-            }
-            let widths = (0...steps).map { i -> Double in
-                let t = Double(i) / Double(steps)
-                return bandHalf * (0.55 + 0.55 * sin(.pi * t))
-            }
-            if let ev = staticEvent(window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: widths)], color: bandColor, opacity: opacity * 0.85, blur: 0.5 * unit, fadeInMs: 45, fadeOutMs: 210) {
-                out.append(ev)
+        for seg in segs {
+            let s0 = seg.sampleStart, s1 = seg.s1
+            for (idx, bandColor) in chosenColors.enumerated() {
+                guard out.count < limit else { break }
+                let offset = (Double(idx) - Double(bandCount - 1) / 2) * spacing
+                let pts = (0...subSteps).map { i -> CGPoint in
+                    let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                    let p = hop.point(at: t), n = hop.normal(at: t)
+                    return CGPoint(x: p.x + n.dx * offset, y: p.y + n.dy * offset)
+                }
+                let widths = (0...subSteps).map { i -> Double in
+                    let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                    return bandHalf * (0.55 + 0.55 * sin(.pi * t))
+                }
+                if let ev = trailingSegmentEvent(
+                    segment: seg, hop: hop, layer: layer,
+                    contours: [Self.ribbonContour(pts, halfWidths: widths)],
+                    color: bandColor, opacity: opacity * 0.88, blur: 0.5 * unit
+                ) { out.append(ev) }
             }
         }
         return out
@@ -824,25 +849,33 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 3 : 5)
-        let span = max(1, hop.endCs - hop.startCs)
         let px = unit
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let base = hop.point(at: share)
             let draw = engine.draw(.glints, syllable: hop.hopIndex, particle: idx)
-            let driftX = (draw.isMirrored ? -1.0 : 1.0) * (6 + 8 * draw.spread) * px
-            let driftY = (idx.isMultiple(of: 2) ? -1.0 : 1.0) * (5 + 6 * draw.spread) * px
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, appear + 34) else { continue }
-            let scale = Self.pixels((5.0 + width / px * 0.85) * px * draw.scale)
+            let drift = hop.trailingDrift(
+                back: (5 + 6 * draw.spread) * px,
+                up: (idx.isMultiple(of: 2) ? 1.0 : -1.0) * (5 + 6 * draw.spread) * px,
+                at: share
+            )
+            let to = CGPoint(x: base.x + drift.dx, y: base.y + drift.dy)
+            let scVal = (5.0 + width / px * 0.85) * px * draw.scale
+            let blurPx = 0.8 * px
+            let half = max(8 * px, scVal * 1.2 + ceil(blurPx * 2.5) + 3)
+            let box = CGRect(
+                x: min(base.x, to.x) - half, y: min(base.y, to.y) - half,
+                width: abs(to.x - base.x) + half * 2, height: abs(to.y - base.y) + half * 2
+            )
+            guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+            let scale = Self.pixels(scVal)
             let small = Self.pixels((2.2 + width / px * 0.4) * px * draw.scale)
             let tint = idx.isMultiple(of: 2) ? color : "&HFFFFFF&"
-            let lifeMs = (win.1 - win.0) * 10
-            let to = CGPoint(x: base.x + driftX, y: base.y + driftY)
+            let lifeMs = (sched.endCs - sched.startCs) * 10
             out.append(KaraokeAnimatedEvent(
-                startCs: win.0, endCs: win.1, layer: layer,
-                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(0.8 * px))\(draw.turn)\\fscx\(scale)\\fscy\(scale)\\fad(30,\(min(180, lifeMs / 2)))\\t(0,\(lifeMs),\\fscx\(small)\\fscy\(small)\\1a&HFF&)\\p1}\(draw.drawing){\\p0}"
+                startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(blurPx))\(draw.turn)\\fscx\(scale)\\fscy\(scale)\\fad(0,\(lifeMs))\(sched.clipTags)\\t(0,\(lifeMs),\\fscx\(small)\\fscy\(small))\\p1}\(draw.drawing){\\p0}"
             ))
         }
         return out
@@ -851,26 +884,38 @@ extension KaraokeLineAnimator {
     private func emitNeonLaserSightline(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 18) else { return [] }
-        let steps = 10
-        let pts = (0...steps).map { hop.point(at: Double($0) / Double(steps)) }
-        let outerHW = Array(repeating: max(1.4 * unit, width * 0.85), count: pts.count)
-        let innerHW = Array(repeating: max(0.75 * unit, width * 0.34), count: pts.count)
+        // Reserve 1 slot for the landing-only target reticle whenever budget >= 3.
+        let reticleSlots = limit >= 3 ? 1 : 0
+        let beamBudget = max(1, limit - reticleSlots)
+        let twoLayers = beamBudget >= 2
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: twoLayers ? 2 : 1, limit: beamBudget, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
+        let subSteps = 4
         var out: [KaraokeAnimatedEvent] = []
-        if let beamGlow = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: outerHW)],
-            color: color, opacity: opacity * 0.6, blur: min(5 * unit, width * 1.4), fadeInMs: 30, fadeOutMs: 140
-        ) { out.append(beamGlow) }
-        if limit >= 2, let core = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: innerHW)],
-            color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.4 * unit, fadeInMs: 25, fadeOutMs: 120
-        ) { out.append(core) }
-        // Target reticle locking onto the next syllable's contact point.
-        if limit >= 3 {
+        for seg in segs {
+            guard out.count < beamBudget else { break }
+            let s0 = seg.sampleStart, s1 = seg.s1
+            let pts = (0...subSteps).map { i in
+                hop.point(at: s0 + (s1 - s0) * Double(i) / Double(subSteps))
+            }
+            let outerHW = Array(repeating: max(1.4 * unit, width * 0.85), count: pts.count)
+            let innerHW = Array(repeating: max(0.75 * unit, width * 0.34), count: pts.count)
+            if let beamGlow = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: outerHW)],
+                color: color, opacity: opacity * 0.65, blur: min(5 * unit, width * 1.4)
+            ) { out.append(beamGlow) }
+            if twoLayers, out.count < beamBudget, let core = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: innerHW)],
+                color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.4 * unit
+            ) { out.append(core) }
+        }
+        // 21h special case: target reticle appears ONLY upon landing (`startCs == hop.endCs`), never before arrival.
+        if reticleSlots > 0, out.count < limit {
             let target = hop.contactTo
             let r = max(6 * unit, width * 2.6), tick = max(3 * unit, width * 1.1), halfStroke = max(0.8 * unit, width * 0.28)
             var contours: [[CGPoint]] = []
-            // Outer diamond reticle + 4 crosshair ticks.
             let ringOuter = Self.discPoints(center: target, radius: r, sides: 12)
             let ringInner = Self.discPoints(center: target, radius: max(1, r - halfStroke * 2), sides: 12).reversed()
             contours.append(ringOuter)
@@ -879,9 +924,13 @@ extension KaraokeLineAnimator {
             contours.append(Self.rotatedBox(center: CGPoint(x: target.x + r + tick * 0.4, y: target.y), halfW: tick, halfH: halfStroke, angle: 0))
             contours.append(Self.rotatedBox(center: CGPoint(x: target.x, y: target.y - r - tick * 0.4), halfW: halfStroke, halfH: tick, angle: 0))
             contours.append(Self.rotatedBox(center: CGPoint(x: target.x, y: target.y + r + tick * 0.4), halfW: halfStroke, halfH: tick, angle: 0))
-            let lifeMs = (win.1 - win.0) * 10
-            let extra = "\\fscx135\\fscy135\\t(0,\(min(lifeMs, max(20, lifeMs * 2 / 3))),\\fscx100\\fscy100)"
-            if let reticle = staticEvent(window: win, layer: layer, contours: contours, color: color, opacity: min(1, opacity * 0.95), blur: 0.6 * unit, fadeInMs: 25, fadeOutMs: 140, extraTags: extra) {
+            if let reticle = landingMarkerEvent(
+                hop: hop, layer: layer, contours: contours,
+                color: color, opacity: min(1, opacity * 0.95), blur: 0.6 * unit,
+                lifeTags: { lifeMs in
+                    "\\fscx135\\fscy135\\t(0,\(min(lifeMs, max(20, lifeMs * 2 / 3))),\\fscx100\\fscy100)"
+                }
+            ) {
                 out.append(reticle)
             }
         }
@@ -893,7 +942,6 @@ extension KaraokeLineAnimator {
     private func emitLightningTether(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 14) else { return [] }
         // Deterministic, zero-adjacent-repeat crackle pattern selected via KaraokeEffectVariationEngine.
         let patternIndex = engine.variantIndex(key: "track.lightningTether", count: 5, syllable: hop.hopIndex)
         let patterns: [[Double]] = [
@@ -906,26 +954,36 @@ extension KaraokeLineAnimator {
         let offsets = patterns[patternIndex]
         let jitterAmp = max(5 * unit, width * 2.4) * engine.sample(key: "track.lightningTether.amp", syllable: hop.hopIndex, low: 0.82, high: 1.24)
         let count = offsets.count - 1
-        let pts = offsets.enumerated().map { idx, sign -> CGPoint in
+        let fullPts = offsets.enumerated().map { idx, sign -> CGPoint in
             let t = Double(idx) / Double(count)
             let p = hop.point(at: t), n = hop.normal(at: t)
             let disp = sign * jitterAmp
             return CGPoint(x: p.x + n.dx * disp, y: p.y + n.dy * disp)
         }
-        let outerHW = (0...count).map { i -> Double in
-            let t = Double(i) / Double(count)
-            return max(1.1 * unit, width * (0.45 + 0.55 * sin(.pi * t)))
-        }
-        let coreHW = outerHW.map { max(0.6 * unit, $0 * 0.42) }
+        let twoLayers = limit >= 2
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: twoLayers ? 2 : 1, limit: limit, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
         var out: [KaraokeAnimatedEvent] = []
-        if let glow = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: outerHW)],
-            color: color, opacity: opacity * 0.75, blur: min(6 * unit, width * 1.5), fadeInMs: 20, fadeOutMs: 110
-        ) { out.append(glow) }
-        if limit >= 2, let core = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: coreHW)],
-            color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.4 * unit, fadeInMs: 15, fadeOutMs: 90
-        ) { out.append(core) }
+        for seg in segs {
+            guard out.count < limit else { break }
+            let pts = KaraokeGuideTrailShapes.slicePolyline(fullPts, from: seg.sampleStart, to: seg.s1)
+            guard pts.count >= 2 else { continue }
+            let outerHW = pts.indices.map { i -> Double in
+                let t = seg.sampleStart + (seg.s1 - seg.sampleStart) * Double(i) / Double(max(1, pts.count - 1))
+                return max(1.1 * unit, width * (0.45 + 0.55 * sin(.pi * t)))
+            }
+            let coreHW = outerHW.map { max(0.6 * unit, $0 * 0.42) }
+            if let glow = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: outerHW)],
+                color: color, opacity: opacity * 0.78, blur: min(6 * unit, width * 1.5)
+            ) { out.append(glow) }
+            if twoLayers, out.count < limit, let core = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: coreHW)],
+                color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.4 * unit
+            ) { out.append(core) }
+        }
         return out
     }
 
@@ -933,30 +991,35 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, customColor: String?, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 3 : 5)
-        let span = max(1, hop.endCs - hop.startCs)
         let px = unit
         let flameColor = customColor ?? (ASSExporter.assColorCode(fromHex: "#FF7A2E") ?? "&H2E7AFF&")
         let emberColor = ASSExporter.assColorCode(fromHex: "#FFD166") ?? "&H66D1FF&"
         let smokeColor = ASSExporter.assColorCode(fromHex: "#98A4B3") ?? "&HB3A498&"
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
-            let base = hop.point(at: share), tang = hop.tangent(at: share)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
+            let base = hop.point(at: share)
             let isSmoke = idx.isMultiple(of: 2)
             let deck: KaraokeSilhouetteDeck = isSmoke ? .puffs : .flames
             let draw = engine.draw(deck, syllable: hop.hopIndex, particle: idx)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, appear + (isSmoke ? 40 : 28)) else { continue }
-            let to = CGPoint(x: base.x - tang.dx * (10 + 8 * draw.spread) * px, y: base.y - tang.dy * (6 * px) - (isSmoke ? 16 : 10) * px)
+            let drift = hop.trailingDrift(back: (10 + 8 * draw.spread) * px, up: (isSmoke ? 12 : 7) * px, at: share)
+            let to = CGPoint(x: base.x + drift.dx, y: base.y + drift.dy)
             let wUnit = width / px
-            let s0 = Self.pixels((isSmoke ? (5.5 + wUnit * 0.7) : (4.8 + wUnit * 0.75)) * px * draw.scale)
-            let s1 = Self.pixels((isSmoke ? (9.5 + wUnit * 1.0) : (2.0 + wUnit * 0.35)) * px * draw.scale)
-            let tint = isSmoke ? smokeColor : (idx % 3 == 1 ? emberColor : flameColor)
-            let blur = isSmoke ? min(5 * px, 2.5 * px + width * 0.4) : 1.0 * px
-            let lifeMs = (win.1 - win.0) * 10
+            let s0Val = (isSmoke ? (5.5 + wUnit * 0.7) : (4.8 + wUnit * 0.75)) * px * draw.scale
+            let s1Val = (isSmoke ? (9.5 + wUnit * 1.0) : (2.0 + wUnit * 0.35)) * px * draw.scale
+            let blurPx = isSmoke ? min(5 * px, 2.5 * px + width * 0.4) : 1.0 * px
+            let half = max(10 * px, max(s0Val, s1Val) * 1.2 + ceil(blurPx * 2.5) + 3)
+            let box = CGRect(
+                x: min(base.x, to.x) - half, y: min(base.y, to.y) - half,
+                width: abs(to.x - base.x) + half * 2, height: abs(to.y - base.y) + half * 2
+            )
+            guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+            let s0 = Self.pixels(s0Val), s1 = Self.pixels(s1Val)
+            let tint = idx == 0 ? flameColor : (isSmoke ? smokeColor : (idx % 3 == 1 ? emberColor : flameColor))
+            let lifeMs = (sched.endCs - sched.startCs) * 10
             out.append(KaraokeAnimatedEvent(
-                startCs: win.0, endCs: win.1, layer: layer,
-                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(isSmoke ? opacity * 0.55 : opacity))\\bord0\\shad0\(Self.blurTag(blur))\(draw.turn)\\fscx\(s0)\\fscy\(s0)\\fad(25,\(min(220, lifeMs / 2)))\\t(0,\(lifeMs),\\fscx\(s1)\\fscy\(s1)\\1a&HFF&)\\p1}\(draw.drawing){\\p0}"
+                startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(isSmoke ? opacity * 0.62 : opacity))\\bord0\\shad0\(Self.blurTag(blurPx))\(draw.turn)\\fscx\(s0)\\fscy\(s0)\\fad(0,\(lifeMs))\(sched.clipTags)\\t(0,\(lifeMs),\\fscx\(s1)\\fscy\(s1))\\p1}\(draw.drawing){\\p0}"
             ))
         }
         return out
@@ -966,37 +1029,42 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 3 : 5)
-        let span = max(1, hop.endCs - hop.startCs)
         let px = unit
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let base = hop.point(at: share)
             let isBubble = idx.isMultiple(of: 2)
             let draw = engine.draw(.splashes, syllable: hop.hopIndex, particle: idx)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, appear + 36) else { continue }
-            let driftX = (draw.isMirrored ? -1.0 : 1.0) * (7 + 6 * draw.spread) * px
-            let driftY = (isBubble ? -12.0 : 14.0) * draw.spread * px
-            let to = CGPoint(x: base.x + driftX, y: base.y + driftY)
-            let lifeMs = (win.1 - win.0) * 10
+            let drift = hop.trailingDrift(back: (6 + 5 * draw.spread) * px, up: (isBubble ? 10.0 : -11.0) * draw.spread * px, at: share)
             if isBubble {
                 let r = max(2.2 * px, width * 0.95) * draw.scale
                 let bubbleRing = [
                     Self.discPoints(center: base, radius: r, sides: 10),
                     Array(Self.discPoints(center: base, radius: max(0.8, r * 0.62), sides: 10).reversed()),
                 ]
-                guard let placed = Self.placedDrawing(bubbleRing) else { continue }
-                let dest = CGPoint(x: placed.center.x + driftX, y: placed.center.y + driftY)
-                out.append(KaraokeAnimatedEvent(
-                    startCs: win.0, endCs: win.1, layer: layer,
-                    text: "{\\an5\\move(\(Self.pixels(placed.center.x)),\(Self.pixels(placed.center.y)),\(Self.pixels(dest.x)),\(Self.pixels(dest.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity * 0.85))\\bord0\\shad0\(Self.blurTag(0.5 * px))\\fad(25,\(min(200, lifeMs / 2)))\\t(0,\(lifeMs),\\fscx120\\fscy120\\1a&HFF&)\\p1}\(placed.drawing){\\p0}"
-                ))
+                if let ev = trailingStampEvent(
+                    share: share, hop: hop, layer: layer, contours: bubbleRing, drift: drift,
+                    color: color, opacity: opacity * 0.88, blur: 0.5 * px, peakScale: 1.20,
+                    lifeTags: { lifeMs in "\\t(0,\(lifeMs),\\fscx120\\fscy120)" }
+                ) {
+                    out.append(ev)
+                }
             } else {
-                let sc = Self.pixels((4.5 + width / px * 0.7) * px * draw.scale)
+                let to = CGPoint(x: base.x + drift.dx, y: base.y + drift.dy)
+                let scVal = (4.5 + width / px * 0.7) * px * draw.scale
+                let blurPx = 0.5 * px
+                let half = max(8 * px, scVal * 1.2 + ceil(blurPx * 2.5) + 3)
+                let box = CGRect(
+                    x: min(base.x, to.x) - half, y: min(base.y, to.y) - half,
+                    width: abs(to.x - base.x) + half * 2, height: abs(to.y - base.y) + half * 2
+                )
+                guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+                let lifeMs = (sched.endCs - sched.startCs) * 10
+                let sc = Self.pixels(scVal)
                 out.append(KaraokeAnimatedEvent(
-                    startCs: win.0, endCs: win.1, layer: layer,
-                    text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(0.5 * px))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(20,\(min(180, lifeMs / 2)))\\t(0,\(lifeMs),\\1a&HFF&)\\p1}\(draw.drawing){\\p0}"
+                    startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                    text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(blurPx))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(0,\(lifeMs))\(sched.clipTags)\\p1}\(draw.drawing){\\p0}"
                 ))
             }
         }
@@ -1007,29 +1075,33 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 3 : 5)
-        let span = max(1, hop.endCs - hop.startCs)
         let px = unit
         let featherColor = ASSExporter.assColorCode(fromHex: "#FFF5FA") ?? "&HFAF5FF&"
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let base = hop.point(at: share)
             let draw = engine.draw(.petals, syllable: hop.hopIndex, particle: idx)
-            let isFeather = idx.isMultiple(of: 3)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, appear + 44) else { continue }
-            let driftX = (draw.isMirrored ? -1.0 : 1.0) * (12 + 10 * draw.spread) * px
-            let driftY = (10 + 8 * draw.spread) * px
-            let to = CGPoint(x: base.x + driftX, y: base.y + driftY)
-            let lifeMs = (win.1 - win.0) * 10
+            let isFeather = idx > 0 && idx.isMultiple(of: 3)
+            let drift = hop.trailingDrift(back: (10 + 8 * draw.spread) * px, up: -(8 + 6 * draw.spread) * px, at: share)
+            let to = CGPoint(x: base.x + drift.dx, y: base.y + drift.dy)
             let wUnit = width / px
-            let sc = Self.pixels((5.0 + wUnit * 0.8) * px * draw.scale * (isFeather ? CompositeVectorIcon.sizeFactor : 1))
+            let scVal = (5.0 + wUnit * 0.8) * px * draw.scale * (isFeather ? CompositeVectorIcon.sizeFactor : 1)
+            let blurPx = 0.5 * px
+            let half = max(10 * px, scVal * 1.2 + ceil(blurPx * 2.5) + 3)
+            let box = CGRect(
+                x: min(base.x, to.x) - half, y: min(base.y, to.y) - half,
+                width: abs(to.x - base.x) + half * 2, height: abs(to.y - base.y) + half * 2
+            )
+            guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+            let lifeMs = (sched.endCs - sched.startCs) * 10
+            let sc = Self.pixels(scVal)
             let shape = isFeather ? Self.fromCorner(KaraokeParticleShape.feather.drawing) : draw.drawing
             let tint = isFeather ? featherColor : color
             let spin = draw.isMirrored ? -120.0 : 120.0
             out.append(KaraokeAnimatedEvent(
-                startCs: win.0, endCs: win.1, layer: layer,
-                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(0.5 * px))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(35,\(min(220, lifeMs / 2)))\\t(0,\(lifeMs),\\frz\(Self.pixels(draw.tilt + spin))\\1a&HFF&)\\p1}\(shape){\\p0}"
+                startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                text: "{\\an5\\move(\(Self.pixels(base.x)),\(Self.pixels(base.y)),\(Self.pixels(to.x)),\(Self.pixels(to.y)))\\1c\(tint)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\(Self.blurTag(blurPx))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(0,\(lifeMs))\(sched.clipTags)\\t(0,\(lifeMs),\\frz\(Self.pixels(draw.tilt + spin)))\\p1}\(shape){\\p0}"
             ))
         }
         return out
@@ -1038,33 +1110,47 @@ extension KaraokeLineAnimator {
     private func emitSumiEInkBrushstroke(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, engine: KaraokeEffectVariationEngine, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 28) else { return [] }
-        let steps = 12
-        let pts = (0...steps).map { hop.point(at: Double($0) / Double(steps)) }
-        // Expressive calligraphy brush pressure: narrow entry, full belly, dry wispy flick tail.
-        let brushHW = (0...steps).map { i -> Double in
-            let t = Double(i) / Double(steps)
-            let pressure = sin(.pi * pow(t, 0.82))
-            return max(0.75 * unit, width * (0.28 + 1.35 * pressure))
-        }
+        let splatCount = min(max(0, limit - 2), detail.isThin ? 1 : 2)
+        let strokeBudget = max(1, limit - splatCount)
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: 1, limit: strokeBudget, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
+        let subSteps = 4
         var out: [KaraokeAnimatedEvent] = []
-        if let stroke = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: brushHW)],
-            color: color, opacity: opacity, blur: 0.7 * unit, fadeInMs: 30, fadeOutMs: 220
-        ) { out.append(stroke) }
+        for seg in segs {
+            guard out.count < strokeBudget else { break }
+            let s0 = seg.sampleStart, s1 = seg.s1
+            let pts = (0...subSteps).map { i in
+                hop.point(at: s0 + (s1 - s0) * Double(i) / Double(subSteps))
+            }
+            let brushHW = (0...subSteps).map { i -> Double in
+                let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                let pressure = sin(.pi * pow(t, 0.82))
+                return max(0.75 * unit, width * (0.28 + 1.35 * pressure))
+            }
+            if let stroke = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: brushHW)],
+                color: color, opacity: opacity, blur: 0.7 * unit
+            ) { out.append(stroke) }
+        }
         // Deterministic ink splatter droplets off the crest via KaraokeEffectVariationEngine.
-        let splats = min(max(0, limit - out.count), detail.isThin ? 1 : 2)
-        for idx in 0..<splats {
+        for idx in 0..<splatCount {
+            guard out.count < limit else { break }
             let draw = engine.draw(.inkBlots, syllable: hop.hopIndex, particle: idx)
-            let share = idx == 0 ? 0.42 : 0.68
+            let share = idx == 0 ? 0.38 : 0.68
             let p = hop.point(at: share), n = hop.normal(at: share)
             let off = (idx == 0 ? 1.0 : -1.0) * (7 + 6 * draw.spread) * unit
             let pos = CGPoint(x: p.x + n.dx * off, y: p.y + n.dy * off)
-            let sc = Self.pixels((4.2 + width / unit * 0.65) * unit * draw.scale)
-            let lifeMs = (win.1 - win.0) * 10
+            let scVal = (4.2 + width / unit * 0.65) * unit * draw.scale
+            let blurPx = 0.5 * unit
+            let half = max(8 * unit, scVal * 1.2 + ceil(blurPx * 2.5) + 3)
+            let box = CGRect(x: pos.x - half, y: pos.y - half, width: half * 2, height: half * 2)
+            guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+            let lifeMs = (sched.endCs - sched.startCs) * 10
+            let sc = Self.pixels(scVal)
             out.append(KaraokeAnimatedEvent(
-                startCs: win.0, endCs: win.1, layer: layer,
-                text: "{\\an5\\pos(\(Self.pixels(pos.x)),\(Self.pixels(pos.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity * 0.85))\\bord0\\shad0\(Self.blurTag(0.5 * unit))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(25,\(min(200, lifeMs / 2)))\\p1}\(draw.drawing){\\p0}"
+                startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                text: "{\\an5\\pos(\(Self.pixels(pos.x)),\(Self.pixels(pos.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity * 0.88))\\bord0\\shad0\(Self.blurTag(blurPx))\(draw.turn)\\fscx\(sc)\\fscy\(sc)\\fad(0,\(lifeMs))\(sched.clipTags)\\p1}\(draw.drawing){\\p0}"
             ))
         }
         return out
@@ -1075,39 +1161,47 @@ extension KaraokeLineAnimator {
     private func emitMusicalStaffWire(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 26) else { return [] }
-        let steps = 10
+        let noteCount = min(max(0, limit - 2), detail.isThin ? 1 : 2)
+        let staffBudget = max(1, limit - noteCount)
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: 1, limit: staffBudget, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
+        let subSteps = 4
         let wireHW = max(0.65 * unit, width * 0.24)
         let gap = max(2.8 * unit, width * 1.15)
-        // Three parallel staff wires packed into a single multi-contour `\p1` event.
-        var wireContours: [[CGPoint]] = []
-        for lane in [-1.0, 0.0, 1.0] {
-            let pts = (0...steps).map { i -> CGPoint in
-                let t = Double(i) / Double(steps)
-                let p = hop.point(at: t), n = hop.normal(at: t)
-                return CGPoint(x: p.x + n.dx * lane * gap, y: p.y + n.dy * lane * gap)
-            }
-            wireContours.append(Self.ribbonContour(pts, halfWidths: Array(repeating: wireHW, count: pts.count)))
-        }
         var out: [KaraokeAnimatedEvent] = []
-        if let staff = staticEvent(window: win, layer: layer, contours: wireContours, color: color, opacity: opacity * 0.78, blur: 0.3 * unit, fadeInMs: 45, fadeOutMs: 210) {
-            out.append(staff)
+        for seg in segs {
+            guard out.count < staffBudget else { break }
+            let s0 = seg.sampleStart, s1 = seg.s1
+            var wireContours: [[CGPoint]] = []
+            for lane in [-1.0, 0.0, 1.0] {
+                let pts = (0...subSteps).map { i -> CGPoint in
+                    let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                    let p = hop.point(at: t), n = hop.normal(at: t)
+                    return CGPoint(x: p.x + n.dx * lane * gap, y: p.y + n.dy * lane * gap)
+                }
+                wireContours.append(Self.ribbonContour(pts, halfWidths: Array(repeating: wireHW, count: pts.count)))
+            }
+            if let staff = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer, contours: wireContours,
+                color: color, opacity: opacity * 0.82, blur: 0.3 * unit
+            ) { out.append(staff) }
         }
-        // Perched melody notes along the staff.
-        let noteCount = min(max(0, limit - out.count), detail.isThin ? 1 : 2)
-        let span = max(1, hop.endCs - hop.startCs)
+        // Perched melody notes appearing behind the guide along the staff.
         for idx in 0..<noteCount {
-            let share = noteCount == 1 ? 0.5 : (idx == 0 ? 0.34 : 0.68)
+            guard out.count < limit else { break }
+            let share = noteCount == 1 ? 0.48 : (idx == 0 ? 0.34 : 0.68)
             let p = hop.point(at: share), n = hop.normal(at: share)
             let lane: Double = idx.isMultiple(of: 2) ? -0.5 : 0.5
             let pos = CGPoint(x: p.x + n.dx * lane * gap, y: p.y + n.dy * lane * gap)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let noteWin = clampWindow(appear, hop.endCs + 28) else { continue }
-            let sc = Self.pixels((42 + width / unit * 6) * unit)
-            let lifeMs = (noteWin.1 - noteWin.0) * 10
+            let scVal = (42 + width / unit * 6) * unit
+            let half = max(8 * unit, scVal * 0.16 + 4)
+            let box = CGRect(x: pos.x - half, y: pos.y - half, width: half * 2, height: half * 2)
+            guard let sched = trailingStampSchedule(forBox: box, share: share, hop: hop) else { continue }
+            let sc = Self.pixels(scVal)
+            let lifeMs = (sched.endCs - sched.startCs) * 10
             out.append(KaraokeAnimatedEvent(
-                startCs: noteWin.0, endCs: noteWin.1, layer: layer,
-                text: "{\\an5\\pos(\(Self.pixels(pos.x)),\(Self.pixels(pos.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\\fscx\(sc)\\fscy\(sc)\\fad(25,\(min(200, lifeMs / 2)))\\p1}\(Self.fromCorner(KaraokeParticleShape.musicNote.drawing)){\\p0}"
+                startCs: sched.startCs, endCs: sched.endCs, layer: layer,
+                text: "{\\an5\\pos(\(Self.pixels(pos.x)),\(Self.pixels(pos.y)))\\1c\(color)\\1a\(Self.assAlpha(opacity))\\bord0\\shad0\\fscx\(sc)\\fscy\(sc)\\fad(0,\(lifeMs))\(sched.clipTags)\\p1}\(Self.fromCorner(KaraokeParticleShape.musicNote.drawing)){\\p0}"
             ))
         }
         return out
@@ -1117,12 +1211,11 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 2 : 4)
-        let span = max(1, hop.endCs - hop.startCs)
         let padR = max(2.2 * unit, width * 0.85)
         let strideOffset = max(3.0 * unit, width * 1.1)
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let p = hop.point(at: share), t = hop.tangent(at: share), n = hop.normal(at: share)
             let side: Double = idx.isMultiple(of: 2) ? 1 : -1
             let center = CGPoint(x: p.x + n.dx * side * strideOffset, y: p.y + n.dy * side * strideOffset)
@@ -1131,18 +1224,16 @@ extension KaraokeLineAnimator {
             func local(_ lx: Double, _ ly: Double) -> CGPoint {
                 CGPoint(x: center.x + lx * c - ly * s, y: center.y + lx * s + ly * c)
             }
-            // Main paw pad + 3 toe beans in one multi-contour `\p1` event.
             let contours: [[CGPoint]] = [
                 Self.discPoints(center: local(-padR * 0.25, 0), radius: padR, sides: 8),
                 Self.discPoints(center: local(padR * 1.05, -padR * 0.72), radius: padR * 0.48, sides: 6),
                 Self.discPoints(center: local(padR * 1.32, 0), radius: padR * 0.52, sides: 6),
                 Self.discPoints(center: local(padR * 1.05, padR * 0.72), radius: padR * 0.48, sides: 6),
             ]
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, hop.endCs + 32) else { continue }
-            if let ev = staticEvent(window: win, layer: layer, contours: contours, color: color, opacity: opacity, blur: 0.3 * unit, fadeInMs: 25, fadeOutMs: 220) {
-                out.append(ev)
-            }
+            if let ev = trailingStampEvent(
+                share: share, hop: hop, layer: layer, contours: contours,
+                color: color, opacity: opacity, blur: 0.3 * unit
+            ) { out.append(ev) }
         }
         return out
     }
@@ -1151,22 +1242,19 @@ extension KaraokeLineAnimator {
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         let count = min(limit, detail.isThin ? 3 : 6)
-        let span = max(1, hop.endCs - hop.startCs)
         let cell = max(3.0 * unit, (width * 1.35).rounded())
         let half = max(1.5 * unit, cell * 0.46)
         var out: [KaraokeAnimatedEvent] = []
         for idx in 0..<count {
-            let share = Double(idx + 1) / Double(count + 1)
+            let share = KaraokeGuideHopArc.stampShare(index: idx, count: count)
             let raw = hop.point(at: share)
-            // Quantize onto a crisp 8-bit pixel grid.
             let snapped = CGPoint(x: (raw.x / cell).rounded() * cell, y: (raw.y / cell).rounded() * cell)
             let box = Self.rotatedBox(center: snapped, halfW: half, halfH: half, angle: 0)
-            let appear = hop.startCs + Int(Double(span) * share)
-            guard let win = clampWindow(appear, hop.endCs + 26) else { continue }
-            let tint = idx.isMultiple(of: 3) ? "&HFFFFFF&" : color
-            if let ev = staticEvent(window: win, layer: layer, contours: [box], color: tint, opacity: opacity, blur: 0, fadeInMs: 15, fadeOutMs: 160) {
-                out.append(ev)
-            }
+            let tint = idx > 0 && idx.isMultiple(of: 3) ? "&HFFFFFF&" : color
+            if let ev = trailingStampEvent(
+                share: share, hop: hop, layer: layer, contours: [box],
+                color: tint, opacity: opacity, blur: 0
+            ) { out.append(ev) }
         }
         return out
     }
@@ -1174,35 +1262,41 @@ extension KaraokeLineAnimator {
     private func emitRollercoasterRailTrack(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 26) else { return [] }
-        let steps = 10
+        let twoLayers = limit >= 2
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: twoLayers ? 2 : 1, limit: limit, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
+        let subSteps = 4
         let railHW = max(0.8 * unit, width * 0.32)
         let trackGap = max(3.4 * unit, width * 1.35)
         let tieHalfLen = trackGap + railHW * 1.5
         let tieHalfThick = max(0.75 * unit, width * 0.26)
-        var out: [KaraokeAnimatedEvent] = []
-        // Event 1: perpendicular cross-ties along the parabola.
-        let tieCount = detail.isThin ? 4 : 6
-        let tieContours: [[CGPoint]] = (1...tieCount).map { idx in
-            let share = Double(idx) / Double(tieCount + 1)
-            let p = hop.point(at: share), t = hop.tangent(at: share)
-            return Self.rotatedBox(center: p, halfW: tieHalfThick, halfH: tieHalfLen, angle: atan2(t.dy, t.dx))
-        }
         let tieColor = ASSExporter.assColorCode(fromHex: "#6D7A8F") ?? color
-        if limit >= 2, let ties = staticEvent(window: win, layer: layer, contours: tieContours, color: tieColor, opacity: opacity * 0.8, blur: 0, fadeInMs: 40, fadeOutMs: 200) {
-            out.append(ties)
-        }
-        // Event 2: twin parallel steel rails.
-        let railContours: [[CGPoint]] = [-1.0, 1.0].map { side in
-            let pts = (0...steps).map { i -> CGPoint in
-                let t = Double(i) / Double(steps)
-                let p = hop.point(at: t), n = hop.normal(at: t)
-                return CGPoint(x: p.x + n.dx * side * trackGap, y: p.y + n.dy * side * trackGap)
+        var out: [KaraokeAnimatedEvent] = []
+        for seg in segs {
+            guard out.count < limit else { break }
+            let s0 = seg.sampleStart, s1 = seg.s1
+            if twoLayers {
+                let tieMid = (seg.s0 + seg.s1) * 0.5
+                let p = hop.point(at: tieMid), t = hop.tangent(at: tieMid)
+                let tieContour = Self.rotatedBox(center: p, halfW: tieHalfThick, halfH: tieHalfLen, angle: atan2(t.dy, t.dx))
+                if let ties = trailingSegmentEvent(
+                    segment: seg, hop: hop, layer: layer, contours: [tieContour],
+                    color: tieColor, opacity: opacity * 0.82, blur: 0
+                ) { out.append(ties) }
             }
-            return Self.ribbonContour(pts, halfWidths: Array(repeating: railHW, count: pts.count))
-        }
-        if let rails = staticEvent(window: win, layer: layer, contours: railContours, color: color, opacity: opacity, blur: 0.3 * unit, fadeInMs: 40, fadeOutMs: 200) {
-            out.append(rails)
+            guard out.count < limit else { break }
+            let railContours: [[CGPoint]] = [-1.0, 1.0].map { side in
+                let pts = (0...subSteps).map { i -> CGPoint in
+                    let t = s0 + (s1 - s0) * Double(i) / Double(subSteps)
+                    let p = hop.point(at: t), n = hop.normal(at: t)
+                    return CGPoint(x: p.x + n.dx * side * trackGap, y: p.y + n.dy * side * trackGap)
+                }
+                return Self.ribbonContour(pts, halfWidths: Array(repeating: railHW, count: pts.count))
+            }
+            if let rails = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer, contours: railContours,
+                color: color, opacity: opacity, blur: 0.3 * unit
+            ) { out.append(rails) }
         }
         return out
     }
@@ -1210,16 +1304,14 @@ extension KaraokeLineAnimator {
     private func emitHeartbeatWaveform(
         hop: KaraokeGuideHopArc, color: String, opacity: Double, width: Double, layer: Int, limit: Int
     ) -> [KaraokeAnimatedEvent] {
-        guard let win = clampWindow(hop.startCs, hop.endCs + 24) else { return [] }
         let steps = detail.isThin ? 12 : 20
         let ampMax = max(6 * unit, width * 3.0)
         let startMs = hop.startCs * 10
         let spanMs = max(20, (hop.endCs - hop.startCs) * 10)
         let reactSensitivity = animation.audioReactive?.sensitivity ?? 1.0
-        let pts = (0...steps).map { i -> CGPoint in
+        let fullPts = (0...steps).map { i -> CGPoint in
             let t = Double(i) / Double(steps)
             let p = hop.point(at: t), n = hop.normal(at: t)
-            // Taper to 0 at endpoints so the waveform joins cleanly to the syllable contact points.
             let windowEnv = sin(.pi * t)
             let wave: Double
             let sampleMs = startMs + Int(Double(spanMs) * t)
@@ -1229,7 +1321,6 @@ extension KaraokeLineAnimator {
                 let sign = sin(Double(i) * 1.9 + Double(hop.hopIndex) * 0.7) >= 0 ? 1.0 : -1.0
                 wave = sign * energy * windowEnv
             } else {
-                // Graceful deterministic ECG heartbeat + harmonic sine fallback when no audio envelope is attached.
                 let qrs1 = exp(-pow((t - 0.34) / 0.055, 2)) - 0.55 * exp(-pow((t - 0.41) / 0.045, 2))
                 let qrs2 = 0.65 * exp(-pow((t - 0.66) / 0.065, 2))
                 let carrier = 0.25 * sin(t * 6 * .pi)
@@ -1238,17 +1329,27 @@ extension KaraokeLineAnimator {
             let disp = wave * ampMax
             return CGPoint(x: p.x + n.dx * disp, y: p.y + n.dy * disp)
         }
-        let glowHW = Array(repeating: max(1.1 * unit, width * 0.68), count: pts.count)
-        let coreHW = Array(repeating: max(0.65 * unit, width * 0.32), count: pts.count)
+        let twoLayers = limit >= 2
+        let segCount = trailSegmentCount(for: hop, layersPerSegment: twoLayers ? 2 : 1, limit: limit, preferred: 6)
+        let segs = hop.trailSegments(maxCount: segCount, unit: unit)
         var out: [KaraokeAnimatedEvent] = []
-        if let glow = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: glowHW)],
-            color: color, opacity: opacity * 0.68, blur: min(4 * unit, width * 1.2), fadeInMs: 35, fadeOutMs: 180
-        ) { out.append(glow) }
-        if limit >= 2, let core = staticEvent(
-            window: win, layer: layer, contours: [Self.ribbonContour(pts, halfWidths: coreHW)],
-            color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.3 * unit, fadeInMs: 30, fadeOutMs: 160
-        ) { out.append(core) }
+        for seg in segs {
+            guard out.count < limit else { break }
+            let pts = KaraokeGuideTrailShapes.slicePolyline(fullPts, from: seg.sampleStart, to: seg.s1)
+            guard pts.count >= 2 else { continue }
+            let glowHW = Array(repeating: max(1.1 * unit, width * 0.68), count: pts.count)
+            let coreHW = Array(repeating: max(0.65 * unit, width * 0.32), count: pts.count)
+            if let glow = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: glowHW)],
+                color: color, opacity: opacity * 0.72, blur: min(4 * unit, width * 1.2)
+            ) { out.append(glow) }
+            if twoLayers, out.count < limit, let core = trailingSegmentEvent(
+                segment: seg, hop: hop, layer: layer,
+                contours: [Self.ribbonContour(pts, halfWidths: coreHW)],
+                color: "&HFFFFFF&", opacity: min(1, opacity), blur: 0.3 * unit
+            ) { out.append(core) }
+        }
         return out
     }
 }

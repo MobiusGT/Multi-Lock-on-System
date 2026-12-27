@@ -2157,6 +2157,16 @@ As a karaoke typesetter, I can turn a bouncing guide on, change its icon/path/tr
 
 Status: done
 
+### S-172 Flash-style guide trails that stay strictly behind the bouncing guide across all 95 trails (`21h`)
+
+As a karaoke typesetter, every bouncing guide trail flows strictly behind the moving guide like a Flash-style comet wake—brightest right behind the guide, fading cleanly toward a ~1-hop tail, and catching up cleanly on landing—without ever leaking ahead of the guide on straight arcs, high bounces, vertical drops, or looping/reversing paths.
+
+- `KaraokeGuideTrailMotion` adds shared Flash-style timing (`KaraokeGuideTrailTiming`: ~0.88-hop flight tail with monotonic post-landing catch-up that clears cleanly within ~200 ms), reversal/drop-preserving path segmentation (`KaraokeGuideHopArc.trailSegments`), trailing-only particle drift (`trailingDrift`), and `\fad(0, lifeMs)` + exact leading-edge rectangular `\clip` emitters (`trailingSegmentEvent`, `trailingStampEvent`, `landingMarkerEvent`) that stay 100% legal under `PlayerRules`.
+- All 95 active guide trails (`15` classic in `KaraokeGuideTracks`, `44` general `R1`–`R44` in `KaraokeGuideTrailsGeneral`, `36` stylized `R45`–`R80` in `KaraokeGuideTrailsStylized`, plus `R1`/`R53` guide-clone afterimages and grounded baseline math in `KaraokeGuideTrailShapes`) stay strictly behind the guide at early, mid-hop, and pre-landing timestamps in both horizontal rows and vertical columns, with **Neon Laser Sightline** showing its target reticle strictly upon landing (`startCs == hop.endCs`).
+- Preserves `KaraokeEventBudget.hardEventCeiling` (`5,000`), `KaraokeParticleLayer.maxPerSyllable` (`12`), and heavy dual-guide headroom (`< 1,500` events on standard showcase lines), bumps `KaraokePreviewSample.version` to `24` so cached trail preview tiles refresh, and changes ONLY the `118` curated presets with an active guide trail while keeping all `501` non-trail presets and all non-karaoke golden `ASSExporter` fixtures 100% byte-identical.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

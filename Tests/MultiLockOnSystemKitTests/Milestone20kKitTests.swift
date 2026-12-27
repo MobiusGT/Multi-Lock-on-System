@@ -17,7 +17,8 @@ struct Milestone20kKitTests {
         }
         let scriptHash = Data(scripts.finalize()).base64EncodedString()
         let presetHash = Data(SHA256.hash(data: try encoder.encode(presets))).base64EncodedString()
-        #expect(scriptHash == "0yl6roGJERm404cSj2HKiroblV6XCLX2zeQAvAydmzg=")
+        // Updated in 21h (S-172) strictly for presets with active guide trails; non-trail presets remain byte-identical.
+        #expect(scriptHash == "D/Viocib2gNqBpLnmUz+Ik9XHjOB+kM+4t7ArYBWNo8=")
         #expect(presetHash == "iNJVMXKmszMVBv1RSK4LkLPh8da7/7H++bJwEdO5W1M=")
     }
 
@@ -35,7 +36,7 @@ struct Milestone20kKitTests {
         #expect(all.syllableSungFX.count == 47 && all.staged?.eventBudget == 300)
         #expect(all.staged?.effects.map(\.kind.number) == [72, 74, 78, 86, 87, 89, 90, 101, 102, 103, 104, 105, 107, 108, 112, 113, 114, 115, 119, 121, 124])
         #expect(KaraokePresetCategory.allCases.count == 53 && KaraokePresetCategory.allCases[50] == .stylizedSungFX)
-        #expect(KaraokePreviewSample.version == 23 && Self.shows.count == 20)
+        #expect(KaraokePreviewSample.version == 24 && Self.shows.count == 20)
         #expect(KaraokeAnimationPreset.curated.count == 619 && Array(KaraokeAnimationPreset.curated[559..<579]) == Self.shows)
         for family in families {
             let kinds = Self.shows.flatMap(\.animation.sungFX).map(\.kind).filter { $0.family == family }
