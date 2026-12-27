@@ -18,6 +18,9 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
     public var englishWithHonorifics: String?
     /// Unicode scalar spans into `englishWithHonorifics`; nil in older caches.
     public var honorificSpans: [WorkerHonorificSpan]?
+    /// The subtitle window and the cue of the Stage 1.5 segment. Nil in caches from before `20n-QA8` and for speech that is near no cue.
+    public var windowIndex: Int?
+    public var cueID: String?
 
     public init(
         id: UUID = UUID(),
@@ -33,7 +36,9 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         reconciliationSource: String? = nil,
         reconciliationNote: String? = nil,
         englishWithHonorifics: String? = nil,
-        honorificSpans: [WorkerHonorificSpan]? = nil
+        honorificSpans: [WorkerHonorificSpan]? = nil,
+        windowIndex: Int? = nil,
+        cueID: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -49,6 +54,18 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         self.reconciliationNote = reconciliationNote
         self.englishWithHonorifics = englishWithHonorifics
         self.honorificSpans = honorificSpans
+        self.windowIndex = windowIndex
+        self.cueID = cueID
+    }
+
+    /// A Stage 1.5 segment before Stage 2.5 has translated it.
+    public init(_ segment: CachedSTTSegment) {
+        self.init(
+            id: segment.id, startMs: segment.startMs, endMs: segment.endMs, language: segment.language, text: segment.text,
+            romanized: segment.romanized ?? "", speakerLabel: segment.speakerLabel, primaryDialogueText: segment.primaryDialogueText,
+            mossDialogueText: segment.mossDialogueText, reconciliationSource: segment.reconciliationSource,
+            reconciliationNote: segment.reconciliationNote, windowIndex: segment.windowIndex, cueID: segment.cueID
+        )
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +84,8 @@ public struct CachedEnrichedSTTSegment: Identifiable, Equatable, Codable, Sendab
         reconciliationNote = try c.decodeIfPresent(String.self, forKey: .reconciliationNote)
         englishWithHonorifics = try c.decodeIfPresent(String.self, forKey: .englishWithHonorifics)
         honorificSpans = try c.decodeIfPresent([WorkerHonorificSpan].self, forKey: .honorificSpans)
+        windowIndex = try c.decodeIfPresent(Int.self, forKey: .windowIndex)
+        cueID = try c.decodeIfPresent(String.self, forKey: .cueID)
     }
 }
 
@@ -148,68 +167,13 @@ public struct AlignedSTTContext: Equatable, Sendable {
     }
 }
 
-/// Aligns Stage 1.5 / Stage 2.5 STT segments to subtitle cues by timestamp overlap and computes
-/// lightweight semantic/keyword meaning-divergence flags between OCR English and STT English.
-public enum STTTimestampAligner: Sendable {
-    private static let stopWords: Set<String> = [
-        "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
-        "am", "to", "of", "in", "on", "at", "by", "for", "with", "about",
-        "from", "into", "that", "this", "these", "those", "it", "its", "he",
-        "she", "they", "we", "you", "i", "me", "my", "your", "his", "her",
-        "our", "their", "and", "or", "but", "so", "if", "as", "just", "very",
-        "really", "well", "then", "now", "here", "there", "have", "has", "had",
-        "do", "does", "did", "will", "would", "could", "should", "can", "may",
-        "might", "must", "shall", "up", "down", "out", "over", "all", "some",
-        "what", "who", "when", "where", "why", "how", "oh", "ah", "uh", "um",
-        "hey", "yeah", "yes", "ok", "okay", "like", "going", "gonna", "got",
-    ]
-
-    private static let negationWords: Set<String> = [
-        "not", "no", "never", "none", "nothing", "nobody", "nowhere",
-        "dont", "doesnt", "didnt", "cant", "cannot", "wont", "wouldnt",
-        "couldnt", "shouldnt", "isnt", "arent", "wasnt", "werent", "havent",
-        "hasnt", "hadnt", "without", "refuse", "stop",
-    ]
-
-    /// Aligns enriched Stage 2.5 STT segments overlapping `[cueStartMs, cueEndMs]` (with configurable
-    /// edge tolerance so slight subtitle lead-in/lead-out timing stays matched).
-    public static func align(
-        cueStartMs: Int,
-        cueEndMs: Int,
-        segments: [CachedEnrichedSTTSegment],
-        toleranceMs: Int = 200
-    ) -> AlignedSTTContext {
-        guard !segments.isEmpty else { return AlignedSTTContext() }
-        let tol = max(0, toleranceMs)
-        let windowStart = max(0, cueStartMs - tol)
-        let windowEnd = max(cueStartMs, cueEndMs) + tol
-
-        let matched = segments
-            .filter { seg in
-                let overlapStart = max(cueStartMs, seg.startMs)
-                let overlapEnd = min(cueEndMs, seg.endMs)
-                if overlapEnd > overlapStart {
-                    // Require meaningful overlap (>= 120ms or >= 35% of the shorter interval) so adjacent lines don't bleed in.
-                    let overlapMs = overlapEnd - overlapStart
-                    let minDur = max(1, min(max(1, cueEndMs - cueStartMs), max(1, seg.endMs - seg.startMs)))
-                    if overlapMs >= 120 || Double(overlapMs) / Double(minDur) >= 0.35 {
-                        return true
-                    }
-                }
-                let segMid = seg.startMs + ((seg.endMs - seg.startMs) / 2)
-                return segMid >= windowStart && segMid <= windowEnd
-            }
-            .sorted { lhs, rhs in
-                if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
-                return lhs.endMs < rhs.endMs
-            }
-
-        guard !matched.isEmpty else { return AlignedSTTContext() }
-
+extension AlignedSTTContext {
+    /// Joins the segments of one cue. They are in the order they are spoken.
+    init(joining matched: [CachedEnrichedSTTSegment]) {
         let originals = matched.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let romanized = matched.map(\.romanized).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let english = matched.map(\.englishTranslation).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let retained = retainedHonorifics(matched)
+        let retained = Self.retainedHonorifics(matched)
 
         var uniqueSpeakers: [String] = []
         for seg in matched {
@@ -229,7 +193,7 @@ public enum STTTimestampAligner: Sendable {
             return src == "moss" || src == "llm_chosen"
         } ?? matched.first { !($0.reconciliationSource ?? "").isEmpty }
 
-        return AlignedSTTContext(
+        self.init(
             original: originals.joined(separator: " "),
             romanized: romanized.joined(separator: " "),
             english: english.joined(separator: " "),
@@ -271,6 +235,30 @@ public enum STTTimestampAligner: Sendable {
         }
         return (parts.joined(separator: " "), spans)
     }
+}
+
+/// Lightweight semantic/keyword meaning-divergence flags between OCR English and STT English.
+/// `Stage15SubtitleWindowAligner` decides which segments belong to a cue.
+public enum STTTimestampAligner: Sendable {
+    private static let stopWords: Set<String> = [
+        "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+        "am", "to", "of", "in", "on", "at", "by", "for", "with", "about",
+        "from", "into", "that", "this", "these", "those", "it", "its", "he",
+        "she", "they", "we", "you", "i", "me", "my", "your", "his", "her",
+        "our", "their", "and", "or", "but", "so", "if", "as", "just", "very",
+        "really", "well", "then", "now", "here", "there", "have", "has", "had",
+        "do", "does", "did", "will", "would", "could", "should", "can", "may",
+        "might", "must", "shall", "up", "down", "out", "over", "all", "some",
+        "what", "who", "when", "where", "why", "how", "oh", "ah", "uh", "um",
+        "hey", "yeah", "yes", "ok", "okay", "like", "going", "gonna", "got",
+    ]
+
+    private static let negationWords: Set<String> = [
+        "not", "no", "never", "none", "nothing", "nobody", "nowhere",
+        "dont", "doesnt", "didnt", "cant", "cannot", "wont", "wouldnt",
+        "couldnt", "shouldnt", "isnt", "arent", "wasnt", "werent", "havent",
+        "hasnt", "hadnt", "without", "refuse", "stop",
+    ]
 
     /// Lightweight meaning-divergence detector comparing Stage 2 OCR English against Stage 2.5
     /// aligned STT English translation to surface obvious mistranslations or missing clauses in review.

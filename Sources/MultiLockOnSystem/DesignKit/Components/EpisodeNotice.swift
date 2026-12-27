@@ -81,6 +81,21 @@ extension EpisodeNotice {
         )
     }
 
+    /// 20n-QA8: the speech on screen does not belong to the settings or the cues of now. It stays until somebody runs Stage 1.5 again.
+    static func outdatedTranscript(retimedCues count: Int, failure: String? = nil, rerun: @escaping @MainActor () -> Void) -> EpisodeNotice {
+        let moved = "\(count) \(count == 1 ? "cue was" : "cues were") moved, added, split or merged since."
+        return EpisodeNotice(
+            id: "transcript-outdated", symbol: "waveform.badge.exclamationmark", title: "This transcript is from an earlier version or other settings",
+            shortTitle: "Outdated transcript", detail: failure.map(DiagnosticRedactor.redact) ?? (count > 0 ? moved : nil), tone: .warning,
+            actions: [
+                Action(
+                    "Re-Run Speech to Text", short: "Re-Run",
+                    help: "Transcribe the audio again. Your text, approvals, locks and times stay as they are", run: rerun
+                )
+            ]
+        )
+    }
+
     /// Asked once for each name of a series. Nothing changes until somebody chooses.
     static func nameSpelling(_ conflict: NameSpellingConflict, decide: @escaping @MainActor (NameSpellingDecision) -> Void) -> EpisodeNotice {
         EpisodeNotice(

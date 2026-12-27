@@ -213,7 +213,8 @@ enum Stage25Runner {
             throw Stage25RunnerError.missingStage25Result
         }
 
-        var expected = Set(request.sttSegments.map(\.id))
+        let sources = Dictionary(request.sttSegments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var expected = Set(sources.keys)
         let enriched: [CachedEnrichedSTTSegment] = result.segments.compactMap { seg in
             guard let id = UUID(uuidString: seg.id), expected.remove(id) != nil else { return nil }
             return CachedEnrichedSTTSegment(
@@ -230,7 +231,9 @@ enum Stage25Runner {
                 reconciliationSource: seg.reconciliationSource,
                 reconciliationNote: seg.reconciliationNote,
                 englishWithHonorifics: seg.englishWithHonorifics,
-                honorificSpans: seg.honorificSpans
+                honorificSpans: seg.honorificSpans,
+                windowIndex: sources[id]?.windowIndex,
+                cueID: sources[id]?.cueID
             )
         }
 

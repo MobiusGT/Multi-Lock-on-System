@@ -780,6 +780,15 @@ def build_subtitle_windows(
     return windows
 
 
+def select_cue_windows(windows: list[SubtitleWindowSpec], cue_ids: Any) -> list[SubtitleWindowSpec]:
+    """Keeps the per-cue windows of a partial re-run (`transcribeCueIDs`). `None` keeps them all.
+    The windows are built from every cue first, so the kept ones still end between their neighbors."""
+    if cue_ids is None:
+        return windows
+    wanted = {str(cue_id) for cue_id in cue_ids}
+    return [window for window in windows if window.cue_id in wanted]
+
+
 def slice_subtitle_windows(
     wav_path: Path,
     windows_dir: Path,
@@ -861,6 +870,8 @@ def _clamp_window_segments(
             rec["windowIndex"] = spec.window_index
         if spec.cue_id:
             rec["cueID"] = spec.cue_id
+            # Two cues at the same time, such as a lyric and its translation, hear the same words. Each keeps its own segment.
+            rec["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"mlos-stt-cue:{rec.get('id')}:{spec.cue_id}"))
         words = rec.get("words")
         if isinstance(words, list) and words:
             norm_words = []
@@ -2317,6 +2328,7 @@ def _run_stage15_stt(
     is_windowed = False
 
     use_per_cue = bool(primary_guardrails.get("per_cue_slicing"))
+    transcribe_cue_ids = payload.get("transcribeCueIDs") if use_per_cue else None
 
     # Build chunk schedule:
     # - Per-cue tight spans (<= 26 s, clamped to neighbor midpoints) for chunk-level / non-timestamped
@@ -2329,7 +2341,7 @@ def _run_stage15_stt(
             media_duration_ms = int(round((wf.getnframes() * 1000.0) / max(1, wf.getframerate())))
         if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
             subtitle_windows = (
-                build_per_cue_windows(raw_subtitle_cues, media_duration_ms=media_duration_ms)
+                select_cue_windows(build_per_cue_windows(raw_subtitle_cues, media_duration_ms=media_duration_ms), transcribe_cue_ids)
                 if use_per_cue
                 else build_subtitle_windows(raw_subtitle_cues, media_duration_ms=media_duration_ms)
             )
@@ -2342,7 +2354,7 @@ def _run_stage15_stt(
                 if chunks:
                     is_windowed = True
                     overlap_seconds = 0
-        if not is_windowed:
+        if not is_windowed and transcribe_cue_ids is None:
             if is_gemini:
                 overlap_seconds = 0
                 chunks = _gemini_chunks(effective_wav_file, scratch / "chunks", diarization)
@@ -2368,7 +2380,7 @@ def _run_stage15_stt(
     elif mock_responses is not None or provider_call is not None:
         if isinstance(raw_subtitle_cues, list) and raw_subtitle_cues:
             subtitle_windows = (
-                build_per_cue_windows(raw_subtitle_cues, media_duration_ms=payload.get("mediaDurationMs"))
+                select_cue_windows(build_per_cue_windows(raw_subtitle_cues, media_duration_ms=payload.get("mediaDurationMs")), transcribe_cue_ids)
                 if use_per_cue
                 else build_subtitle_windows(raw_subtitle_cues, media_duration_ms=payload.get("mediaDurationMs"))
             )
@@ -2387,7 +2399,7 @@ def _run_stage15_stt(
                     )
                     for i, w in enumerate(subtitle_windows)
                 ]
-        if not is_windowed:
+        if not is_windowed and transcribe_cue_ids is None:
             count = max(1, len(mock_responses)) if isinstance(mock_responses, list) and is_chunked_mode else 1
             step_ms = max(1000, (chunk_seconds - overlap_seconds) * 1000)
             chunks = [
@@ -2403,7 +2415,8 @@ def _run_stage15_stt(
         raise Stage15ProviderError(f"Audio WAV file not found at '{audio_wav_path}'.")
 
     if not chunks:
-        atomic_write_json(output_dir / "stt.json", [])
+        if transcribe_cue_ids is None:
+            atomic_write_json(output_dir / "stt.json", [])
         return {
             "segments": [],
             "provider": engine,
@@ -2417,8 +2430,8 @@ def _run_stage15_stt(
 
     vocabulary = _vocabulary(payload, model, primary=True)
     moss_terms = _vocabulary(payload, moss_model, primary=False) if enable_moss_second_pass else []
-    # 20n-QA4: version tag + per-cue IDs invalidate stale 20n-QA3 worker checkpoints cleanly.
-    material = ["qa4_v3", checkpoint_fp, engine, model, canon_lang, hints, vocabulary, moss_terms, mode,
+    # The version tag and the cue IDs keep older worker checkpoints out.
+    material = ["qa8_v4", checkpoint_fp, engine, model, canon_lang, hints, vocabulary, moss_terms, mode,
                 diarization, word_timestamp, payload.get("prompt"), use_per_cue,
                 [(c.start_offset_ms, c.end_offset_ms, c.cue_id) for c in chunks]]
     checkpoint_fp = hashlib.sha256(json.dumps(material, allow_nan=False).encode()).hexdigest()
@@ -2883,7 +2896,9 @@ def _run_stage15_stt(
         from .hepburn import romanize_japanese
         for segment in merged_segments:
             segment["romanized"] = romanize_japanese(segment["text"])
-    atomic_write_json(output_dir / "stt.json", merged_segments)
+    # A partial re-run has only the retimed cues. The app merges them, so the whole transcript stays on disk until then.
+    if transcribe_cue_ids is None:
+        atomic_write_json(output_dir / "stt.json", merged_segments)
 
     result: dict[str, Any] = {
         "segments": merged_segments,

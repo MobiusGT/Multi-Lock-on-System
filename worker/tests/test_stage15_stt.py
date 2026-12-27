@@ -571,3 +571,58 @@ def test_qa4_qwen3_degenerate_repetition_detector_retry_and_drop(tmp_path: Path)
         stage15_stt.resolve_stt_model("mlxWhisper", "jaykwok/Qwen3-ASR-1.7B-JA-Anime-Galgame-hf", "jpn")
         == stage15_stt.QWEN3_ASR_MLX_REPO
     )
+
+
+# MARK: - 20n-QA8 Cues at the same time, and re-runs after retiming
+
+
+def _qa8_payload(tmp_path: Path, cues: list[dict], **extra) -> dict:
+    return {
+        "jobID": "qa8",
+        "audioWavPath": str(tmp_path / "missing.wav"),
+        "sourceLanguage": "jpn",
+        "engine": "mlxWhisper",
+        "model": "mobiusNT/Qwen3-ASR-1.7B-JA-Anime-Galgame-MLX-bf16",
+        "outputDir": str(tmp_path / "stage15"),
+        "subtitleCues": cues,
+        **extra,
+    }
+
+
+def test_qa8_cues_at_the_same_time_keep_a_segment_each(tmp_path: Path) -> None:
+    cues = [{"cueID": name, "startMs": 90_000, "endMs": 94_000} for name in ("lyric", "translation")]
+    res = run_stage15_stt(_qa8_payload(tmp_path, cues), provider_call=lambda *_: [{"start": 0, "end": 4, "text": "雲を叩けば"}])
+    segs = res["segments"]
+    assert sorted(s["cueID"] for s in segs) == ["lyric", "translation"]
+    assert len({s["id"] for s in segs}) == 2
+
+
+def test_qa8_partial_rerun_transcribes_only_the_named_cues_between_their_neighbors(tmp_path: Path) -> None:
+    cues = [
+        {"cueID": "a", "startMs": 1_000, "endMs": 2_000},
+        {"cueID": "b", "startMs": 2_100, "endMs": 3_000},
+        {"cueID": "c", "startMs": 3_100, "endMs": 4_000},
+    ]
+    seen = []
+
+    def provider(spec, _engine, _model):
+        seen.append((spec.cue_id, spec.start_offset_ms, spec.end_offset_ms))
+        return [{"start": 0, "end": 0.5, "text": "待って"}]
+
+    whole = run_stage15_stt(_qa8_payload(tmp_path, cues), provider_call=provider)
+    stored = (tmp_path / "stage15" / "stt.json").read_bytes()
+    assert [cue for cue, _, _ in seen] == ["a", "b", "c"]
+    full_window = seen[1]
+
+    seen.clear()
+    partial = run_stage15_stt(_qa8_payload(tmp_path, cues, transcribeCueIDs=["b"]), provider_call=provider)
+    # The window is the one of a full run, so it still ends halfway to both neighbors.
+    assert seen == [full_window] == [("b", 2_050, 3_050)]
+    assert partial["segments"] == [s for s in whole["segments"] if s["cueID"] == "b"]
+    # The app merges the cues, so the whole transcript is still there.
+    assert (tmp_path / "stage15" / "stt.json").read_bytes() == stored
+
+    # A cue outside the audio never turns into a run over the whole episode.
+    seen.clear()
+    assert run_stage15_stt(_qa8_payload(tmp_path, cues, transcribeCueIDs=["gone"]), provider_call=provider)["segments"] == []
+    assert not seen

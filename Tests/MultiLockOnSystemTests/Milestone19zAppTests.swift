@@ -244,7 +244,7 @@ final class Milestone19zAppTests {
             CachedEnrichedSTTSegment(startMs: start, endMs: start + 1_000, language: "ja", text: "はい", speakerLabel: speaker)
         }
         // The first two changed places, and nobody was recognized in the third.
-        model.applyStage25Enrichment([segment(1_000, "S02"), segment(3_000, nil), segment(5_000, "[S01]"), segment(7_000, "[S01]")], to: job, preserveVerified: false)
+        model.applyStage25Enrichment([segment(1_000, "S02"), segment(3_000, nil), segment(5_000, "[S01]"), segment(7_000, "[S01]")], to: job)
         #expect(speaker(first) == ["Len", "[S02]"])
         #expect(speaker(second) == ["", ""])
         #expect(speaker(third) == ["Rin", "[S01]"])

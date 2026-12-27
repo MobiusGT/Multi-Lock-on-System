@@ -410,6 +410,8 @@ final class AppModel {
     var noiseNotice: NoiseNotice?
     /// 19e-2 how many lines of a new episode the show's noise rules hid, by episode, until the note is dismissed.
     var ignoredNoiseCounts: [UUID: Int] = [:]
+    /// 20n-QA8 the episodes whose transcript is outdated, with how many of their cues moved. 0 means an earlier version or other settings.
+    var outdatedTranscripts: [UUID: Int] = [:]
     /// The undo manager of the main window, for steps that run after an extraction and not from a view.
     @ObservationIgnored weak var mainUndoManager: UndoManager?
     /// 12-21b count of locked cues skipped by the most recent batch cue mutation (Smart Rewrap, QC Fix-It, Find & Replace, Split, Bulk Shift, Relay/Recap/TM/OCR Apply).

@@ -423,6 +423,9 @@ extension AppModel {
 
         let jobUID = karaokeJobUID
         let cache = stageCache
+        let transcript = jobUID.flatMap { fetchJob(uid: $0) }.map {
+            (inputs: stageCacheInputs(for: $0), cues: transcriptCueSpans(for: $0.uid), isMarkedStale: $0.staleStages.contains(.stage15AudioSTT))
+        }
         let songStart = karaokeSongStartMs
         let songEnd = karaokeSongEndMs
         let requestedCutMode = karaokeCutMode
@@ -439,11 +442,16 @@ extension AppModel {
 
         karaokeTask?.cancel()
         karaokeTask = Task { [weak self] in
-            let anchors = await BackgroundIO.run { () -> [WorkerKaraokeASRSegment] in
-                guard let jobUID, let segments = cache.loadStage15STT(jobUID: jobUID) else { return [] }
-                return segments
+            let (anchors, leftOutOutdated) = await BackgroundIO.run { () -> ([WorkerKaraokeASRSegment], Bool) in
+                guard let jobUID, let transcript else { return ([], false) }
+                let current = cache.currentStage15Segments(
+                    jobUID: jobUID, fingerprint: StageCacheManager.computeFingerprints(inputs: transcript.inputs).stage15,
+                    cueSpans: transcript.cues, isMarkedStale: transcript.isMarkedStale
+                )
+                let anchors = current.segments
                     .filter { $0.endMs > songStart && $0.startMs < songEnd }
                     .map { WorkerKaraokeASRSegment($0) }
+                return (anchors, current.isIncomplete)
             }
             guard let self, !Task.isCancelled, self.karaokeProcessBox === box else { return }
             defer {
@@ -482,7 +490,9 @@ extension AppModel {
                 }
                 if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
                 var notes: [String] = []
-                if anchors.isEmpty && !isFromEpisode {
+                if leftOutOutdated, !isFromEpisode {
+                    notes.append("The Stage 1.5 transcript is outdated, so its old lines were left out. Re-run Speech to Text in Sub Review for better line timing.")
+                } else if anchors.isEmpty && !isFromEpisode {
                     notes.append("No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone.")
                 }
 

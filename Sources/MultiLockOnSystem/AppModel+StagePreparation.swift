@@ -4,6 +4,10 @@ import MultiLockOnSystemKit
 /// Resolve just the artifacts needed for this run, independently of the inspector's cached display.
 nonisolated struct StagePreparation: Sendable {
     let inputs: StageCacheInputs
+    /// The cues that Stage 1.5 would transcribe now.
+    var cueSpans: [WorkerSubtitleCueSpan] = []
+    /// The cues that the loaded transcript was made for, or nil when it did not store them.
+    var transcriptCues: [WorkerSubtitleCueSpan]?
     var audioPath: String?
     var stage1: [CachedStage1Cue]?
     var stt: [CachedSTTSegment]?
@@ -31,8 +35,10 @@ nonisolated struct StagePreparation: Sendable {
         case .stage1CueDetection:
             if reuse { result.stage1 = cache.loadStage1Cues(jobUID: jobUID) }
         case .stage15AudioSTT:
-            if reuse {
-                result.stt = cache.loadStage15STT(jobUID: jobUID)
+            let changes = transcriptChanges(cache: cache, jobUID: jobUID)
+            if reuse, changes?.isEmpty != false {
+                result.transcriptCues = changes?.transcriptCues
+                result.stt = cache.loadStage15STT(jobUID: jobUID).map { changes?.renaming($0) ?? $0 }
                 if !Task.isCancelled {
                     result.speakerCentroids = cache.loadStage15SpeakerCentroids(
                         jobUID: jobUID, fingerprint: StageCacheManager.computeFingerprints(inputs: inputs).stage15
@@ -46,12 +52,29 @@ nonisolated struct StagePreparation: Sendable {
             result.stage1 = cache.loadStage1Cues(jobUID: jobUID)
             if result.ocr == nil, !Task.isCancelled { result.stt = cache.loadStage15STT(jobUID: jobUID) }
         case .stage25Enrichment:
-            if reuse { result.enrichment = cache.loadStage25Enrichment(jobUID: jobUID) }
-            if result.enrichment == nil { result.stt = cache.loadStage15STT(jobUID: jobUID) }
+            let changes = transcriptChanges(cache: cache, jobUID: jobUID)
+            let transcript = cache.loadStage15STT(jobUID: jobUID)
+            result.transcriptCues = changes?.transcriptCues
+            if reuse {
+                result.enrichment = cache.loadStage25Enrichment(jobUID: jobUID).map {
+                    let joined = $0.joiningCues(of: transcript ?? [])
+                    return changes?.renaming(joined) ?? joined
+                }
+            }
+            if result.enrichment == nil {
+                // Stage 2.5 returns no words, so speech over several cues is split by them now.
+                result.stt = transcript.map {
+                    Stage15SubtitleWindowAligner.bind(changes?.renaming($0) ?? $0, to: changes?.transcriptCues ?? cueSpans)
+                }
+            }
         case .stage35TranslationQA:
             if reuse { result.qa = cache.loadStage35QA(jobUID: jobUID) }
         }
         return result
+    }
+
+    private func transcriptChanges(cache: StageCacheManager, jobUID: UUID) -> Stage15CueChanges? {
+        cache.loadStage15CueSpans(jobUID: jobUID).map { Stage15CueChanges(stored: $0, current: cueSpans) }
     }
 }
 
@@ -66,7 +89,11 @@ extension AppModel {
         let needsAudio = stage == .stage15AudioSTT || stage == .stage25Enrichment || stage == .stage35TranslationQA
         let media = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         pipelineIssue = nil
-        let snapshot = StagePreparation(inputs: stageCacheInputs(for: job), audioPath: media.isEmpty ? nil : media)
+        let snapshot = StagePreparation(
+            inputs: stageCacheInputs(for: job),
+            cueSpans: stage == .stage15AudioSTT || stage == .stage25Enrichment ? transcriptCueSpans(for: jobUID) : [],
+            audioPath: media.isEmpty ? nil : media
+        )
         if needsAudio && (!job.enableAudioCrossCheck || media.isEmpty) {
             launch(self, snapshot)
             return

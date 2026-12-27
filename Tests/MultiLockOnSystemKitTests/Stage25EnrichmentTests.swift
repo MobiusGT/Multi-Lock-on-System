@@ -31,19 +31,19 @@ struct Stage25EnrichmentTests {
             englishTranslation: "We're pulling back."
         )
 
-        let aligned1 = STTTimestampAligner.align(cueStartMs: 450, cueEndMs: 2_200, segments: [seg1, seg2, seg3])
+        let aligned1 = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 450, endMs: 2_200)], enriched: [seg1, seg2, seg3])["cue"] ?? AlignedSTTContext())
         #expect(aligned1.original == "目標を駆逐する。")
         #expect(aligned1.romanized == "Mokuhyou o kuchiku suru.")
         #expect(aligned1.english == "Eliminating the target.")
         #expect(aligned1.matchedSegmentIDs == [seg1.id])
 
         // Multi-segment overlap spanning seg1 & seg2 concatenates chronologically
-        let alignedSpan = STTTimestampAligner.align(cueStartMs: 600, cueEndMs: 4_000, segments: [seg1, seg2, seg3])
+        let alignedSpan = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 600, endMs: 4_000)], enriched: [seg1, seg2, seg3])["cue"] ?? AlignedSTTContext())
         #expect(alignedSpan.matchedSegmentIDs == [seg1.id, seg2.id])
         #expect(alignedSpan.english == "Eliminating the target. All relays online!")
 
         // Unmatched gap returns empty
-        let alignedEmpty = STTTimestampAligner.align(cueStartMs: 6_000, cueEndMs: 7_500, segments: [seg1, seg2, seg3])
+        let alignedEmpty = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 6_000, endMs: 7_500)], enriched: [seg1, seg2, seg3])["cue"] ?? AlignedSTTContext())
         #expect(alignedEmpty.isEmpty)
 
         // StageCacheManager saves & reloads jobs/<jobID>/stage25/enrich.json cleanly

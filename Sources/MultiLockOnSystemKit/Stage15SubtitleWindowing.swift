@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - 20n-QA3 / 20n-QA4 Subtitle-Windowed & Per-Cue Stage 1.5 STT Planning & Attachment
@@ -250,185 +251,104 @@ public enum Stage15SubtitleWindowPlanner: Sendable {
     }
 }
 
-/// Attaches windowed and per-cue Stage 1.5 STT segments against subtitle cues:
-/// - **Per-cue segments (`seg.cueID != nil`):** Strictly 1:1 attachment to that exact `cueID` ONLY,
-///   guaranteeing consecutive cues never inherit a merged transcript blob or bleed across neighbors.
-/// - **Single-cue windows:** 1:1 direct attach (zero drift loss inside the safety pad).
-/// - **Multi-cue windows (timestamped backends):** Splits word-timestamped segments across cues by
-///   word overlap, and assigns coarse segments strictly to their single best-overlapping cue (never
-///   duplicating an identical multi-cue window string onto every cue inside it).
-/// - **Legacy/full-audio segments without `windowIndex` or `cueID`:** Falls back cleanly to `STTTimestampAligner`.
+/// Gives every Stage 1.5 or Stage 2.5 segment to one cue, so a transcript is never copied onto several:
+/// - **Segments with a `cueID`:** go to that cue only, also when other cues overlap it (OP lyrics and their translation).
+/// - **Segments with a `windowIndex`:** go to a cue of that window.
+/// - **All others (full-audio engines, caches from before `20n-QA4`):** go to a cue near them, by the same rules.
+///
+/// Word timestamps split a segment that spans several cues. Without them the cue with the longest overlap gets all of it.
 public enum Stage15SubtitleWindowAligner: Sendable {
     public static func align(
         cues: [WorkerSubtitleCueSpan],
         segments: [CachedSTTSegment],
-        windows: [Stage15SubtitleWindow]? = nil,
         padMs: Int = Stage15SubtitleWindowPlanner.defaultPadMs,
         mediaDurationMs: Int? = nil
     ) -> [String: AlignedSTTContext] {
-        guard !cues.isEmpty, !segments.isEmpty else { return [:] }
+        contexts(bind(segments, to: cues, padMs: padMs, mediaDurationMs: mediaDurationMs).map(CachedEnrichedSTTSegment.init), cues: cues)
+    }
 
-        let validCueIDs = Set(cues.compactMap(\.cueID))
-        var assignedByCueID: [String: [CachedSTTSegment]] = [:]
-        var remainingSegments: [CachedSTTSegment] = []
-        remainingSegments.reserveCapacity(segments.count)
-
-        // 1. Strict 1:1 direct attachment for per-cue sliced segments (e.g. Qwen3-ASR MLX).
-        for seg in segments {
-            if let directCueID = seg.cueID?.trimmingCharacters(in: .whitespacesAndNewlines), !directCueID.isEmpty {
-                if validCueIDs.contains(directCueID) {
-                    assignedByCueID[directCueID, default: []].append(seg)
-                }
-            } else {
-                remainingSegments.append(seg)
-            }
+    /// The same rules for Stage 2.5. Its segments have no words, so none of them is split here: Stage 2.5 gets them bound already.
+    public static func align(
+        cues: [WorkerSubtitleCueSpan],
+        enriched: [CachedEnrichedSTTSegment],
+        padMs: Int = Stage15SubtitleWindowPlanner.defaultPadMs,
+        mediaDurationMs: Int? = nil
+    ) -> [String: AlignedSTTContext] {
+        let plain = enriched.map {
+            CachedSTTSegment(id: $0.id, startMs: $0.startMs, endMs: $0.endMs, language: $0.language, text: $0.text,
+                             windowIndex: $0.windowIndex, cueID: $0.cueID)
         }
-
-        if !remainingSegments.isEmpty {
-            let hasWindowTags = remainingSegments.contains { $0.windowIndex != nil }
-            if !hasWindowTags && windows == nil {
-                let transcript = remainingSegments.map {
-                    CachedEnrichedSTTSegment(
-                        id: $0.id,
-                        startMs: $0.startMs,
-                        endMs: $0.endMs,
-                        language: $0.language,
-                        text: $0.text,
-                        romanized: $0.romanized ?? "",
-                        speakerLabel: $0.speakerLabel,
-                        primaryDialogueText: $0.primaryDialogueText,
-                        mossDialogueText: $0.mossDialogueText,
-                        reconciliationSource: $0.reconciliationSource,
-                        reconciliationNote: $0.reconciliationNote
-                    )
-                }
-                var result = buildContexts(from: assignedByCueID)
-                for cue in cues {
-                    guard let id = cue.cueID, result[id] == nil else { continue }
-                    let match = STTTimestampAligner.align(
-                        cueStartMs: cue.startMs,
-                        cueEndMs: cue.endMs,
-                        segments: transcript,
-                        toleranceMs: 0
-                    )
-                    if !match.original.isEmpty || !match.romanized.isEmpty {
-                        result[id] = match
-                    }
-                }
-                return result
-            }
-
-            let resolvedWindows = windows ?? Stage15SubtitleWindowPlanner.buildWindows(
-                from: cues,
-                mediaDurationMs: mediaDurationMs,
-                padMs: padMs
-            )
-
-            if !resolvedWindows.isEmpty {
-                var byWindow: [Int: [CachedSTTSegment]] = [:]
-                for seg in remainingSegments {
-                    if let idx = seg.windowIndex {
-                        byWindow[idx, default: []].append(seg)
-                    } else {
-                        let segMid = seg.startMs + (seg.endMs - seg.startMs) / 2
-                        if let owner = resolvedWindows.min(by: { lhs, rhs in
-                            let lo = max(0, min(lhs.endMs, seg.endMs) - max(lhs.startMs, seg.startMs))
-                            let ro = max(0, min(rhs.endMs, seg.endMs) - max(rhs.startMs, seg.startMs))
-                            if lo != ro { return lo > ro }
-                            let ld = abs(segMid - (lhs.startMs + lhs.endMs) / 2)
-                            let rd = abs(segMid - (rhs.startMs + rhs.endMs) / 2)
-                            return ld < rd
-                        }) {
-                            let overlap = max(0, min(owner.endMs, seg.endMs) - max(owner.startMs, seg.startMs))
-                            if overlap > 0 || (segMid >= owner.startMs && segMid <= owner.endMs) {
-                                byWindow[owner.windowIndex, default: []].append(seg)
-                            }
-                        }
-                    }
-                }
-
-                for window in resolvedWindows {
-                    let windowSegs = (byWindow[window.windowIndex] ?? []).sorted {
-                        if $0.startMs != $1.startMs { return $0.startMs < $1.startMs }
-                        return $0.endMs < $1.endMs
-                    }
-                    guard !windowSegs.isEmpty, !window.cueSpans.isEmpty else { continue }
-
-                    // 1:1 direct attach for single-cue windows.
-                    if window.cueSpans.count == 1 {
-                        if let cueID = window.cueSpans[0].cueID {
-                            assignedByCueID[cueID, default: []].append(contentsOf: windowSegs)
-                        }
-                        continue
-                    }
-
-                    // Multi-cue window: assign each segment without ever duplicating a multi-cue blob onto every cue.
-                    let orderedCues = window.cueSpans.sorted {
-                        if $0.startMs != $1.startMs { return $0.startMs < $1.startMs }
-                        return $0.endMs < $1.endMs
-                    }
-
-                    for seg in windowSegs {
-                        let segDur = max(1, seg.endMs - seg.startMs)
-                        let segMid = seg.startMs + (seg.endMs - seg.startMs) / 2
-                        var overlaps: [(cue: WorkerSubtitleCueSpan, overlapMs: Int, cueDur: Int)] = []
-
-                        for cue in orderedCues {
-                            let ov = max(0, min(cue.endMs, seg.endMs) - max(cue.startMs, seg.startMs))
-                            let cueDur = max(1, cue.endMs - cue.startMs)
-                            let meaningful = (ov > 0 && (ov >= 120 || Double(ov) / Double(min(cueDur, segDur)) >= 0.35))
-                                || (segMid >= cue.startMs && segMid <= cue.endMs)
-                            if meaningful {
-                                overlaps.append((cue, ov, cueDur))
-                            }
-                        }
-
-                        if overlaps.count == 1, let cueID = overlaps[0].cue.cueID {
-                            assignedByCueID[cueID, default: []].append(seg)
-                            continue
-                        }
-
-                        if overlaps.count > 1 {
-                            // If word timestamps exist, slice words cleanly per cue instead of duplicating the whole segment.
-                            if let words = seg.words, !words.isEmpty {
-                                let byCue = splitSegmentByWords(seg, words: words, cues: orderedCues, padMs: padMs)
-                                if !byCue.isEmpty {
-                                    for (cueID, piece) in byCue {
-                                        assignedByCueID[cueID, default: []].append(piece)
-                                    }
-                                    continue
-                                }
-                            }
-                            // No word timestamps: NEVER duplicate a coarse multi-cue segment onto every overlapping cue.
-                            // Assign it solely to its single strongest-matching cue.
-                            if let best = overlaps.max(by: { lhs, rhs in
-                                if lhs.overlapMs != rhs.overlapMs { return lhs.overlapMs < rhs.overlapMs }
-                                let lr = Double(lhs.overlapMs) / Double(lhs.cueDur)
-                                let rr = Double(rhs.overlapMs) / Double(rhs.cueDur)
-                                if lr != rr { return lr < rr }
-                                return lhs.cue.startMs > rhs.cue.startMs
-                            }), let cueID = best.cue.cueID {
-                                assignedByCueID[cueID, default: []].append(seg)
-                            }
-                            continue
-                        }
-
-                        // Fallback within the same window when ASR shifted slightly into the safety pad.
-                        let safePad = max(0, padMs)
-                        if let nearest = orderedCues.min(by: { lhs, rhs in
-                            let ld = distanceMs(seg: seg, cue: lhs)
-                            let rd = distanceMs(seg: seg, cue: rhs)
-                            if ld != rd { return ld < rd }
-                            return lhs.startMs < rhs.startMs
-                        }), distanceMs(seg: seg, cue: nearest) <= safePad, let cueID = nearest.cueID {
-                            assignedByCueID[cueID, default: []].append(seg)
-                        }
-                    }
-                }
-            }
+        let bound = zip(enriched, bind(plain, to: cues, padMs: padMs, mediaDurationMs: mediaDurationMs)).map { segment, owner in
+            var segment = segment
+            segment.cueID = owner.cueID
+            return segment
         }
+        return contexts(bound, cues: cues)
+    }
 
-        return buildContexts(from: assignedByCueID)
+    /// Returns the segments with the `cueID` of the cue they belong to, in their order. A segment that is near no cue comes
+    /// back as it was, and one with word timestamps over several cues comes back as one piece for each of them.
+    public static func bind(
+        _ segments: [CachedSTTSegment],
+        to cues: [WorkerSubtitleCueSpan],
+        padMs: Int = Stage15SubtitleWindowPlanner.defaultPadMs,
+        mediaDurationMs: Int? = nil
+    ) -> [CachedSTTSegment] {
+        guard !cues.isEmpty, segments.contains(where: { directCueID($0) == nil }) else { return segments }
+        let safePad = max(0, padMs)
+        let ordered = cues.filter { $0.cueID != nil && $0.endMs > $0.startMs }.sorted(by: precedes)
+        let windows = segments.contains { directCueID($0) == nil && $0.windowIndex != nil }
+            ? Dictionary(uniqueKeysWithValues: Stage15SubtitleWindowPlanner.buildWindows(
+                from: cues, mediaDurationMs: mediaDurationMs, padMs: padMs
+            ).map { ($0.windowIndex, $0) })
+            : [:]
+
+        return segments.flatMap { seg -> [CachedSTTSegment] in
+            guard directCueID(seg) == nil else { return [seg] }
+            // The segments of a window lie inside it. One that does not has the index of other cues, from before they moved.
+            let window = seg.windowIndex.flatMap { windows[$0] }.flatMap {
+                $0.startMs - safePad <= seg.startMs && seg.endMs <= $0.endMs + safePad ? $0 : nil
+            }
+            let near = (window?.cueSpans.filter { $0.cueID != nil }.sorted(by: precedes) ?? ordered)
+                .filter { distanceMs(start: seg.startMs, end: seg.endMs, cue: $0) <= safePad }
+            guard let owner = strongestCue(for: seg, in: near, reachMs: window == nil ? safePad : nil) else { return [seg] }
+            if owner.overlapsSeveral, let words = seg.words, !words.isEmpty {
+                let pieces = splitSegmentByWords(seg, words: words, cues: near, padMs: safePad)
+                if pieces.count > 1 { return pieces }
+            }
+            var bound = seg
+            bound.cueID = owner.cueID
+            return [bound]
+        }
+    }
+
+    private static func directCueID(_ segment: CachedSTTSegment) -> String? {
+        guard let id = segment.cueID?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        return id
+    }
+
+    private static func precedes(_ lhs: WorkerSubtitleCueSpan, _ rhs: WorkerSubtitleCueSpan) -> Bool {
+        (lhs.startMs, lhs.endMs, lhs.cueID ?? "") < (rhs.startMs, rhs.endMs, rhs.cueID ?? "")
+    }
+
+    /// The cue with the longest meaningful overlap, then the one it fills most, then the first. Without an overlap the nearest.
+    /// Speech of the whole audio may belong to no cue, so its middle must be within `reachMs` of one.
+    private static func strongestCue(
+        for seg: CachedSTTSegment, in cues: [WorkerSubtitleCueSpan], reachMs: Int?
+    ) -> (cueID: String?, overlapsSeveral: Bool)? {
+        let duration = max(1, seg.endMs - seg.startMs), middle = seg.startMs + (seg.endMs - seg.startMs) / 2
+        let overlaps = cues.compactMap { cue -> (cue: WorkerSubtitleCueSpan, ms: Int, share: Double)? in
+            let ms = max(0, min(cue.endMs, seg.endMs) - max(cue.startMs, seg.startMs)), length = max(1, cue.endMs - cue.startMs)
+            let isMeaningful = (ms > 0 && (ms >= 120 || Double(ms) / Double(min(length, duration)) >= 0.35))
+                || (middle >= cue.startMs && middle <= cue.endMs)
+            return isMeaningful ? (cue, ms, Double(ms) / Double(length)) : nil
+        }
+        // `max` and `min` keep the first of equals, and the cues are in order.
+        if let best = overlaps.max(by: { ($0.ms, $0.share) < ($1.ms, $1.share) }) { return (best.cue.cueID, overlaps.count > 1) }
+        let reachable = reachMs.map { reach in cues.filter { distanceMs(start: middle, end: middle, cue: $0) <= reach } } ?? cues
+        return reachable.min {
+            distanceMs(start: seg.startMs, end: seg.endMs, cue: $0) < distanceMs(start: seg.startMs, end: seg.endMs, cue: $1)
+        }.map { ($0.cueID, false) }
     }
 
     private static func splitSegmentByWords(
@@ -436,9 +356,8 @@ public enum Stage15SubtitleWindowAligner: Sendable {
         words: [STTWordTimestamp],
         cues: [WorkerSubtitleCueSpan],
         padMs: Int
-    ) -> [String: CachedSTTSegment] {
+    ) -> [CachedSTTSegment] {
         var wordsByCue: [String: [STTWordTimestamp]] = [:]
-        let safePad = max(0, padMs)
         for word in words {
             let trimmed = word.word.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
@@ -454,27 +373,21 @@ public enum Stage15SubtitleWindowAligner: Sendable {
                 let rd = distanceMs(start: word.startMs, end: word.endMs, cue: rhs)
                 return ld > rd
             }
-            guard let cue = best, let cueID = cue.cueID else { continue }
-            let ov = max(0, min(cue.endMs, word.endMs) - max(cue.startMs, word.startMs))
-            let dist = distanceMs(start: word.startMs, end: word.endMs, cue: cue)
-            guard ov > 0 || dist <= safePad else { continue }
+            guard let cue = best, let cueID = cue.cueID,
+                  distanceMs(start: word.startMs, end: word.endMs, cue: cue) <= padMs else { continue }
             wordsByCue[cueID, default: []].append(word)
         }
 
-        var result: [String: CachedSTTSegment] = [:]
         let joiner = isSpacelessScript(seg.language, text: seg.text) ? "" : " "
-        for (cueID, cueWords) in wordsByCue {
+        return cues.compactMap { cue in
+            guard let cueID = cue.cueID, let cueWords = wordsByCue[cueID] else { return nil }
             let ordered = cueWords.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
-            let text = ordered.map { $0.word.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: joiner)
-            guard !text.isEmpty else { continue }
-            result[cueID] = CachedSTTSegment(
-                id: UUID(),
+            return CachedSTTSegment(
+                id: pieceID(seg.id, cueID: cueID),
                 startMs: ordered.first?.startMs ?? seg.startMs,
                 endMs: ordered.last?.endMs ?? seg.endMs,
                 language: seg.language,
-                text: text,
+                text: ordered.map { $0.word.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: joiner),
                 romanized: nil,
                 words: ordered,
                 speakerLabel: seg.speakerLabel,
@@ -486,7 +399,12 @@ public enum Stage15SubtitleWindowAligner: Sendable {
                 cueID: cueID
             )
         }
-        return result
+    }
+
+    /// The same piece always gets the same ID, so a paused Stage 2.5 run finds its batches again.
+    private static func pieceID(_ id: UUID, cueID: String) -> UUID {
+        let bytes = Array(SHA256.hash(data: Data("mls-stt-piece:\(id.uuidString):\(cueID)".utf8)))
+        return NSUUID(uuidBytes: bytes) as UUID
     }
 
     private static func isSpacelessScript(_ language: String, text: String) -> Bool {
@@ -495,64 +413,21 @@ public enum Stage15SubtitleWindowAligner: Sendable {
         return text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
     }
 
-    private static func buildContexts(from assignedByCueID: [String: [CachedSTTSegment]]) -> [String: AlignedSTTContext] {
-        var contexts: [String: AlignedSTTContext] = [:]
-        for (cueID, rawSegments) in assignedByCueID {
+    private static func contexts(_ segments: [CachedEnrichedSTTSegment], cues: [WorkerSubtitleCueSpan]) -> [String: AlignedSTTContext] {
+        let known = Set(cues.compactMap(\.cueID))
+        let grouped = Dictionary(grouping: segments) { $0.cueID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        return grouped.reduce(into: [:]) { result, group in
+            guard known.contains(group.key) else { return }
             var seen = Set<UUID>()
-            let ordered = rawSegments
-                .filter { seen.insert($0.id).inserted }
-                .sorted {
-                    if $0.startMs != $1.startMs { return $0.startMs < $1.startMs }
-                    return $0.endMs < $1.endMs
-                }
-            contexts[cueID] = buildContext(from: ordered)
+            result[group.key] = AlignedSTTContext(
+                joining: group.value.filter { seen.insert($0.id).inserted }.sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+            )
         }
-        return contexts
-    }
-
-    private static func distanceMs(seg: CachedSTTSegment, cue: WorkerSubtitleCueSpan) -> Int {
-        distanceMs(start: seg.startMs, end: seg.endMs, cue: cue)
     }
 
     private static func distanceMs(start: Int, end: Int, cue: WorkerSubtitleCueSpan) -> Int {
         if end < cue.startMs { return cue.startMs - end }
         if start > cue.endMs { return start - cue.endMs }
         return 0
-    }
-
-    private static func buildContext(from matched: [CachedSTTSegment]) -> AlignedSTTContext {
-        guard !matched.isEmpty else { return AlignedSTTContext() }
-        let originals = matched.map(\.text).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let romanized = matched.compactMap(\.romanized).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-
-        var uniqueSpeakers: [String] = []
-        for seg in matched {
-            let label = (seg.speakerLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !label.isEmpty && !uniqueSpeakers.contains(label) {
-                uniqueSpeakers.append(label)
-            }
-        }
-        let primaries = matched.compactMap(\.primaryDialogueText)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let mosses = matched.compactMap(\.mossDialogueText)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let notableReconciled = matched.first {
-            let src = ($0.reconciliationSource ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return src == "moss" || src == "llm_chosen"
-        } ?? matched.first { !($0.reconciliationSource ?? "").isEmpty }
-
-        return AlignedSTTContext(
-            original: originals.joined(separator: " "),
-            romanized: romanized.joined(separator: " "),
-            english: "",
-            matchedSegmentIDs: matched.map(\.id),
-            speakerLabel: uniqueSpeakers.joined(separator: " / "),
-            primaryDialogueText: primaries.joined(separator: " "),
-            mossDialogueText: mosses.joined(separator: " "),
-            reconciliationSource: notableReconciled?.reconciliationSource ?? "",
-            reconciliationNote: notableReconciled?.reconciliationNote ?? ""
-        )
     }
 }

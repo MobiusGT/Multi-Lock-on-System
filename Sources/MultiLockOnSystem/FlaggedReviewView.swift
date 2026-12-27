@@ -174,6 +174,8 @@ private struct FlaggedReviewWorkspace: View {
                 .overlay(alignment: .bottom) { Divider() }
             }
 
+            if let jobUID = rewrapJobUID, let outdated = model.transcriptNotice(for: jobUID) { SeriesNoticeBanners(notices: [outdated]) }
+
             if let jobUID = rewrapJobUID, let count = model.ignoredNoiseCounts[jobUID] {
                 SeriesNoticeBanners(notices: [.ignoredNoise(count) {
                     model.ignoredNoiseCounts[jobUID] = nil
@@ -252,6 +254,7 @@ private struct FlaggedReviewWorkspace: View {
         .kitMotion(.smooth, value: showWaveform)
         .background { ReviewKeyMonitor(tab: .flaggedReview, handle: triage) }
         .onChange(of: activeJobCues, initial: true) { refresh(rebuild: true) }
+        .background { TranscriptStatusFollower(jobUID: rewrapJobUID, cues: activeJobCues, index: index) }
         .background {
             FlaggedReviewChanges(index: index, selected: selectedCue) {
                 refresh(rebuild: true)

@@ -199,7 +199,8 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
             CachedEnrichedSTTSegment(id: cue.id, startMs: cue.startMs, endMs: cue.endMs, language: cue.language,
                 text: cue.text, romanized: result.romaji, englishTranslation: result.english, speakerLabel: cue.speakerLabel,
                 primaryDialogueText: cue.primaryDialogueText, mossDialogueText: cue.mossDialogueText,
-                reconciliationSource: cue.reconciliationSource, reconciliationNote: cue.reconciliationNote)
+                reconciliationSource: cue.reconciliationSource, reconciliationNote: cue.reconciliationNote,
+                windowIndex: cue.windowIndex, cueID: cue.cueID)
         }
         try Task.checkCancellation()
         try StageCacheManager(rootDirectory: request.cacheRootDirectory).saveStage25Enrichment(

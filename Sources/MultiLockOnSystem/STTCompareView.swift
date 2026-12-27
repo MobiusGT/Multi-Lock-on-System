@@ -240,6 +240,7 @@ private struct STTCompareWorkspace: View {
     /// What the season did to the episode, and what it asks about it.
     private func seriesNotices(for jobUID: UUID) -> [EpisodeNotice] {
         var notices: [EpisodeNotice] = []
+        if let outdated = model.transcriptNotice(for: jobUID) { notices.append(outdated) }
         if let applied = model.themeLyricsNotices[jobUID] {
             notices.append(EpisodeNotice(
                 id: "theme-lyrics-fixed", symbol: "music.note", title: applied.title,
@@ -285,7 +286,7 @@ private struct STTCompareWorkspace: View {
         if !index.nearDuplicates.isEmpty {
             notices.insert(.nearDuplicates(
                 index.nearDuplicates, noun: "cue", isShowingLines: chip == .nearDuplicate, toggleLines: toggleNearDuplicates
-            ) { combineNearDuplicates(of: jobUID) }, at: model.themeLyricsNotices[jobUID] == nil ? 0 : 1)
+            ) { combineNearDuplicates(of: jobUID) }, at: notices.prefix { ["transcript-outdated", "theme-lyrics-fixed"].contains($0.id) }.count)
         }
         return notices
     }
@@ -405,6 +406,7 @@ private struct STTCompareWorkspace: View {
             // Every mode opens at the line that the one before showed. The filter, the search and the selection stay as they are.
             if mode.hasRows { model.goToCue(model.selectedCueUID) }
         }
+        .background { TranscriptStatusFollower(jobUID: rewrapJobUID, cues: activeJobCues, index: index) }
         .background { LineChangeFollower(list: list, cues: activeJobCues) { list.reorder.whileLanding { refresh(rebuild: true) } } }
         .onGeometryChange(for: CGSize.self) { proxy in
             let frame = proxy.frame(in: .global)

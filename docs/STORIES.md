@@ -2063,6 +2063,20 @@ As a reviewer, I get the listed name for a misread one, such as `Yehko`, `Y ohko
 
 Status: done
 
+### S-164 Speech text stays with its own cue, and old transcripts say so (`20n-QA8`)
+
+As a reviewer, I see only the speech of a cue beside it, and the app tells me when a transcript was made for other cues or settings.
+
+- A Stage 1.5 segment keeps its `cueID` through Stage 2.5 and goes to that cue only. One without a `cueID` goes to a single cue by the rules of subtitle windows, or is split by its word timestamps, so a long segment is never copied onto several cues. Older caches still decode, and an older enrichment gets its cues from Stage 1.5 by segment ID.
+- Two cues at the same time, such as OP lyrics and their translation, each keep a segment of their own, also when the engine heard the same words in both.
+- A transcript stores the cue spans it was made for (`stage15/cue_spans.json`). Moved, added, split and merged cues make it outdated. Text edits, deleted cues and moves within 50 ms do not, but small moves add up. Stage 2 stays cached, and what Stage 2.5 made of the old transcript is dropped after the re-run.
+- Sub Review and Flagged Review show **This transcript is from an earlier version or other settings** with **Re-Run Speech to Text**. Nothing runs by itself. A transcript from before `20n-QA8` has no stored spans, so only its settings are compared.
+- After retiming, a per-cue engine transcribes only the changed cues and keeps the rest. Windowed engines and runs with the MOSS second pass take the whole episode.
+- A re-run changes speech fields only. Edited text, approvals, locks and times stay, and a verified cue stays verified when its speech means something else.
+- Karaoke places no lines by an outdated transcript, nor by the speech of cues that moved, and says so.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

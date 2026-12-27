@@ -17,7 +17,7 @@ struct Stage25HonorificRetentionTests {
         let decoded = try JSONDecoder().decode([CachedEnrichedSTTSegment].self, from: Data(legacy.utf8))
         #expect(decoded.first?.englishWithHonorifics == nil)
         #expect(decoded.first?.honorificSpans == nil)
-        let aligned = STTTimestampAligner.align(cueStartMs: 0, cueEndMs: 900, segments: decoded)
+        let aligned = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 0, endMs: 900)], enriched: decoded)["cue"] ?? AlignedSTTContext())
         #expect(aligned.english == "Hello.")
         #expect(aligned.englishWithHonorifics.isEmpty)
         #expect(aligned.honorificSpans.isEmpty)
@@ -46,7 +46,7 @@ struct Stage25HonorificRetentionTests {
             startMs: 1_800, endMs: 2_600, language: "jpn", text: "c", englishTranslation: "Ren!",
             englishWithHonorifics: "Ren-kun!", honorificSpans: [span(0, "Ren", "kun")]
         )
-        let aligned = STTTimestampAligner.align(cueStartMs: 0, cueEndMs: 2_600, segments: [third, plain, first])
+        let aligned = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 0, endMs: 2_600)], enriched: [third, plain, first])["cue"] ?? AlignedSTTContext())
         #expect(aligned.english == "👩🏽‍🚀 Hi, Mio. Let's go. Ren!")
         #expect(aligned.englishWithHonorifics == "👩🏽‍🚀 Hi, Mio-chan. Let's go. Ren-kun!")
         let scalars = Array(aligned.englishWithHonorifics.unicodeScalars)

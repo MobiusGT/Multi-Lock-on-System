@@ -12,6 +12,18 @@ extension AppModel {
         return launch
     }
 
+    /// The cues that Stage 1.5 transcribes: all but noise, with the times they have now.
+    func transcriptCueSpans(for jobUID: UUID) -> [WorkerSubtitleCueSpan] { transcriptCueSpans(of: fetchCues(for: jobUID)) }
+
+    func transcriptCueSpans(of cues: [SubtitleCue]) -> [WorkerSubtitleCueSpan] {
+        cues.filter { !$0.isNoise && $0.endMs > $0.startMs }.map {
+            WorkerSubtitleCueSpan(
+                cueID: $0.uid.uuidString, startMs: $0.startMs, endMs: $0.endMs,
+                isMusic: ($0.song.section != .none || $0.song.isKaraoke) ? true : nil
+            )
+        }
+    }
+
     // MARK: - S-019 Stage 1.5 Audio STT Lifecycle
 
     func startStage15Extraction(
@@ -52,7 +64,8 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedSTT = prepared.stt {
-            attachStage15(cachedSTT, to: job, preservingEnrichment: true)
+            attachStage15(cachedSTT, to: job, transcriptCues: prepared.transcriptCues)
+            setOutdatedTranscript(nil, for: jobUID)
             job.speakerCentroids = prepared.speakerCentroids ?? []
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1.5 STT cache (\(cachedSTT.count) segments)"
@@ -130,16 +143,9 @@ extension AppModel {
             return
         }
 
-        let jobCues = fetchCues(for: job.uid).filter { !$0.isNoise && $0.endMs > $0.startMs }
+        let jobCues = transcriptCueSpans(for: job.uid)
         let subtitleCues: [WorkerSubtitleCueSpan] = if !jobCues.isEmpty {
-            jobCues.map {
-                WorkerSubtitleCueSpan(
-                    cueID: $0.uid.uuidString,
-                    startMs: $0.startMs,
-                    endMs: $0.endMs,
-                    isMusic: ($0.song.section != .none || $0.song.isKaraoke) ? true : nil
-                )
-            }
+            jobCues
         } else if let stage1 = prepared.stage1, !stage1.isEmpty {
             stage1.filter { $0.endMs > $0.startMs }.map { WorkerSubtitleCueSpan(cueID: $0.id.uuidString, startMs: $0.startMs, endMs: $0.endMs) }
         } else {
@@ -167,6 +173,7 @@ extension AppModel {
             cacheRootDirectory: presetAssetsRootDirectory,
             stage15Fingerprint: fingerprints.stage15,
             subtitleCues: subtitleCues,
+            keepsUnchangedCues: !job.staleStages.contains(.stage15AudioSTT),
             mockChunkResponses: mockChunkResponses
         )
 
@@ -283,7 +290,8 @@ extension AppModel {
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage15AudioSTT)
                 job.staleStages = remainingStale
-                attachStage15(outcome.segments, to: job)
+                attachStage15(outcome.segments, to: job, transcriptCues: outcome.transcriptCues)
+                setOutdatedTranscript(nil, for: jobUID)
                 job.speakerCentroids = outcome.speakerCentroids
                 job.status = .completed
                 let stitchingNote = outcome.speakerStitching.map { " · \($0.summaryText)" } ?? ""
@@ -296,32 +304,33 @@ extension AppModel {
         syncMenuState()
     }
 
-    func attachStage15(_ segments: [CachedSTTSegment], to job: ExtractionJob, preservingEnrichment: Bool = false) {
+    /// Gives each cue the speech that was heard in it. Only STT fields change: a cue with the same speech as before keeps its
+    /// translation, and one with other speech loses what Stage 2.5 made of the old. Text, approvals, locks and times stay.
+    func attachStage15(_ segments: [CachedSTTSegment], to job: ExtractionJob, transcriptCues: [WorkerSubtitleCueSpan]? = nil) {
         let cues = fetchCues(for: job.uid)
         guard !cues.isEmpty else { return }
-        let activeSpans = cues
-            .filter { !$0.isNoise && $0.endMs > $0.startMs }
-            .map {
-                WorkerSubtitleCueSpan(
-                    cueID: $0.uid.uuidString,
-                    startMs: $0.startMs,
-                    endMs: $0.endMs,
-                    isMusic: ($0.song.section != .none || $0.song.isKaraoke) ? true : nil
-                )
-            }
         let durationMs = job.durationSeconds > 0 ? Int((job.durationSeconds * 1_000.0).rounded()) : nil
         let alignedByID = Stage15SubtitleWindowAligner.align(
-            cues: activeSpans,
+            cues: transcriptCues ?? transcriptCueSpans(of: cues),
             segments: segments,
             mediaDurationMs: durationMs
         )
         for cue in cues {
             let match = alignedByID[cue.uid.uuidString] ?? AlignedSTTContext()
-            if !preservingEnrichment || cue.sttOriginal != match.original || cue.sttRomanized.isEmpty {
-                cue.sttRomanized = match.romanized
+            guard cue.sttOriginal != match.original else {
+                if cue.sttRomanized.isEmpty { cue.sttRomanized = match.romanized }
+                continue
             }
             cue.sttOriginal = match.original
+            cue.sttRomanized = match.romanized
+            cue.sttEnglish = ""
+            cue.sttPrimaryDialogueText = match.primaryDialogueText
+            cue.sttMossDialogueText = match.mossDialogueText
+            cue.sttReconciliationSource = match.reconciliationSource
+            cue.sttReconciliationNote = match.reconciliationNote
+            cue.flagReasonsRaw = cue.flagReasons.filter { $0 != CueFlagReason.sttMeaningDivergence.rawValue }.joined(separator: "|")
         }
+        job.flaggedCount = cues.count(where: \.isFlagged)
     }
 
     // MARK: - S-021 Stage 2.5 STT Enrichment & Timestamp Alignment Lifecycle
@@ -361,7 +370,7 @@ extension AppModel {
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
 
         if let cachedEnriched = prepared.enrichment {
-            applyStage25Enrichment(cachedEnriched, to: job, preserveVerified: inputs.engines.translatorEngine == .appleFoundationModels)
+            applyStage25Enrichment(cachedEnriched, to: job, transcriptCues: prepared.transcriptCues)
             job.status = .completed
             job.activeStageSummary = "Reused Stage 2.5 enrichment cache (\(cachedEnriched.count) segments)"
             try? container.mainContext.save()
@@ -472,7 +481,7 @@ extension AppModel {
             }
         }
 
-        let credentialRevision = engines.credentialRevision
+        let credentialRevision = engines.credentialRevision, transcriptCues = prepared.transcriptCues
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -490,7 +499,7 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                 }
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil, preserveVerified: native)
+                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil, transcriptCues: transcriptCues)
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(
@@ -521,7 +530,7 @@ extension AppModel {
         jobUID: UUID,
         outcome: Stage25RunOutcome?,
         error: Error?,
-        preserveVerified: Bool = false
+        transcriptCues: [WorkerSubtitleCueSpan]? = nil
     ) {
         extractionTask = nil
         extractionJobUID = nil
@@ -548,7 +557,7 @@ extension AppModel {
             } else if outcome.pausedRateLimited {
                 capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 if !outcome.segments.isEmpty {
-                    applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
+                    applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues)
                 }
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) enrichment batches (saved on disk). Resume whenever quota resets."
@@ -558,7 +567,7 @@ extension AppModel {
                 rateLimitPausedStage = .stage25Enrichment
             } else {
                 capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
-                applyStage25Enrichment(outcome.segments, to: job, preserveVerified: preserveVerified)
+                applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage25Enrichment)
                 job.staleStages = remainingStale
@@ -623,17 +632,19 @@ extension AppModel {
         }
     }
 
-    /// Aligns enriched Stage 2.5 STT segments to every `SubtitleCue` by timestamp and flags obvious
-    /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`.
-    func applyStage25Enrichment(_ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, preserveVerified: Bool) {
+    /// Gives every `SubtitleCue` the enriched segments of its own speech, by the rules of `attachStage15`, and flags obvious
+    /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`. A verified cue gets them too and stays verified.
+    func applyStage25Enrichment(
+        _ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, transcriptCues: [WorkerSubtitleCueSpan]? = nil
+    ) {
         let cues = fetchCues(for: job.uid)
         let mappings = job.mossSpeakerMappings
-        for cue in cues where !preserveVerified || !cue.isVerified {
-            let aligned = STTTimestampAligner.align(
-                cueStartMs: cue.startMs,
-                cueEndMs: cue.endMs,
-                segments: segments
-            )
+        let durationMs = job.durationSeconds > 0 ? Int((job.durationSeconds * 1_000.0).rounded()) : nil
+        let alignedByID = Stage15SubtitleWindowAligner.align(
+            cues: transcriptCues ?? transcriptCueSpans(of: cues), enriched: segments, mediaDurationMs: durationMs
+        )
+        for cue in cues {
+            let aligned = alignedByID[cue.uid.uuidString] ?? AlignedSTTContext()
             cue.sttOriginal = aligned.original
             cue.sttRomanized = aligned.romanized
             cue.sttEnglish = aligned.english
@@ -654,10 +665,7 @@ extension AppModel {
                 sttEnglish: aligned.english
             )
             var reasons = cue.flagReasons.filter { $0 != "STT Meaning Divergence" }
-            if diverged {
-                reasons.append("STT Meaning Divergence")
-                cue.isVerified = false
-            }
+            if diverged { reasons.append("STT Meaning Divergence") }
             cue.flagReasonsRaw = reasons.joined(separator: "|")
         }
         job.flaggedCount = cues.filter(\.isFlagged).count

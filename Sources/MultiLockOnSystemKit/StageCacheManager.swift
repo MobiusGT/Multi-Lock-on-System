@@ -776,7 +776,8 @@ public struct StageCacheManager: Sendable {
         _ segments: [CachedSTTSegment],
         fingerprint: String,
         jobUID: UUID,
-        speakerCentroids: [EpisodeSpeakerCentroid] = []
+        speakerCentroids: [EpisodeSpeakerCentroid] = [],
+        cueSpans: [WorkerSubtitleCueSpan]? = nil
     ) throws {
         let url = try artifact("stage15/stt.json", for: jobUID, create: true)
         try ProjectStorageLayout.checkDirectory(url.deletingLastPathComponent(), create: true)
@@ -788,6 +789,7 @@ public struct StageCacheManager: Sendable {
         record.runID = UUID()
         let data = try makeEncoder().encode(segments)
         try writeCentroids(speakerCentroids, jobUID: jobUID, record: record)
+        try writeCueSpans(cueSpans, jobUID: jobUID, runID: record.runID)
         try data.write(to: url, options: .atomic)
         var manifest = loadManifest(for: jobUID)
         manifest.setRecord(record)
@@ -798,6 +800,33 @@ public struct StageCacheManager: Sendable {
         let url = stage15STTURL(for: jobUID)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? makeDecoder().decode([CachedSTTSegment].self, from: data)
+    }
+
+    private static let cueSpansPath = "stage15/cue_spans.json"
+
+    /// The cues a transcript was made for. `runID` ties them to it, so an interrupted save never pairs them with another one.
+    private struct CueSpanArtifact: Codable {
+        let jobUID: UUID
+        let runID: UUID?
+        let cues: [WorkerSubtitleCueSpan]
+    }
+
+    private func writeCueSpans(_ cues: [WorkerSubtitleCueSpan]?, jobUID: UUID, runID: UUID?) throws {
+        let url = try artifact(Self.cueSpansPath, for: jobUID, create: true)
+        guard let cues else {
+            if unlink(url.path) != 0 && errno != ENOENT { throw CocoaError(.fileWriteNoPermission) }
+            return
+        }
+        try makeEncoder().encode(CueSpanArtifact(jobUID: jobUID, runID: runID, cues: cues)).write(to: url, options: .atomic)
+    }
+
+    /// Nil for a transcript of the whole audio and for one from before `20n-QA8`.
+    public func loadStage15CueSpans(jobUID: UUID) -> [WorkerSubtitleCueSpan]? {
+        guard let url = try? artifact(Self.cueSpansPath, for: jobUID), let data = try? Data(contentsOf: url),
+              let value = try? makeDecoder().decode(CueSpanArtifact.self, from: data), value.jobUID == jobUID, value.runID != nil,
+              value.runID == loadManifest(for: jobUID).record(for: .stage15AudioSTT)?.runID
+        else { return nil }
+        return value.cues
     }
 
     package static let centroidByteLimit = 8 * 1024 * 1024

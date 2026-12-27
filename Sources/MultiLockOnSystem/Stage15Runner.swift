@@ -51,6 +51,8 @@ struct Stage15RunRequest: Sendable {
     let stage15Fingerprint: String
     /// 20n-QA3: Subtitle cue spans used to build buffered `<= 26 s` transcription windows (empty falls back to full-audio STT).
     let subtitleCues: [WorkerSubtitleCueSpan]
+    /// Lets a per-cue engine keep the speech of cues that did not move since the stored transcript. False for a forced re-run.
+    let keepsUnchangedCues: Bool
     /// Optional scripted chunk responses used strictly in offline automated tests.
     let mockChunkResponses: [String]?
     let mockMossChunkResponses: [String]?
@@ -77,6 +79,7 @@ struct Stage15RunRequest: Sendable {
         cacheRootDirectory: URL,
         stage15Fingerprint: String,
         subtitleCues: [WorkerSubtitleCueSpan] = [],
+        keepsUnchangedCues: Bool = false,
         mockChunkResponses: [String]? = nil,
         mockMossChunkResponses: [String]? = nil,
         mockTieBreakerResponse: String? = nil
@@ -101,6 +104,7 @@ struct Stage15RunRequest: Sendable {
         self.cacheRootDirectory = cacheRootDirectory
         self.stage15Fingerprint = stage15Fingerprint
         self.subtitleCues = subtitleCues
+        self.keepsUnchangedCues = keepsUnchangedCues
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
@@ -127,6 +131,8 @@ struct Stage15RunOutcome: Sendable {
     var vocalIsolationApplied: Bool = false
     var vocalIsolationBackend: String = "none"
     var vocalIsolationWarning: String? = nil
+    /// The cues the segments belong to. Nil when the whole audio was transcribed.
+    var transcriptCues: [WorkerSubtitleCueSpan]? = nil
 }
 
 enum Stage15RunnerError: Error, LocalizedError, Sendable {
@@ -309,11 +315,12 @@ enum Stage15Runner {
                 segments = try await AppleSpeechAnalyzerRunner.transcribe(audioWavURL, locale: locale, progress: onProgress)
             }
             try Task.checkCancellation()
-            try cacheManager.saveStage15STT(segments, fingerprint: request.stage15Fingerprint, jobUID: request.jobUID)
+            let transcriptCues = request.subtitleCues.isEmpty ? nil : request.subtitleCues
+            try save(segments, request: request, cueSpans: transcriptCues, cache: cacheManager)
             let batchCount = max(1, windows.count)
             return Stage15RunOutcome(segments: segments, audioWavURL: audioWavURL, chunksProcessed: batchCount, totalBatches: batchCount,
                                      memoryReleased: true, pausedRateLimited: false, retryAfterSeconds: nil,
-                                     quotaScope: nil, usedCache: false, wasCancelled: false)
+                                     quotaScope: nil, usedCache: false, wasCancelled: false, transcriptCues: transcriptCues)
         }
         guard let launch = request.launchConfiguration else { throw Stage15RunnerError.workerEnvironmentUnavailable }
 
@@ -328,6 +335,8 @@ enum Stage15Runner {
         }
 
         let enableMossSecondPass = request.engines.stage15EnableMossSecondPass && !request.engines.usesNativeDiarization
+
+        let retimed = capabilities.requiresPerCueSlicing && !enableMossSecondPass ? retimedCues(of: request, cache: cacheManager) : nil
 
         var payload = WorkerStage15STTPayload(
             jobID: request.jobUID.uuidString,
@@ -369,6 +378,7 @@ enum Stage15Runner {
             tieBreakerBaseURL: enableMossSecondPass ? request.tieBreakerBaseURL : nil,
             vocalIsolationMode: request.engines.stage15VocalIsolationMode == .off ? nil : request.engines.stage15VocalIsolationMode.rawValue,
             subtitleCues: request.subtitleCues.isEmpty ? nil : request.subtitleCues,
+            transcribeCueIDs: retimed?.changes.changedCueIDs.sorted(),
             mockChunkResponses: request.mockChunkResponses,
             mockMossChunkResponses: request.mockMossChunkResponses,
             mockTieBreakerResponse: request.mockTieBreakerResponse
@@ -428,7 +438,7 @@ enum Stage15Runner {
         }
 
         var seen = Set<UUID>()
-        let cachedSegments: [CachedSTTSegment] = s15.segments.compactMap { seg in
+        let newSegments: [CachedSTTSegment] = s15.segments.compactMap { seg in
             guard let id = UUID(uuidString: seg.id), seen.insert(id).inserted else { return nil }
             return CachedSTTSegment(
                 id: id,
@@ -448,15 +458,13 @@ enum Stage15Runner {
             )
         }
 
+        // The cues that did not move keep the speech, and the IDs, they had.
+        let cachedSegments = retimed.map { $0.merging(newSegments) } ?? newSegments
+        let transcriptCues = retimed?.changes.updatedCues ?? (request.subtitleCues.isEmpty ? nil : request.subtitleCues)
         let centroids = s15.resolvedSpeakerCentroids
         let paused = s15.pausedRateLimited == true
         if !paused {
-            try cacheManager.saveStage15STT(
-                cachedSegments,
-                fingerprint: request.stage15Fingerprint,
-                jobUID: request.jobUID,
-                speakerCentroids: centroids
-            )
+            try save(cachedSegments, request: request, speakerCentroids: centroids, cueSpans: transcriptCues, cache: cacheManager)
             let stitchingNote = s15.speakerStitching.map { " · \($0.summaryText)" } ?? ""
             onProgress(
                 Stage15ProgressUpdate(
@@ -491,7 +499,41 @@ enum Stage15Runner {
             speakerCentroids: centroids,
             vocalIsolationApplied: s15.vocalIsolationApplied ?? false,
             vocalIsolationBackend: s15.vocalIsolationBackend ?? "none",
-            vocalIsolationWarning: s15.vocalIsolationWarning
+            vocalIsolationWarning: s15.vocalIsolationWarning,
+            transcriptCues: transcriptCues
         )
+    }
+
+    /// A stored transcript with the settings of now, whose cues are partly still where they were.
+    private nonisolated struct RetimedTranscript {
+        let changes: Stage15CueChanges
+        let segments: [CachedSTTSegment]
+
+        func merging(_ new: [CachedSTTSegment]) -> [CachedSTTSegment] {
+            let kept = Set(changes.updatedCues.compactMap(\.cueID)).subtracting(changes.changedCueIDs)
+            return (changes.renaming(segments).filter { kept.contains($0.cueID ?? "") }
+                + new.filter { changes.changedCueIDs.contains($0.cueID ?? "") })
+                .sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        }
+    }
+
+    private nonisolated static func retimedCues(of request: Stage15RunRequest, cache: StageCacheManager) -> RetimedTranscript? {
+        guard request.keepsUnchangedCues, let changes = cache.stage15TranscriptStatus(
+            jobUID: request.jobUID, fingerprint: request.stage15Fingerprint, cueSpans: request.subtitleCues
+        ).flatMap({ $0.hasOtherSettings ? nil : $0.changes }), !changes.isEmpty,
+            changes.changedCueIDs.count < changes.updatedCues.count, let segments = cache.loadStage15STT(jobUID: request.jobUID)
+        else { return nil }
+        return RetimedTranscript(changes: changes, segments: segments)
+    }
+
+    /// New times leave the fingerprints as they are, so what Stage 2.5 made of the old transcript is dropped here. Stage 2 stays.
+    private nonisolated static func save(
+        _ segments: [CachedSTTSegment], request: Stage15RunRequest, speakerCentroids: [EpisodeSpeakerCentroid] = [],
+        cueSpans: [WorkerSubtitleCueSpan]?, cache: StageCacheManager
+    ) throws {
+        try cache.saveStage15STT(
+            segments, fingerprint: request.stage15Fingerprint, jobUID: request.jobUID, speakerCentroids: speakerCentroids, cueSpans: cueSpans
+        )
+        try cache.invalidateFrom(.stage25Enrichment, jobUID: request.jobUID)
     }
 }

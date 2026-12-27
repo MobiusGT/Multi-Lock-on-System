@@ -38,7 +38,7 @@ struct MossSecondPassTests {
         #expect(legacySTT.speakerLabel == nil)
         #expect(legacySTT.reconciliationSource == nil)
 
-        // Enriched MOSS-reconciled segment propagates through STTTimestampAligner and OriginalCCReferenceHelper
+        // Enriched MOSS-reconciled segment propagates through Stage15SubtitleWindowAligner and OriginalCCReferenceHelper
         let enriched = CachedEnrichedSTTSegment(
             startMs: 950,
             endMs: 3100,
@@ -53,7 +53,7 @@ struct MossSecondPassTests {
             reconciliationNote: "MOSS preferred (glossary:ヴェーダ)"
         )
 
-        let aligned = STTTimestampAligner.align(cueStartMs: 1000, cueEndMs: 3000, segments: [enriched])
+        let aligned = (Stage15SubtitleWindowAligner.align(cues: [.init(cueID: "cue", startMs: 1000, endMs: 3000)], enriched: [enriched])["cue"] ?? AlignedSTTContext())
         #expect(aligned.speakerLabel == "S01")
         #expect(aligned.reconciliationSource == "moss")
         #expect(aligned.primaryDialogueText == "ベーダーに繋げ！")

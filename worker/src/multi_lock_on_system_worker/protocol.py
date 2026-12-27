@@ -102,7 +102,8 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             raise ProtocolError("invalid_stt", "Expected a Stage 1.5 payload object.")
         if payload.get("prompt") is not None and not isinstance(payload["prompt"], str):
             raise ProtocolError("invalid_stt", "Transcription prompt must be a string.")
-        for key in ("sttExplicitLanguageCodes", "sttLanguageHints", "sttExtraVocabularyTerms", "sttCustomVocabulary"):
+        for key in ("sttExplicitLanguageCodes", "sttLanguageHints", "sttExtraVocabularyTerms", "sttCustomVocabulary",
+                    "transcribeCueIDs"):
             values = payload.get(key)
             if values is not None and (not isinstance(values, list) or not all(isinstance(v, str) for v in values)):
                 raise ProtocolError("invalid_stt", f"{key} must be a list of strings.")

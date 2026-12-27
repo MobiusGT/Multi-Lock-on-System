@@ -306,6 +306,8 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
     public var vocalIsolationMode: String?
     /// 20n-QA3: Optional subtitle cue spans for subtitle-windowed Stage 1.5 transcription (`<= 26 s` windows).
     public var subtitleCues: [WorkerSubtitleCueSpan]?
+    /// The cues of `subtitleCues` to transcribe after retiming, for per-cue engines. Nil transcribes all of them.
+    public var transcribeCueIDs: [String]?
     /// Optional local mock chunk payloads used strictly in offline automated unit/self tests.
     public var mockChunkResponses: [String]?
     public var mockMossChunkResponses: [String]?
@@ -352,6 +354,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerBaseURL: String? = nil,
         vocalIsolationMode: String? = nil,
         subtitleCues: [WorkerSubtitleCueSpan]? = nil,
+        transcribeCueIDs: [String]? = nil,
         mockChunkResponses: [String]? = nil,
         mockMossChunkResponses: [String]? = nil,
         mockTieBreakerResponse: String? = nil
@@ -396,6 +399,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         self.tieBreakerBaseURL = tieBreakerBaseURL
         self.vocalIsolationMode = vocalIsolationMode
         self.subtitleCues = subtitleCues
+        self.transcribeCueIDs = transcribeCueIDs
         self.mockChunkResponses = mockChunkResponses
         self.mockMossChunkResponses = mockMossChunkResponses
         self.mockTieBreakerResponse = mockTieBreakerResponse
@@ -432,6 +436,7 @@ public struct WorkerStage15STTPayload: Equatable, Codable, Sendable {
         tieBreakerBaseURL = try c.decodeIfPresent(String.self, forKey: .tieBreakerBaseURL)
         vocalIsolationMode = try c.decodeIfPresent(String.self, forKey: .vocalIsolationMode)
         subtitleCues = try c.decodeIfPresent([WorkerSubtitleCueSpan].self, forKey: .subtitleCues)
+        transcribeCueIDs = try c.decodeIfPresent([String].self, forKey: .transcribeCueIDs)
         mockChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockChunkResponses)
         mockMossChunkResponses = try c.decodeIfPresent([String].self, forKey: .mockMossChunkResponses)
         mockTieBreakerResponse = try c.decodeIfPresent(String.self, forKey: .mockTieBreakerResponse)
