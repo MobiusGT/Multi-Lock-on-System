@@ -207,7 +207,8 @@ struct LiveQA4Tests {
 
         let alignedLine = try #require(model.karaokeDocument?.lines.first)
         #expect(alignedLine.timingSource == .aligned)
-        #expect(alignedLine.startMs == 10_200 && alignedLine.endMs == 11_800)
+        // 20n-QA5 (S-161): Linked lines preserve their cue's exact bounds and carry leading silence in `leadCs`.
+        #expect(alignedLine.startMs == 10_000 && alignedLine.endMs == 12_000 && alignedLine.effectiveLeadCs == 20)
         #expect(alignedLine.syllables.map(\.durationCs) == [12, 14, 118, 16])
 
         // 3. Applying a curated preset/animation preserves exact non-uniform durations untouched

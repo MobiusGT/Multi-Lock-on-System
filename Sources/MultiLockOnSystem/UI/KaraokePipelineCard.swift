@@ -87,6 +87,17 @@ struct KaraokePipelineCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: Space.sm)
+                    if item.stepTitle == KaraokeModelStep.forcedAlignment.title,
+                       !readiness.availableAlternativeAligners.isEmpty {
+                        ForEach(readiness.availableAlternativeAligners) { alt in
+                            Button("Use \(alt.title)") {
+                                update("Syllable Aligner") { $0.aligner = alt }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Switch Syllable Aligner to \(alt.title), which is already installed on this Mac")
+                        }
+                    }
                     if let repoID = item.repoID, let spec = model.modelCache.spec(forRepoID: repoID) {
                         let isDownloading = model.modelCache.downloadingModelID == spec.id
                         Button(isDownloading ? "Downloading…" : "Download") {

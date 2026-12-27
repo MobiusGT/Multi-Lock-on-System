@@ -138,7 +138,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
             repoID: String,
             fallbackName: String,
             step: KaraokeModelStep,
-            impact: String
+            impact: String,
+            isBlocking: Bool
         ) -> (KaraokePipelineStepStatus, KaraokePipelineMissingItem?) {
             let (spec, status) = lookup(repoID)
             let name = spec?.displayName ?? fallbackName
@@ -158,7 +159,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
                 impact: impact,
                 requiresWorkerExtra: nil,
                 requiresFFmpeg: false,
-                scrollTarget: spec?.id ?? step.sectionID
+                scrollTarget: spec?.id ?? step.sectionID,
+                isBlocking: isBlocking
             )
             return (isIncomplete ? .incomplete(badgeText) : .missing(badgeText), item)
         }
@@ -171,7 +173,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
                 repoID: repo,
                 fallbackName: vocalIsolation.title,
                 step: .vocalSeparation,
-                impact: "Vocal Isolation cannot run without \(vocalIsolation.title); switch to Off / Raw Mix or download it first."
+                impact: "Vocal Isolation cannot run without \(vocalIsolation.title); alignment falls back to the raw mix until you download it.",
+                isBlocking: false
             )
             vocalStatus = status
             if let item { missing.append(item) }
@@ -185,7 +188,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
                 repoID: dereverb.rawValue,
                 fallbackName: dereverb.title,
                 step: .dereverb,
-                impact: "Vocal De-Reverb cannot run without \(dereverb.title); turn off De-Reverb or download it first."
+                impact: "Vocal De-Reverb cannot run without \(dereverb.title); alignment falls back to the raw mix until you download it.",
+                isBlocking: false
             )
             dereverbStatus = status
             if let item { missing.append(item) }
@@ -198,9 +202,24 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
             repoID: aligner.rawValue,
             fallbackName: alignerName,
             step: .forcedAlignment,
-            impact: "Syllable forced alignment cannot run without \(alignerName); Auto-Time Syllables cannot time lyrics."
+            impact: "Syllable forced alignment cannot run without \(alignerName); Auto-Time Syllables cannot time lyrics.",
+            isBlocking: true
         )
         if let alignerItem { missing.append(alignerItem) }
+
+        // 20n-QA5 (S-161): If the chosen aligner is missing, check whether another aligner is already verified
+        // on disk so the UI can offer it explicitly without ever switching silently.
+        let alternativeAligners: [KaraokeAlignerModel]
+        if alignerStatus.isReady {
+            alternativeAligners = []
+        } else {
+            alternativeAligners = KaraokeAlignerModel.allCases.filter { candidate in
+                guard candidate != aligner else { return false }
+                let (spec, status) = lookup(candidate.rawValue)
+                let isDownloading = spec != nil && spec?.id == downloadingModelID
+                return status?.presence == .verified && !isDownloading
+            }
+        }
 
         var runtimeMissing: [KaraokePipelineMissingItem] = []
         if !hasWorkerVenv || !installedExtras.contains(.audio) {
@@ -215,7 +234,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
                     impact: "Forced alignment and MLX vocal separation require the Python worker with the Audio extra installed.",
                     requiresWorkerExtra: .audio,
                     requiresFFmpeg: false,
-                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID
+                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID,
+                    isBlocking: true
                 )
             )
         }
@@ -231,7 +251,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
                     impact: "FFmpeg is required to extract audio clips from video files when no cached WAV exists.",
                     requiresWorkerExtra: nil,
                     requiresFFmpeg: true,
-                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID
+                    scrollTarget: LocalModelRole.karaokeAndVocalAudio.sectionID,
+                    isBlocking: true
                 )
             )
         }
@@ -246,7 +267,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
             dereverb: dereverbStatus,
             aligner: alignerStatus,
             runtime: runtimeStatus,
-            missingItems: missing
+            missingItems: missing,
+            availableAlternativeAligners: alternativeAligners
         )
     }
 }
@@ -285,6 +307,9 @@ public struct KaraokePipelineMissingItem: Equatable, Identifiable, Sendable {
     public var requiresWorkerExtra: WorkerExtra?
     public var requiresFFmpeg: Bool
     public var scrollTarget: String
+    /// True for aligner, Python worker runtime, or FFmpeg (blocks alignment); false for optional vocal
+    /// separation / de-reverb models (alignment falls back to raw mix with a warning).
+    public var isBlocking: Bool
 
     public init(
         id: String,
@@ -296,7 +321,8 @@ public struct KaraokePipelineMissingItem: Equatable, Identifiable, Sendable {
         impact: String,
         requiresWorkerExtra: WorkerExtra? = nil,
         requiresFFmpeg: Bool = false,
-        scrollTarget: String
+        scrollTarget: String,
+        isBlocking: Bool = true
     ) {
         self.id = id
         self.stepTitle = stepTitle
@@ -308,6 +334,7 @@ public struct KaraokePipelineMissingItem: Equatable, Identifiable, Sendable {
         self.requiresWorkerExtra = requiresWorkerExtra
         self.requiresFFmpeg = requiresFFmpeg
         self.scrollTarget = scrollTarget
+        self.isBlocking = isBlocking
     }
 }
 
@@ -318,9 +345,34 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
     public var aligner: KaraokePipelineStepStatus
     public var runtime: KaraokePipelineStepStatus
     public var missingItems: [KaraokePipelineMissingItem]
+    /// Other aligners that are already downloaded and verified on disk when the chosen aligner is missing.
+    public var availableAlternativeAligners: [KaraokeAlignerModel]
+
+    public init(
+        vocalIsolation: KaraokePipelineStepStatus,
+        dereverb: KaraokePipelineStepStatus,
+        aligner: KaraokePipelineStepStatus,
+        runtime: KaraokePipelineStepStatus,
+        missingItems: [KaraokePipelineMissingItem],
+        availableAlternativeAligners: [KaraokeAlignerModel] = []
+    ) {
+        self.vocalIsolation = vocalIsolation
+        self.dereverb = dereverb
+        self.aligner = aligner
+        self.runtime = runtime
+        self.missingItems = missingItems
+        self.availableAlternativeAligners = availableAlternativeAligners
+    }
 
     public var isReady: Bool { missingItems.isEmpty }
     public var missingModels: [KaraokePipelineMissingItem] { missingItems.filter { $0.repoID != nil } }
+    /// Missing requirements that truly prevent forced alignment (aligner, worker runtime, required FFmpeg).
+    public var blockingItems: [KaraokePipelineMissingItem] { missingItems.filter(\.isBlocking) }
+    /// Missing optional preprocessing models (vocal separator or de-reverb) that downgrade cleanly to raw mix.
+    public var fallbackItems: [KaraokePipelineMissingItem] { missingItems.filter { !$0.isBlocking } }
+    /// True whenever the aligner and runtime can run, even if vocal separation or de-reverb falls back to raw mix.
+    public var canAlign: Bool { blockingItems.isEmpty }
+    public var fallsBackToRawMix: Bool { canAlign && !fallbackItems.isEmpty }
 
     public var summaryHeadline: String {
         let count = missingItems.count
@@ -330,11 +382,38 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
             : "\(count) Karaoke Pipeline components are missing"
     }
 
-    /// Plain-text error explanation when Auto-Time Syllables cannot run due to missing models or tools.
+    /// Warning naming the missing separator / de-reverb model(s) when alignment runs on the raw mix instead.
+    public var rawMixFallbackWarning: String? {
+        guard !fallbackItems.isEmpty else { return nil }
+        let names = fallbackItems.map { item -> String in
+            if let repo = item.repoID, !repo.isEmpty {
+                return "\(item.name) (\(repo))"
+            }
+            return item.name
+        }.joined(separator: ", ")
+        let verb = fallbackItems.count == 1 ? "is" : "are"
+        return "\(names) \(verb) not installed on this Mac; syllables were aligned on the raw mix instead."
+    }
+
+    /// Returns a pipeline downgraded to raw mix when a chosen separator or de-reverb model is missing.
+    public func effectivePipeline(from pipeline: KaraokePipelineConfiguration) -> KaraokePipelineConfiguration {
+        guard !fallbackItems.isEmpty else { return pipeline }
+        var effective = pipeline
+        effective.vocalIsolation = .rawMix
+        effective.dereverb = nil
+        effective.comparesRawAndDry = false
+        return effective
+    }
+
+    /// Plain-text error explanation when Auto-Time Syllables is blocked by a missing aligner, worker runtime, or FFmpeg.
+    /// Returns `nil` when only an optional vocal separator or de-reverb model is missing (which falls back to raw mix).
     public var blockingErrorDescription: String? {
-        guard !missingItems.isEmpty else { return nil }
-        let names = missingItems.map(\.name).joined(separator: ", ")
-        let firstImpact = missingItems[0].impact
+        guard !blockingItems.isEmpty else { return nil }
+        let names = blockingItems.map(\.name).joined(separator: ", ")
+        let firstImpact = blockingItems[0].impact
+        if !aligner.isReady, let alt = availableAlternativeAligners.first {
+            return "Missing Karaoke Pipeline requirement(s): \(names). \(alt.title) is installed on this Mac — switch to it or download the missing aligner in Settings → Dependencies → Karaoke Models."
+        }
         return "Missing Karaoke Pipeline requirement(s): \(names). \(firstImpact) Download or install them in Settings → Dependencies → Karaoke Models."
     }
 }

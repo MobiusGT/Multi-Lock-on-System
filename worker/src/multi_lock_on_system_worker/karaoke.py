@@ -423,10 +423,12 @@ def _time_lines(
     previous = 0
     for i in selected:
         start, end, source, score = timed[i]
-        start = max(start, previous)
-        end = max(end, start + MIN_LINE_MS)
-        timed[i] = (start, end, source, score)
-        previous = end
+        # 20n-QA5 (S-161): Keep cue-linked (`provided`) line bounds exact instead of shifting them.
+        if source != "provided":
+            start = max(start, previous)
+            end = max(end, start + MIN_LINE_MS)
+            timed[i] = (start, end, source, score)
+        previous = max(previous, end)
     return timed
 
 
@@ -1436,9 +1438,19 @@ def run_align_karaoke_syllables(
                     ),
                 )
             except VocalIsolationError as exc:
-                raise KaraokeError(str(exc)) from exc
-            dry_stem_path = dry_res.output_wav_path
-            warnings.extend(dry_res.warnings)
+                msg = str(exc)
+                # 20n-QA5 (S-161): Missing vocal separator or de-reverb model degrades to raw mix with a clear warning.
+                if "is not on this Mac" in msg or "SubRoformer.wav was not found" in msg:
+                    missing_models = [m for m in (vocal_model, dereverb_model) if m and m in msg]
+                    named = ", ".join(missing_models) if missing_models else (dereverb_model or vocal_model)
+                    warnings.append(f"{named} is not installed on this Mac; syllables were aligned on the raw mix instead.")
+                    dry_stem_path = None
+                    compare_raw_and_dry = False
+                else:
+                    raise KaraokeError(msg) from exc
+            else:
+                dry_stem_path = dry_res.output_wav_path
+                warnings.extend(dry_res.warnings)
 
         # Phase C: Load SINGLE forced aligner (never loaded twice for compareRawAndDry).
         if on_progress is not None:

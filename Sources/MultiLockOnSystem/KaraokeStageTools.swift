@@ -225,17 +225,22 @@ private struct KaraokeSyllableCells: View {
         let durationCs: Int
     }
 
-    private var cells: [Cell] {
-        var ms = line.startMs
-        return line.syllables.enumerated().map { place, syllable in
-            defer { ms += syllable.durationCs * 10 }
+    private var cells: (leadMs: Int, items: [Cell]) {
+        let resolved = KaraokeEngine.resolvedTiming(for: line)
+        let leadMs = resolved.leadCs * 10
+        var ms = line.startMs + leadMs
+        let items = line.syllables.enumerated().compactMap { place, syllable -> Cell? in
+            let durationCs = resolved.durations[place]
+            guard syllable.moraCount > 0 || durationCs > 0 else { return nil }
+            defer { ms += durationCs * 10 }
             let romaji = syllable.romaji.trimmingCharacters(in: .whitespaces)
-            return Cell(id: place, text: romaji.isEmpty ? syllable.text : romaji, startMs: ms, durationCs: syllable.durationCs)
+            return Cell(id: place, text: romaji.isEmpty ? syllable.text : romaji, startMs: ms, durationCs: durationCs)
         }
+        return (leadMs, items)
     }
 
     var body: some View {
-        let cells = cells, totalMs = max(1, cells.reduce(0) { $0 + $1.durationCs } * 10)
+        let computed = cells, cells = computed.items, totalMs = max(1, cells.reduce(0) { $0 + $1.durationCs } * 10)
         WeightedRow(spacing: 1) {
             ForEach(cells) { cell in
                 Button { seek(cell.startMs) } label: {
@@ -253,7 +258,7 @@ private struct KaraokeSyllableCells: View {
                 .help("\(cell.text), \(cell.durationCs * 10) ms. Click to go there on the video")
             }
         }
-        .overlay { KaraokeSyllablePlayhead(startMs: line.startMs, durationMs: totalMs, clock: clock) }
+        .overlay { KaraokeSyllablePlayhead(startMs: line.startMs + computed.leadMs, durationMs: totalMs, clock: clock) }
         .clipShape(RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: Radius.xs, style: .continuous).strokeBorder(Surface.hairline) }
         .frame(maxWidth: .infinity)

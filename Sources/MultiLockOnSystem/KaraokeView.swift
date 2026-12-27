@@ -760,15 +760,24 @@ struct KaraokePage: View {
 
                 excludedLines(document)
 
+                let linkStates = model.karaokeLineLinkStates(for: document)
                 LazyVStack(alignment: .leading, spacing: Space.sm) {
                     ForEach(document.lines) { line in
+                        let linkState = linkStates[line.index]
+                        let isLinked = linkState?.isLinked == true
+                        let canFit = AppModel.karaokeVocalSpan(of: line) != nil
                         KaraokeLineRow(
                             line: line,
                             isSelected: model.karaokeSelectedLineIndex == line.index,
                             hasVideo: hasPreviewVideo,
+                            showsFitToVocals: isLinked || canFit,
+                            canFitToVocals: canFit,
+                            isTimingLocked: linkState?.isTimingLocked == true,
+                            isBusy: model.karaokeIsAligning || model.subReviewTools.activity != nil,
                             focus: $focusedField,
                             onSelect: { model.selectKaraokeLine(line.index) },
                             onPreview: { model.previewKaraokeLine(line.index) },
+                            onFitToVocals: { model.fitKaraokeLineToVocals(line.index, undoManager: undoManager) },
                             onCommitTranslation: { model.updateKaraokeLineTranslation(line.index, text: $0, undoManager: undoManager) },
                             onCommitStart: { model.updateKaraokeLineTiming(line.index, startMs: $0, undoManager: undoManager) },
                             onCommitEnd: { model.updateKaraokeLineTiming(line.index, endMs: $0, undoManager: undoManager) },
@@ -844,8 +853,14 @@ struct KaraokePage: View {
         }
     }
 
+    private var offeredAlternativeAligners: [KaraokeAlignerModel] {
+        let readiness = model.karaokePipelineReadiness(requiresFFmpeg: false)
+        return readiness.aligner.isReady ? [] : readiness.availableAlternativeAligners
+    }
+
     private func warningRow(_ warning: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+        let alternatives = warning.contains("Missing Karaoke Pipeline requirement") ? offeredAlternativeAligners : []
+        return HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(Surface.warning)
                 .accessibilityHidden(true)
@@ -853,11 +868,20 @@ struct KaraokePage: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            ForEach(alternatives) { alt in
+                Button("Switch to \(alt.title)") {
+                    model.switchKaraokeAligner(to: alt, undoManager: undoManager)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .help("Use the installed \(alt.title) aligner instead (undo with ⌘Z)")
+            }
         }
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.sm)
         .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: alternatives.isEmpty ? .combine : .contain)
         .accessibilityLabel("Warning: \(warning)")
     }
 
@@ -889,7 +913,8 @@ struct KaraokePage: View {
     // MARK: - Helpers
 
     private func statusStrip(message: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {
-        HStack(spacing: Space.sm) {
+        let alternatives = (isError && message.contains("Missing Karaoke Pipeline requirement")) ? offeredAlternativeAligners : []
+        return HStack(spacing: Space.sm) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .foregroundStyle(isError ? Surface.danger : Surface.success)
                 .accessibilityHidden(true)
@@ -898,6 +923,15 @@ struct KaraokePage: View {
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer()
+            ForEach(alternatives) { alt in
+                Button("Switch to \(alt.title)") {
+                    model.switchKaraokeAligner(to: alt, undoManager: undoManager)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .help("Use the installed \(alt.title) aligner instead (undo with ⌘Z)")
+            }
             Button("Dismiss", action: onDismiss)
                 .buttonStyle(.borderless)
                 .controlSize(.small)
@@ -1211,9 +1245,14 @@ private struct KaraokeLineRow: View {
     let line: KaraokeLine
     let isSelected: Bool
     let hasVideo: Bool
+    let showsFitToVocals: Bool
+    let canFitToVocals: Bool
+    let isTimingLocked: Bool
+    let isBusy: Bool
     let focus: FocusState<KaraokeField?>.Binding
     let onSelect: () -> Void
     let onPreview: () -> Void
+    let onFitToVocals: () -> Void
     let onCommitTranslation: (String) -> Void
     let onCommitStart: (Int) -> Void
     let onCommitEnd: (Int) -> Void
@@ -1345,7 +1384,28 @@ private struct KaraokeLineRow: View {
             Text("\(max(0, line.endMs - line.startMs)) ms")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+            if line.effectiveLeadCs > 0 {
+                Text("lead \(line.effectiveLeadCs * 10) ms")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help("Silence before the first syllable inside this cue")
+            }
             Spacer(minLength: Space.sm)
+            if showsFitToVocals {
+                Button("Fit Line to Vocals", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
+                    onFitToVocals()
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(!canFitToVocals || isTimingLocked || isBusy)
+                .help(
+                    isTimingLocked
+                        ? "Timing is locked for this line in Sub Review"
+                        : canFitToVocals
+                            ? "Move this line's start and end to its sung part (undo with ⌘Z)"
+                            : "This line already matches its sung part"
+                )
+            }
             Button("−50 ms") { onNudge(-50) }
                 .controlSize(.small)
                 .help("Move this line 50 ms earlier")

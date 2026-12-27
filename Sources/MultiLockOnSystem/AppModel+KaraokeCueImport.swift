@@ -76,6 +76,54 @@ extension KaraokeCueLine {
 extension AppModel {
     var karaokeCues: KaraokeCueShelf { subReviewTools.songs.cues }
 
+    /// Clears the cue shelf when switching to another episode so async restore and cue scanning never race.
+    func resetKaraokeCues(for episode: UUID?) {
+        let shelf = karaokeCues
+        if shelf.episode != episode {
+            (shelf.blocks, shelf.imported, shelf.chosenID, shelf.episode) = ([], nil, nil, episode)
+        }
+    }
+
+    /// Restores the cue-row link from a saved `ZGMFXKaraokeState` (or rebuilds it from detected episode blocks
+    /// when opening an older saved state that has no `cueLinks`).
+    func restoreKaraokeCueLinks(from state: ZGMFXKaraokeState) {
+        let shelf = karaokeCues
+        shelf.episode = karaokeJobUID
+        if let links = state.cueLinks, !links.isEmpty {
+            let matched = shelf.blocks.first { block in
+                !Set(block.rows.flatMap(\.cues)).isDisjoint(with: Set(links.flatMap(\.cues)))
+            }
+            shelf.imported = KaraokeCueBlock(
+                links: links,
+                section: matched?.section ?? .none,
+                title: matched?.title ?? "Imported Cues"
+            )
+        } else if !state.rawLyrics.isEmpty, !shelf.blocks.isEmpty {
+            shelf.imported = KaraokeCueImport.bestMatchingBlock(forLyrics: state.rawLyrics, in: shelf.blocks)
+        } else {
+            shelf.imported = nil
+        }
+    }
+
+    /// Persisted link payload for `ZGMFXKaraokeState`, refreshed with current cue times from Sub Review.
+    func currentKaraokeCueLinks() -> [KaraokeCueLink]? {
+        guard let imported = karaokeCues.imported, !imported.rows.isEmpty else { return nil }
+        return refreshedKaraokeCueBlock(imported).cueLinks
+    }
+
+    /// Reads current `startMs`/`endMs` from live Sub Review cues so later timing edits always count.
+    func refreshedKaraokeCueBlock(_ block: KaraokeCueBlock) -> KaraokeCueBlock {
+        var updated = block
+        for idx in updated.rows.indices {
+            let live = updated.rows[idx].cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+            if let start = live.map(\.startMs).min(), let end = live.map(\.endMs).max(), end > start {
+                updated.rows[idx].startMs = start
+                updated.rows[idx].endMs = end
+            }
+        }
+        return updated
+    }
+
     /// Finds the songs of the episode on the Karaoke page.
     func readKaraokeCues() async {
         let shelf = karaokeCues
@@ -86,8 +134,19 @@ extension AppModel {
         let blocks = await Self.karaokeBlocks(in: lines, spans: spans)
         guard !Task.isCancelled, karaokeJobUID == episode else { return }
         if shelf.blocks != blocks { shelf.blocks = blocks }
-        // Lyrics that were imported before a relaunch still belong to their lines.
-        if shelf.imported == nil, !karaokeLyricsText.isEmpty { shelf.imported = blocks.first { $0.lyrics == karaokeLyricsText } }
+        if let current = shelf.imported {
+            // Enrich a link restored from `ZGMFXKaraokeState.cueLinks` with the song's section/title once blocks load.
+            if current.section == .none,
+               let matched = blocks.first(where: { !Set($0.rows.flatMap(\.cues)).isDisjoint(with: Set(current.rows.flatMap(\.cues))) }) {
+                var enriched = current
+                enriched.section = matched.section
+                enriched.title = matched.title
+                shelf.imported = enriched
+            }
+        } else if !karaokeLyricsText.isEmpty {
+            // Older saved states without persisted `cueLinks` rebuild their link using the same resilient matcher.
+            shelf.imported = KaraokeCueImport.bestMatchingBlock(forLyrics: karaokeLyricsText, in: blocks)
+        }
     }
 
     @concurrent
@@ -98,10 +157,11 @@ extension AppModel {
     /// Puts the lines of a song into the lyrics, its translation beside them and its time into the song span, all in one `⌘Z` step.
     func importKaraokeCues(_ block: KaraokeCueBlock, undoManager: UndoManager?) {
         guard !karaokeIsAligning else { return }
-        let sheet = KaraokeLyricSheet(lyrics: block.lyrics, translation: block.translations, startMs: block.startMs, endMs: block.endMs, imported: block)
+        let live = refreshedKaraokeCueBlock(block)
+        let sheet = KaraokeLyricSheet(lyrics: live.lyrics, translation: live.translations, startMs: live.startMs, endMs: live.endMs, imported: live)
         install(sheet, undoManager: undoManager)
         karaokeErrorMessage = nil
-        karaokeStatusMessage = "Imported \(block.rows.count) \(block.rows.count == 1 ? "line" : "lines") of \(block.title) from \(block.lane.title). Click Align & Synthesize to time them."
+        karaokeStatusMessage = "Imported \(live.rows.count) \(live.rows.count == 1 ? "line" : "lines") of \(live.title) from \(live.lane.title). Click Align & Synthesize to time them."
     }
 
     private func install(_ sheet: KaraokeLyricSheet, undoManager: UndoManager?) {
@@ -124,29 +184,155 @@ extension AppModel {
         undoManager?.setActionName("Import Karaoke Cues")
     }
 
-    /// The lyrics for the worker. Those that came from a line of the episode have its time.
+    /// The lyrics for the worker. Those that came from a line of the episode have its current live cue times.
     func linkedKaraokeLyrics() -> (inputs: [WorkerKaraokeLyricInput], rows: [Int: KaraokeCueBlock.Row]) {
         var inputs = Self.karaokeLyricInputs(lyrics: karaokeLyricsText, translations: karaokeTranslationText)
-        guard let block = karaokeCues.imported else { return (inputs, [:]) }
-        let rows = KaraokeCueImport.link(&inputs, to: block)
+        guard !inputs.isEmpty else { return (inputs, [:]) }
+        let block: KaraokeCueBlock? = {
+            if let imported = karaokeCues.imported { return imported }
+            let candidateBlocks: [KaraokeCueBlock]
+            if !karaokeCues.blocks.isEmpty {
+                candidateBlocks = karaokeCues.blocks
+            } else if let episode = karaokeJobUID {
+                let lines = fetchCues(for: episode).filter { !$0.isNoise }.map(KaraokeCueLine.init)
+                let spans = karaokeSongChapterPresets.filter { $0.endMs > $0.startMs }.map {
+                    (section: $0.kind == .opening ? SongSection.op : .ed, range: $0.startMs...$0.endMs)
+                }
+                candidateBlocks = KaraokeCueImport.blocks(in: lines, spans: spans)
+            } else {
+                candidateBlocks = []
+            }
+            guard let rebuilt = KaraokeCueImport.bestMatchingBlock(forLyrics: karaokeLyricsText, in: candidateBlocks) else {
+                return nil
+            }
+            karaokeCues.imported = rebuilt
+            return rebuilt
+        }()
+        guard let block else { return (inputs, [:]) }
+        let liveBlock = refreshedKaraokeCueBlock(block)
+        let rows = KaraokeCueImport.link(&inputs, to: liveBlock)
         return (inputs, rows)
+    }
+
+    /// Linked episode cue row for one synthesized `KaraokeLine`, or nil if unlinked or text diverged after synthesis.
+    func linkedKaraokeRow(for line: KaraokeLine) -> KaraokeCueBlock.Row? {
+        let (inputs, rows) = linkedKaraokeLyrics()
+        guard let row = rows[line.sourceIndex], inputs.indices.contains(line.sourceIndex), inputs[line.sourceIndex].text == line.text else {
+            return nil
+        }
+        return row
+    }
+
+    /// Live non-noise episode cues linked to `line`.
+    func linkedKaraokeCues(for line: KaraokeLine) -> [SubtitleCue] {
+        guard let row = linkedKaraokeRow(for: line) else { return [] }
+        return row.cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+    }
+
+    /// Precomputes linked and timing-locked status for every line in `document` in a single pass
+    /// so `KaraokeView`'s `ForEach` never repeats cue matching per row.
+    func karaokeLineLinkStates(for document: KaraokeDocument) -> [Int: (isLinked: Bool, isTimingLocked: Bool)] {
+        let (inputs, rows) = linkedKaraokeLyrics()
+        guard !rows.isEmpty else { return [:] }
+        var states: [Int: (isLinked: Bool, isTimingLocked: Bool)] = [:]
+        for line in document.lines {
+            guard let row = rows[line.sourceIndex],
+                  inputs.indices.contains(line.sourceIndex),
+                  inputs[line.sourceIndex].text == line.text
+            else { continue }
+            let cues = row.cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+            let locked = cues.contains { $0.cueLocks.isTimingLocked }
+            states[line.index] = (isLinked: true, isTimingLocked: locked)
+        }
+        return states
+    }
+
+    func isKaraokeLineLinked(_ index: Int) -> Bool {
+        guard let line = karaokeLine(withIndex: index) else { return false }
+        return linkedKaraokeRow(for: line) != nil
+    }
+
+    func isKaraokeLineTimingLocked(_ index: Int) -> Bool {
+        guard let line = karaokeLine(withIndex: index) else { return false }
+        return linkedKaraokeCues(for: line).contains { $0.cueLocks.isTimingLocked }
+    }
+
+    /// Returns the sung bounds `(startMs, endMs)` strictly inside `line` when lead or tail silence can be trimmed,
+    /// or nil when the line has no timed syllables or already fits its sung part tightly.
+    nonisolated static func karaokeVocalSpan(of line: KaraokeLine) -> (startMs: Int, endMs: Int)? {
+        let resolved = KaraokeEngine.resolvedTiming(for: line)
+        let sungCs = resolved.durations.reduce(0, +)
+        guard sungCs > 0 else { return nil }
+        let startMs = line.startMs + resolved.leadCs * 10
+        let endMs = min(line.endMs, max(startMs + 10, startMs + sungCs * 10))
+        guard endMs > startMs else { return nil }
+        guard resolved.leadCs > 0 || abs(line.endMs - endMs) >= 10 || abs(line.startMs - startMs) >= 10 else {
+            return nil
+        }
+        return (startMs, endMs)
+    }
+
+    /// 20n-QA5 (S-161): The only action that moves a linked line's start and end to its sung part.
+    /// Updates the karaoke line and any linked episode cues together in one `⌘Z` step; never mutates a line
+    /// whose linked cue has locked timing.
+    @discardableResult
+    func fitKaraokeLineToVocals(_ index: Int, undoManager: UndoManager?) -> Bool {
+        guard !karaokeIsAligning, subReviewTools.activity == nil else { return false }
+        guard let line = karaokeLine(withIndex: index),
+              let span = Self.karaokeVocalSpan(of: line)
+        else { return false }
+        let cues = linkedKaraokeCues(for: line)
+        let lockedCount = cues.count { $0.cueLocks.isTimingLocked }
+        if lockedCount > 0 {
+            lastBatchSkippedLockedCount = lockedCount
+            karaokeStatusMessage = "Timing is locked for this line in Sub Review."
+            return false
+        }
+
+        let resolved = KaraokeEngine.resolvedTiming(for: line)
+        var updated = line
+        updated.startMs = span.startMs
+        updated.endMs = span.endMs
+        updated.leadCs = nil
+        for k in updated.syllables.indices {
+            updated.syllables[k].durationCs = resolved.durations[k]
+        }
+
+        let actionName = "Fit Line to Vocals"
+        let needsGroup = undoManager.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+        if needsGroup { undoManager?.beginUndoGrouping() }
+
+        if !cues.isEmpty {
+            let cueIDs = Set(cues.map(\.uid))
+            let timeline = cues.first.map { episodeFrames(of: $0.jobUID).timeline } ?? VideoFrameTimeline()
+            _ = changeCues(cueIDs, name: actionName, respectsTextLock: false, undoManager: undoManager) { cue in
+                guard !cue.cueLocks.isTimingLocked else { return }
+                cue.setTimes(span.startMs...span.endMs, in: timeline, movesSyllables: false)
+            }
+        }
+        replaceKaraokeLines([updated], actionName: actionName, undoManager: undoManager)
+        undoManager?.setActionName(actionName)
+        if needsGroup { undoManager?.endUndoGrouping() }
+        karaokeStatusMessage = "Fitted line #\(line.index + 1) to its sung vocals."
+        return true
     }
 
     // MARK: Back to the episode
 
     /// The lines of the episode that the synthesized ones came from.
     private var karaokeCueTargets: [UUID: KaraokeLine] {
-        guard let document = karaokeDocument, karaokeCues.imported != nil else { return [:] }
+        guard let document = karaokeDocument else { return [:] }
         let (inputs, rows) = linkedKaraokeLyrics()
+        guard !rows.isEmpty else { return [:] }
         return document.lines.reduce(into: [:]) { targets, line in
             // Lyrics that changed after the synthesis belong to another line now.
-            guard let row = rows[line.sourceIndex], inputs[line.sourceIndex].text == line.text else { return }
+            guard let row = rows[line.sourceIndex], inputs.indices.contains(line.sourceIndex), inputs[line.sourceIndex].text == line.text else { return }
             for cue in row.cues { targets[cue] = line }
         }
     }
 
     /// Whether the lines of the Karaoke page came from the episode.
-    var hasKaraokeCueTargets: Bool { karaokeDocument != nil && karaokeCues.imported != nil }
+    var hasKaraokeCueTargets: Bool { !karaokeCueTargets.isEmpty }
 
     /// Gives the opening or ending in Sub Review the `\k` times of the Karaoke page, in one `⌘Z` step. Locked lines keep theirs.
     @discardableResult

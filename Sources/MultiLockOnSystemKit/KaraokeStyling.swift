@@ -400,10 +400,23 @@ extension ExportableSubtitleCue {
 /// Spaces and punctuation stay with the syllable before them, so nothing of the line is lost.
 public enum KaraokeSyllabifier {
     /// - Parameter splitsMorae: Off keeps each word of Romaji in one piece. Kana and kanji have no words, so they are divided anyway.
+    /// Splits Latin words word by word: Romaji words into morae, English words whole.
     public static func split(_ text: String, splitsMorae: Bool = true) -> [String] {
-        let words = text.split { !isLatin($0) }.filter { $0.contains(where: \.isLetter) }
-        // Romaji and English share their letters. A line is Romaji when most of its words can be read as such.
-        let isRomaji = splitsMorae && words.count { morae(of: String($0)) != nil } * 2 > words.count
+        // Pre-scan Latin words in order so word-by-word Romaji vs English classification can use local context.
+        var latinWords: [String] = []
+        var scanWord = ""
+        for character in text {
+            if isLatin(character) {
+                scanWord.append(character)
+            } else {
+                if scanWord.contains(where: { $0.isLetter || $0.isNumber }) { latinWords.append(scanWord) }
+                scanWord = ""
+            }
+        }
+        if scanWord.contains(where: { $0.isLetter || $0.isNumber }) { latinWords.append(scanWord) }
+        let moraePerWord: [[String]?] = splitsMorae ? wordMorae(in: latinWords) : Array(repeating: nil, count: latinWords.count)
+        var latinCursor = 0
+
         var parts: [String] = [], word = "", opening = ""
         func add(_ part: String) {
             parts.append(opening + part)
@@ -415,7 +428,9 @@ public enum KaraokeSyllabifier {
         func endWord() {
             defer { word = "" }
             guard word.contains(where: { $0.isLetter || $0.isNumber }) else { return attach(word) }
-            for part in (isRomaji ? morae(of: word) : nil) ?? [word] { add(part) }
+            let splitParts = moraePerWord.indices.contains(latinCursor) ? moraePerWord[latinCursor] : nil
+            latinCursor += 1
+            for part in splitParts ?? [word] { add(part) }
         }
         var joinsNext = false
         for character in text {
@@ -441,6 +456,74 @@ public enum KaraokeSyllabifier {
         if !parts.isEmpty { parts[parts.count - 1] += opening }
         return parts
     }
+
+    /// Word-by-word Romaji morae classifier shared by `split(_:splitsMorae:)` and `KaraokeLine.splittingRomaji`.
+    /// Romaji words split into morae; English words stay whole (`nil`).
+    static func wordMorae(in words: [String]) -> [[String]?] {
+        let rawMorae = words.map(morae(of:))
+        let lowers = words.map { $0.lowercased() }
+        // Whether the line has at least one unmistakable multi-mora or non-English Romaji word.
+        let hasClearRomaji = words.indices.contains { idx in
+            guard rawMorae[idx] != nil else { return false }
+            let lower = lowers[idx]
+            return !unambiguousEnglishWords.contains(lower)
+                && !ambiguousEnglishWords.contains(lower)
+                && !shortSharedEnglishWords.contains(lower)
+        }
+        let isDefinitelyEnglish: [Bool] = words.indices.map { idx in
+            let lower = lowers[idx]
+            if rawMorae[idx] == nil { return words[idx].contains(where: \.isLetter) }
+            return unambiguousEnglishWords.contains(lower)
+        }
+        let hasLowercaseWord = words.contains { word in
+            word.contains(where: \.isLowercase)
+        }
+        return words.indices.map { idx in
+            guard let parts = rawMorae[idx], parts.count > 1 else { return nil }
+            let lower = lowers[idx]
+            if unambiguousEnglishWords.contains(lower) { return nil }
+            if ambiguousEnglishWords.contains(lower) {
+                if !hasClearRomaji { return nil }
+                let word = words[idx]
+                let isAllCapsInMixedLine = hasLowercaseWord && word == word.uppercased() && word != lower
+                let leftEnglish = idx > 0 && isDefinitelyEnglish[idx - 1]
+                let rightEnglish = idx + 1 < words.count && isDefinitelyEnglish[idx + 1]
+                if isAllCapsInMixedLine || leftEnglish || rightEnglish { return nil }
+            }
+            return parts
+        }
+    }
+
+    /// Common English words (with >= 2 phonotactic morae) that must never be split as Japanese Romaji.
+    /// Deliberately excludes words that are also common Japanese Romaji (kept in `ambiguousEnglishWords`).
+    private static let unambiguousEnglishWords: Set<String> = [
+        "an", "in", "on", "one", "see", "too", "home", "some", "hope", "note", "sure", "more", "here",
+        "time", "fire", "game", "fade", "made", "save", "wave", "have", "move", "give", "live", "done",
+        "gone", "none", "wake", "shake", "bite", "side", "ride", "wide", "hide", "fine", "shine", "wine",
+        "bone", "tone", "zone", "nose", "rose", "base", "use", "page", "rage", "huge", "hero", "zero",
+        "open", "even", "into", "onto", "upon", "been", "seen", "soon", "moon", "noon", "rain", "pain",
+        "main", "gain", "win", "sin", "human", "woman", "seven", "heaven", "again", "begin", "before",
+        "beside", "inside", "outside", "reason", "season", "vision", "motion", "emotion", "nation",
+        "pure", "wire", "tire", "hire", "shore", "share", "bare", "fare", "rare", "cute", "mute",
+        "rude", "dude", "tune", "june", "size", "gaze", "maze", "pose", "safe", "wife", "tea", "sea",
+        "die", "tie", "pie", "bee", "fee", "gonna", "wanna", "gotta",
+        "gate", "date", "fate", "rate", "fake", "mode", "node", "dive", "five", "tube", "rope",
+        "fuse", "muse", "sage", "wage", "fame", "dime", "haze", "daze", "pine", "nine", "vine",
+        "tide", "jade", "wade", "kite", "site", "vote", "dune", "vase",
+    ]
+
+    /// Words valid in both English and Japanese Romaji (e.g. `you` = よう, `are` = あれ, `tame` = ため).
+    /// Stay whole in English phrases or beside English neighbors, and split into morae in Romaji context.
+    private static let ambiguousEnglishWords: Set<String> = [
+        "you", "are", "make", "take", "same", "name", "tame", "mate", "hate", "dare", "sore", "sake",
+        "ware", "hare", "run", "sun", "fun", "man", "men", "ten", "son",
+    ]
+
+    /// Single-mora words common in English so pure English lines (`You are here to see me`) aren't
+    /// mistaken for having clear Romaji context.
+    private static let shortSharedEnglishWords: Set<String> = [
+        "a", "i", "be", "do", "go", "he", "me", "no", "so", "to", "we", "she",
+    ]
 
     private static let extendsLast: Set<Character> = Set("ぁぃぅぇぉゃゅょゎァィゥェォャュョヮー")
     private static let opensNext: Set<Character> = Set("「『（【〈《“(")

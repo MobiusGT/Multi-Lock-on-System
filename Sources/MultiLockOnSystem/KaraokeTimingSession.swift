@@ -281,6 +281,7 @@ extension AppModel {
     func setKaraokeTake(_ take: KaraokeLineTake, from old: KaraokeLineTake, line index: Int, name: String, undoManager: UndoManager?) -> Bool {
         guard var line = karaokeLine(withIndex: index), take != old, Self.karaokeTake(of: line) == old, take.karaoke.syllables.count == old.karaoke.syllables.count else { return false }
         (line.startMs, line.endMs) = (take.startMs, take.endMs)
+        line.leadCs = take.karaoke.leadCs > 0 ? take.karaoke.leadCs : nil
         for place in line.syllables.indices { line.syllables[place].durationCs = 0 }
         for (place, syllable) in zip(line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }, take.karaoke.syllables) {
             line.syllables[place].durationCs = syllable.durationCs
@@ -301,11 +302,12 @@ extension AppModel {
 
     // MARK: The line of a strip
 
-    /// A line of the page. Its syllables come from their readings and fill all of it.
+    /// A line of the page. Linked lines or lines with leading silence keep their bounds fixed; unlinked lines stay tight.
     func studioLine(_ line: KaraokeLine, undoManager: UndoManager?) -> KaraokeStudioLine {
         let lines = karaokeDocument?.lines ?? [], start = lines.map(\.startMs).min() ?? line.startMs, end = lines.map(\.endMs).max() ?? line.endMs, index = line.index
+        let isTight = !isKaraokeLineLinked(index) && line.effectiveLeadCs == 0
         return KaraokeStudioLine(
-            track: Self.syllableTrack(of: line), isTight: true, room: Self.karaokeRoom(of: line, in: karaokeDocument), episode: karaokeSongEpisode,
+            track: Self.syllableTrack(of: line), isTight: isTight, room: Self.karaokeRoom(of: line, in: karaokeDocument), episode: karaokeSongEpisode,
             song: start...max(start, end), beats: karaokeBeatGrid,
             keep: { [weak undoManager] in self.setKaraokeTake($0, from: $1, line: index, name: $2, undoManager: undoManager) },
             commit: { [weak undoManager] new, old, _ in self.setKaraokeLineSyllables(new, from: old, line: index, undoManager: undoManager) },

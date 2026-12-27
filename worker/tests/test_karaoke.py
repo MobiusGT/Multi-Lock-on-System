@@ -223,3 +223,21 @@ def test_provided_line_timings_produce_exact_centisecond_k_sums() -> None:
     first = {s["text"]: s["durationCs"] for s in lines[0]["syllables"]}
     assert first["っと"] > first["ちょ"]
     _assert_exact_k_sums(result)
+
+
+def test_provided_cue_bounds_are_never_shifted_even_when_adjacent_cues_overlap() -> None:
+    result = run_align_karaoke(
+        {
+            "lyrics": [
+                {"text": "そら に ひびく", "startMs": 10_000, "endMs": 13_200},
+                {"text": "きみ の こえ", "startMs": 13_100, "endMs": 16_000},
+            ],
+            "songStartMs": 10_000,
+            "songEndMs": 16_000,
+            "cutMode": "fullSize",
+        }
+    )
+    lines = result["lines"]
+    assert [(line["startMs"], line["endMs"]) for line in lines] == [(10_000, 13_200), (13_100, 16_000)]
+    assert [line["timingSource"] for line in lines] == ["provided", "provided"]
+    _assert_exact_k_sums(result)

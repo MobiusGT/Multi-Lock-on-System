@@ -188,8 +188,8 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
         }
         if let fallbackWarning = warnings?.first(where: {
             $0.localizedCaseInsensitiveContains("uniformly")
-                || $0.localizedCaseInsensitiveContains("fallback")
-                || $0.localizedCaseInsensitiveContains("failed")
+                || $0.localizedCaseInsensitiveContains("uniform fallback")
+                || $0.localizedCaseInsensitiveContains("alignment failed")
         }) {
             throw KaraokeSyllableAlignmentError.unusable(fallbackWarning)
         }
@@ -208,15 +208,60 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     }
 }
 
+/// 20n-QA5 (S-161): Single source of truth for rejecting weak forced alignments before marking a karaoke line as Aligned.
+/// - `minimumMeanConfidence`: Mean confidence across rated sung syllables must reach at least 0.25.
+///   MMS-300M CTC and Qwen3 softmax alignments on real singing typically average 0.35–0.90 and fall
+///   below 0.25 on instrumental-only slices or mismatched lyrics.
+/// - `maximumZeroLengthFraction`: At most 20% of sung syllables may have zero length (`<= 0 cs` or
+///   `endSeconds <= startSeconds`), matching the worker's 80% non-degenerate span rule.
+public enum KaraokeAlignmentQualityPolicy: Sendable {
+    public static let minimumMeanConfidence: Double = 0.25
+    public static let maximumZeroLengthFraction: Double = 0.20
+
+    /// Returns a plain-English rejection reason when an alignment fails quality thresholds, or `nil` when acceptable.
+    public static func rejectionReason(
+        for result: WorkerAlignKaraokeSyllablesResult,
+        durations: [Int]
+    ) -> String? {
+        let ratedIndices = result.syllables.indices.filter {
+            !result.syllables[$0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !ratedIndices.isEmpty else { return nil }
+
+        let confidences = ratedIndices.compactMap { result.syllables[$0].confidence }.filter(\.isFinite)
+        if !confidences.isEmpty {
+            let mean = confidences.reduce(0, +) / Double(confidences.count)
+            if mean < minimumMeanConfidence {
+                let pct = Int((mean * 100).rounded())
+                let floorPct = Int((minimumMeanConfidence * 100).rounded())
+                return "mean alignment confidence was too low (\(pct)% < \(floorPct)%)"
+            }
+        }
+
+        let zeroCount = ratedIndices.count { idx in
+            let span = result.syllables[idx]
+            let dur = durations.indices.contains(idx) ? durations[idx] : 0
+            return dur <= 0 || span.endSeconds <= span.startSeconds
+        }
+        let zeroFraction = Double(zeroCount) / Double(ratedIndices.count)
+        if zeroFraction > maximumZeroLengthFraction {
+            return "\(zeroCount) of \(ratedIndices.count) syllables collapsed to zero duration"
+        }
+        return nil
+    }
+}
+
 public enum KaraokeSyllableAlignmentError: Error, LocalizedError, Equatable, Sendable {
     /// The worker of this version does not know the command yet.
     case notInstalled
     case unusable(String)
+    /// The aligner returned spans that failed `KaraokeAlignmentQualityPolicy` (low confidence or zero-length syllables).
+    case weakAlignment(String)
 
     public var errorDescription: String? {
         switch self {
         case .notInstalled: "Syllable alignment is not installed yet. It comes with a later update of the Python worker."
-        case .unusable(let reason): reason
+        case .unusable(let reason), .weakAlignment(let reason): reason
         }
     }
 }

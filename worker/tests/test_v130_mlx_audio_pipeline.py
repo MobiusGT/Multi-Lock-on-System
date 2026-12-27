@@ -1144,3 +1144,42 @@ def test_qa4_ctc_aligner_refuses_silent_uniform_fallback_and_missing_model_fails
                 "language": "ja",
             }
         )
+
+
+def test_qa5_missing_separator_falls_back_to_raw_mix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    audio_wav = _make_stereo_wav(tmp_path / "song.wav", duration_s=3.0)
+    missing_sep = "mobiusNT/karaoke-bs-roformer-mlx"
+    empty_models = tmp_path / "empty-models"
+    empty_models.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("MLOS_MODELS_DIR", str(empty_models))
+    monkeypatch.setenv("HF_HUB_CACHE", str(empty_models))
+    monkeypatch.setenv("HF_HOME", str(empty_models))
+
+    def fake_mms(batch_in: Any) -> np.ndarray:
+        arr = np.asarray(batch_in, dtype=np.float32)
+        t_frames = max(60, arr.shape[1] // 320)
+        schedule = [
+            (10, 20, MMS_VOCAB["s"]),
+            (20, 30, MMS_VOCAB["o"]),
+            (35, 45, MMS_VOCAB["r"]),
+            (45, 55, MMS_VOCAB["a"]),
+        ]
+        return _synthetic_ctc_log_probs(t_frames, schedule, peak_logit=8.0, blank_logit=4.0)[None, :, :].astype(np.float32)
+
+    fallback_res = run_align_karaoke_syllables(
+        {
+            "audioPath": str(audio_wav),
+            "startMs": 500,
+            "endMs": 2_500,
+            "text": "so ra",
+            "syllables": ["so", "ra"],
+            "model": MMS_KARAOKE_JA_REPO,
+            "language": "ja",
+            "vocalIsolationModel": missing_sep,
+        },
+        aligner_loader=lambda _fam, _spec: (fake_mms, dict(MMS_VOCAB), MMS_BLANK_TOKEN_ID),
+        reclaim_fn=lambda: None,
+    )
+    assert fallback_res["selectedSource"] == "raw"
+    assert [s["text"] for s in fallback_res["syllables"]] == ["so", "ra"]
+    assert any(missing_sep in w for w in fallback_res["warnings"])

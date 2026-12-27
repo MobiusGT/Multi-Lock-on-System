@@ -37,7 +37,7 @@ public struct KaraokeCueLine: Identifiable, Equatable, Sendable {
 /// The lines of one song: what is sung, what it means, and when.
 public struct KaraokeCueBlock: Identifiable, Equatable, Sendable {
     /// Where the lyrics come from. Romaji from OP/ED + Karaoke cues comes first, never Stage 1.5 STT.
-    public enum Lane: Int, CaseIterable, Comparable, Sendable {
+    public enum Lane: Int, CaseIterable, Comparable, Codable, Sendable {
         case romaji, japanese, primary
 
         public var title: String {
@@ -46,6 +46,34 @@ public struct KaraokeCueBlock: Identifiable, Equatable, Sendable {
             case .japanese: "Japanese"
             case .primary: "Primary Text"
             }
+        }
+
+        private var storageName: String {
+            switch self {
+            case .romaji: "romaji"
+            case .japanese: "japanese"
+            case .primary: "primary"
+            }
+        }
+
+        public init(from decoder: Decoder) throws {
+            let single = try decoder.singleValueContainer()
+            if let name = try? single.decode(String.self) {
+                switch name.lowercased() {
+                case "romaji": self = .romaji
+                case "japanese": self = .japanese
+                default: self = .primary
+                }
+            } else if let raw = try? single.decode(Int.self), let parsed = Self(rawValue: raw) {
+                self = parsed
+            } else {
+                self = .primary
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var single = encoder.singleValueContainer()
+            try single.encode(storageName)
         }
 
         public static func < (left: Self, right: Self) -> Bool { left.rawValue < right.rawValue }
@@ -60,12 +88,44 @@ public struct KaraokeCueBlock: Identifiable, Equatable, Sendable {
         /// Empty without one.
         public var translation: String
         public var lane: Lane
+
+        public init(
+            cues: [UUID],
+            startMs: Int,
+            endMs: Int,
+            lyric: String,
+            translation: String = "",
+            lane: Lane
+        ) {
+            self.cues = cues
+            self.startMs = startMs
+            self.endMs = endMs
+            self.lyric = lyric
+            self.translation = translation
+            self.lane = lane
+        }
     }
 
     public var section: SongSection
     /// **Opening**, **Ending** or **Karaoke**, with a number from the second one on.
     public var title: String
     public var rows: [Row]
+
+    public init(section: SongSection, title: String, rows: [Row]) {
+        self.section = section
+        self.title = title
+        self.rows = rows
+    }
+
+    /// Reconstructs a cue block from persisted `ZGMFXKaraokeState.cueLinks`.
+    public init(links: [KaraokeCueLink], section: SongSection = .none, title: String = "Imported Cues") {
+        self.section = section
+        self.title = title
+        self.rows = links.map(\.row)
+    }
+
+    /// Minimal persisted form of the row-to-cue links for `ZGMFXKaraokeState`.
+    public var cueLinks: [KaraokeCueLink] { rows.map(KaraokeCueLink.init(row:)) }
 
     public var id: String { "\(title)-\(startMs)" }
     public var startMs: Int { rows.map(\.startMs).min() ?? 0 }
@@ -92,6 +152,31 @@ public struct KaraokeCueBlock: Identifiable, Equatable, Sendable {
 
     /// For the translation box, a row for each lyric. Empty when nothing is translated.
     public var translations: String { translatedCount == 0 ? "" : rows.map { $0.translation.isEmpty ? Self.noTranslation : $0.translation }.joined(separator: "\n") }
+}
+
+/// 20n-QA5 (S-161): Persisted link between one imported lyric row and its episode cues (`ZGMFXKaraokeState.cueLinks`).
+public struct KaraokeCueLink: Codable, Equatable, Sendable {
+    public var cues: [UUID]
+    public var startMs: Int
+    public var endMs: Int
+    public var lyric: String
+    public var lane: KaraokeCueBlock.Lane
+
+    public init(cues: [UUID], startMs: Int, endMs: Int, lyric: String, lane: KaraokeCueBlock.Lane) {
+        self.cues = cues
+        self.startMs = startMs
+        self.endMs = endMs
+        self.lyric = lyric
+        self.lane = lane
+    }
+
+    public init(row: KaraokeCueBlock.Row) {
+        self.init(cues: row.cues, startMs: row.startMs, endMs: row.endMs, lyric: row.lyric, lane: row.lane)
+    }
+
+    public var row: KaraokeCueBlock.Row {
+        KaraokeCueBlock.Row(cues: cues, startMs: startMs, endMs: endMs, lyric: lyric, translation: "", lane: lane)
+    }
 }
 
 // MARK: - Finding the songs
@@ -243,20 +328,222 @@ public enum KaraokeCueImport {
 
     // MARK: Times
 
-    /// Gives the lyrics the times of the lines they came from. Rows that someone added in between have none, so they are placed by what is sung.
-    /// - Returns: The rows by the place of their lyric.
+    /// Minimum normalized character similarity required to treat a lightly edited lyric row as the same cue row.
+    public static let minimumRowMatchSimilarity: Double = 0.60
+
+    /// Gives the lyrics the times of the lines they came from using order-preserving sequence alignment.
+    /// Tolerates deleted, added, and lightly edited rows as well as repeated choruses; a deleted row never
+    /// unlinks the remaining rows.
+    /// - Returns: The matched cue rows keyed by lyric input index.
     public static func link(_ inputs: inout [WorkerKaraokeLyricInput], to block: KaraokeCueBlock) -> [Int: KaraokeCueBlock.Row] {
-        var links: [Int: KaraokeCueBlock.Row] = [:], next = 0
-        for place in inputs.indices {
-            if inputs[place].translation == KaraokeCueBlock.noTranslation { inputs[place].translation = "" }
-            // A corrected lyric stays in its place as long as no row was added or removed.
-            let row = inputs.count == block.rows.count ? place : block.rows[next...].firstIndex { $0.lyric == inputs[place].text }
-            guard let row else { continue }
-            (inputs[place].startMs, inputs[place].endMs) = (block.rows[row].startMs, block.rows[row].endMs)
-            links[place] = block.rows[row]
-            next = row + 1
+        for place in inputs.indices where inputs[place].translation == KaraokeCueBlock.noTranslation {
+            inputs[place].translation = ""
+        }
+        let matches = matchRowIndices(lyrics: inputs.map(\.text), rows: block.rows.map(\.lyric))
+        var links: [Int: KaraokeCueBlock.Row] = [:]
+        for (inputIndex, rowIndex) in matches {
+            let row = block.rows[rowIndex]
+            inputs[inputIndex].startMs = row.startMs
+            inputs[inputIndex].endMs = row.endMs
+            links[inputIndex] = row
         }
         return links
+    }
+
+    /// Rebuilds the cue-block link for a saved state that has no persisted `cueLinks`, using the same
+    /// order-preserving matcher across all detected song blocks in the episode.
+    public static func bestMatchingBlock(forLyrics rawLyrics: String, in blocks: [KaraokeCueBlock]) -> KaraokeCueBlock? {
+        let lyrics = KaraokeEngine.lyricInputs(lyrics: rawLyrics).map(\.text)
+        guard !lyrics.isEmpty, !blocks.isEmpty else { return nil }
+        var best: (block: KaraokeCueBlock, matched: Int, similarity: Double)?
+        for block in blocks where !block.rows.isEmpty {
+            let matches = matchRowIndices(lyrics: lyrics, rows: block.rows.map(\.lyric))
+            guard !matches.isEmpty else { continue }
+            let smaller = min(lyrics.count, block.rows.count)
+            // Require at least 2 matches (or 100% for a 1-line block) and >= 40% of the smaller side
+            // so unrelated pasted lyrics never link accidentally on a single shared chorus phrase.
+            let minimumNeeded = smaller == 1 ? 1 : max(2, (smaller * 2 + 4) / 5)
+            guard matches.count >= minimumNeeded else { continue }
+            let totalSimilarity = matches.reduce(0.0) { partial, pair in
+                partial + rowSimilarity(lyrics[pair.key], block.rows[pair.value].lyric)
+            }
+            if let current = best {
+                if matches.count > current.matched || (matches.count == current.matched && totalSimilarity > current.similarity) {
+                    best = (block, matches.count, totalSimilarity)
+                }
+            } else {
+                best = (block, matches.count, totalSimilarity)
+            }
+        }
+        return best?.block
+    }
+
+    /// Monotonic sequence alignment between lyric inputs (`0..<M`) and cue rows (`0..<N`).
+    /// Maximizes: (1) number of valid matched pairs (`similarity >= minimumRowMatchSimilarity`),
+    /// (2) total text similarity, (3) contiguous diagonal runs (anchoring repeated choruses to
+    /// their surrounding verses), and (4) closest relative index.
+    public static func matchRowIndices(lyrics: [String], rows: [String]) -> [Int: Int] {
+        let m = lyrics.count, n = rows.count
+        guard m > 0, n > 0 else { return [:] }
+
+        let normLyrics = lyrics.map(normalizedMatchKey)
+        let normRows = rows.map(normalizedMatchKey)
+
+        // Precompute valid pair similarities (`-1` means below threshold and ineligible to match).
+        var sims = [[Double]](repeating: [Double](repeating: -1, count: n), count: m)
+        for i in 0..<m where !normLyrics[i].isEmpty {
+            for j in 0..<n where !normRows[j].isEmpty {
+                let sim = normalizedSimilarity(normLyrics[i], normRows[j])
+                if sim >= minimumRowMatchSimilarity {
+                    sims[i][j] = sim
+                }
+            }
+        }
+
+        // DP state:
+        //   bestMatched[i][j]: best score over prefixes lyrics[0..<i], rows[0..<j] ENDING with match (i-1, j-1)
+        //   best[i][j]:        best score over prefixes lyrics[0..<i], rows[0..<j] (any ending)
+        //   action[i][j]:      0 = skip lyric (i-1), 1 = skip row (j-1), 2 = match (i-1, j-1) extending non-diagonal,
+        //                      3 = match (i-1, j-1) extending diagonal match (i-2, j-2)
+        let cols = n + 1
+        var best = [Double](repeating: 0, count: (m + 1) * cols)
+        var bestMatch = [Double](repeating: -.infinity, count: (m + 1) * cols)
+        var action = [UInt8](repeating: 0, count: (m + 1) * cols)
+
+        let baseMatchWeight = 10.0
+        let diagonalBonus = 0.001
+        let positionBonusScale = 0.0001
+        let invM = Double(max(1, m))
+        let invN = Double(max(1, n))
+
+        for i in 1...m {
+            let rowOffset = i * cols
+            let prevRowOffset = (i - 1) * cols
+            for j in 1...n {
+                let idx = rowOffset + j
+                // Option 0: skip lyric i-1
+                var score = best[prevRowOffset + j]
+                var act: UInt8 = 0
+                // Option 1: skip cue row j-1
+                let skipRow = best[rowOffset + j - 1]
+                if skipRow > score {
+                    score = skipRow
+                    act = 1
+                }
+                // Option 2/3: match (i-1, j-1)
+                let sim = sims[i - 1][j - 1]
+                if sim >= 0 {
+                    let posDelta = abs(Double(i - 1) / invM - Double(j - 1) / invN)
+                    let gain = baseMatchWeight + sim + positionBonusScale * (1.0 - posDelta)
+                    let prevAny = best[prevRowOffset + j - 1] + gain
+                    let prevDiag = bestMatch[prevRowOffset + j - 1] + gain + diagonalBonus
+                    let matchScore: Double
+                    let matchAct: UInt8
+                    if prevDiag >= prevAny {
+                        matchScore = prevDiag
+                        matchAct = 3
+                    } else {
+                        matchScore = prevAny
+                        matchAct = 2
+                    }
+                    bestMatch[idx] = matchScore
+                    if matchScore > score {
+                        score = matchScore
+                        act = matchAct
+                    }
+                }
+                best[idx] = score
+                action[idx] = act
+            }
+        }
+
+        // Backtrack to recover strictly increasing (inputIndex -> rowIndex) pairs.
+        var result: [Int: Int] = [:]
+        var i = m, j = n
+        var mustUseMatch = false
+        while i > 0 && j > 0 {
+            let idx = i * cols + j
+            let act = mustUseMatch ? (bestMatch[idx] > -.infinity ? actionForMatch(i: i, j: j, cols: cols, best: best, bestMatch: bestMatch, sims: sims, invM: invM, invN: invN, baseMatchWeight: baseMatchWeight, diagonalBonus: diagonalBonus, positionBonusScale: positionBonusScale) : 0) : action[idx]
+            switch act {
+            case 2:
+                result[i - 1] = j - 1
+                i -= 1
+                j -= 1
+                mustUseMatch = false
+            case 3:
+                result[i - 1] = j - 1
+                i -= 1
+                j -= 1
+                mustUseMatch = true
+            case 1:
+                j -= 1
+                mustUseMatch = false
+            default:
+                i -= 1
+                mustUseMatch = false
+            }
+        }
+        return result
+    }
+
+    private static func actionForMatch(
+        i: Int, j: Int, cols: Int, best: [Double], bestMatch: [Double], sims: [[Double]],
+        invM: Double, invN: Double, baseMatchWeight: Double, diagonalBonus: Double, positionBonusScale: Double
+    ) -> UInt8 {
+        let prevIdx = (i - 1) * cols + (j - 1)
+        let sim = sims[i - 1][j - 1]
+        let posDelta = abs(Double(i - 1) / invM - Double(j - 1) / invN)
+        let gain = baseMatchWeight + sim + positionBonusScale * (1.0 - posDelta)
+        return bestMatch[prevIdx] + gain + diagonalBonus >= best[prevIdx] + gain ? 3 : 2
+    }
+
+    static func normalizedMatchKey(_ text: String) -> String {
+        let stripped = plain(text).precomposedStringWithCompatibilityMapping.lowercased()
+        var out = ""
+        var needsSpace = false
+        for ch in stripped {
+            if ch.isLetter || ch.isNumber {
+                if needsSpace, !out.isEmpty { out.append(" ") }
+                out.append(ch)
+                needsSpace = false
+            } else if ch.isWhitespace {
+                needsSpace = true
+            }
+        }
+        return out
+    }
+
+    static func rowSimilarity(_ a: String, _ b: String) -> Double {
+        normalizedSimilarity(normalizedMatchKey(a), normalizedMatchKey(b))
+    }
+
+    private static func normalizedSimilarity(_ a: String, _ b: String) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        if a == b { return 1.0 }
+        let lhs = Array(a), rhs = Array(b)
+        let maxLen = max(lhs.count, rhs.count)
+        // Very short 1–2 char lines require an exact normalized match to avoid accidental cross-linking.
+        if maxLen <= 2 { return 0 }
+        let dist = levenshteinDistance(lhs, rhs)
+        return max(0, 1.0 - Double(dist) / Double(maxLen))
+    }
+
+    private static func levenshteinDistance(_ a: [Character], _ b: [Character]) -> Int {
+        let m = a.count, n = b.count
+        if m == 0 { return n }
+        if n == 0 { return m }
+        var prev = Array(0...n)
+        var curr = [Int](repeating: 0, count: n + 1)
+        for i in 1...m {
+            curr[0] = i
+            let ca = a[i - 1]
+            for j in 1...n {
+                let cost = ca == b[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[n]
     }
 
     /// The same lengths for another number of syllables, such as those of Romaji for the kanji of the line. Their sum stays.
@@ -283,7 +570,7 @@ public enum KaraokeCueImport {
     ) -> CueKaraoke? {
         let parts = KaraokeSyllabifier.split(text, splitsMorae: splitsMorae), sung = line.syllables.filter { !$0.attaches }.map(\.durationCs)
         guard !parts.isEmpty, sung.reduce(0, +) > 0, line.startMs < endMs, line.endMs > startMs else { return nil }
-        let shift = (line.startMs - startMs) / 10, room = (endMs - startMs) / 10
+        let shift = (line.startMs - startMs) / 10 + line.effectiveLeadCs, room = (endMs - startMs) / 10
         // The words never start before their line and never end after it.
         func fit(_ time: Int) -> Int { min(max(time, 0), room) }
         var time = shift, last = fit(shift)
@@ -298,13 +585,32 @@ public enum KaraokeCueImport {
 }
 
 extension KaraokeLine {
-    /// Every word of a Romaji lyric in its syllables: `kimi` as `ki` and `mi`. The time of the word is shared between them.
+    /// Splits Romaji words word by word into morae (`kimi` -> `ki`, `mi`) while keeping English words whole
+    /// (`DOOR`, `KNOCK`, `On`, `JUMP`). The time of each split word is shared across its morae.
     public var splittingRomaji: KaraokeLine {
         // A reading above kanji counts the syllables before it.
         guard rubySpans.isEmpty else { return self }
+        var candidateIndices: [Int] = []
+        var candidateWords: [String] = []
+        for idx in syllables.indices {
+            let s = syllables[idx]
+            if s.rubyIndex == nil, s.moraCount > 0, s.text == s.romaji, s.text.contains(where: \.isLetter) {
+                candidateIndices.append(idx)
+                candidateWords.append(s.text)
+            }
+        }
+        guard !candidateWords.isEmpty else { return self }
+        let moraeByCandidate = KaraokeSyllabifier.wordMorae(in: candidateWords)
+        var splitMap: [Int: [String]] = [:]
+        for (offset, idx) in candidateIndices.enumerated() {
+            if let parts = moraeByCandidate[offset], parts.count > 1 {
+                splitMap[idx] = parts
+            }
+        }
+        guard !splitMap.isEmpty else { return self }
         var line = self
-        line.syllables = syllables.flatMap { syllable -> [KaraokeSyllable] in
-            guard syllable.rubyIndex == nil, syllable.text == syllable.romaji, let parts = KaraokeSyllabifier.morae(of: syllable.text), parts.count > 1 else { return [syllable] }
+        line.syllables = syllables.enumerated().flatMap { idx, syllable -> [KaraokeSyllable] in
+            guard let parts = splitMap[idx] else { return [syllable] }
             return parts.indices.map { place in
                 var part = syllable
                 (part.text, part.romaji, part.moraCount) = (parts[place], parts[place], 1)

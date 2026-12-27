@@ -2031,6 +2031,17 @@ As a subtitler and karaoke typesetter, I want Stage 1.5 Qwen3-ASR MLX to transcr
 
 Status: done
 
+### S-161: Karaoke keeps cue times, resilient row matching, lead/tail preservation, raw-mix fallback, weak-alignment rejection & word-by-word Romaji/English splitting (`20n-QA5`)
+
+As a karaoke typesetter, I want imported OP/ED cue times to survive relaunches and edits to lyric rows, forced alignment to keep linked cue start/end bounds intact while placing syllables inside with leading/trailing silence, missing vocal separator or de-reverb models to fall back to the raw mix with a clear warning instead of skipping alignment, weak alignments to be rejected safely to evenly spaced **Estimated** lines, and mixed Romaji/English lines to split word by word.
+
+- **Persistent, resilient cue links:** `ZGMFXKaraokeState` stores an optional `cueLinks: [KaraokeCueLink]?` (`cues`, `startMs`, `endMs`, `lyric`, `lane`) while keeping older files decodable. `KaraokeCueImport.link(_:to:)` uses monotonic DP sequence alignment to match rows in order across deleted, added, or lightly edited rows and repeated choruses without unlinking surviving rows; saved states without `cueLinks` rebuild links via the same matching, and live cue times from Sub Review always override cached snapshots.
+- **Exact cue bounds, lead/tail & Fit Line to Vocals:** Linked karaoke lines always keep their cue's exact `startMs` and `endMs` during both synthesis and **Auto-Time Syllables**. `KaraokeLine.leadCs` (optional, absent = `0`) preserves silence before the first syllable and leaves trailing silence after the last syllable across preview ribbons, ASS export, and `writeKaraokeTimingsToCues`, while lines without a lead stay byte-for-byte identical (verified across all 619 curated presets). **Fit Line to Vocals** on the Karaoke page is the sole action that tightens a linked line's start/end to the sung span in one atomic `⌘Z` step and refuses cues with `CueLockFlags.timing`.
+- **Non-blocking separator fallback & explicit aligner offer:** Missing vocal separation or de-reverb models never block alignment; both `KaraokePipelineReadiness` and the Python worker fall back to the raw mix with a warning naming the missing model. Only a missing aligner, worker audio runtime, FFmpeg, or audio blocks alignment; when the selected aligner is absent while another aligner is installed, the UI names it and offers a one-click switch without ever switching silently.
+- **Weak-alignment rejection & word-by-word splitting:** `KaraokeAlignmentQualityPolicy` centralizes alignment quality thresholds (`minimumMeanConfidence = 0.25`, `maximumZeroLengthFraction = 0.20`); lines below quality keep their cue times, space syllables evenly, are marked **Estimated**, and are named in warnings. `KaraokeSyllabifier.split` and `KaraokeLine.splittingRomaji` split word by word so Romaji words break into morae while English words remain whole.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -100,6 +100,12 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
     public var rubySpans: [KaraokeRubySpan]
     public var timingSource: KaraokeTimingSource
     public var anchorScore: Double?
+    /// 20n-QA5 (S-161): Optional silence in centiseconds before the first syllable (absent = 0).
+    /// Keeps a linked line's `startMs` pinned to its cue while syllables begin when vocals enter.
+    public var leadCs: Int?
+
+    /// Silence before the first syllable in centiseconds (0 when absent).
+    public var effectiveLeadCs: Int { max(0, leadCs ?? 0) }
 
     public init(
         index: Int,
@@ -114,7 +120,8 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
         syllables: [KaraokeSyllable],
         rubySpans: [KaraokeRubySpan] = [],
         timingSource: KaraokeTimingSource = .provided,
-        anchorScore: Double? = nil
+        anchorScore: Double? = nil,
+        leadCs: Int? = nil
     ) {
         self.index = index
         self.sourceIndex = sourceIndex ?? index
@@ -129,6 +136,7 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
         self.rubySpans = rubySpans
         self.timingSource = timingSource
         self.anchorScore = anchorScore
+        self.leadCs = leadCs.flatMap { $0 > 0 ? $0 : nil }
     }
 }
 
@@ -310,6 +318,49 @@ public enum KaraokeEngine: Sendable {
         return result
     }
 
+    /// Resolved lead and syllable durations for rendering or writing back one `KaraokeLine`.
+    /// When `leadCs > 0` or `timingSource == .aligned` and the syllable sum fits inside the remaining
+    /// span (`totalCs - leadCs`), exact syllable durations are preserved so both leading silence and
+    /// trailing silence after the last syllable survive preview, export, and write-back.
+    /// Otherwise, `fittedDurations` rescales syllables to fill the event exactly (byte-identical to before).
+    public static func resolvedTiming(for line: KaraokeLine) -> (leadCs: Int, durations: [Int]) {
+        let totalCs = max(0, centiseconds(eventEnd(line)) - centiseconds(line.startMs))
+        let lead = min(totalCs, line.effectiveLeadCs)
+        let room = max(0, totalCs - lead)
+        let current = line.syllables.map { max(0, $0.durationCs) }
+        let sum = current.reduce(0, +)
+        if (lead > 0 || line.timingSource == .aligned), sum > 0, sum <= room {
+            return (lead, current)
+        }
+        return (lead, fittedDurations(line.syllables, totalCs: room))
+    }
+
+    /// Returns `line.syllables` spaced evenly across `[line.startMs, line.endMs]` (one equal share per
+    /// sung syllable with `moraCount > 0`; zero for spaces/punctuation).
+    public static func evenlySpacedSyllables(for line: KaraokeLine) -> [KaraokeSyllable] {
+        guard !line.syllables.isEmpty else { return [] }
+        let total = max(0, centiseconds(eventEnd(line)) - centiseconds(line.startMs))
+        let weights = line.syllables.map { $0.moraCount > 0 ? 1 : 0 }
+        let sum = weights.reduce(0, +)
+        guard sum > 0 else {
+            return line.syllables.enumerated().map { idx, syl in
+                var copy = syl
+                copy.durationCs = idx == line.syllables.count - 1 ? total : 0
+                return copy
+            }
+        }
+        var accumulated = 0
+        var previous = 0
+        return line.syllables.enumerated().map { idx, syl in
+            var copy = syl
+            accumulated += weights[idx]
+            let bound = (accumulated * total + sum / 2) / sum
+            copy.durationCs = bound - previous
+            previous = bound
+            return copy
+        }
+    }
+
     /// `@`-prefixed vertical font family (never `@@`).
     public static func verticalFontName(_ name: String) -> String {
         var family = fontField(name)
@@ -332,9 +383,9 @@ public enum KaraokeEngine: Sendable {
 
     public static func render(_ document: KaraokeDocument, config: KaraokeRenderConfig = KaraokeRenderConfig()) -> KaraokeRender {
         let m = Metrics(config)
-        let prepared = document.lines.map { line -> (durations: [Int], blocks: [Block]) in
-            let durations = fittedDurations(line.syllables, totalCs: centiseconds(eventEnd(line)) - centiseconds(line.startMs))
-            return (durations, japaneseBlocks(line, durations: durations, vertical: config.layout.isVertical))
+        let prepared = document.lines.map { line -> (leadCs: Int, durations: [Int], blocks: [Block]) in
+            let resolved = resolvedTiming(for: line)
+            return (resolved.leadCs, resolved.durations, japaneseBlocks(line, durations: resolved.durations, vertical: config.layout.isVertical))
         }
         let drawsJapanese = config.showJapanese && prepared.contains { !$0.blocks.isEmpty }
         let rubyLane = drawsJapanese && document.lines.contains { $0.rubySpans.contains { displaysRuby($0, config) } }
@@ -378,7 +429,7 @@ public enum KaraokeEngine: Sendable {
         for (n, line) in document.lines.enumerated() {
             let start = line.startMs
             let end = eventEnd(line)
-            let (durations, blocks) = prepared[n]
+            let (leadCs, durations, blocks) = prepared[n]
             func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil) {
                 if config.hasGlow, style != translationStyle, !style.hasSuffix(glowSuffix) {
                     emit(0, style + glowSuffix, m.glowTag + text, margins)
@@ -408,11 +459,11 @@ public enum KaraokeEngine: Sendable {
 
             if drawsJapanese, !blocks.isEmpty {
                 if let frame {
-                    appendVertical(line, blocks: blocks, durations: durations, frame: frame,
+                    appendVertical(line, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame,
                                    config: config, metrics: m, emit: { emit($0) })
                 } else {
                     let lane = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
-                    appendClassic(line, blocks: blocks, durations: durations, bottom: m.height - m.marginY - lane,
+                    appendClassic(line, blocks: blocks, durations: durations, leadCs: leadCs, bottom: m.height - m.marginY - lane,
                                   config: config, metrics: m, emit: { emit($0) })
                 }
             }
@@ -420,7 +471,7 @@ public enum KaraokeEngine: Sendable {
             if config.showRomaji {
                 let romaji = romajiBlocks(line, durations: durations)
                 if romaji.contains(where: { !$0.display.trimmingCharacters(in: .whitespaces).isEmpty }) {
-                    emit(Part(layer: 1, style: romajiStyle, blocks: romaji, size: m.romajiSize, place: .top), margins)
+                    emit(Part(layer: 1, style: romajiStyle, blocks: romaji, delayCs: leadCs, size: m.romajiSize, place: .top), margins)
                 }
             }
             let translation = translations[n]
@@ -848,6 +899,7 @@ extension KaraokeEngine {
         _ line: KaraokeLine,
         blocks: [Block],
         durations: [Int],
+        leadCs: Int = 0,
         bottom: Int,
         config: KaraokeRenderConfig,
         metrics m: Metrics,
@@ -862,7 +914,7 @@ extension KaraokeEngine {
         let fs = size == m.japaneseSize ? "" : "\\fs\(size)"
         let centerX = m.width / 2
         let whole = CGRect(x: Double(centerX) - em * m.unit(size) / 2, y: Double(bottom - size), width: em * m.unit(size), height: Double(size))
-        emit(Part(layer: 1, style: japaneseStyle, tags: "\\q2\(fs)", blocks: blocks, size: size, place: .center(x: centerX, bottom: bottom)))
+        emit(Part(layer: 1, style: japaneseStyle, tags: "\\q2\(fs)", blocks: blocks, delayCs: leadCs, size: size, place: .center(x: centerX, bottom: bottom)))
 
         let rubySize = max(8, size * m.rubySize / m.japaneseSize)
         let rubyFs = rubySize == m.rubySize ? "" : "\\fs\(rubySize)"
@@ -881,7 +933,7 @@ extension KaraokeEngine {
             x = max(x, lastRight + Double(m.gap) + half)  // never overlap the previous ruby
             x = min(max(x, Double(m.marginX) + half), Double(m.width - m.marginX) - half)
             lastRight = x + half
-            let delay = durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
+            let delay = leadCs + durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
             emit(Part(
                 layer: 2, style: rubyStyle, tags: "\\q2\(rubyFs)", blocks: reading, delayCs: delay, size: rubySize,
                 place: .center(x: Int(x.rounded()), bottom: rubyBottom), curtain: whole
@@ -895,6 +947,7 @@ extension KaraokeEngine {
         _ line: KaraokeLine,
         blocks: [Block],
         durations: [Int],
+        leadCs: Int = 0,
         frame: VerticalFrame,
         config: KaraokeRenderConfig,
         metrics m: Metrics,
@@ -914,7 +967,7 @@ extension KaraokeEngine {
         let bottom = Double(m.height - m.marginY)
         let blockRight = frame.blockRight(columns: columns.count)
 
-        var delay = 0
+        var delay = leadCs
         for (c, column) in columns.enumerated() {
             let laneRight = blockRight - c * frame.pitch
             let columnX = laneRight - frame.laneWidth - m.japaneseSize / 2
@@ -936,7 +989,7 @@ extension KaraokeEngine {
                     y = max(y, lastBottom + Double(m.gap) + half)  // never overlap the previous ruby
                     y = min(max(y, top + half), bottom - half)
                     lastBottom = y + half
-                    let lead = durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
+                    let lead = leadCs + durations[..<min(durations.count, span.firstSyllable)].reduce(0, +)
                     emit(Part(
                         layer: 2, style: rubyStyle, tags: "\\q2\(rubyFs)", blocks: reading, delayCs: lead, size: rubySize,
                         place: .columnCenter(x: laneRight - m.rubySize / 2, y: Int(y.rounded())), curtain: whole
