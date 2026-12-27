@@ -139,6 +139,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Frame & Subtitle | The sheet behind the picture of a line in Sub Review: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
+| Songs | The section in **Presets & Glossary** that holds every opening and ending of a show (`OP1`, `ED2`, etc.): title, episode range, Japanese/Romaji/English lyrics, timed lines, saved karaoke timing and effects, Song Blocks, audio signatures, and chapter `.ass` templates | themes library, OP/ED vault |
 | Series | A season saved with its Show Preset: the show, its openings and endings, its episode files and the decisions about its names. Optional, and never needed for a single video | season wizard, collection, folder |
 | OP1 / ED2 | The numbered opening or ending of an episode, from MyAnimeList’s episode ranges or chosen by hand. With only one it is **OP** or **ED** | theme slot, song index |
 | Source: eng / Source: enm | Which English track is true to burned-in or bitmap subtitles: `enm` when the source keeps honorifics, `eng` when it has none | honorifics match, accuracy |
@@ -197,6 +198,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Apply Season OP / ED | Put the season's marked opening or ending into another episode: its chapter and lyrics, never a locked cue | Sync Song, Copy Intro |
 | New Series… / Edit Series… | Open the one sheet that finds a show, imports its cast, openings and endings, and lists its episode files. **Save Series** queues nothing, **Save & Queue** adds the checked episodes | Season Wizard, Setup Assistant |
 | Apply Season OP/ED… | In Sub Review, put the clean lines of another episode’s tagged opening or ending into this one, and move its start. **Auto-Apply Season OP/ED** does it after an extraction when the song is clearly there | Copy Lyrics, Sync Song |
+| Save to Songs… | On the Karaoke page or in Sub Review, save this episode’s opening or ending (lyrics, lines, cue tags, and optional karaoke timing, effects, and Song Block) into the show’s **Songs** library. Shows a diff preview before overwriting an occupied slot | Store Theme, Push Song |
+| Fix OP/ED… | In Sub Review or **Songs**, match a show song by lyrics first and then by chapter, preview lines to correct, add, remove, and leave untouched, adjust its start offset, optionally include saved karaoke (**With Karaoke**, off by default), and apply in one `⌘Z` step | Repair Theme, Sync OP/ED |
 | Use “…” / Keep Both | Decide once per series how a name is spelled when the subtitles and the cast differ. It changes the Glossary, the Character Sheet and every unlocked line, or nothing | Resolve Conflict, Ignore |
 | Find & Replace… | Open the sheet that corrects a word in `eng`, `enm` or both across the episode or season. **Replace All** never changes a locked cue | Search and Replace, Bulk Edit |
 | Also save to Season OCR Memory | Keep a replacement as a rule marked **Automatic**, which corrects the same misreading in later episodes | Learn, Remember Fix |

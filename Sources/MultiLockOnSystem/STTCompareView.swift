@@ -482,13 +482,20 @@ private struct STTCompareWorkspace: View {
                     }
                 }
 
-                if let jobUID = rewrapJobUID, model.hasSeasonThemes(for: jobUID) {
-                    Button("Apply Season OP/ED…", systemImage: "music.note.list") {
-                        model.flushPendingCueEdits()
-                        model.seasonThemeSheet = SeasonThemeSheetRequest(jobUID: jobUID)
+                if let jobUID = rewrapJobUID {
+                    Button("Save to Songs…", systemImage: "tray.and.arrow.down") {
+                        model.openSaveToSongs(source: .subReview, jobUID: jobUID, preferredSection: selectedCue?.song.section)
                     }
                     .disabled(activeJobCues.isEmpty)
-                    .help("Replace what OCR read of the opening or ending with the clean lines of another episode")
+                    .help("Save this episode's OP or ED (lines, cue tags, and any karaoke timing) into the show's Songs library")
+
+                    if model.hasFixableSongs(for: jobUID) {
+                        Button("Fix OP/ED…", systemImage: "wand.and.stars") {
+                            model.openFixOPED(for: jobUID, sourcePage: .sttCompare)
+                        }
+                        .disabled(activeJobCues.isEmpty)
+                        .help("Match a saved show song by lyrics or chapter, preview every change, and fix OP/ED lines in one ⌘Z step")
+                    }
                 }
 
                 if let jobUID = rewrapJobUID, model.hasDiarizedSpeakers(for: jobUID, in: index) {

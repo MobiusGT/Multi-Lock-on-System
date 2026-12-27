@@ -804,6 +804,9 @@ final class ShowPreset {
     var skipOPEDChaptersInOCR: Bool = false
     var openingTemplateASSPath: String? = nil
     var endingTemplateASSPath: String? = nil
+    /// 21m (S-177): Optional per-slot local `.ass` chapter template paths (`OP2`, `ED2`, etc.).
+    /// Optional with a `nil` default for lightweight SwiftData migration; never exported in portable bundles.
+    var songTemplateASSPathsJSON: String? = nil
     var assFontName: String = "Arial"
     var assFontSize: Int = 48
     var assOutlineWidth: Double = 2.0
@@ -1169,6 +1172,63 @@ final class ShowPreset {
             encoder.outputFormatting = [.sortedKeys]
             if let data = try? encoder.encode(newValue) { seriesJSON = String(data: data, encoding: .utf8) }
         }
+    }
+
+    /// 21m: Per-slot local `.ass` chapter automation paths beyond OP1/ED1 (`openingTemplateASSPath` / `endingTemplateASSPath`).
+    var songTemplateASSPaths: [String: String] {
+        get {
+            guard let data = songTemplateASSPathsJSON?.data(using: .utf8),
+                  let map = try? JSONDecoder().decode([String: String].self, from: data)
+            else { return [:] }
+            return map
+        }
+        set {
+            let cleaned = newValue.compactMapValues { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            guard !cleaned.isEmpty else { return songTemplateASSPathsJSON = nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(cleaned) {
+                songTemplateASSPathsJSON = String(data: data, encoding: .utf8)
+            }
+        }
+    }
+
+    func templateASSPath(for slot: ThemeSlot) -> String? {
+        if slot == ThemeSlot(.op, 1) { return openingTemplateASSPath }
+        if slot == ThemeSlot(.ed, 1) { return endingTemplateASSPath }
+        return songTemplateASSPaths[slot.title]
+    }
+
+    func setTemplateASSPath(_ path: String?, for slot: ThemeSlot) {
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = (trimmed?.isEmpty == false) ? trimmed : nil
+        if slot == ThemeSlot(.op, 1) {
+            openingTemplateASSPath = cleaned
+        } else if slot == ThemeSlot(.ed, 1) {
+            endingTemplateASSPath = cleaned
+        } else {
+            var map = songTemplateASSPaths
+            map[slot.title] = cleaned
+            songTemplateASSPaths = map
+        }
+    }
+
+    /// Resolves the chapter automation `.ass` template path for an episode's assigned OP/ED slot,
+    /// falling back cleanly to legacy `openingTemplateASSPath` / `endingTemplateASSPath`.
+    func resolvedTemplateASSPath(for section: SongSection, job: ExtractionJob) -> String? {
+        guard section != .none else { return nil }
+        let fileName = (job.sourcePath as NSString).lastPathComponent
+        let currentSeries = series
+        let known = currentSeries.episode(atPath: job.sourcePath)
+        let epNumber = known.map(\.number) ?? EpisodeNumberParser.number(in: fileName)
+        if let slot = currentSeries.theme(section, fileName: fileName, episode: epNumber).slot,
+           let slotPath = templateASSPath(for: slot), !slotPath.isEmpty {
+            return slotPath
+        }
+        return section == .op ? openingTemplateASSPath : endingTemplateASSPath
     }
 
     var snapshot: ShowPresetSnapshot {

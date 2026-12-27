@@ -214,6 +214,7 @@ extension AppModel {
         // 19d-3b: a song that was changed a moment ago may still be on its way to the disk.
         await BackgroundIO.run { [sessionFiles] in sessionFiles.sync {} }
         let templatePaths = [("opening", preset?.openingTemplateASSPath), ("ending", preset?.endingTemplateASSPath)]
+        let seriesSignatures = preset?.series.audioSignatures.map(\.signature) ?? []
         let store = zgmfxStore
         let jobUID = job.uid
         let presetUID = preset?.uid
@@ -232,6 +233,11 @@ extension AppModel {
                 else { return nil }
                 return ZGMFXTemplateFile(filename: "\(role).\(ext)", contents: data)
             }
+            var mergedSignatures = presetUID.map(store.loadSignatures(presetUID:)) ?? []
+            for sig in seriesSignatures {
+                mergedSignatures.removeAll { $0.label.caseInsensitiveCompare(sig.label) == .orderedSame }
+                mergedSignatures.append(sig)
+            }
             let bundle = ZGMFXBundle(
                 manifest: ZGMFXManifest(
                     episodeID: jobUID, showID: presetUID, createdAt: createdAt, updatedAt: .now,
@@ -241,7 +247,7 @@ extension AppModel {
                 cueSheet: cueSheet,
                 karaoke: liveKaraoke ?? store.loadKaraokeState(jobUID: jobUID),
                 templates: templates,
-                signatures: presetUID.map(store.loadSignatures(presetUID:)) ?? []
+                signatures: mergedSignatures
             )
             try bundle.write(to: url)
         }
@@ -309,6 +315,18 @@ extension AppModel {
             try Task.checkCancellation()
             if let opening = written["opening"] { presetRecord.openingTemplateASSPath = opening }
             if let ending = written["ending"] { presetRecord.endingTemplateASSPath = ending }
+            if !signatures.isEmpty {
+                var series = presetRecord.series
+                var changedSeries = false
+                for sig in signatures {
+                    if let slot = ThemeSlot.parse(label: sig.label),
+                       payload.contains(.preset) || series.audioSignature(slot) == nil {
+                        series.setAudioSignature(sig, for: slot)
+                        changedSeries = true
+                    }
+                }
+                if changedSeries { presetRecord.series = series }
+            }
             if job.presetUID == nil || payload.contains(.preset) {
                 job.presetUID = presetRecord.uid
                 job.presetName = presetRecord.name
@@ -499,6 +517,13 @@ extension AppModel {
         if let presetUID = job.presetUID {
             let store = zgmfxStore
             _ = try await BackgroundIO.run { try store.mergeSignatures([signature], presetUID: presetUID) }
+            if let slot = ThemeSlot.parse(label: signature.label), let preset = preset(uid: presetUID) {
+                var series = preset.series
+                series.setAudioSignature(signature, for: slot)
+                preset.series = series
+                try? container.mainContext.save()
+                seasonMemoryRevision &+= 1
+            }
         }
         return signature
     }

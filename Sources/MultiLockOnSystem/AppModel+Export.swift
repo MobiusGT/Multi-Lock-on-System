@@ -872,7 +872,8 @@ extension AppModel {
             glossary: glossaryTerms, presetUID: preset?.uid, glossaryEntries: preset?.glossaryEntries ?? [],
             sceneBoundaries: matchingTimingBoundaries,
             sceneCutsCacheDirectory: sceneCutsCacheDir,
-            opening: preset?.openingTemplateASSPath, ending: preset?.endingTemplateASSPath,
+            opening: preset?.resolvedTemplateASSPath(for: .op, job: job),
+            ending: preset?.resolvedTemplateASSPath(for: .ed, job: job),
             options: SubtitleExportOptions(
                 videoWidth: job.videoWidth, videoHeight: job.videoHeight, title: job.title,
                 presetName: preset?.name ?? job.presetName, sourceLanguage: preset?.sourceLanguage ?? "jpn",

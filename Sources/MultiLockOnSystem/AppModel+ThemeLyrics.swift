@@ -124,14 +124,26 @@ extension AppModel {
         var notice: ThemeLyricsNotice?
         inOneUndoStep(undoManager) {
             var before: [UUID: CueEditState] = [:]
-            let result = changeCues(Set(plan.changes.keys), name: name, undoManager: undoManager) { cue in
+            var appliedChanges: [UUID: String] = [:]
+            var skippedKaraoke = 0
+            // 21m: Automatic lyric sync must never overwrite cues that already carry saved karaoke timing/effects.
+            let eligibleIDs = Set(plan.changes.keys.filter { uid in
+                guard let cue = fetchCue(uid: uid) else { return false }
+                if cue.karaoke != nil, cue.editedText != plan.changes[uid] {
+                    skippedKaraoke += 1
+                    return false
+                }
+                return true
+            })
+            let result = changeCues(eligibleIDs, name: name, undoManager: undoManager) { cue in
                 guard let text = plan.changes[cue.uid] else { return }
                 before[cue.uid] = CueEditState(cue)
                 cue.editedText = text
                 cue.userModifiedText = true
+                appliedChanges[cue.uid] = text
             }
-            guard result.changed == plan.changes.count else { return }
-            let applied = ThemeLyricsNotice(slot: slot, before: before, after: plan.changes, skipped: plan.skipped)
+            guard result.changed == eligibleIDs.count else { return }
+            let applied = ThemeLyricsNotice(slot: slot, before: before, after: appliedChanges, skipped: plan.skipped + skippedKaraoke)
             if !before.isEmpty {
                 setLyricsNotice(applied, jobID: jobID, undoManager: undoManager)
                 undoManager?.setActionName(name)

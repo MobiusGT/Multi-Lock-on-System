@@ -167,7 +167,7 @@ extension AppModel {
     }
 
     /// Every change of a song goes through here: one `⌘Z` step, saved at once.
-    private func setKaraokeSongs(_ songs: [ImportedKaraokeBlock], of episode: UUID, name: String, undoManager: UndoManager?) {
+    func setKaraokeSongs(_ songs: [ImportedKaraokeBlock], of episode: UUID, name: String, undoManager: UndoManager?) {
         let old = karaokeSongs(of: episode)
         guard songs != old else { return }
         putKaraokeSongs(songs, of: episode)

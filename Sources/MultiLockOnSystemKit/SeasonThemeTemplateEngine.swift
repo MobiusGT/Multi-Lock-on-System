@@ -43,9 +43,13 @@ public struct SeasonThemeTemplate: Codable, Equatable, Identifiable, Sendable {
     public var episodeNumber: Int?
     public var lines: [SeasonThemeLine]
     public var savedAt: Date
+    /// 21m: True when saved explicitly via **Save to Songs**. Nil for automatically synced templates so
+    /// legacy JSON encodes identically and automatic lyric sync never clobbers an explicitly saved song.
+    public var isExplicitlySaved: Bool?
 
     public init(
-        slot: ThemeSlot, episodeID: UUID, episodeTitle: String, episodeNumber: Int? = nil, lines: [SeasonThemeLine], savedAt: Date = .now
+        slot: ThemeSlot, episodeID: UUID, episodeTitle: String, episodeNumber: Int? = nil, lines: [SeasonThemeLine],
+        savedAt: Date = .now, isExplicitlySaved: Bool? = nil
     ) {
         self.slot = slot
         self.episodeID = episodeID
@@ -53,6 +57,7 @@ public struct SeasonThemeTemplate: Codable, Equatable, Identifiable, Sendable {
         self.episodeNumber = episodeNumber
         self.lines = lines
         self.savedAt = savedAt
+        self.isExplicitlySaved = isExplicitlySaved
     }
 
     public var id: ThemeSlot { slot }

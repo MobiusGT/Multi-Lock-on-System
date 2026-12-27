@@ -251,6 +251,11 @@ private struct KaraokeSongDetails: View {
             Button("Convert Frame Rate…", systemImage: "speedometer") { shelf.resyncing = .init(song: song.id, episode: episode) }
                 .disabled(isWorking)
                 .help("Stretch the lyrics, syllables and fx rows to a release with another speed, such as 25 and 23.976 fps")
+            Button("Save to Songs…", systemImage: "music.note.list") {
+                model.openSaveToSongs(source: .songBlock(song.id), jobUID: episode, preferredSection: song.section == .none ? nil : song.section)
+            }
+            .disabled(isWorking || episode == KaraokeSongShelf.looseEpisode)
+            .help("Save this Song Block into the show's Songs library")
             Button("Carry to Other Episodes…", systemImage: "square.on.square") { shelf.carrying = .init(song: song.id, episode: episode) }
                 .disabled(isWorking || episode == KaraokeSongShelf.looseEpisode)
                 .help("Put a copy of this song into other episodes of the season")

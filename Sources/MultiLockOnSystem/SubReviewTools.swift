@@ -100,6 +100,8 @@ final class SubReviewTools {
     let sound: KaraokeSoundShelf
     /// 21l (S-176): Sub Review subtitle import prompts, stage overwrite guards, and summaries (kept out of `Models.swift`).
     let subtitleImport = SubReviewSubtitleImportState()
+    /// 21m (S-177): Unified Songs, Save to Songs, and Fix OP/ED UI state (kept out of `Models.swift`).
+    let showSongs = ShowSongsUIState()
 
     /// Keeps a style under its name. One with the same name goes.
     func save(_ style: KaraokeStyle) {
@@ -173,6 +175,7 @@ final class SubReviewTools {
         stopProcess?()
         (activity, task, stopProcess) = (nil, nil, nil)
         subtitleImport.cancel()
+        showSongs.cancel()
     }
 
     /// For tests.

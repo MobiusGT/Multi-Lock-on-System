@@ -86,6 +86,7 @@ extension AppModel {
         let skipOPEDChaptersInOCR = preset.skipOPEDChaptersInOCR
         let openingTemplateASSPath = preset.openingTemplateASSPath
         let endingTemplateASSPath = preset.endingTemplateASSPath
+        let songTemplateASSPathsJSON = preset.songTemplateASSPathsJSON
 
         container.mainContext.delete(preset)
         try? container.mainContext.save()
@@ -122,6 +123,7 @@ extension AppModel {
             restored.skipOPEDChaptersInOCR = skipOPEDChaptersInOCR
             restored.openingTemplateASSPath = openingTemplateASSPath
             restored.endingTemplateASSPath = endingTemplateASSPath
+            restored.songTemplateASSPathsJSON = songTemplateASSPathsJSON
             model.container.mainContext.insert(restored)
             try? model.container.mainContext.save()
             model.selectedPresetUID = uid
@@ -193,6 +195,7 @@ extension AppModel {
         duplicate.skipOPEDChaptersInOCR = source.skipOPEDChaptersInOCR
         duplicate.openingTemplateASSPath = source.openingTemplateASSPath
         duplicate.endingTemplateASSPath = source.endingTemplateASSPath
+        duplicate.songTemplateASSPathsJSON = source.songTemplateASSPathsJSON
         duplicate.assStyleProfileJSON = source.assStyleProfileJSON
         duplicate.staffCreditsJSON = source.staffCreditsJSON
         duplicate.exportFilenameTemplate = source.exportFilenameTemplate
@@ -1394,13 +1397,24 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         }
         strings += showNoise?.rules.map(\.text) ?? []
         if let series {
-            guard Set(series.templates.map(\.slot)).count == series.templates.count else { throw BundleError.invalid }
+            guard Set(series.templates.map(\.slot)).count == series.templates.count,
+                  Set(series.karaokeBundles.map(\.slot)).count == series.karaokeBundles.count,
+                  Set(series.audioSignatures.map(\.slot)).count == series.audioSignatures.count else { throw BundleError.invalid }
             // Titles and artists come from a public list, and they may have a slash in them.
             strings += [series.title] + series.slotChoices.keys + series.nameChoices.flatMap { [$0.spelling] + $0.replaced }
             for template in series.templates {
                 strings.append(template.episodeTitle)
                 // A subtitle can have two lines.
                 strings += template.lines.flatMap { [$0.text, $0.secondaryText] }.flatMap { $0.components(separatedBy: "\n") }
+            }
+            for bundle in series.karaokeBundles {
+                if let ep = bundle.sourceEpisodeTitle { strings.append(ep) }
+                if let style = bundle.style { strings += [style.name, style.fontName] }
+                strings += bundle.cueTimings.flatMap { $0.text.components(separatedBy: "\n") }
+                strings += bundle.pageLines.flatMap { [$0.line.japanese, $0.line.romaji, $0.line.translation] }.flatMap { $0.components(separatedBy: "\n") }
+            }
+            for entry in series.audioSignatures {
+                strings.append(entry.signature.label)
             }
         }
         if let ocrCorrectionMemory {

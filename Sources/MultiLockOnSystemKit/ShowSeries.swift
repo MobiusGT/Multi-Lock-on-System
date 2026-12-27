@@ -148,6 +148,19 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
         if slot.section == .op { openings = list } else { endings = list }
     }
 
+    /// 21m: Updates title, artist, and episode spans for one slot without disturbing its lyrics.
+    public mutating func setMetadata(title: String, artist: String? = nil, episodes: [EpisodeSpan], for slot: ThemeSlot) {
+        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        var list = themes(slot.section)
+        while list.count < slot.number { list.append(AnimeTheme(title: ThemeSlot(slot.section, list.count + 1).title)) }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        list[slot.number - 1].title = trimmedTitle.isEmpty ? slot.title : trimmedTitle
+        let trimmedArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        list[slot.number - 1].artist = (trimmedArtist?.isEmpty == false) ? trimmedArtist : nil
+        list[slot.number - 1].episodes = episodes
+        if slot.section == .op { openings = list } else { endings = list }
+    }
+
     /// A refreshed listing can reorder songs. Only unnamed, manually created slots follow their number.
     func keepingLyrics(from saved: AnimeThemes) -> AnimeThemes {
         var result = self
@@ -269,6 +282,10 @@ public struct ShowSeries: Codable, Equatable, Sendable {
     /// **Auto-Apply Season OP/ED**.
     public var appliesThemes: Bool
     public var nameChoices: [NameSpellingChoice]
+    /// 21m (S-177): Saved karaoke bundles keyed by `ThemeSlot` (omitted on encode when empty).
+    public var karaokeBundles: [ShowSongKaraokeBundle]
+    /// 21m (S-177): Optional audio theme signatures keyed by `ThemeSlot` (omitted on encode when empty).
+    public var audioSignatures: [ShowSongAudioSignature]
 
     public static let empty = ShowSeries()
     public var isEmpty: Bool { self == .empty }
@@ -276,7 +293,8 @@ public struct ShowSeries: Codable, Equatable, Sendable {
     public init(
         title: String = "", anime: AnimeReference? = nil, themes: AnimeThemes = AnimeThemes(), episodes: [SeriesEpisode] = [],
         slotChoices: [String: ThemeSlotChoice] = [:], templates: [SeasonThemeTemplate] = [], appliesThemes: Bool = true,
-        nameChoices: [NameSpellingChoice] = []
+        nameChoices: [NameSpellingChoice] = [], karaokeBundles: [ShowSongKaraokeBundle] = [],
+        audioSignatures: [ShowSongAudioSignature] = []
     ) {
         self.title = title
         self.anime = anime
@@ -286,6 +304,12 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         self.templates = templates
         self.appliesThemes = appliesThemes
         self.nameChoices = nameChoices
+        self.karaokeBundles = karaokeBundles
+        self.audioSignatures = audioSignatures
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, anime, themes, episodes, slotChoices, templates, appliesThemes, nameChoices, karaokeBundles, audioSignatures
     }
 
     /// Everything may be missing, so a file from another version still opens.
@@ -299,6 +323,23 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         templates = try c.decodeIfPresent([SeasonThemeTemplate].self, forKey: .templates) ?? []
         appliesThemes = try c.decodeIfPresent(Bool.self, forKey: .appliesThemes) ?? true
         nameChoices = try c.decodeIfPresent([NameSpellingChoice].self, forKey: .nameChoices) ?? []
+        karaokeBundles = (try? c.decodeIfPresent([ShowSongKaraokeBundle].self, forKey: .karaokeBundles)) ?? []
+        audioSignatures = (try? c.decodeIfPresent([ShowSongAudioSignature].self, forKey: .audioSignatures)) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(anime, forKey: .anime)
+        try c.encode(themes, forKey: .themes)
+        try c.encode(episodes, forKey: .episodes)
+        try c.encode(slotChoices, forKey: .slotChoices)
+        try c.encode(templates, forKey: .templates)
+        try c.encode(appliesThemes, forKey: .appliesThemes)
+        try c.encode(nameChoices, forKey: .nameChoices)
+        // Omit new 21m collections when empty so existing ShowSeries JSON stays byte-identical.
+        if !karaokeBundles.isEmpty { try c.encode(karaokeBundles, forKey: .karaokeBundles) }
+        if !audioSignatures.isEmpty { try c.encode(audioSignatures, forKey: .audioSignatures) }
     }
 
     // MARK: Songs
@@ -331,10 +372,12 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         slotNumbers(slot.section).count > 1 ? slot.title : slot.section.shortTitle
     }
 
-    /// Every number in use: MyAnimeList's list, saved lines, and what people chose.
+    /// Every number in use: MyAnimeList's list, saved lines, saved karaoke, audio signatures, and what people chose.
     public func slotNumbers(_ section: SongSection) -> [Int] {
         var numbers = Set(1...max(1, themes.themes(section).count))
         numbers.formUnion(templates.lazy.filter { $0.slot.section == section }.map(\.slot.number))
+        numbers.formUnion(karaokeBundles.lazy.filter { $0.slot.section == section }.map(\.slot.number))
+        numbers.formUnion(audioSignatures.lazy.filter { $0.slot.section == section }.map(\.slot.number))
         numbers.formUnion(slotChoices.values.compactMap { $0[section] }.filter { $0 > 0 })
         return numbers.sorted()
     }
@@ -345,6 +388,30 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         templates.removeAll { $0.slot == slot }
         if let template { templates.append(template) }
         templates.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
+    }
+
+    /// 21m: Saved karaoke bundle for one slot.
+    public func karaokeBundle(_ slot: ThemeSlot) -> ShowSongKaraokeBundle? {
+        karaokeBundles.first { $0.slot == slot }
+    }
+
+    /// 21m: Stores or clears the saved karaoke bundle for one slot.
+    public mutating func setKaraokeBundle(_ bundle: ShowSongKaraokeBundle?, for slot: ThemeSlot) {
+        karaokeBundles.removeAll { $0.slot == slot }
+        if let bundle, !bundle.isEmpty { karaokeBundles.append(bundle) }
+        karaokeBundles.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
+    }
+
+    /// 21m: Saved audio signature for one slot.
+    public func audioSignature(_ slot: ThemeSlot) -> AcousticThemeSignature? {
+        audioSignatures.first { $0.slot == slot }?.signature
+    }
+
+    /// 21m: Stores or clears the audio signature for one slot.
+    public mutating func setAudioSignature(_ signature: AcousticThemeSignature?, for slot: ThemeSlot) {
+        audioSignatures.removeAll { $0.slot == slot }
+        if let signature { audioSignatures.append(ShowSongAudioSignature(slot: slot, signature: signature)) }
+        audioSignatures.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
     }
 
     /// Saves the lines of a song. Lines that are the same keep the date they were saved.
@@ -442,6 +509,8 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         merged.addEpisodes(other.episodes)
         merged.slotChoices.merge(other.slotChoices) { mine, _ in mine }
         for template in other.templates where merged.template(template.slot) == nil { merged.setTemplate(template, for: template.slot) }
+        for bundle in other.karaokeBundles where merged.karaokeBundle(bundle.slot) == nil { merged.setKaraokeBundle(bundle, for: bundle.slot) }
+        for sig in other.audioSignatures where merged.audioSignature(sig.slot) == nil { merged.setAudioSignature(sig.signature, for: sig.slot) }
         let known = Set(merged.nameChoices.map { $0.spelling.lowercased() })
         merged.nameChoices += other.nameChoices.filter { !known.contains($0.spelling.lowercased()) }
         return merged

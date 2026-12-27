@@ -8,7 +8,7 @@ private extension ShowSeries {
     }
 }
 
-private struct ReferenceLyricsEditor: View {
+struct ReferenceLyricsEditor: View {
     @Binding var lyrics: ThemeLyrics
     var inSheet = false
     var onLeave: () -> Void = {}
@@ -147,80 +147,10 @@ private struct ExpandingLyricsText: NSViewRepresentable {
 }
 
 struct PresetThemeLyrics: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
     let preset: ShowPreset
 
     var body: some View {
-        let series = preset.series
-        SectionCard {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack {
-                    Label("OP/ED Lyrics", systemImage: "music.note.list").font(.headline)
-                    Spacer()
-                    Menu("Add Song", systemImage: "plus") {
-                        ForEach([SongSection.op, .ed], id: \.self) { section in
-                            let slot = ThemeSlot(section, (series.slotNumbers(section).last ?? 0) + 1)
-                            Button("Add \(slot.title)") {
-                                model.savePresetDrafts()
-                                var updated = preset.series
-                                updated.themes.setLyrics(ThemeLyrics(), for: slot)
-                                model.updatePresetSeries(updated, for: preset.uid, actionName: "Add \(slot.title)", undoManager: undoManager)
-                                model.expandedLyricsSlot = slot
-                            }
-                        }
-                    }
-                    .labelStyle(.iconOnly)
-                    // 18q: with its arrow, one button looked like two.
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Add OP or ED song slot")
-                }
-                ForEach(series.lyricSlots, id: \.self) { slot in
-                    Divider()
-                    PresetLyricsRow(preset: preset, slot: slot, song: series.themes[slot])
-                }
-            }
-        }
-    }
-}
-
-private struct PresetLyricsRow: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.undoManager) private var undoManager
-    let preset: ShowPreset
-    let slot: ThemeSlot
-    let song: AnimeTheme?
-    @State private var draft: ThemeLyrics?
-
-    var body: some View {
-        let stored = song?.lyrics ?? ThemeLyrics()
-        let key = PresetDrafts.Key.lyrics(slot, in: preset)
-        DisclosureGroup(isExpanded: Binding(
-            get: { model.expandedLyricsSlot == slot },
-            set: { model.expandedLyricsSlot = $0 ? slot : nil }
-        )) {
-            ReferenceLyricsEditor(lyrics: Binding(get: { draft ?? stored }, set: { pasted in
-                draft = pasted
-                model.holdThemeLyrics(pasted, for: slot, preset: preset, undoManager: undoManager)
-            })) {
-                model.savePresetDraft(key)
-                draft = nil
-            }
-            .padding(.top, Space.sm)
-        } label: {
-            HStack(spacing: Space.sm) {
-                Text(slot.title).font(.callout.bold()).foregroundStyle(slot.section.tone.foreground)
-                Text("Reference Lyrics").fixedSize()
-                if let song, song.title != slot.title {
-                    Text(song.title)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help([song.title, song.artist, EpisodeSpan.summary(song.episodes)].compactMap { $0 }.joined(separator: " · "))
-                }
-            }
-        }
-        .onChange(of: stored) { draft = nil }
+        PresetSongsSection(preset: preset)
     }
 }
 

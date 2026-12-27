@@ -114,7 +114,13 @@ extension AppModel {
             }
             return loaded
         }()
-        let signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
+        var signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
+        if let preset {
+            for entry in preset.series.audioSignatures {
+                signatures.removeAll { $0.label.caseInsensitiveCompare(entry.signature.label) == .orderedSame }
+                signatures.append(entry.signature)
+            }
+        }
         let subCompare: SubCompareSession? = (includeActiveSubCompare && !subCompareRows.isEmpty)
             ? makeCurrentSubCompareSessionSnapshot()
             : nil

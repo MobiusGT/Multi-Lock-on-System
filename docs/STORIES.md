@@ -2213,6 +2213,17 @@ I can drop or open an existing `.ass`, `.ssa`, `.srt`, or `.vtt` file directly i
 
 Status: done
 
+### S-177 Unified Songs section in Presets & Glossary and a Fix OP/ED workflow (`21m`)
+
+I can manage every opening and ending of a show in one **Songs** section under **Presets & Glossary**, save an episode's OP or ED with its karaoke timing and effects into the show's Songs library, and run **Fix OP/ED** with a full change preview and single-step `⌘Z` undo.
+
+- Built directly on `ShowSeries` and `ThemeSlot` (`OP1`, `ED2`, etc.) with no parallel competing storage system and no 10th sidebar tab: each song consolidates title, episode range, Japanese/Romaji/English lyrics, relative line offsets, cue tags, optional `AcousticThemeSignature`, optional `ShowSongKaraokeBundle` (centisecond syllable timings, `KaraokeLine.leadCs`, `KaraokeStyle`, `KaraokeAnimation` preserving `21g` independent `hasGuide` and `PopOffFallConfig`, and `ImportedKaraokeBlock` Song Block), and local `.ass` chapter automation templates (`songTemplateASSPathsJSON` optional with a `nil` default).
+- All existing `SeasonThemeTemplate`, `SeasonSongMarks`, `ThemeLyrics`, `AcousticThemeSignature`, `.ass` chapter templates, and episode Song Block data surface inside **Songs** with zero data loss and idempotent consolidation; legacy projects, `.zgmfx` bundles, and `.stts` archives (including `21l` imported-subtitle fields) open cleanly and existing `.ass` chapter automation templates keep working on export.
+- **Save to Songs** on both the Karaoke page (toolbar and Song Block cards) and Sub Review stores an episode's OP or ED into the show's Songs library, shows a clear field- and line-level diff preview before overwriting an occupied `ThemeSlot`, and protects existing saved karaoke timing/effects from automatic lyric sync (`syncSeasonThemes`, `refreshSeasonThemes`, `fixThemeLyrics`).
+- **Fix OP/ED** in both Sub Review and **Songs** matches by lyrics first and then by chapter (audio matching arrives in `21n`), shows a categorized preview of lines to correct, add, remove, and leave untouched (strictly preserving `CueLockFlags.text`/`.timing` locked lines, signs, and overlapping dialogue), allows live start-offset adjustment in the preview, includes a separate **With Karaoke** checkbox OFF by default, reuses `SeasonThemeTemplateEngine.plan` and `carried(_:toStartMs:offsetMs:)` with whole-centisecond precision, routes async progress strictly through `ActivityCenter` with UI state off `Models.swift`, and applies atomically in one `⌘Z` step.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -106,6 +106,8 @@ extension AppModel {
         for section in [SongSection.op, .ed] {
             let template = savedTheme(section, of: job, cues: cues, in: series)
             for old in series.templates where old.slot.section == section && old.episodeID == jobUID && old.slot != template?.slot {
+                // 21m: Automatic lyric sync never removes or overwrites an explicitly saved song or saved karaoke bundle.
+                if old.isExplicitlySaved == true || series.karaokeBundle(old.slot) != nil { continue }
                 series.setTemplate(nil, for: old.slot)
                 let others = seriesJobs(of: preset).filter { $0.uid != jobUID }.compactMap { other in
                     savedTheme(section, of: other, cues: themeCues(of: other.uid), in: series)
@@ -114,6 +116,8 @@ extension AppModel {
             }
             guard let template else { continue }
             let saved = series.template(template.slot)
+            // 21m: Automatic lyric sync must never overwrite explicitly saved songs or saved karaoke timing/effects.
+            if saved?.isExplicitlySaved == true || series.karaokeBundle(template.slot) != nil { continue }
             if saved == nil || saved?.episodeID == jobUID || template.lines.count > saved?.lines.count ?? 0 {
                 series.replaceTemplate(with: template)
             }
@@ -125,6 +129,8 @@ extension AppModel {
     func refreshSeasonThemes(of preset: ShowPreset) {
         var series = preset.series
         for template in series.templates {
+            // 21m: Never overwrite an explicitly saved song or a slot with saved karaoke timing/effects during auto-refresh.
+            if template.isExplicitlySaved == true || series.karaokeBundle(template.slot) != nil { continue }
             guard let job = fetchJob(uid: template.episodeID),
                   let lines = SeasonThemeTemplateEngine.lines(of: template.slot.section, in: themeCues(of: job.uid)) else { continue }
             var fresh = template

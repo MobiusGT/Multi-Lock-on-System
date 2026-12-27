@@ -275,6 +275,7 @@ struct ContentView: View {
         }
         .modifier(OnboardingSheetsModifier(windowSize: windowSize, onboarding: model.onboarding))
         .modifier(SubtitleImportSheetsModifier(undoManager: undoManager, subtitleImport: model.subReviewTools.subtitleImport))
+        .modifier(ShowSongsSheetsModifier(undoManager: undoManager, state: model.subReviewTools.showSongs))
         .sheet(
             item: Binding(
                 get: { model.bdmvPickerRequest },

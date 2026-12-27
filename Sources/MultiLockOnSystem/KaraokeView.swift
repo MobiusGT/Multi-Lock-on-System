@@ -175,6 +175,16 @@ struct KaraokePage: View {
                 }
                 .help("Attach a video file for karaoke alignment and live PsychoFrame preview")
 
+                Button("Save to Songs…", systemImage: "music.note.list") {
+                    model.openSaveToSongs(source: .karaokePage, jobUID: model.karaokeJobUID)
+                }
+                .disabled(
+                    model.karaokeJobUID == nil
+                        || model.karaokeIsAligning
+                        || (model.karaokeDocument == nil && !hasSongs && model.karaokeLyricsText.allSatisfy(\.isWhitespace))
+                )
+                .help("Save this episode's opening or ending (lyrics, timings, style, animations, and Song Block) into the show's Songs library")
+
                 Button("Export Karaoke .ass…", systemImage: "square.and.arrow.up") {
                     model.exportKaraokeASS()
                 }
