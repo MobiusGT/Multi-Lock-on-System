@@ -141,15 +141,12 @@ struct LineSubtitles: View {
         var package: ASSMergeInput?
         /// 19d-3b: the size of the script that `package` is for.
         var size: [Int] = []
-        /// Of the animation that is tried out.
-        var plays = 0
     }
 
     private struct Shown: Equatable {
         let line: UUID
         let jobUID: UUID
         let cue: ExportableSubtitleCue
-        let plays: Int
         /// 19d-3b: where the line is without the frames of the player, the songs of the episode, and a template that is tried out.
         let times: ClosedRange<Int>
         let songs: Int
@@ -173,7 +170,7 @@ struct LineSubtitles: View {
         guard isOn, ownsVideo, model.isGalleryVideoReady else { return nil }
         let draft = model.subReviewTools.animations.draft
         return Shown(
-            line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue), plays: draft?.plays ?? 0,
+            line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue),
             times: cue.startMs...max(cue.startMs, cue.endMs), songs: model.subReviewTools.songs.revision,
             template: draft?.lines.contains(cue.uid) == true ? draft?.template : nil
         )
@@ -202,10 +199,7 @@ struct LineSubtitles: View {
         ).script()
         guard !Task.isCancelled else { return }
         if let script { player.setLiveASSScript(script, findsFonts: isNew || look.font != font) } else { player.clearLiveASSScript() }
-        // 19d-2: the line plays only once its new animation is on the picture.
-        let plays = !isNew && look.plays != shown.plays
-        (look.line, look.font, look.plays) = (shown.line, font, shown.plays)
-        if plays { model.replayGalleryLine(cue, loops: true) }
+        (look.line, look.font) = (shown.line, font)
     }
 
     private func readLook(of shown: Shown) async {

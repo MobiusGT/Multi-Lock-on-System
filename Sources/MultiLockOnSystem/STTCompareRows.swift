@@ -184,7 +184,7 @@ struct STTCompareRowList: View {
         case .detailed, .gallery:
             ReusedRowList(
                 lines: list.index.visible, spacing: STTCompareViewMode.detailed.rowSpacing, estimatedHeight: LayoutMetric.compareCardHeight, probe: "stt-cards",
-                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
+                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 EmptyView()
             } row: { [model, list] cue in
@@ -194,7 +194,7 @@ struct STTCompareRowList: View {
         case .compact:
             ReusedRowList(
                 lines: list.index.visible, spacing: STTCompareViewMode.compact.rowSpacing, estimatedHeight: LayoutMetric.compareRowHeight, probe: "stt-table",
-                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
+                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 TableHeader()
             } row: { [model, list] cue in
@@ -204,7 +204,7 @@ struct STTCompareRowList: View {
         case .classic:
             ReusedRowList(
                 lines: list.index.visible, spacing: STTCompareViewMode.classic.rowSpacing, estimatedHeight: LayoutMetric.classicRowHeight, topMargin: 0, probe: nil,
-                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model)) }
+                reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 ClassicHeader()
             } row: { [model, list] cue in
@@ -220,12 +220,12 @@ struct STTCompareRowList: View {
 }
 
 private extension RowShape {
-    init(_ line: CompareLine) {
+    init(_ line: CompareLine, hasSpeech: Bool) {
         self = []
         if line.warning != nil { insert(.warning) }
         if line.review != nil { insert(.review) }
         if line.isSign { insert(.sign) }
-        if !line.original.isEmpty || !line.romanized.isEmpty || !line.english.isEmpty { insert(.transcripts) }
+        if hasSpeech, !line.original.isEmpty || !line.romanized.isEmpty || !line.english.isEmpty { insert(.transcripts) }
         if !line.song.isEmpty { insert(.song) }
         if line.isTop { insert(.top) }
         if line.isVerified { insert(.verified) }
@@ -422,7 +422,7 @@ private struct CardRow: View {
         STTCompareCard(
             line: list.values(of: cue, model),
             text: Binding(get: { cue.editedText }, set: { [actions] in actions.edit($0, "Inline Sub Review edit") }),
-            layers: STTLayerVisibility(model), actions: actions,
+            layers: STTLayerVisibility(model).on(cue, model), actions: actions,
             source: .init(
                 cue: cue, focus: Bindable(list).focusedCueUID, spelling: list.spelling,
                 handle: RowHandle(cue, in: list, model: model, undoManager: undoManager)
@@ -492,7 +492,7 @@ private struct TableRow: View {
             }
             editor(line)
             RowPart(step: 9) {
-                Transcripts(line: line, layers: STTLayerVisibility(model), hasDivergence: cue.hasSTTMismatch, actions: actions)
+                Transcripts(line: line, layers: STTLayerVisibility(model).on(cue, model), hasDivergence: cue.hasSTTMismatch, actions: actions)
             }
         }
         .padding(.horizontal, Space.md)
@@ -755,6 +755,9 @@ extension STTLayerVisibility {
     init(_ model: AppModel) {
         self.init(showOriginal: model.showSTTOriginal, showRomanized: model.showSTTRomanized, showEnglish: model.showSTTEnglish)
     }
+
+    /// 21c: nothing for a sign while **Show Speech on Signs** is off. Only views of signs read that choice, so no other row is drawn again.
+    func on(_ cue: SubtitleCue, _ model: AppModel) -> Self { cue.isSign && !model.subReviewTools.showsSpeechOnSigns ? .none : self }
 }
 
 /// Everything that needs no pointer: moving a line, combining it, tagging it and deleting it. Looked up when the menu opens.

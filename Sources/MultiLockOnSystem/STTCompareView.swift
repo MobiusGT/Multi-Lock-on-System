@@ -818,6 +818,7 @@ struct STTDisplayMenuItems: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var tools = model.subReviewTools
         Section("Transcripts") {
             Toggle("Original STT", systemImage: "waveform", isOn: $model.showSTTOriginal)
                 .help("Show or hide original-language Audio STT row")
@@ -825,6 +826,8 @@ struct STTDisplayMenuItems: View {
                 .help("Show or hide phonetic Romaji / Pinyin / RR row")
             Toggle("English STT", systemImage: "sparkles", isOn: $model.showSTTEnglish)
                 .help("Show or hide English translation of Audio STT row")
+            Toggle("Show Speech on Signs", systemImage: "signpost.right", isOn: $tools.showsSpeechOnSigns)
+                .help("Show what was said while a sign is on screen. Off hides it on signs only, and no transcript changes")
         }
         Section("Video") {
             Toggle("Subtitle on Video", systemImage: "captions.bubble", isOn: $showsSubtitleOnVideo)

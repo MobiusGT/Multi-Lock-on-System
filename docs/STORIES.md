@@ -1519,7 +1519,7 @@ Acceptance:
 - [unit] `KaraokeAnimationTests`: karaoke from before decodes without an animation, and a line without one is stored and exported to the same byte. Lines, checkpoints, archives and `.zgmfx` bundles keep it, and effects that a version does not know are left out.
 - [unit] `KaraokeAnimationRenderTests`: in the pictures of libass, syllables that are drawn alone are where the whole line has them, also in Japanese and bold. Every effect shows, no frame between two events is empty, and an open curtain cuts nothing off.
 - [unit] `KaraokeAnimationAppTests`: a preset, a menu item and **Apply** are one `⌘Z` step each, and so is the whole drag of a slider on the Karaoke page. Lines with locked text stay. Saved combinations are there after a restart.
-- [unit] `KaraokeAnimationAppTests`: the sheet tries effects on the live video in Classic, Gallery and **Frame & Subtitle**, plays the line after each change, fits the smallest window and changes no line before **Apply**. The page gets its video and line back.
+- [unit] `KaraokeAnimationAppTests`: the sheet tries effects on the live video in Classic, Gallery and **Frame & Subtitle**, redraws the line after each change (it never starts the video since `S-167`), fits the smallest window and changes no line before **Apply**. The page gets its video and line back.
 - [unit] `KaraokeAnimationAppTests`: the Karaoke page shows its script on the video as the export has it, follows every change, and hides it while **Subtitle on Video** is off.
 Status: done
 
@@ -1569,7 +1569,7 @@ Acceptance:
 - [unit] `KaraokeGalleryRenderTests`: libass draws 12 pictures for each preset. They move, and the line is on the one that shows at rest.
 - [unit] `KaraokePreviewCacheTests`: two presets are drawn at a time at most, and one that nobody waits for is not drawn. The pictures lie in `Cache/karaoke_previews/`, out of backups and `Projects/`, and **Clear All Job Cache** takes them away.
 - [unit] `KaraokeLibraryUITests`: filter pills, search, all slots, colors and **Apply** work through accessibility, in the sheet and on the Karaoke page. **Apply** is one `⌘Z` step, and lines with locked text keep their look.
-- [unit] `KaraokeLibraryUITests`: every choice shows on one looping preview: the video of the line, or a dark backdrop when there is none.
+- [unit] `KaraokeLibraryUITests`: every choice shows on one preview: the video of the line, which keeps still since `S-167`, or a looping dark backdrop when there is none.
 - [unit] `KaraokeCheckpointTests`: a checkpoint keeps the Song Blocks, names what changed, and brings them back with the cues in one `⌘Z` step. One from before leaves them alone, and a locked line keeps its song.
 - [unit] `ImportedKaraokeBlockTests`: the stars of **Sparkle Trail** are 12 px or more in 720p.
 Status: done
@@ -2099,6 +2099,18 @@ As a reviewer, I get every translation that the model wrote, and the app names t
 - `worker.log` has the parse error, its position and the text around it, without secrets.
 - **Deterministic Local** reads known Japanese names as the **Show Glossary** says: a reading in kana or Hepburn, or the term itself for people. A name counts only as a word of its own (花, not 花火). Apple Intelligence follows the same rules. The chosen Romanizer stays, and the help says that **LLM Context-Aware** takes longer.
 - Half-finished batches of an earlier version are dropped once. Finished Stage 2.5 results stay cached.
+
+Status: done
+
+### S-167 Karaoke choices keep still, a second click removes them, and signs can hide their speech (`21c`)
+
+As a typesetter, I try effects without the video starting on its own, take one back by clicking it again, and read signs without the speech that happens to run behind them.
+
+- Choosing an effect, a preset, a fill or a color never starts the video, on the Karaoke page and in the **Karaoke Animation** sheet of Sub Review. A paused video stays on its frame and redraws, and a playing one goes on. The design preview still loops, and **Preview Line** and **Replay Line** still play.
+- A click on a chosen tile, icon, preset card or search result takes it back. An effect turns off, as with its **None** tile. A setting inside an effect, such as the fall of Pop-Off, goes back to its default. **Syllable Fill** goes back to **Instant**, because a line always has a fill. A preset goes back to **None** and keeps the fill and the colors.
+- Each click is one `⌘Z` step. The help, which VoiceOver reads too, says **Click again to remove it**. **None** and defaults have nothing to remove. A search stays open after a result was taken back.
+- **Show Speech on Signs** is in the View menu and in **Display** of Sub Review, on by default and remembered. Off hides Original STT, Romanized and English STT on signs in Detailed, Compact, Classic, Gallery and **Frame & Subtitle**, and changes no transcript.
+- The rows of a long list close up, also the ones out of sight. A taller row that is still on its way above the list no longer covers the first row in sight for a moment.
 
 Status: done
 

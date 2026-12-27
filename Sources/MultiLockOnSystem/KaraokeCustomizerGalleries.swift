@@ -135,7 +135,8 @@ struct KaraokeCustomizerGallery: View {
                         title: mode.title,
                         isOn: choice.fillMode == mode,
                         help: mode.help,
-                        look: steps.look(mode.title) { $0.selectFill(mode) }
+                        look: steps.look(mode.title) { $0.selectFill(mode) },
+                        clear: mode == KaraokeAnimationChoice.defaultFill ? nil : { steps.change { $0.selectFill(KaraokeAnimationChoice.defaultFill) } }
                     ) {
                         steps.change { $0.selectFill(mode) }
                     }
@@ -159,7 +160,8 @@ struct KaraokeCustomizerGallery: View {
                     title: palette.name,
                     isOn: isChosen,
                     help: "\(palette.name) multi-color gradient",
-                    look: steps.look(palette.name) { $0.animation.gradient = KaraokeGradientConfig(palette, isMotionSynced: true) }
+                    look: steps.look(palette.name) { $0.animation.gradient = KaraokeGradientConfig(palette, isMotionSynced: true) },
+                    clear: { steps.change { $0.animation.gradient = nil } }
                 ) {
                     steps.change { c in
                         if c.animation.gradient == nil {
@@ -190,7 +192,8 @@ struct KaraokeCustomizerGallery: View {
                     title: kind.title,
                     isOn: choice.animation.glowOutline?.kind == kind,
                     help: kind.help,
-                    look: steps.look(kind.title) { $0.animation.glowOutline = KaraokeVariant(kind, KaraokeEffectAmount()) }
+                    look: steps.look(kind.title) { $0.animation.glowOutline = KaraokeVariant(kind, KaraokeEffectAmount()) },
+                    clear: { steps.change { $0.animation.glowOutline = nil } }
                 ) {
                     steps.change { c in
                         c.animation.glowOutline = KaraokeVariant(kind, c.animation.glowOutline?.amount ?? KaraokeEffectAmount())
@@ -212,7 +215,8 @@ struct KaraokeCustomizerGallery: View {
                     title: kind.title,
                     isOn: choice.animation.popReturn?.kind == kind,
                     help: kind.help,
-                    look: steps.look(kind.title) { $0.animation.popReturn = KaraokeVariant(kind, KaraokeEffectAmount()) }
+                    look: steps.look(kind.title) { $0.animation.popReturn = KaraokeVariant(kind, KaraokeEffectAmount()) },
+                    clear: { steps.change { $0.animation.popReturn = nil } }
                 ) {
                     steps.change { c in
                         c.animation.popReturn = KaraokeVariant(kind, c.animation.popReturn?.amount ?? KaraokeEffectAmount())
@@ -234,7 +238,8 @@ struct KaraokeCustomizerGallery: View {
                     title: structure.title,
                     isOn: choice.animation.popOff?.structure == structure,
                     help: structure.help,
-                    look: steps.look(structure.title) { $0.animation.popOff = PopOffFallConfig(structure: structure) }
+                    look: steps.look(structure.title) { $0.animation.popOff = PopOffFallConfig(structure: structure) },
+                    clear: { steps.change { $0.animation.popOff = nil } }
                 ) {
                     steps.change { c in
                         if c.animation.popOff == nil {
@@ -255,7 +260,8 @@ struct KaraokeCustomizerGallery: View {
                         var pop = choice.animation.popOff ?? PopOffFallConfig()
                         pop.physics = physics
                         $0.animation.popOff = pop
-                    }
+                    },
+                    clear: physics == PopOffFallConfig().physics ? nil : { steps.change { $0.animation.popOff?.physics = PopOffFallConfig().physics } }
                 ) {
                     steps.change { c in
                         if c.animation.popOff == nil { c.animation.popOff = PopOffFallConfig() }
@@ -270,16 +276,14 @@ struct KaraokeCustomizerGallery: View {
                 sectionHeader(category.title)
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
                     ForEach(category.beats, id: \.self) { effect in
-                        let isOn = choice.animation.beats[effect] != nil
                         KaraokeGalleryTile(
                             title: effect.title,
-                            isOn: isOn,
+                            isOn: choice.animation.beats[effect] != nil,
                             help: effect.help,
-                            look: steps.look(effect.title) { $0.animation.beats[effect] = KaraokeEffectAmount() }
+                            look: steps.look(effect.title) { $0.animation.beats[effect] = KaraokeEffectAmount() },
+                            clear: { steps.change { $0.animation.beats[effect] = nil } }
                         ) {
-                            steps.change { c in
-                                c.animation.beats[effect] = c.animation.beats[effect] == nil ? KaraokeEffectAmount() : nil
-                            }
+                            steps.change { $0.animation.beats[effect] = KaraokeEffectAmount() }
                         }
                     }
                 }
@@ -371,8 +375,10 @@ struct KaraokeCustomizerGallery: View {
 
     private func iconTile(_ icon: CompositeVectorIcon) -> some View {
         let isOn = choice.fillMode == .bouncingBallGuide && choice.animation.guideIcon?.layers == icon.layers
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        return Button {
+        return KaraokeChoiceButton(
+            title: icon.name, isOn: isOn, help: "\(icon.name) (\(icon.weight.title.lowercased()), \(icon.layers.count) layers)",
+            clear: { steps.change { $0.animation.setGuideIcon(nil) } }
+        ) {
             steps.change { c in
                 c.selectFill(.bouncingBallGuide)
                 c.animation.setGuideIcon(icon)
@@ -388,15 +394,8 @@ struct KaraokeCustomizerGallery: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity)
             }
-            .padding(Space.xs)
-            .background(isOn ? Palette.accentSoft : Surface.card, in: shape)
-            .overlay { shape.strokeBorder(isOn ? Palette.accent : Surface.hairline) }
-            .contentShape(shape)
+            .modifier(KaraokeTileCard(isOn: isOn))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(icon.name)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .help("\(icon.name) (\(icon.weight.title.lowercased()), \(icon.layers.count) layers)")
     }
 
     // MARK: 4. Guide Movement
@@ -415,7 +414,8 @@ struct KaraokeCustomizerGallery: View {
                         look: steps.look(movement.title) {
                             $0.selectFill(.bouncingBallGuide)
                             $0.animation.setGuide(\.movement, movement)
-                        }
+                        },
+                        clear: movement == .classicHop ? nil : { steps.change { $0.animation.setGuide(\.movement, .classicHop) } }
                     ) {
                         steps.change { c in
                             c.selectFill(.bouncingBallGuide)
@@ -437,12 +437,12 @@ struct KaraokeCustomizerGallery: View {
                     look: steps.look(part.title) {
                         $0.selectFill(.bouncingBallGuide)
                         $0.animation.setGuide(part.path, true)
-                    }
+                    },
+                    clear: { steps.change { $0.animation.setGuide(part.path, false) } }
                 ) {
                     steps.change { c in
                         c.selectFill(.bouncingBallGuide)
-                        let current = c.animation.guideMotion?[keyPath: part.path] ?? false
-                        c.animation.setGuide(part.path, !current)
+                        c.animation.setGuide(part.path, true)
                     }
                 }
             }
@@ -451,11 +451,12 @@ struct KaraokeCustomizerGallery: View {
                 title: KaraokeFlutterDropEditor.title,
                 isOn: hasFlutter,
                 help: KaraokeFlutterDropEditor.help,
-                look: KaraokeFlutterDropEditor.look(KaraokeFlutterDrop(), steps)
+                look: KaraokeFlutterDropEditor.look(KaraokeFlutterDrop(), steps),
+                clear: { steps.change { $0.animation.setFlutterDrop(nil) } }
             ) {
                 steps.change { c in
                     c.selectFill(.bouncingBallGuide)
-                    c.animation.setFlutterDrop(c.animation.guideMotion?.flutterDrop == nil ? KaraokeFlutterDrop() : nil)
+                    if c.animation.guideMotion?.flutterDrop == nil { c.animation.setFlutterDrop(KaraokeFlutterDrop()) }
                 }
             }
         }
@@ -520,7 +521,8 @@ struct KaraokeCustomizerGallery: View {
             title: kind.title,
             isOn: current == kind,
             help: kind.help,
-            look: KaraokeGuideTrackRow.look(kind, colors: choice.palette)
+            look: KaraokeGuideTrackRow.look(kind, colors: choice.palette),
+            clear: { steps.change { $0.animation.setGuideTrack(.none) } }
         ) {
             steps.change { c in
                 c.selectFill(.bouncingBallGuide)
@@ -549,7 +551,8 @@ struct KaraokeCustomizerGallery: View {
                     subtitle: kind.family?.title,
                     isOn: current == kind,
                     help: kind.help,
-                    look: KaraokeBounceImpactEditor.look(kind, steps)
+                    look: KaraokeBounceImpactEditor.look(kind, steps),
+                    clear: { steps.change { $0.animation.setBounceImpact(.none) } }
                 ) {
                     steps.change { c in
                         c.selectFill(.bouncingBallGuide)
@@ -613,11 +616,10 @@ struct KaraokeCustomizerGallery: View {
             subtitle: kind.isLineWide ? "Whole Line" : nil,
             isOn: choice.animation[sung: kind] != nil,
             help: kind.help,
-            look: KaraokeSungFXRow.look(kind, colors: choice.palette)
+            look: KaraokeSungFXRow.look(kind, colors: choice.palette),
+            clear: { steps.change { $0.animation[sung: kind] = nil } }
         ) {
-            steps.change { c in
-                c.animation[sung: kind] = c.animation[sung: kind] == nil ? KaraokeSungFX(kind) : nil
-            }
+            steps.change { $0.animation[sung: kind] = KaraokeSungFX(kind) }
         }
     }
 
@@ -642,11 +644,10 @@ struct KaraokeCustomizerGallery: View {
                             title: kind.title,
                             isOn: choice.animation[signature: kind] != nil,
                             help: kind.help,
-                            look: steps.look(kind.title) { $0.animation[signature: kind] = KaraokeSignatureFX(kind) }
+                            look: steps.look(kind.title) { $0.animation[signature: kind] = KaraokeSignatureFX(kind) },
+                            clear: { steps.change { $0.animation[signature: kind] = nil } }
                         ) {
-                            steps.change { c in
-                                c.animation[signature: kind] = c.animation[signature: kind] == nil ? KaraokeSignatureFX(kind) : nil
-                            }
+                            steps.change { $0.animation[signature: kind] = KaraokeSignatureFX(kind) }
                         }
                     }
                 }
@@ -667,16 +668,13 @@ struct KaraokeCustomizerGallery: View {
                                 var fx = KaraokeSignatureFX(.elementalForce)
                                 fx.setElement(style)
                                 c.animation[signature: .elementalForce] = fx
-                            }
+                            },
+                            clear: { steps.change { $0.animation[signature: .elementalForce] = nil } }
                         ) {
                             steps.change { c in
-                                if c.animation[signature: .elementalForce]?.element == style {
-                                    c.animation[signature: .elementalForce] = nil
-                                } else {
-                                    var fx = c.animation[signature: .elementalForce] ?? KaraokeSignatureFX(.elementalForce)
-                                    fx.setElement(style)
-                                    c.animation[signature: .elementalForce] = fx
-                                }
+                                var fx = c.animation[signature: .elementalForce] ?? KaraokeSignatureFX(.elementalForce)
+                                fx.setElement(style)
+                                c.animation[signature: .elementalForce] = fx
                             }
                         }
                     }
@@ -693,11 +691,10 @@ struct KaraokeCustomizerGallery: View {
                             title: kind.title,
                             isOn: choice.animation[foodAnimal: kind] != nil,
                             help: kind.help,
-                            look: steps.look(kind.title) { $0.animation[foodAnimal: kind] = KaraokeFoodAnimalFX(kind) }
+                            look: steps.look(kind.title) { $0.animation[foodAnimal: kind] = KaraokeFoodAnimalFX(kind) },
+                            clear: { steps.change { $0.animation[foodAnimal: kind] = nil } }
                         ) {
-                            steps.change { c in
-                                c.animation[foodAnimal: kind] = c.animation[foodAnimal: kind] == nil ? KaraokeFoodAnimalFX(kind) : nil
-                            }
+                            steps.change { $0.animation[foodAnimal: kind] = KaraokeFoodAnimalFX(kind) }
                         }
                     }
                 }
@@ -713,11 +710,10 @@ struct KaraokeCustomizerGallery: View {
                             title: kind.title,
                             isOn: choice.animation[thematic: kind] != nil,
                             help: kind.help,
-                            look: steps.look(kind.title) { $0.animation[thematic: kind] = KaraokeThematicFX(kind) }
+                            look: steps.look(kind.title) { $0.animation[thematic: kind] = KaraokeThematicFX(kind) },
+                            clear: { steps.change { $0.animation[thematic: kind] = nil } }
                         ) {
-                            steps.change { c in
-                                c.animation[thematic: kind] = c.animation[thematic: kind] == nil ? KaraokeThematicFX(kind) : nil
-                            }
+                            steps.change { $0.animation[thematic: kind] = KaraokeThematicFX(kind) }
                         }
                     }
                 }
@@ -747,15 +743,7 @@ struct KaraokeCustomizerGallery: View {
                     isOn: choice.animation.choreography == nil || KaraokeAnimationEffects.Slot.choreography.used(in: choice.animation).isEmpty,
                     help: "Lines appear and disappear without whole-line choreography",
                     look: steps.look("Off", .entrance) { $0.animation.choreography = nil }
-                ) {
-                    steps.change { c in
-                        let transition = c.animation.lineTransition
-                        let paired = c.animation.pairedTrackFX
-                        c.animation.choreography = nil
-                        if let transition { c.animation.lineTransition = transition }
-                        if let paired { c.animation.pairedTrackFX = paired }
-                    }
-                }
+                ) { steps.change { $0.clearChoreography() } }
                 ForEach(KaraokeLineEffect.allCases, id: \.self) { effect in
                     let isOn = choice.animation.choreography?.entrance?.effect == effect
                     KaraokeGalleryTile(
@@ -764,7 +752,8 @@ struct KaraokeCustomizerGallery: View {
                         help: effect.help(isExit: false),
                         look: steps.look(effect.title, .entrance) {
                             $0.animation.choreography = KaraokeLineChoreography(entrance: .usual(effect, isExit: false))
-                        }
+                        },
+                        clear: { steps.change { $0.clearChoreography() } }
                     ) {
                         steps.change { c in
                             var ch = c.animation.choreography ?? KaraokeLineChoreography()
@@ -788,14 +777,12 @@ struct KaraokeCustomizerGallery: View {
                             look: steps.look(effect.title, isExit ? .exit : .entrance) {
                                 if isExit { $0.animation.exits[effect] = KaraokeEffectAmount() }
                                 else { $0.animation.entrances[effect] = KaraokeEffectAmount() }
-                            }
+                            },
+                            clear: { steps.change { if isExit { $0.animation.exits[effect] = nil } else { $0.animation.entrances[effect] = nil } } }
                         ) {
-                            steps.change { c in
-                                if isExit {
-                                    c.animation.exits[effect] = c.animation.exits[effect] == nil ? KaraokeEffectAmount() : nil
-                                } else {
-                                    c.animation.entrances[effect] = c.animation.entrances[effect] == nil ? KaraokeEffectAmount() : nil
-                                }
+                            steps.change {
+                                if isExit { $0.animation.exits[effect] = KaraokeEffectAmount() }
+                                else { $0.animation.entrances[effect] = KaraokeEffectAmount() }
                             }
                         }
                     }
@@ -868,7 +855,8 @@ struct KaraokeCustomizerGallery: View {
             help: kind.help(isExit: transitionSideIsExit),
             look: steps.look(kind.title, transitionSideIsExit ? .exit : .entrance) {
                 $0.animation.lineTransition = transitionSideIsExit ? KaraokeLineTransitionConfig(exit: kind) : KaraokeLineTransitionConfig(entry: kind)
-            }
+            },
+            clear: { selectTransition(nil) }
         ) {
             selectTransition(kind)
         }
@@ -894,27 +882,17 @@ struct KaraokeCustomizerGallery: View {
                 title: "Swap the Colors",
                 isOn: swapped,
                 help: "The second track swaps sung and unsung colors opposite the first",
-                look: steps.look("Swap the Colors") { $0.animation.pairedTrackFX = KaraokePairedTrackFXConfig(opposingColorInversion: true, counterPanDeltaPx: 0) }
-            ) {
-                steps.change { c in
-                    var cfg = c.animation.pairedTrackFX ?? KaraokePairedTrackFXConfig(opposingColorInversion: false, counterPanDeltaPx: 0)
-                    cfg.opposingColorInversion.toggle()
-                    c.animation.pairedTrackFX = cfg
-                }
-            }
+                look: steps.look("Swap the Colors") { $0.animation.pairedTrackFX = KaraokePairedTrackFXConfig(opposingColorInversion: true, counterPanDeltaPx: 0) },
+                clear: { pair { $0.opposingColorInversion = false } }
+            ) { pair { $0.opposingColorInversion = true } }
             let counterPan = (choice.animation.pairedTrackFX?.counterPanDeltaPx ?? 0) > 0
             KaraokeGalleryTile(
                 title: "Counter-Pan",
                 isOn: counterPan,
                 help: "Paired tracks drift gently in opposite horizontal directions",
-                look: steps.look("Counter-Pan") { $0.animation.pairedTrackFX = KaraokePairedTrackFXConfig(opposingColorInversion: false, counterPanDeltaPx: 16) }
-            ) {
-                steps.change { c in
-                    var cfg = c.animation.pairedTrackFX ?? KaraokePairedTrackFXConfig(opposingColorInversion: false, counterPanDeltaPx: 0)
-                    cfg.counterPanDeltaPx = cfg.counterPanDeltaPx > 0 ? 0 : 16
-                    c.animation.pairedTrackFX = cfg
-                }
-            }
+                look: steps.look("Counter-Pan") { $0.animation.pairedTrackFX = KaraokePairedTrackFXConfig(opposingColorInversion: false, counterPanDeltaPx: 16) },
+                clear: { pair { $0.counterPanDeltaPx = 0 } }
+            ) { pair { $0.counterPanDeltaPx = 16 } }
         }
 
         sectionHeader("Two-Line Handoffs")
@@ -924,13 +902,7 @@ struct KaraokeCustomizerGallery: View {
                 isOn: current == .none,
                 help: "Lines enter and leave independently",
                 look: steps.look("None", .handoff) { _ in }
-            ) {
-                steps.change { c in
-                    var config = c.animation.lineTransition ?? KaraokeLineTransitionConfig()
-                    config.handoffMode = .none
-                    c.animation.lineTransition = config
-                }
-            }
+            ) { selectHandoff(.none) }
         }
         ForEach(KaraokeLineHandoffMode.Group.allCases, id: \.self) { group in
             sectionHeader(group.rawValue)
@@ -940,16 +912,27 @@ struct KaraokeCustomizerGallery: View {
                         title: mode.title,
                         isOn: current == mode,
                         help: mode.help,
-                        look: steps.look(mode.title, .handoff) { $0.animation.lineTransition = KaraokeLineTransitionConfig(handoff: mode) }
-                    ) {
-                        steps.change { c in
-                            var config = c.animation.lineTransition ?? KaraokeLineTransitionConfig()
-                            config.handoffMode = mode
-                            c.animation.lineTransition = config
-                        }
-                    }
+                        look: steps.look(mode.title, .handoff) { $0.animation.lineTransition = KaraokeLineTransitionConfig(handoff: mode) },
+                        clear: { selectHandoff(.none) }
+                    ) { selectHandoff(mode) }
                 }
             }
+        }
+    }
+
+    private func pair(_ change: (inout KaraokePairedTrackFXConfig) -> Void) {
+        steps.change { c in
+            var config = c.animation.pairedTrackFX ?? KaraokePairedTrackFXConfig(opposingColorInversion: false, counterPanDeltaPx: 0)
+            change(&config)
+            c.animation.pairedTrackFX = config
+        }
+    }
+
+    private func selectHandoff(_ mode: KaraokeLineHandoffMode) {
+        steps.change { c in
+            var config = c.animation.lineTransition ?? KaraokeLineTransitionConfig()
+            config.handoffMode = mode
+            c.animation.lineTransition = config
         }
     }
 
@@ -974,7 +957,8 @@ struct KaraokeCustomizerGallery: View {
                         title: shape.title,
                         isOn: choice.animation.particles?.shape == shape,
                         help: "Fly a shape around each syllable: \(shape.title)",
-                        look: steps.look(shape.title) { KaraokeAnimationEffects.setShape(&$0, shape) }
+                        look: steps.look(shape.title) { KaraokeAnimationEffects.setShape(&$0, shape) },
+                        clear: { steps.change { $0.animation.particles = nil } }
                     ) {
                         steps.change { KaraokeAnimationEffects.setShape(&$0, shape) }
                     }
@@ -993,7 +977,8 @@ struct KaraokeCustomizerGallery: View {
                         look: steps.look(path.title) { c in
                             KaraokeAnimationEffects.setShape(&c, choice.animation.particles?.shape ?? .sparkle)
                             c.animation.particles?.path = path
-                        }
+                        },
+                        clear: path == KaraokeParticleLayer().path ? nil : { steps.change { $0.animation.particles?.path = KaraokeParticleLayer().path } }
                     ) {
                         steps.change { c in
                             if c.animation.particles == nil { KaraokeAnimationEffects.setShape(&c, .sparkle) }
@@ -1025,7 +1010,8 @@ struct KaraokeCustomizerGallery: View {
                         title: variant.title,
                         isOn: choice.animation.backdrop?.variant == variant,
                         help: variant.help,
-                        look: steps.look(variant.title) { KaraokeAnimationEffects.setBackdrop(&$0, variant) }
+                        look: steps.look(variant.title) { KaraokeAnimationEffects.setBackdrop(&$0, variant) },
+                        clear: { steps.change { $0.animation.backdrop = nil } }
                     ) {
                         steps.change { KaraokeAnimationEffects.setBackdrop(&$0, variant) }
                     }
@@ -1044,7 +1030,8 @@ struct KaraokeCustomizerGallery: View {
                         let variant = choice.animation.backdrop?.variant.usesShape == true ? (choice.animation.backdrop?.variant ?? .hollowExpandingRipple) : .hollowExpandingRipple
                         KaraokeAnimationEffects.setBackdrop(&c, variant)
                         c.animation.backdrop?.shape = shape
-                    }
+                    },
+                    clear: shape == BehindSyllableBackdrop().shape ? nil : { steps.change { $0.clearBackdropShape() } }
                 ) {
                     steps.change { c in
                         if c.animation.backdrop?.variant.usesShape != true { KaraokeAnimationEffects.setBackdrop(&c, .hollowExpandingRipple) }
@@ -1076,7 +1063,8 @@ struct KaraokeCustomizerGallery: View {
                         title: kind.title,
                         isOn: choice.animation.scene?.kind == kind,
                         help: kind.help,
-                        look: steps.look(kind.title) { $0.animation.setScene(kind) }
+                        look: steps.look(kind.title) { $0.animation.setScene(kind) },
+                        clear: { steps.change { $0.animation.setScene(nil) } }
                     ) {
                         steps.change { $0.animation.setScene(kind) }
                     }
@@ -1108,7 +1096,8 @@ struct KaraokeCustomizerGallery: View {
                         var cfg = choice.animation.audioReactive ?? KaraokeAudioReactiveConfig()
                         cfg.driver = driver
                         c.animation.audioReactive = cfg
-                    }
+                    },
+                    clear: { steps.change { $0.animation.audioReactive = nil } }
                 ) {
                     steps.change { c in
                         var cfg = c.animation.audioReactive ?? KaraokeAudioReactiveConfig()
@@ -1131,7 +1120,8 @@ struct KaraokeCustomizerGallery: View {
                 title: "Varied",
                 isOn: choice.animation.variation != nil,
                 help: "Consecutive syllables cycle deterministically across distinct drawings",
-                look: steps.look("Varied") { $0.animation.variation = KaraokeEffectVariation() }
+                look: steps.look("Varied") { $0.animation.variation = KaraokeEffectVariation() },
+                clear: { steps.change { $0.animation.variation = nil } }
             ) { steps.change { $0.animation.variation = $0.animation.variation ?? KaraokeEffectVariation() } }
         }
     }
@@ -1144,6 +1134,42 @@ struct KaraokeCustomizerGallery: View {
     }
 }
 
+/// 21c: the one button of everything that can be chosen for karaoke: tiles, icons, preset cards and search results. A click on what is
+/// chosen takes it back, and its help, which VoiceOver reads too, says so.
+struct KaraokeChoiceButton<Content: View>: View {
+    let title: String
+    var value = ""
+    let isOn: Bool
+    let help: String
+    /// Turns the effect off, or puts a setting back to its default. Nil for **None** and for the default itself.
+    let clear: (() -> Void)?
+    let use: () -> Void
+    @ViewBuilder let label: Content
+
+    var body: some View {
+        Button { if isOn, let clear { clear() } else { use() } } label: { label }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+            .accessibilityAddTraits(isOn ? .isSelected : [])
+            .help(isOn && clear != nil ? "\(help). Click again to remove it" : help)
+    }
+}
+
+/// The card below a tile or an icon.
+private struct KaraokeTileCard: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        content
+            .padding(Space.xs)
+            .background(isOn ? Palette.accentSoft : Surface.card, in: shape)
+            .overlay { shape.strokeBorder(isOn ? Palette.accent : Surface.hairline) }
+            .contentShape(shape)
+    }
+}
+
 /// Visual gallery card showing cached libass artwork (animating on hover), concise label, optional subtitle,
 /// and clear active-selection highlight.
 struct KaraokeGalleryTile: View {
@@ -1152,11 +1178,11 @@ struct KaraokeGalleryTile: View {
     let isOn: Bool
     let help: String
     let look: KaraokeOptionLook
+    var clear: (() -> Void)? = nil
     let use: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-        Button(action: use) {
+        KaraokeChoiceButton(title: title, value: subtitle ?? "", isOn: isOn, help: help, clear: clear, use: use) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 KaraokeOptionPicture(look: look)
                     .overlay(alignment: .topTrailing) {
@@ -1185,15 +1211,7 @@ struct KaraokeGalleryTile: View {
                 }
                 .frame(width: LayoutMetric.karaokeOptionPicture.width, alignment: .leading)
             }
-            .padding(Space.xs)
-            .background(isOn ? Palette.accentSoft : Surface.card, in: shape)
-            .overlay { shape.strokeBorder(isOn ? Palette.accent : Surface.hairline) }
-            .contentShape(shape)
+            .modifier(KaraokeTileCard(isOn: isOn))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(subtitle ?? "")
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-        .help(help)
     }
 }

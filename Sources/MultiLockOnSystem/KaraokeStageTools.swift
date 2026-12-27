@@ -42,7 +42,6 @@ struct KaraokeStageTools: View {
         shelf.noteUse(of: model.karaokeAnimationChoice, named: animationName)
         // The rows of **Customize** follow what was chosen here.
         if shelf.gallery.page == .customize { shelf.gallery.effects.open(for: model.karaokeAnimationChoice) }
-        model.loopKaraokeLine()
     }
 }
 

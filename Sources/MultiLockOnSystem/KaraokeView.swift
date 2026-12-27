@@ -521,14 +521,14 @@ struct KaraokePage: View {
         }
     }
 
-    /// The stage at the top shows every change at once and plays the line over and over. A click or a drag of a slider is one undo step.
+    /// The video at the top redraws with every change. It never starts by itself: the design preview plays over and over, and **Preview
+    /// Line** plays the line. A click or a drag of a slider is one undo step.
     private var animations: some View {
         @Bindable var model = model
         let choice = model.karaokeAnimationChoice, start = (selectedLine ?? model.karaokeDocument?.lines.first)?.startMs ?? model.karaokeSongStartMs
         let keep: @MainActor (KaraokeAnimationChoice) -> Void = {
             model.keepKaraokeAnimation(from: $0, undoManager: undoManager)
             model.subReviewTools.animations.noteUse(of: model.karaokeAnimationChoice, named: animationName)
-            model.loopKaraokeLine()
         }
         return VStack(alignment: .leading, spacing: Space.md) {
             KaraokeAnimationLibraryView(choice: $model.karaokeAnimationChoice, name: $animationName, cardsHeight: LayoutMetric.karaokeCardsHeight, settle: keep)

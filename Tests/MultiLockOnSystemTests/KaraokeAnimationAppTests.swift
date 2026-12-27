@@ -184,14 +184,14 @@ struct KaraokeAnimationVideoTests {
                 let size = try #require(page.window.shownSheet?.contentView?.fittingSize)
                 #expect(size.width <= 832 && size.height <= 528, "It fits the smallest window: \(size)")
             }
-            // Each syllable has events of its own, and the line plays as soon as they are on the video.
+            // Each syllable has events of its own.
             // Many presets have a pop and a hop, so the search names the shelf too.
             model.subReviewTools.animations.gallery.search = "Pop & Hop More Combinations"
-            try await page.press("Pop & Hop") { player.isPlaying }
-            #expect(model.subReviewTools.animations.draft?.choice.animation == KaraokeAnimationPreset.combos[2].animation)
+            try await page.press("Pop & Hop") { model.subReviewTools.animations.draft?.choice.animation == KaraokeAnimationPreset.combos[2].animation }
+            // 21c: the video redraws on its frame and does not start.
             try await page.wait("Its syllables") { rects().count >= 3 }
-            // 19g: the stage plays the line over and over.
-            #expect(player.abLoopEnabled && player.abLoopStartMs == cue.startMs)
+            try await page.settle()
+            #expect(isPaused() && !player.abLoopEnabled)
             if isApplied { shoot(page.window.shownSheet?.contentView, "animation-sheet-\(mode.rawValue)") }
             #expect(cue.karaokeRaw == plain)
             try await page.press("Duplicate") { model.subReviewTools.animations.isSaved("Pop & Hop Copy") }
@@ -281,11 +281,9 @@ struct KaraokeAnimationVideoTests {
         model.subReviewTools.animations.gallery.search = "Pop & Hop"
         try await page.press("Animations · None") { !page.buttons("Magical Girl").isEmpty }
         shoot(page.window.contentView, "animation-page")
-        try await page.press("Pop & Hop") { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation && player.isPlaying }
-        #expect(player.abLoopEnabled && player.abLoopStartMs == 1_000, "19g: the video plays the line over and over")
-        player.pause()
-        player.seek(toMs: 2_000)
+        try await page.press("Pop & Hop") { model.karaokeRenderConfig.animation == KaraokeAnimationPreset.combos[2].animation }
         try await page.wait("A picture for each syllable") { rects() == 4 && model.karaokePreviewScript.contains(#"\an5"#) }
+        #expect(!player.isPlaying && !player.abLoopEnabled && abs(player.currentPlayheadMs() - 2_000) <= 2, "21c: the video stays on its frame and redraws")
         let undo = try #require(page.window.undoManager)
         #expect(undo.undoActionName == "Karaoke Animation" && model.karaokeRenderConfig.tagStyle == .k)
 

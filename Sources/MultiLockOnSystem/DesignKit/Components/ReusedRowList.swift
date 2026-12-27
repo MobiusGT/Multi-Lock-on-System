@@ -754,8 +754,11 @@ final class ReusedRows: NSView {
             guard let place = places[uid] else { continue }
             // Another size makes SwiftUI lay the whole row out again. One that is not ready yet waits for its true height, which often is
             // the one that it has.
-            let height = row === changing ? row.view.frame.height : stack.heights[place]
-            let frame = CGRect(x: Space.margin, y: stack.top(of: place), width: rowWidth, height: height)
+            let isReady = row !== changing, height = isReady ? stack.heights[place] : row.view.frame.height
+            // 21c: such a row above the ones in sight ends where the next one starts. Its line can be much taller than it was when it was
+            // measured last, as after **Show Speech on Signs**, and must not cover the rows in sight.
+            let top = isReady || stack.top(of: place) >= clip.bounds.minY ? stack.top(of: place) : stack.bottom(of: place) - height
+            let frame = CGRect(x: Space.margin, y: top, width: rowWidth, height: height)
             if row.view.frame != frame { row.view.frame = frame }
         }
         if GridProbes.enabled { updateProbe() }

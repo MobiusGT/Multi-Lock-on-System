@@ -134,8 +134,7 @@ extension AppModel {
     }
 
     /// Plays the line from its start and stops at its end.
-    /// - Parameter loops: 19g: goes on from the start again, for the stage of the animation library.
-    func replayGalleryLine(_ cue: SubtitleCue, loops: Bool = false) {
+    func replayGalleryLine(_ cue: SubtitleCue) {
         guard isGalleryVideoReady else { return }
         endGalleryHold()
         pauseOtherPlaybackControllers(except: galleryPlayer)
@@ -143,7 +142,7 @@ extension AppModel {
         // 19i: a line with a choreography is on screen before and after it is sung.
         let leads = (shownKaraoke(of: cue)?.animation ?? .none).shownLeads(startMs: range.lowerBound)
         galleryPlayer.playRange(
-            startMs: timeline.playerMs(forMs: range.lowerBound - leads.inMs), endMs: timeline.playerMs(forMs: range.upperBound + leads.outMs), preRollMs: 0, loop: loops
+            startMs: timeline.playerMs(forMs: range.lowerBound - leads.inMs), endMs: timeline.playerMs(forMs: range.upperBound + leads.outMs), preRollMs: 0
         )
     }
 

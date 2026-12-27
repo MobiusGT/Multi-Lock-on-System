@@ -140,8 +140,14 @@ struct KaraokeAnimationEffects: View {
     private func resultRow(_ entry: Browser.Entry) -> some View {
         let target = entry.value
         let detail = target.role == .entry ? entry.groupTitle : entry.subtitle
+        // 21c: what the choice has already goes away with a click.
+        let isOn = target.isOn(in: choice), isExit = target.hasExit && target.canClear(in: choice, exit: true)
         return HStack(spacing: Space.sm) {
-            Button { browser.select(entry, steps: steps) } label: {
+            KaraokeChoiceButton(
+                title: entry.title, value: target.hasExit ? "Entry" : detail, isOn: isOn,
+                help: target.hasExit ? "Use for line entry" : target.apply == nil ? "Open \(entry.groupTitle)" : "Apply \(entry.title) and open its tab",
+                clear: target.canClear(in: choice) ? { browser.clear(entry, steps: steps) } : nil
+            ) { browser.select(entry, steps: steps) } label: {
                 HStack(spacing: Space.sm) {
                     if let look = Browser.look(of: entry, colors: choice.palette) { KaraokeOptionPicture(look: look) }
                     Text(entry.title).multilineTextAlignment(.leading)
@@ -149,20 +155,20 @@ struct KaraokeAnimationEffects: View {
                         Text(detail).foregroundStyle(.secondary).font(.caption).lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    if isOn { Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.accent) }
                     if target.hasExit { Text("Entry").foregroundStyle(Palette.accentText) }
-                    else { Image(systemName: target.apply == nil ? "chevron.right" : "plus.circle").foregroundStyle(.secondary) }
+                    else if !isOn { Image(systemName: target.apply == nil ? "chevron.right" : "plus.circle").foregroundStyle(.secondary) }
                 }
                 .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.title)
-            .accessibilityValue(target.hasExit ? "Entry" : detail)
-            .help(target.hasExit ? "Use for line entry" : target.apply == nil ? "Open \(entry.groupTitle)" : "Apply \(entry.title) and open its tab")
             if target.hasExit {
-                Button("Exit") { browser.select(entry, steps: steps, exit: true) }
-                    .controlSize(.small)
-                    .accessibilityLabel("Exit with \(entry.title)")
-                    .help("Use for line exit")
+                Button { isExit ? browser.clear(entry, steps: steps, exit: true) : browser.select(entry, steps: steps, exit: true) } label: {
+                    if isExit { Label("Exit", systemImage: "checkmark") } else { Text("Exit") }
+                }
+                .controlSize(.small)
+                .accessibilityLabel("Exit with \(entry.title)")
+                .accessibilityAddTraits(isExit ? .isSelected : [])
+                .help(isExit ? "Use for line exit. Click again to remove it" : "Use for line exit")
             }
         }
         .padding(.horizontal, Space.sm)
@@ -419,7 +425,7 @@ struct KaraokeCurrentSettingsTab: View {
     private func clear(_ component: Component) {
         steps.change { choice in
             switch component {
-            case .fillMode, .guide: choice.selectFill(.instant)
+            case .fillMode, .guide: choice.selectFill(KaraokeAnimationChoice.defaultFill)
             case .gradient: choice.animation.gradient = nil
             case .glowOutline: choice.animation.glowOutline = nil
             case .popReturn: choice.animation.popReturn = nil
@@ -429,12 +435,7 @@ struct KaraokeCurrentSettingsTab: View {
             case .signatures: for kind in choice.animation.signatures.map(\.kind) { choice.animation[signature: kind] = nil }
             case .foodAnimalFX: for kind in choice.animation.foodAnimalFX.map(\.kind) { choice.animation[foodAnimal: kind] = nil }
             case .thematicFX: for kind in choice.animation.thematicFX.map(\.kind) { choice.animation[thematic: kind] = nil }
-            case .choreography:
-                let transition = choice.animation.lineTransition
-                let paired = choice.animation.pairedTrackFX
-                choice.animation.choreography = nil
-                if let transition { choice.animation.lineTransition = transition }
-                if let paired { choice.animation.pairedTrackFX = paired }
+            case .choreography: choice.clearChoreography()
             case .entrances: choice.animation.entrances.removeAll()
             case .exits: choice.animation.exits.removeAll()
             case .lineTransition: choice.animation.lineTransition = nil

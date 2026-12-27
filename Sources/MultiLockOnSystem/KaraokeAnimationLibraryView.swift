@@ -200,7 +200,7 @@ private struct KaraokePresetCards: View {
                         ForEach(row.presets) { preset in
                             KaraokePresetCard(
                                 preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews, pins: shelf.pins
-                            ) { use(preset) } items: {
+                            ) { use(preset) } clear: { use(KaraokeGallery.none) } items: {
                                 KaraokePresetItems(preset: preset, shelf: shelf, undoManager: undoManager) {
                                     use(preset)
                                     gallery.page = .customize
@@ -274,13 +274,20 @@ private struct KaraokePresetCard<Items: View>: View {
     let previews: KaraokePreviewThumbnailCache
     let pins: KaraokePins
     let use: () -> Void
+    /// 21c: the same as **None**. It keeps the fill and the colors.
+    let clear: () -> Void
     /// 19j: what else can be done with it.
     @ViewBuilder let items: Items
     @State private var isHovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous), complexity = gallery.complexity(of: preset)
-        Button(action: use) {
+        KaraokeChoiceButton(
+            title: preset.name, value: complexity.title, isOn: isChosen,
+            help: preset.isOnlyForSongs ? "\(preset.name). \(preset.contents). Use it under Vocalists in a Song Block"
+                : preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)",
+            clear: preset.isOnlyForSongs || preset.animation.isEmpty ? nil : clear, use: use
+        ) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 KaraokeCardPicture(
                     sample: KaraokePreviewSample(preset.sample, palette: preset.isOnlyForSongs ? nil : palette), previews: previews, isMoving: (isChosen || isHovered) && !gallery.isScrolling
@@ -305,18 +312,12 @@ private struct KaraokePresetCard<Items: View>: View {
             .overlay { shape.strokeBorder(isChosen ? Palette.accent : Surface.hairline) }
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
         .contextMenu {
             favoriteItem
             if !preset.isPlain { items }
         }
         // The star is only there under a pointer.
         .accessibilityActions { favoriteItem }
-        .accessibilityLabel(preset.name)
-        .accessibilityValue(complexity.title)
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .help(preset.isOnlyForSongs ? "\(preset.name). \(preset.contents). Use it under Vocalists in a Song Block"
-            : preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)")
         .overlay(alignment: .topTrailing) {
             // **None** is always the first one of its shelf.
             if !preset.animation.isEmpty { KaraokeFavoriteStar(name: preset.name, pins: pins, isShown: isHovered).padding(Space.sm) }

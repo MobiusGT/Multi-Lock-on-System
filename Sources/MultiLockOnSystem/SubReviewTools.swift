@@ -43,6 +43,7 @@ final class SubReviewTools {
     }
 
     static let spectrogramKey = "subReview.showsSpectrogram"
+    static let signSpeechKey = "subReview.showsSpeechOnSigns"
     static let stylesKey = "subReview.karaokeStyles"
     static let styleKey = "subReview.karaokeStyle"
     static let tagKey = "subReview.karaokeTag"
@@ -65,6 +66,14 @@ final class SubReviewTools {
             if newValue { spectrogramModes.insert(spectrogramMode) }
             else { spectrogramModes.remove(spectrogramMode) }
             defaults?.set(newValue, forKey: Self.key(spectrogramMode))
+            mirror()
+        }
+    }
+
+    /// 21c: **Show Speech on Signs**. Off hides the transcripts of signs in every layout, and never changes them.
+    var showsSpeechOnSigns: Bool {
+        didSet {
+            defaults?.set(showsSpeechOnSigns, forKey: Self.signSpeechKey)
             mirror()
         }
     }
@@ -128,6 +137,7 @@ final class SubReviewTools {
         animations = KaraokeAnimationShelf(defaults: defaults)
         pipeline = KaraokePipelineSettings(defaults: defaults)
         sound = KaraokeSoundShelf(defaults: defaults)
+        showsSpeechOnSigns = defaults?.object(forKey: Self.signSpeechKey) as? Bool ?? true
         spectrogramModes = Set(STTCompareViewMode.allCases.filter { defaults?.bool(forKey: Self.key($0)) == true })
         savedStyles = defaults?.data(forKey: Self.stylesKey).flatMap { try? JSONDecoder().decode([KaraokeStyle].self, from: $0) } ?? []
         self.style = style(Self.styleKey) ?? KaraokeStyle()
@@ -143,7 +153,8 @@ final class SubReviewTools {
 
     private func mirror() {
         SubReviewMenuState.shared.update(
-            showsSpectrogram: showsSpectrogram, hasSceneCuts: episode.flatMap { sceneCuts[$0] }?.times.isEmpty == false, activity: activity
+            showsSpectrogram: showsSpectrogram, showsSpeechOnSigns: showsSpeechOnSigns,
+            hasSceneCuts: episode.flatMap { sceneCuts[$0] }?.times.isEmpty == false, activity: activity
         )
     }
 
@@ -179,11 +190,13 @@ final class SubReviewMenuState: ObservableObject {
     static let shared = SubReviewMenuState()
 
     @Published private(set) var showsSpectrogram = false
+    @Published private(set) var showsSpeechOnSigns = true
     @Published private(set) var hasSceneCuts = false
     @Published private(set) var activity: SubReviewTools.Activity?
 
-    func update(showsSpectrogram: Bool, hasSceneCuts: Bool, activity: SubReviewTools.Activity?) {
+    func update(showsSpectrogram: Bool, showsSpeechOnSigns: Bool, hasSceneCuts: Bool, activity: SubReviewTools.Activity?) {
         if self.showsSpectrogram != showsSpectrogram { self.showsSpectrogram = showsSpectrogram }
+        if self.showsSpeechOnSigns != showsSpeechOnSigns { self.showsSpeechOnSigns = showsSpeechOnSigns }
         if self.hasSceneCuts != hasSceneCuts { self.hasSceneCuts = hasSceneCuts }
         if self.activity != activity { self.activity = activity }
     }

@@ -60,8 +60,6 @@ final class KaraokeAnimationShelf {
         var choice: KaraokeAnimationChoice
         /// 19d-3b: one with shapes in place of `choice`. It is not a look of the lines, so it makes a song block of them.
         var template: KaraokeTemplateChoice?
-        /// Counts how often the line was asked to play. An entrance is over in a moment, and the video waits at the start of it.
-        var plays = 0
     }
 
     private(set) var saved: [KaraokeAnimationPreset]

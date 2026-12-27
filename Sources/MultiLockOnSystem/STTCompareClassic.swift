@@ -178,6 +178,7 @@ private struct ClassicLineEditor<Memory: View>: View {
                     let sign = SignTag(cue, model: model, undoManager: undoManager)
                     if sign.isSign { SignCommentField(tag: sign) }
                     if !notices.isEmpty { EpisodeNoticeCard(notices: notices) }
+                    let layers = layers.on(cue, model)
                     if !CueSpeech.isEmpty(cue, layers) {
                         CueSpeech(cue: cue, layers: layers, isTight: isTight)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))

@@ -6,6 +6,7 @@ import SwiftUI
 /// A large picture of a cue with everything needed to correct its line. The gallery of STT Compare puts its video there, and
 /// the sheet behind a row's thumbnail the full frame. The solvers in the Kit decide every size.
 struct CueStageView<Picture: View>: View {
+    @Environment(AppModel.self) private var model
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
@@ -21,6 +22,7 @@ struct CueStageView<Picture: View>: View {
     @ViewBuilder let picture: Picture
 
     var body: some View {
+        let layers = layers.on(cue, model)
         let layout = size.placement == .trailing
             ? AnyLayout(HStackLayout(alignment: .top, spacing: size.spacing))
             : AnyLayout(VStackLayout(spacing: size.spacing))
@@ -195,7 +197,8 @@ struct CueSpeechPanel: View {
     var body: some View {
         ViewThatFits(in: .vertical) {
             if CueSpeech.isEmpty(cue, layers) {
-                Text("No audio transcript for this line.")
+                // 21c
+                Text(CueSpeech.isEmpty(cue, STTLayerVisibility()) ? "No audio transcript for this line." : "The transcript of this line is hidden. Show it with Display.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(Space.sm)

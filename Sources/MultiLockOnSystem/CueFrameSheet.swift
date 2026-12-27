@@ -46,6 +46,7 @@ struct CueFrameSheet: View {
                 .gridProbe("frame-header", area: "frame-sheet")
                 .stagePart(.header)
             if let cue {
+                let layers = layers.on(cue, model)
                 LineVideoView(cue: cue, probe: "frame-picture", area: "frame-sheet")
                     .stagePart(.picture)
                 // A new line starts with its own text. Nothing typed over the last one can reach it.

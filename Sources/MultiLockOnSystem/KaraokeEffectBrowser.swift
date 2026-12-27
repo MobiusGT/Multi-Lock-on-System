@@ -486,6 +486,12 @@ final class KaraokeEffectBrowser {
         selectedTab = Self.tab(for: entry)
     }
 
+    /// 21c: takes a result back that the choice has already. The search stays, because its tab would show nothing new.
+    func clear(_ entry: Entry, steps: KaraokeChoiceSteps, exit: Bool = false) {
+        guard let clear = entry.value.clear else { return }
+        steps.change { clear(&$0, exit) }
+    }
+
     // MARK: Rows
 
     func isOpen(_ row: Row) -> Bool { isSearching ? !folded.contains(row) : open.contains(row) }

@@ -43,7 +43,7 @@ struct KaraokeAnimationSheet: View {
                         Group {
                             if let template { options(of: template) } else if let shown {
                                 KaraokeThemeColors(
-                                    choice: choice, base: colors(of: shown), video: video(of: shown), willPick: { model.galleryPlayer.pause() }, settle: play
+                                    choice: choice, base: colors(of: shown), video: video(of: shown), willPick: { model.galleryPlayer.pause() }, settle: settle
                                 )
                             }
                         }
@@ -53,7 +53,7 @@ struct KaraokeAnimationSheet: View {
                 }
                 .frame(width: Self.videoSize.width)
                 KaraokeAnimationLibraryView(
-                    choice: choice, name: $name, template: Binding(get: { template?.preset }, set: { if let preset = $0 { use(preset) } }), settle: play
+                    choice: choice, name: $name, template: Binding(get: { template?.preset }, set: { if let preset = $0 { use(preset) } }), settle: settle
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -112,10 +112,8 @@ struct KaraokeAnimationSheet: View {
         return Binding(get: { shelf.draft?.choice ?? KaraokeAnimationChoice() }, set: { shelf.draft?.choice = $0 })
     }
 
-    private func play(_ before: KaraokeAnimationChoice) {
-        model.subReviewTools.animations.draft?.template = nil
-        model.subReviewTools.animations.draft?.plays += 1
-    }
+    /// The video redraws with the choice and never starts by itself.
+    private func settle(_ before: KaraokeAnimationChoice) { model.subReviewTools.animations.draft?.template = nil }
 
     // MARK: 19g The stage
 
@@ -158,7 +156,6 @@ struct KaraokeAnimationSheet: View {
         let tools = model.subReviewTools
         tools.songs.template.preset = preset
         tools.animations.draft?.template = tools.songs.template
-        tools.animations.draft?.plays += 1
     }
 
     /// All lines of the song when the sheet was opened for one of them.
@@ -176,7 +173,7 @@ struct KaraokeAnimationSheet: View {
                 .foregroundStyle(.secondary)
             HStack(spacing: Space.lg) {
                 KaraokeTemplateColors(choice: Binding(get: { template }, set: {
-                    // The video follows each shade without playing the line again.
+                    // The video follows each shade.
                     tools.songs.template = $0
                     tools.animations.draft?.template = $0
                 }))

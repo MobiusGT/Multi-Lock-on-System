@@ -18,44 +18,65 @@ extension KaraokeEffectBrowser {
         let group: Group?
         let hasExit: Bool
         let apply: Apply?
+        /// 21c: turns the effect off, or puts a setting of one back to its default.
+        let clear: Apply?
+
+        /// Whether a choice has it already, so using it would change nothing.
+        @MainActor func isOn(in choice: KaraokeAnimationChoice, exit: Bool = false) -> Bool {
+            guard let apply else { return false }
+            var copy = choice
+            apply(&copy, exit)
+            return copy == choice
+        }
+
+        /// Whether a click can take it back. A default stays, because clearing it changes nothing.
+        @MainActor func canClear(in choice: KaraokeAnimationChoice, exit: Bool = false) -> Bool {
+            guard let clear, isOn(in: choice, exit: exit) else { return false }
+            var copy = choice
+            clear(&copy, exit)
+            return copy != choice
+        }
     }
 
     static let entries: [Entry] = makeEntries()
 
     @MainActor private static func makeEntries() -> [Entry] {
         var entries = KaraokeSearchCatalog.effects.map { effect($0) }
-        @MainActor func add(_ title: String, _ role: Role, _ part: Part?, _ group: Group? = nil, _ help: String = "", apply: Apply? = nil) {
+        @MainActor func add(_ title: String, _ role: Role, _ part: Part?, _ group: Group? = nil, _ help: String = "", clear: Apply? = nil, apply: Apply? = nil) {
             let section = part?.rawValue ?? KaraokeAudioReactiveEditor.title
             let location = group?.title ?? section
-            let target = Destination(role: role, row: part.map(Row.part) ?? .sound, group: group, hasExit: false, apply: apply)
+            let target = Destination(role: role, row: part.map(Row.part) ?? .sound, group: group, hasExit: false, apply: apply, clear: clear)
             entries.append(.init(id: "\(section).\(location).\(title)", title: title, subtitle: location, groupTitle: section,
                                  themeBucket: .packs, keywords: [help, role.rawValue], value: target))
         }
         for kind in KaraokeSignatureFXKind.allCases where kind.category == .iconic || kind.category == .creative || kind == .driveParticleSurge || kind == .rotateDown360 {
+            let usual = KaraokeSignatureFX(kind).option
             for option in kind.options {
-                let target = Destination(role: .sung, row: .part(.signature), group: .signature(kind.category), hasExit: false) { choice, _ in
+                let target = Destination(role: .sung, row: .part(.signature), group: .signature(kind.category), hasExit: false, apply: { choice, _ in
                     choice.selectEffect(.signature(kind), exit: false)
                     choice.animation[signature: kind]?.setOption(option)
-                }
+                }, clear: { choice, _ in if let usual { choice.animation[signature: kind]?.setOption(usual) } })
                 entries.append(.init(id: "option.\(kind.rawValue).\(option.rawValue)", title: option.title, subtitle: kind.title,
                                      groupTitle: kind.category.title, themeBucket: .iconic, keywords: [kind.title], value: target))
             }
         }
         for kind in KaraokeLineEffect.allCases {
-            add(kind.title, .entry, .entrance, .entrance(kind.category), kind.help(isExit: false)) { choice, _ in
+            add(kind.title, .entry, .entrance, .entrance(kind.category), kind.help(isExit: false), clear: { choice, _ in choice.animation.entrances[kind] = nil }) { choice, _ in
                 if choice.animation.entrances[kind] == nil { choice.animation.entrances[kind] = .init() }
             }
-            add(kind.title, .entry, .exit, .exit(kind.category), kind.help(isExit: true)) { choice, _ in
+            add(kind.title, .entry, .exit, .exit(kind.category), kind.help(isExit: true), clear: { choice, _ in choice.animation.exits[kind] = nil }) { choice, _ in
                 if choice.animation.exits[kind] == nil { choice.animation.exits[kind] = .init() }
             }
         }
         for mode in KaraokeFillMode.allCases {
-            add(mode.title, mode == .bouncingBallGuide ? .guide : .sung, .fill, .fill(mode.category), mode.help) { choice, _ in
+            add(mode.title, mode == .bouncingBallGuide ? .guide : .sung, .fill, .fill(mode.category), mode.help,
+                clear: { choice, _ in choice.selectFill(KaraokeAnimationChoice.defaultFill) }) { choice, _ in
                 choice.selectFill(mode)
             }
         }
         for mode in GradientMode.allCases {
-            add(mode.title, .sung, .fill, .fill(.gradients), mode.help) { choice, _ in
+            let usual = KaraokeGradientConfig(stops: []).mode
+            add(mode.title, .sung, .fill, .fill(.gradients), mode.help, clear: { choice, _ in choice.animation.gradient?.mode = usual }) { choice, _ in
                 if choice.animation.gradient == nil, let palette = KaraokeGradientPalette.builtIn.first {
                     choice.animation.gradient = KaraokeGradientConfig(palette)
                 }
@@ -63,69 +84,72 @@ extension KaraokeEffectBrowser {
             }
         }
         for beat in KaraokeBeatEffect.allCases {
-            add(beat.title, .sung, .beat, .beat(beat.category), beat.help) { choice, _ in
+            add(beat.title, .sung, .beat, .beat(beat.category), beat.help, clear: { choice, _ in choice.animation.beats[beat] = nil }) { choice, _ in
                 if choice.animation.beats[beat] == nil { choice.animation.beats[beat] = .init() }
             }
         }
         for kind in PopReturnVariant.allCases {
-            add(kind.title, .sung, .beat, .beat(.popReturn), kind.help) { choice, _ in
+            add(kind.title, .sung, .beat, .beat(.popReturn), kind.help, clear: { choice, _ in choice.animation.popReturn = nil }) { choice, _ in
                 choice.animation.popReturn = .init(kind, choice.animation.popReturn?.amount ?? .init())
             }
         }
         for kind in GlowOutlineVariant.allCases {
-            add(kind.title, .sung, .beat, .beat(.glowOutline), kind.help) { choice, _ in
+            add(kind.title, .sung, .beat, .beat(.glowOutline), kind.help, clear: { choice, _ in choice.animation.glowOutline = nil }) { choice, _ in
                 choice.animation.glowOutline = .init(kind, choice.animation.glowOutline?.amount ?? .init())
             }
         }
         for kind in PopOffStructure.allCases {
-            add(kind.title, .sung, .beat, .beat(.popOff), kind.help) { choice, _ in
+            add(kind.title, .sung, .beat, .beat(.popOff), kind.help, clear: { choice, _ in choice.animation.popOff = nil }) { choice, _ in
                 if choice.animation.popOff == nil { choice.animation.popOff = .init() }
                 choice.animation.popOff?.structure = kind
             }
         }
         for kind in PopOffPhysics.allCases {
-            add(kind.title, .sung, .beat, .beat(.popOff), kind.help) { choice, _ in
+            let usual = PopOffFallConfig().physics
+            add(kind.title, .sung, .beat, .beat(.popOff), kind.help, clear: { choice, _ in choice.animation.popOff?.physics = usual }) { choice, _ in
                 if choice.animation.popOff == nil { choice.animation.popOff = .init() }
                 choice.animation.popOff?.physics = kind
             }
         }
         for icon in KaraokeSearchCatalog.icons {
-            let target = Destination(role: .guide, row: .part(.fill), group: .fill(.guides), hasExit: false) { choice, _ in
+            let target = Destination(role: .guide, row: .part(.fill), group: .fill(.guides), hasExit: false, apply: { choice, _ in
                 choice.selectFill(.bouncingBallGuide)
                 if choice.animation.guideIcon != icon.value { choice.animation.setGuideIcon(icon.value) }
-            }
+            }, clear: { choice, _ in choice.animation.setGuideIcon(nil) })
             entries.append(.init(id: icon.id, title: icon.title, subtitle: "Bounce Guide", groupTitle: icon.groupTitle,
                                  themeBucket: icon.themeBucket, keywords: icon.keywords, value: target))
         }
         for motion in KaraokeGuideMotionRow.parts {
-            add(motion.title, .guide, .fill, .fill(.guides), motion.help) { choice, _ in
+            add(motion.title, .guide, .fill, .fill(.guides), motion.help, clear: { choice, _ in choice.animation.setGuide(motion.path, false) }) { choice, _ in
                 choice.selectFill(.bouncingBallGuide)
                 choice.animation.setGuide(motion.path, true)
             }
         }
-        add(KaraokeFlutterDropEditor.title, .guide, .fill, .fill(.guides), KaraokeFlutterDropEditor.options.map(\.title).joined(separator: " ")) { choice, _ in
+        add(KaraokeFlutterDropEditor.title, .guide, .fill, .fill(.guides), KaraokeFlutterDropEditor.options.map(\.title).joined(separator: " "),
+            clear: { choice, _ in choice.animation.setFlutterDrop(nil) }) { choice, _ in
             choice.selectFill(.bouncingBallGuide)
             if choice.animation.guideMotion?.flutterDrop == nil { choice.animation.setFlutterDrop(.init()) }
         }
         for shape in KaraokeParticleShape.allCases {
-            add(shape.title, .particles, .particles, .shape(shape.category)) { choice, _ in
+            add(shape.title, .particles, .particles, .shape(shape.category), clear: { choice, _ in choice.animation.particles = nil }) { choice, _ in
                 KaraokeAnimationEffects.setShape(&choice, shape)
                 choice.animation.particles?.icon = nil
             }
         }
         for path in KaraokeParticlePath.allCases {
-            add(path.title, .particles, .particles, .path(path.category), path.help) { choice, _ in
+            let usual = KaraokeParticleLayer().path
+            add(path.title, .particles, .particles, .path(path.category), path.help, clear: { choice, _ in choice.animation.particles?.path = usual }) { choice, _ in
                 if choice.animation.particles == nil { KaraokeAnimationEffects.setShape(&choice, .sparkle) }
                 choice.animation.particles?.path = path
             }
         }
         for kind in BackdropPopVariant.allCases {
-            add(kind.title, .particles, .backdrop, .backdrop(kind.category), kind.help) { choice, _ in
+            add(kind.title, .particles, .backdrop, .backdrop(kind.category), kind.help, clear: { choice, _ in choice.animation.backdrop = nil }) { choice, _ in
                 KaraokeAnimationEffects.setBackdrop(&choice, kind)
             }
         }
         for shape in KaraokeBackdropShape.allCases {
-            add(shape.title, .particles, .backdrop, nil, "Backdrop Shape") { choice, _ in
+            add(shape.title, .particles, .backdrop, nil, "Backdrop Shape", clear: { choice, _ in choice.clearBackdropShape() }) { choice, _ in
                 if choice.animation.backdrop?.variant.usesShape != true { KaraokeAnimationEffects.setBackdrop(&choice, .hollowExpandingRipple) }
                 choice.animation.backdrop?.icon = nil
                 choice.animation.backdrop?.shape = shape
@@ -162,19 +186,59 @@ extension KaraokeEffectBrowser {
             (role, part, group, hasExit) = (.transition, .transition, nil, true)
             if case .transition(let cut) = item.value { keywords += [cut.help(isExit: false), cut.help(isExit: true)] }
         }
-        let target = Destination(role: role, row: .part(part), group: group, hasExit: hasExit) { choice, exit in
+        let target = Destination(role: role, row: .part(part), group: group, hasExit: hasExit, apply: { choice, exit in
             choice.selectEffect(item.value, exit: exit)
-        }
+        }, clear: { choice, exit in choice.clearEffect(item.value, exit: exit) })
         return Entry(id: item.id, title: item.title, subtitle: item.groupTitle, groupTitle: part.rawValue, themeBucket: item.themeBucket,
                      keywords: keywords + [role.rawValue], value: target)
     }
 }
 
 extension KaraokeAnimationChoice {
+    /// 21c: a line always has a fill, so clearing one gives it this.
+    static let defaultFill = KaraokeFillMode.instant
+
     mutating func selectFill(_ mode: KaraokeFillMode) {
         let before = animation.fillEffect
         fillMode = mode
         animation.guideChanged(from: before)
+    }
+
+    /// Transitions and pairs are kept with the choreography but have tabs of their own, so they stay.
+    mutating func clearChoreography() {
+        let (transition, paired) = (animation.lineTransition, animation.pairedTrackFX)
+        animation.choreography = nil
+        if let transition { animation.lineTransition = transition }
+        if let paired { animation.pairedTrackFX = paired }
+    }
+
+    mutating func clearBackdropShape() {
+        animation.backdrop?.icon = nil
+        animation.backdrop?.shape = BehindSyllableBackdrop().shape
+    }
+
+    /// 21c: the same as the **None** tile of an effect. A setting of one goes back to its default.
+    fileprivate mutating func clearEffect(_ effect: KaraokeSearchCatalog.Effect, exit: Bool) {
+        switch effect {
+        case .signature(let kind): animation[signature: kind] = nil
+        case .style: animation[signature: .elementalForce] = nil
+        case .foodAnimal(let kind): animation[foodAnimal: kind] = nil
+        case .thematic(let kind): animation[thematic: kind] = nil
+        case .scene: animation.setScene(nil)
+        case .sung(let kind): animation[sung: kind] = nil
+        case .movement: animation.setGuide(\.movement, .classicHop)
+        case .track: animation.setGuideTrack(.none)
+        case .impact: animation.setBounceImpact(.none)
+        case .handoff, .transition, .beam, .emitter:
+            guard var line = animation.lineTransition else { return }
+            switch effect {
+            case .handoff: line.handoffMode = .none
+            case .beam: line.beamPalette = nil
+            case .emitter: line.emitter = nil
+            default: if exit { line.exitTransition = nil } else { line.entryTransition = nil }
+            }
+            animation.lineTransition = line
+        }
     }
 
     fileprivate mutating func selectEffect(_ effect: KaraokeSearchCatalog.Effect, exit: Bool) {
