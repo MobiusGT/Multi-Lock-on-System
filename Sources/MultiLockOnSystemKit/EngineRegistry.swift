@@ -293,9 +293,9 @@ public enum RomanizerEngine: String, CaseIterable, Identifiable, Codable, Sendab
     public var explanation: String {
         switch self {
         case .deterministic:
-            "Fast, offline dictionary conversion to ASCII Modified Hepburn. Zero API cost, but may misread unusual character names, fantasy terms, or context-dependent kanji."
+            "Fast, offline dictionary conversion to ASCII Modified Hepburn. Uses the readings in your Show Glossary for known names. Zero API cost, but may misread unusual names that are not in it, or context-dependent kanji."
         case .llm:
-            "Uses surrounding dialogue and your Glossary to resolve ambiguous kanji readings, character names, and stylised terms, then normalizes to ASCII Modified Hepburn. Requires an active LLM backend."
+            "Uses surrounding dialogue and your Glossary to resolve ambiguous kanji readings, character names, and stylised terms, then normalizes to ASCII Modified Hepburn. Takes longer than Deterministic Local, because the model writes a second text for every line. Requires an active LLM backend."
         case .disabled:
             "Skip romanization of the transcript."
         }

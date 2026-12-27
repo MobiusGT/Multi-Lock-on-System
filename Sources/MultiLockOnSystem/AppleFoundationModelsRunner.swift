@@ -164,6 +164,7 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
             """
         let output = try await batches([AppleTranslation].self, lines: lines, limit: limit,
                                        task: task, glossary: glossary, completion: completion)
+        let names = romanizer == .deterministic ? AppleSubtitleText.glossaryReadings(glossary) : [:]
         var translations: [AppleTranslation] = []
         for (range, batch) in output {
             guard batch.count == range.count else { throw AppleTextError.invalidOutput }
@@ -175,7 +176,7 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
                 checked.romaji = switch romanizer {
                 case .disabled: ""
                 case .llm: try AppleSubtitleText.validated(item.romaji, ascii: true)
-                case .deterministic: try AppleSubtitleText.dictionaryReading(lines[range.lowerBound + offset], language: language)
+                case .deterministic: try AppleSubtitleText.dictionaryReading(lines[range.lowerBound + offset], language: language, names: names)
                 }
                 translations.append(checked)
             }

@@ -5,10 +5,10 @@
 | Area | Files |
 | --- | --- |
 | Requests and safety | `main.py` ⚠ (`handle_request()`), `protocol.py` (`CueBatchTimer`, monotonic progress), `credentials.py`, `provider_http.py`, `safety.py`, `diagnostics.py` (logging), `rate_limit.py`, `telemetry.py`, `run_manifest.py`, `prompts.py` |
-| Models and memory | `mlx_vlm_session.py`, `mlx_lm_session.py` (chat templates, `json_answer`), `memory.py` (`configure_mlx_memory_policy()`), `model_download.py`, `gemini.py` (cached Gemini clients) |
+| Models and memory | `mlx_vlm_session.py`, `mlx_lm_session.py` (chat templates, `reply_text`, `log_invalid_answer`), `memory.py` (`configure_mlx_memory_policy()`), `model_download.py`, `gemini.py` (cached Gemini clients) |
 | Speech | `stage15_stt.py` ⚠, `stt_reconcile.py`, `speaker_stitcher.py` ⚠, `vocal_isolation.py` ⚠, `bs_roformer.py`, `selective_reextract.py` |
 | Pictures and bitmaps | `stage2_ocr.py` ⚠, `raw_sign_ocr.py` ⚠, `contact_sheet.py`, `dvd_bitmap.py` ⚠, `pgs_bitmap.py` |
-| Text and AI commands | `stage25_enrich.py`, `stage35_qa.py`, `line_polish.py`, `ai_draft.py`, `subtitle_translator.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py`, `hepburn.py`, `honorifics.py`, `karaoke.py` ⚠ |
+| Text and AI commands | `stage25_enrich.py` (`parse_enrichment`, partial retries), `stage35_qa.py`, `line_polish.py`, `ai_draft.py`, `subtitle_translator.py`, `glossary_extractor.py`, `chapter_generator.py`, `conflict_judge.py`, `hepburn.py` (`glossary_readings`), `honorifics.py`, `karaoke.py` ⚠ |
 | Mastering | `font_mastering.py`, `frame_timing.py`, `ass_hygiene.py` |
 
 ## Tests: `worker/tests/`

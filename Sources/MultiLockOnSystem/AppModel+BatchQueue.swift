@@ -746,6 +746,9 @@ extension AppModel {
         finalJob.status = .completed
         finalJob.lastErrorMessage = ""
         finalJob.activeStageSummary = summary ?? "Completed (\(finalJob.cueCount) cues)"
+        if let missing = capturePipeline.missingLines[jobUID]?.count {
+            finalJob.activeStageSummary += " · \(missing) transcript \(missing == 1 ? "line" : "lines") without an answer"
+        }
         try? container.mainContext.save()
         cacheRevision &+= 1
 

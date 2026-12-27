@@ -2087,6 +2087,21 @@ As a karaoke typesetter, I can align a song with vocal isolation on without **WA
 
 Status: done
 
+### S-166 One bad line no longer fails a batch of Stage 2.5 (`21b`)
+
+As a reviewer, I get every translation that the model wrote, and the app names the few lines that it left out.
+
+- The model gets the lines of a batch as `1`, `2`, `3` and never sees a UUID. The code maps the numbers back, in retries and saved batches too. Unknown numbers are dropped, and a number that comes twice counts for nobody.
+- Local models write one short JSON object per line. Cloud and LAN servers keep the `{"segments":[…]}` envelope. One parser reads both, after thoughts of the model and Markdown fences are taken out.
+- A broken line costs only itself. Lines without an answer are asked for again in two rounds of smaller groups, and every answer is saved at once. What is still missing stays empty, and the stage goes on. A model that answers none of 40 lines stops the stage early.
+- **Capture & Queue** shows **Lines Without an Answer** with the time and text of up to five lines. **Ask Again** (or **Re-run from Stage 2.5**) asks for these lines only. The message goes when the app quits, the saved answers stay.
+- A line without letters or digits is not sent. Its text counts as its translation.
+- `worker.log` has the parse error, its position and the text around it, without secrets.
+- **Deterministic Local** reads known Japanese names as the **Show Glossary** says: a reading in kana or Hepburn, or the term itself for people. A name counts only as a word of its own (花, not 花火). Apple Intelligence follows the same rules. The chosen Romanizer stays, and the help says that **LLM Context-Aware** takes longer.
+- Half-finished batches of an earlier version are dropped once. Finished Stage 2.5 results stay cached.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

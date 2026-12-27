@@ -54,8 +54,8 @@ def test_stage25_whole_episode_single_shot_and_unified_romaji_en(tmp_path: Path)
         return json.dumps(
             {
                 "segments": [
-                    {"id": s["id"], "romaji": f"Serifu {idx}", "en": f"Line {idx}"}
-                    for idx, s in enumerate(segments, start=1)
+                    {"id": str(idx), "romaji": f"Serifu {idx}", "en": f"Line {idx}"}
+                    for idx in range(1, len(segments) + 1)
                 ]
             }
         )

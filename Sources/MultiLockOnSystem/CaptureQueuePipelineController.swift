@@ -20,6 +20,9 @@ final class CaptureQueuePipelineController {
     private(set) var isCleaningOrphans: Bool = false
     private(set) var lastCleanupNotice: String? = nil
 
+    /// Lines that Stage 2.5 finished without, until a stage that brings new ones starts.
+    var missingLines: [UUID: [WorkerStage25MissingLine]] = [:]
+
     @ObservationIgnored private var activeStageStartTime: Double? = nil
     @ObservationIgnored private var orphanScanTask: Task<Void, Never>? = nil
 
@@ -42,6 +45,7 @@ final class CaptureQueuePipelineController {
         currentETASeconds = nil
         pausedAfterStageByJob[jobUID] = nil
         failedStageByJob[jobUID] = nil
+        if stage == .stage15AudioSTT || stage == .stage25Enrichment { missingLines[jobUID] = nil }
     }
 
     func prepareProgress(_ stage: PipelineStage, jobUID: UUID) {

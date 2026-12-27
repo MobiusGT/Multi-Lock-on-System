@@ -279,11 +279,14 @@ def romanization_backend() -> str:
     return "pykakasi" if _kakasi() is not None else "kana"
 
 
-def romanize_japanese(text: str, *, capitalize: bool = True) -> str:
-    """Japanese to ASCII Modified Hepburn; "" when some kanji cannot be read by any backend."""
+def romanize_japanese(text: str, *, capitalize: bool = True, names: dict[str, str] | None = None) -> str:
+    """Japanese to ASCII Modified Hepburn; "" when some kanji cannot be read by any backend.
+    `names` holds the Romaji of known names from `glossary_readings`."""
     source = apply_ruby_readings(text).strip()
     if not source:
         return ""
+    if names:
+        source = text = _with_known_names(source, names)
     roman = ""
     katsu = _cutlet()
     if katsu is not None:
@@ -297,6 +300,117 @@ def romanize_japanese(text: str, *, capitalize: bool = True) -> str:
     # cutlet spells っち across word boundaries as "cch"; Hepburn uses "tch".
     roman = to_strict_ascii(roman).replace("cch", "tch")
     return roman[:1].upper() + roman[1:] if capitalize else roman
+
+
+# MARK: - Show Glossary names
+
+_NAME_CATEGORIES = frozenset({"name", "character", "person"})
+_GLOSSARY_SPLIT = re.compile(r"[/,、;|()\[\]【】「」]+")
+_NAME_SPACE = re.compile(r"[\s・=＝]+")
+_JAPANESE_NAME = re.compile(f"[{_KANJI_CLASS}{_KANA_CLASS}\\s・=＝]+")
+_KANA_NAME = re.compile(f"[{_KANA_CLASS}\\s・=＝]+")
+_HEPBURN_NAME = re.compile(
+    r"(?:(?:([kgsztdhbpmrjf])\1|t?ch|s?sh|t?ts|[kgnhbpmr]y|[kgsztdnhbpmrjfwyv])?[aiueo]|n'?|[ -])+", re.I
+)
+
+
+def _same_sound(romaji: str) -> str:
+    """Folds what spellings of one reading differ in: case, spaces and long o and u."""
+    return re.sub(r"o[uo]", "o", re.sub(r"[^a-z]", "", romaji.lower())).replace("uu", "u")
+
+
+def _latin_name(surface: str, romaji: str) -> str:
+    """The Latin reading of the glossary, or that of the dictionary where only long vowels differ (Tokyo, Toukyou)."""
+    known = romanize_japanese(surface, capitalize=False)
+    return known.lower() if known and _same_sound(known) == _same_sound(romaji) else romaji
+
+
+def glossary_readings(glossary: Any) -> dict[str, str]:
+    """Romaji for the Japanese names of a Show Glossary, by the name as it is written.
+
+    A reading in kana counts for every entry, and one in Latin letters when it is Hepburn. The term itself is only a
+    reading for people (`Hana` for 花), because other terms are translations (`Rooftop Observatory` for 屋上観測所).
+    Names in kana are their own reading (`Rokkuon` for ロックオン, whatever the term says). Family and given names count on
+    their own too, when the entry separates them.
+    """
+    readings: dict[str, str] = {}
+    for entry in glossary or []:
+        if not isinstance(entry, dict):
+            continue
+        category = str(entry.get("category") or "Name").strip().lower()
+        term, reading = (
+            [part.strip() for part in _GLOSSARY_SPLIT.split(unicodedata.normalize("NFKC", str(entry.get(key) or "")))]
+            for key in ("term", "reading")
+        )
+        surfaces = [p for p in (*term, *reading) if _JAPANESE_NAME.fullmatch(p) and (len(p) > 1 or _KANJI_RUN.search(p))]
+        if not surfaces:
+            continue
+        kana = next((p for p in (*reading, *term) if p and _KANA_NAME.fullmatch(p)), "")
+        latin = next((
+            p for p in map(normalize_ascii_hepburn, [*reading, *(term if category in _NAME_CATEGORIES else ())])
+            if p and _HEPBURN_NAME.fullmatch(p)
+        ), "")
+        for surface in surfaces:
+            words = [word for word in _NAME_SPACE.split(surface) if word]
+            own = kana if _KANJI_RUN.search(surface) else surface
+            order = [kana_to_hepburn(_hira(word)) for word in _NAME_SPACE.split(own) if word] if own else latin.split()
+            if not order:
+                continue
+            if not own and len(order) == 2 and category in _NAME_CATEGORIES:
+                # Cast lists write the given name first, and Japanese writes it last.
+                parts = words if len(words) == 2 else ["".join(words)]
+                heard = [_same_sound(romanize_japanese(part)) for part in parts]
+                order = max((order, order[::-1]), key=lambda names: sum((
+                    heard[0].startswith(_same_sound(names[0])), heard[-1].endswith(_same_sound(names[1])),
+                )))
+            if len(words) == len(order):
+                order = order if own else [_latin_name(word, romaji) for word, romaji in zip(words, order)]
+            elif not own:
+                order = _latin_name("".join(words), " ".join(order)).split()
+            if category != "term":
+                order = [romaji[:1].upper() + romaji[1:] for romaji in order]
+            if len(words) == len(order):
+                for word, romaji in zip(words, order):
+                    readings.setdefault(word, romaji)
+            for joined in ("".join(words), "・".join(words)):
+                readings.setdefault(joined, " ".join(order))
+    return readings
+
+
+def _with_known_names(text: str, names: dict[str, str]) -> str:
+    """Writes known names in Romaji, where they stand as words of their own: 花 in 花が, never in 花火."""
+    if not any(name in text for name in names):
+        return text
+    words = [word for word in _words(text) if word.kind == "word"]
+    starts, ends = {word.start: word for word in words}, {word.end: word for word in words}
+    one_script = re.compile(f"[{_KANJI_CLASS}]{{2}}|[ァ-ヺー]{{2}}")
+    ordered = sorted(names, key=len, reverse=True)
+    out, at, after_name = "", 0, False
+
+    def stands_alone(start: int, end: int) -> bool:
+        if start not in starts or end not in ends:
+            return False
+        before, after = ends.get(start), starts.get(end)
+        touches_before = not after_name and start > 0 and one_script.match(text, start - 1)
+        touches_after = end < len(text) and one_script.match(text, end - 1)
+        is_long = end - start > 1
+        # 優花里 is not 優 and the name 花里, but 隊長花里 and 花里先生 are two words each.
+        if touches_before and not (is_long and before is not None and before.end - before.start > 1):
+            return False
+        return not touches_after or (after is not None and (
+            after.pos1 == "接尾辞" or any(text.startswith(name, end) for name in ordered)
+            or (is_long and after.end - after.start > 1)
+        ))
+
+    while at < len(text):
+        name = next((n for n in ordered if text.startswith(n, at) and stands_alone(at, at + len(n))), None)
+        piece = names[name] if name else text[at]
+        if out[-1:].isascii() and out[-1:].isalnum() and piece[0].isascii() and piece[0].isalnum() and (name or after_name):
+            out += " "
+        out += piece
+        at += len(name) if name else 1
+        after_name = name is not None
+    return out
 
 
 # MARK: - Karaoke syllable segmentation

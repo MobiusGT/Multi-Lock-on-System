@@ -348,7 +348,7 @@ struct WorkerProtocolTests {
                 ],
                 outputDir: tmpOut.path,
                 mockBatchResponses: [
-                    #"{"segments":[{"id":"seg-1","romanized":"","english_translation":"All relays operational."}]}"#,
+                    #"{"segments":[{"id":"1","romanized":"","english_translation":"All relays operational."}]}"#,
                 ]
             ), requestID: "rt-stage25"),
             .stage35QA(WorkerStage35QAPayload(

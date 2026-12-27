@@ -543,6 +543,8 @@ def _handle_stage25_enrich(
             stream=out_stream,
         )
 
+    count = len(result.get("missingLines", []))
+    missing = f", {count} line{'' if count == 1 else 's'} without an answer" if count else ""
     return emit_event(
         request_id=request_id,
         command="stage25_enrich",
@@ -550,7 +552,7 @@ def _handle_stage25_enrich(
         message=(
             f"Paused (Rate Limited): {result.get('completedBatches', 0)}/{result.get('totalBatches', 0)} enrichment batches checkpointed."
             if result.get("pausedRateLimited")
-            else f"Stage 2.5 STT Enrichment complete ({len(result['segments'])} segments)."
+            else f"Stage 2.5 STT Enrichment complete ({len(result['segments'])} segments{missing})."
         ),
         stage25_result=result,
         stream=out_stream,

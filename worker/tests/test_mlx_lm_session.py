@@ -39,6 +39,7 @@ from multi_lock_on_system_worker.stage25_enrich import (
     Stage25ProviderError,
     _call_local_mlx_or_ollama,
     build_text_batches,
+    parse_enrichment,
     run_stage25_enrich,
 )
 from multi_lock_on_system_worker.stage35_qa import run_stage35_qa
@@ -428,8 +429,8 @@ def test_an_unfinished_reply_never_becomes_subtitles(monkeypatch: pytest.MonkeyP
 
 
 def test_a_second_try_replaces_an_incomplete_batch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    lines = [{"id": "s1", "english_translation": "Let's go"}, {"id": "s2", "english_translation": "Wait"}]
-    replies = iter([json.dumps({"segments": lines[:1]}), json.dumps({"segments": lines}), "not JSON", "still not JSON"])
+    lines = [{"id": "1", "english_translation": "Let's go"}, {"id": "2", "english_translation": "Wait"}]
+    replies = iter([json.dumps({"segments": lines[:1]}), json.dumps({"segments": lines[1:]}), *["not JSON"] * 10])
     fake = FakeLM(monkeypatch, lambda _prompt: _thought(QWEN_4, next(replies)))
     payload = {
         "translatorEngine": "localLLM", "translatorModel": _local_copy(tmp_path, QWEN_4), "romanizerEngine": "disabled",
@@ -440,7 +441,7 @@ def test_a_second_try_replaces_an_incomplete_batch(monkeypatch: pytest.MonkeyPat
     assert len(fake.budgets) == 2
     with pytest.raises(Stage25ProviderError, match="not valid JSON"):
         run_stage25_enrich({**payload, "outputDir": str(tmp_path / "two")})
-    assert len(fake.budgets) == 4, "two tries per batch, then the stage reports the reply"
+    assert len(fake.budgets) == 12, "five requests with two tries each, then the stage reports the reply"
 
 
 def test_greedy_decoding_gets_no_second_try(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -527,12 +528,17 @@ def test_stage25_gemma_direct_json_retry(monkeypatch, tmp_path, first):
     answer = json.dumps({"segments": [{"id": "s", "en": 'Clouds [clear] "soon" }'}]})
     replies = iter([first, "<thought>hidden {}</thought><|channel>thought\nignore []<channel|>\n" + answer + "\nDone."])
     fake = FakeLM(monkeypatch, lambda _: next(replies))
-    assert fake.run(GEMMA_4, direct_json=True, max_tokens=96) == answer
+    rows = {"s": {"romanized": "", "english_translation": 'Clouds [clear] "soon" }'}}
+
+    def read(reply: str) -> Any:
+        return parse_enrichment(session.reply_text(reply), {"s"})[0]
+
+    assert read(fake.run(GEMMA_4, direct_json=True, max_tokens=96, accept=lambda reply: bool(read(reply)))) == rows
     assert fake.thinking == [False, False]
     assert fake.budgets[1] > fake.budgets[0]
     assert "JSON only" in fake.prompts[-1]
-    assert session.json_answer("<thought>incomplete\n" + answer) == answer
-    assert session.json_answer('<|channel>thought\nunfinished\n[{"s":"a]b"}]') == '[{"s":"a]b"}]'
+    assert read("<thought>incomplete\n" + answer) == rows
+    assert read('<|channel>thought\nunfinished\n[{"id":"s","en":"a]b"}]')["s"]["english_translation"] == "a]b"
 
 
 def test_direct_json_legacy_template_and_diagnostics(tmp_path, monkeypatch):
@@ -555,5 +561,5 @@ def test_direct_json_legacy_template_and_diagnostics(tmp_path, monkeypatch):
     assert "sensitive-value" not in raw
     rows = [json.loads(line) for line in raw.splitlines()]
     assert [r["finish_reason"] for r in rows] == ["length", "stop"]
-    assert rows[-1]["raw_len"] > 300 and rows[-1]["cleaned_len"] == 0
+    assert rows[-1]["raw_len"] > 300 and rows[-1]["error"] == "No JSON in the reply"
     assert len(rows[-1]["preview"]) <= 300

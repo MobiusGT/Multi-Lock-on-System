@@ -526,7 +526,7 @@ extension AppModel {
         }
     }
 
-    private func finishStage25Extraction(
+    func finishStage25Extraction(
         jobUID: UUID,
         outcome: Stage25RunOutcome?,
         error: Error?,
@@ -572,7 +572,9 @@ extension AppModel {
                 remainingStale.remove(.stage25Enrichment)
                 job.staleStages = remainingStale
                 job.status = .completed
-                job.activeStageSummary = "Stage 2.5 complete (\(outcome.segments.count) enriched segments)"
+                let missing = outcome.missingLines.count
+                job.activeStageSummary = "Stage 2.5 complete (\(outcome.segments.count - missing) enriched segments\(missing == 0 ? "" : ", \(missing) without an answer"))"
+                capturePipeline.missingLines[jobUID] = missing == 0 ? nil : outcome.missingLines
             }
         }
         try? container.mainContext.save()
@@ -621,6 +623,7 @@ extension AppModel {
     }
 
     func clearCachedSTTResults(for jobUID: UUID) {
+        capturePipeline.missingLines[jobUID] = nil
         enqueueCacheWrite { [weak self] cache in
             do {
                 try cache.clearSTTResults(for: jobUID)

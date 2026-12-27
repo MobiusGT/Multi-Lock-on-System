@@ -894,8 +894,8 @@ enum SelfTest {
                                     // S-021: Live Stage 2.5 Enrichment (real offline cutlet Romaji + JP->EN + timestamp alignment)
                                     if s15Cached.count == 2 {
                                         let enrichMockItems: [[String: Any]] = [
-                                            ["id": s15Cached[0].id.uuidString, "romanized": "", "english_translation": "All targeting relays online."],
-                                            ["id": s15Cached[1].id.uuidString, "romanized": "", "english_translation": "Transmission from Orbital Command."],
+                                            ["id": "1", "romanized": "", "english_translation": "All targeting relays online."],
+                                            ["id": "2", "romanized": "", "english_translation": "Transmission from Orbital Command."],
                                         ]
                                         if let enrichData = try? JSONSerialization.data(withJSONObject: ["segments": enrichMockItems]),
                                            let enrichJSON = String(data: enrichData, encoding: .utf8)
@@ -2333,14 +2333,14 @@ enum SelfTest {
                 )
                 : nil)
         if let workerLaunch {
-            // Stage 2.5 requires every response segment to echo its explicit cue id, so load the CC first.
+            // Stage 2.5 numbers the lines of a batch from 1, and every answer has the number of its line.
             model.loadOriginalCCReference(from: jpCCSRT, label: "JP CC")
             let ccIDs = model.subCompareOriginalCCCues.map(\.id.uuidString)
-            let mockEnrichItems: [[String: Any]] = zip(ccIDs, [
+            let mockEnrichItems: [[String: Any]] = zip(1..., [
                 "Lockon Stratos, sniping the targets!",
                 "Ptolemaios entering combat sector.",
                 "All GN Drives at maximum output.",
-            ]).map { id, english in ["id": id, "romanized": "", "english_translation": english] }
+            ]).map { number, english in ["id": String(number), "romanized": "", "english_translation": english] }
             if ccIDs.count == 3,
                let data = try? JSONSerialization.data(withJSONObject: ["segments": mockEnrichItems]),
                let enrichJSON = String(data: data, encoding: .utf8)

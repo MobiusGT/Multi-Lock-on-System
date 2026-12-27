@@ -2147,7 +2147,8 @@ extension AppModel {
                 self.alignSubCompareReference()
                 self.subCompareStatusMessage = request.engines.translatorEngine == .disabled
                     ? "Generated Romanization only. Check the translation engine and credentials in Settings."
-                    : "Enriched \(outcome.segments.count) lines from \(sourceLabel)."
+                    : "Enriched \(outcome.segments.count - outcome.missingLines.count) lines from \(sourceLabel)."
+                self.subCompareErrorMessage = WorkerStage25MissingLine.notice(for: outcome.missingLines, again: "Choose Translate & Romanize")
                 self.notifySubCompareMutated()
             } catch {
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }

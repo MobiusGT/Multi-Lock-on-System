@@ -2893,9 +2893,10 @@ def _run_stage15_stt(
             )
 
     if payload.get("includeRomaji") and canon_lang == "jpn":
-        from .hepburn import romanize_japanese
+        from .hepburn import glossary_readings, romanize_japanese
+        names = glossary_readings(glossary)
         for segment in merged_segments:
-            segment["romanized"] = romanize_japanese(segment["text"])
+            segment["romanized"] = romanize_japanese(segment["text"], names=names)
     # A partial re-run has only the retimed cues. The app merges them, so the whole transcript stays on disk until then.
     if transcribe_cue_ids is None:
         atomic_write_json(output_dir / "stt.json", merged_segments)

@@ -31,6 +31,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Pipeline Preset | A one-click bundle of stage engines (`Max Accuracy`, `100% Local Offline`, `Fast Draft`) | mode, profile, engine bundle |
 | Transcript | Time-aligned spoken audio text produced by Stage 1.5 speech-to-text (STT) | audio text, captions, STT raw |
 | Romanization | Phonetic Latin-script rendering of a non-Latin transcript (e.g., Romaji, Pinyin) | phonetic text, transliteration |
+| Deterministic Local | The Romanizer that reads by dictionary on this Mac, with the readings of the Show Glossary for known names. **LLM Context-Aware** asks a model instead and takes longer | offline romaji, fast mode |
+| Lines Without an Answer | Transcript lines that Stage 2.5 finished without, because the model left them out or garbled them in every try. **Ask Again** asks for these lines only | failed lines, errors, skipped cues |
 | STT Translation | Context-aware English translation of the spoken audio transcript shown beside a cue | audio English, back-translation |
 | Flag | A verification reason badge marking a cue for review (`OCR Mismatch`, `Missed-Line Probe`, `Dual Speaker`, `Source Hardsub / Noise`, `Unknown Term`, `STT Meaning Divergence`, and for OCR text `Possible Misspelling`, `Period Instead of Comma`, `Comma Instead of Period` and `Stray Punctuation`) | warning, issue, error tag |
 | Near-Duplicate | One of two or more consecutive cues whose text is almost the same, so they may be one subtitle | repeat, duplicate cue, copy |

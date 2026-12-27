@@ -241,39 +241,13 @@ def is_json(answer: str) -> bool:
 _THOUGHT_BLOCK = re.compile(
     r"<(?:thought|think)>.*?</(?:thought|think)>|<\|channel>thought.*?<channel\|>", re.I | re.S
 )
+_FENCE_LINE = re.compile(r"^[ \t]*```[\w-]*[ \t]*$", re.M)
 
 
-def json_answer(raw: str) -> str:
-    """Discard closed reasoning, then scan once, respecting strings and escapes.
-    A missing closing thought tag must not consume a following complete reply.
-    """
-    text = _THOUGHT_BLOCK.sub("", raw)
-    stack = []
-    quoted = escaped = False
-    for i, char in enumerate(text):
-        if not stack:
-            if char in "{[":
-                start = i
-                stack.append(char)
-        elif quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "{[":
-            stack.append(char)
-        elif char in "}]":
-            if stack.pop() != ("{" if char == "}" else "["):
-                stack.clear()
-            elif not stack:
-                candidate = text[start:i + 1]
-                if is_json(candidate):
-                    return candidate
-    return ""
+def reply_text(raw: str) -> str:
+    """The reply without closed thoughts and Markdown fence lines. A missing closing thought tag must not consume the
+    answer behind it, so an open thought stays, and the parser steps over it."""
+    return _FENCE_LINE.sub("", _THOUGHT_BLOCK.sub("", raw)).strip()
 
 
 def _chat_prompt(tokenizer: Any, prompt: str, thinking: bool) -> str:
@@ -299,9 +273,38 @@ def _chat_prompt(tokenizer: Any, prompt: str, thinking: bool) -> str:
         return template(messages, **kwargs)
 
 
-def log_invalid_answer(raw: str, cleaned: str, finish_reason: str | None) -> None:
-    log("stage25_invalid_response", raw_len=len(raw), cleaned_len=len(cleaned),
-        finish_reason=finish_reason or "empty", preview=scrub(raw)[:300])
+def _json_fault(text: str) -> tuple[str, int]:
+    """Why the first JSON value of a reply cannot be read, and the character where it breaks."""
+    start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
+    if start < 0:
+        return "No JSON in the reply", 0
+    try:
+        json.JSONDecoder().raw_decode(text, start)
+    except json.JSONDecodeError as exc:
+        return exc.msg, exc.pos
+    except (ValueError, RecursionError) as exc:
+        return type(exc).__name__, start
+    return "No requested line in the reply", start
+
+
+def text_around(text: str, position: int, reach: int = 80) -> str:
+    """Scrubs the whole text before it cuts, so a cut never hides half of a secret from the scrubber."""
+    clean = scrub(text)
+    if clean != text:
+        position = len(scrub(text[:position]))
+    position = min(position, len(clean))
+    return clean[max(0, position - reach):position + reach]
+
+
+def log_invalid_answer(
+    raw: str, cleaned: str, finish_reason: str | None, *, error: str | None = None, position: int = 0, **fields: Any
+) -> None:
+    """`position` counts characters in `cleaned`, or in `raw` when nothing is left of it."""
+    source = cleaned or raw
+    if error is None:
+        error, position = _json_fault(source)
+    log("stage25_invalid_response", raw_len=len(raw), cleaned_len=len(cleaned), finish_reason=finish_reason or "empty",
+        error=error, position=position, around=text_around(source, position), preview=scrub(raw)[:300], **fields)
 
 
 def generate_text(
@@ -321,6 +324,9 @@ def generate_text(
     A model with a known card thinks first and samples as its card says. Any other model answers right away at the
     caller's `temperature`. `max_tokens` is the room for the answer alone. An answer that `accept` turns down gets one
     more try, and one that was cut off raises `error_cls` instead of passing for a short answer.
+
+    With `direct_json` the model never thinks, and `accept` also gets a reply that was cut off, because its whole records
+    count. It returns the reply as it came, without thoughts and fences.
     """
     from mlx_lm import stream_generate
     from mlx_lm.sample_utils import make_sampler
@@ -333,7 +339,7 @@ def generate_text(
     for attempt in range(2 if direct_json or sampling.temperature > 0 else 1):
         reminder = ""
         if attempt and direct_json:
-            reminder = "\nReply with JSON only. Start with { and include all requested segment IDs. No reasoning or Markdown."
+            reminder = "\nReply with JSON only. Start with { and include all requested IDs. No reasoning or Markdown."
             budget += max(512, max_tokens // 2)
         formatted = _chat_prompt(tokenizer, prompt + reminder, card is not None)
         opened = "<think>" if formatted.rstrip().endswith("<think>") else ""
@@ -351,14 +357,14 @@ def generate_text(
         finally:
             reclaim_mlx_memory()
         finished = reason == "stop"
-        answer = json_answer(text) if direct_json else _answer(text)
-        if (not direct_json or (answer and reason != "length")) and accept(answer):
+        answer = reply_text(text) if direct_json else _answer(text)
+        if accept(answer):
             return answer
         if direct_json:
             log_invalid_answer(text, answer, reason)
     if direct_json:
-        raise error_cls("Stage 2.5 LLM response was not valid JSON or was incomplete after two attempts. "
-                        "Try a smaller batch or another model. See worker.log for the finish reason.")
+        raise error_cls("Stage 2.5 LLM response was not valid JSON after two attempts. "
+                        "Try another model. See worker.log for the finish reason.")
     if not finished or not answer:
         raise error_cls("The local model stopped before it finished its answer. Run this step again or choose another model.")
     return answer

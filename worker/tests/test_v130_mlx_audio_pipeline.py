@@ -927,7 +927,7 @@ def test_stage3_moss_speaker_tag_normalization_and_pipeline_injection(tmp_path: 
             "outputDir": str(tmp_path / "stage25"),
         },
         llm_call=lambda prompt, _e, _m: s25_prompts.append(prompt)
-        or json.dumps({"segments": [{"id": "s1", "en": "Let's go!"}, {"id": "s2", "en": "Roger!"}]}),
+        or json.dumps({"segments": [{"id": "1", "en": "Let's go!"}, {"id": "2", "en": "Roger!"}]}),
     )
     assert '"speaker": "[S01]"' in s25_prompts[0]
     assert '"speaker": "[S02]"' in s25_prompts[0]

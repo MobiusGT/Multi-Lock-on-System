@@ -136,7 +136,8 @@ class RunManifest:
         status = "failed"
         try:
             result = func(payload, **kwargs)
-            if result.get("pausedRateLimited"):
+            if result.get("pausedRateLimited") or result.get("missingLines"):
+                # The next run keeps the batches and asks only for what is missing.
                 status = "interrupted"
             else:
                 self.complete(result)
@@ -188,8 +189,9 @@ def _identify_inputs(stage, payload, snapshots):
         payload["_snapshotHashes"] = {k: hashlib.sha256(v).hexdigest() for k, v in snapshots.items()}
 
 
-def checkpointed(stage):
-    """Track a stage through final output publication, including post-batch processing."""
+def checkpointed(stage, version=1):
+    """Track a stage through final output publication, including post-batch processing.
+    A new `version` drops the checkpoints that an older format left behind."""
     def decorate(func):
         @wraps(func)
         def run(payload, **kwargs):
@@ -204,6 +206,8 @@ def checkpointed(stage):
                     root = parent
                     break
             payload = {**payload, "outputDir": str(output)}
+            if version > 1:
+                payload["_checkpointVersion"] = version
             _identify_inputs(stage, payload, kwargs.get("crop_snapshots"))
             with directory_fd(root) as fd:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

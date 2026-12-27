@@ -103,6 +103,28 @@ struct CaptureQueuePage: View {
     }
 
     @ViewBuilder
+    private var missingLinesBanner: some View {
+        if let job = selectedJob, !model.isExtracting, !model.isBatchRunning,
+           let notice = WorkerStage25MissingLine.notice(for: model.capturePipeline.missingLines[job.uid] ?? [], again: "Choose Ask Again")
+        {
+            InlineBanner(
+                symbol: "text.badge.xmark",
+                title: "Lines Without an Answer",
+                detail: notice,
+                tone: .warning,
+                actionTitle: "Ask Again",
+                actionHelp: "Run Stage 2.5 again for these lines only. The other lines keep their answers.",
+                secondaryActionTitle: "Dismiss",
+                secondaryActionHelp: "Hide this message. The lines stay as they are.",
+                secondaryAction: { model.capturePipeline.missingLines[job.uid] = nil }
+            ) {
+                model.rerunFromStage(.stage25Enrichment, for: job.uid)
+            }
+            .gridProbe("missing-lines-banner", area: "page")
+        }
+    }
+
+    @ViewBuilder
     private var rateLimitPausedBanner: some View {
         if let pausedMsg = model.rateLimitStatusMessage,
            let pausedUID = model.rateLimitPausedJobUID
@@ -307,6 +329,7 @@ struct CaptureQueuePage: View {
                         readinessBanner
                         probeErrorBanner
                         extractionErrorBanner
+                        missingLinesBanner
                         rateLimitPausedBanner
                         interruptedBatchBanner
                         zgmfxNoticeBanner

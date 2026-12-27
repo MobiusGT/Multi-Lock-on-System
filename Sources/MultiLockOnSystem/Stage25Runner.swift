@@ -55,6 +55,8 @@ struct Stage25RunOutcome: Sendable {
     let quotaScope: String?
     let usedCache: Bool
     let wasCancelled: Bool
+    /// Lines without a valid answer. The stage is complete without them.
+    var missingLines: [WorkerStage25MissingLine] = []
 }
 
 enum Stage25RunnerError: Error, LocalizedError, Sendable {
@@ -148,7 +150,8 @@ enum Stage25Runner {
                 primaryDialogueText: $0.primaryDialogueText,
                 mossDialogueText: $0.mossDialogueText,
                 reconciliationSource: $0.reconciliationSource,
-                reconciliationNote: $0.reconciliationNote
+                reconciliationNote: $0.reconciliationNote,
+                cueID: $0.cueID
             )
         }
         let glossaryInputs = request.preset.glossaryEntries.map {
@@ -258,7 +261,8 @@ enum Stage25Runner {
             retryAfterSeconds: result.retryAfterSeconds,
             quotaScope: result.quotaScope,
             usedCache: false,
-            wasCancelled: false
+            wasCancelled: false,
+            missingLines: result.missingLines ?? []
         )
     }
 }

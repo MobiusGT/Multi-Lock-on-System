@@ -121,7 +121,8 @@ def test_every_translation_stage_uses_the_smaller_batch(monkeypatch: pytest.Monk
             configure_mlx_memory_policy(experimental_ram=experimental)
             fake = FakeLM(monkeypatch, lambda prompt: _thought(QWEN_4, reply(prompt)))
             run(str(tmp_path / f"{run.__name__}-{experimental}"))
-            assert set(fake.budgets) == {16_384 if experimental else 32_768}
+            # Stage 2.5 answers right away, so it needs no room for a thought.
+            assert set(fake.budgets) == {(16_384 if experimental else 32_768) // (2 if run is enrich else 1)}
             counts.append(len(fake.budgets))
         return counts
 
@@ -130,11 +131,11 @@ def test_every_translation_stage_uses_the_smaller_batch(monkeypatch: pytest.Monk
     def enrich(folder: str) -> None:
         run_stage25_enrich({
             "jobID": "j", "translatorEngine": "localLLM", "translatorModel": model, "outputDir": folder,
-            "segments": [{"id": f"s{i}", "startMs": i * 1000, "endMs": i * 1000 + 900, "originalText": "行くぞ"} for i in range(60)],
+            "segments": [{"id": f"s{i}", "startMs": i * 1000, "endMs": i * 1000 + 900, "text": "行くぞ"} for i in range(60)],
         })
 
     def enriched(prompt: str) -> str:
-        ids = dict.fromkeys(re.findall(r'"id": "(s\d+)"', prompt.split("TARGET SEGMENTS:")[1].split("\n")[1]))
+        ids = dict.fromkeys(re.findall(r'"id": "(\d+)"', prompt.split("TARGET SEGMENTS:")[1].split("\n")[1]))
         return json.dumps({"segments": [{"id": i, "english_translation": f"EN {i}"} for i in ids]})
 
     def draft(_folder: str) -> None:

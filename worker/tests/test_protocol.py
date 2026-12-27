@@ -97,7 +97,7 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
                 "segments": [{"id": "s1", "startMs": 500, "endMs": 2000, "language": "jpn", "text": "テスト"}],
                 "outputDir": "/tmp/mlos-pytest-protocol-s25",
                 "mockBatchResponses": [
-                    json.dumps({"segments": [{"id": "s1", "romanized": "", "english_translation": "Test."}]})
+                    json.dumps({"segments": [{"id": "1", "romanized": "", "english_translation": "Test."}]})
                 ],
             },
         ),

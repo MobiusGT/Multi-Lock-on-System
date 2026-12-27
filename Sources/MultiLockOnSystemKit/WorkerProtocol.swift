@@ -113,6 +113,8 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
     public var mossDialogueText: String?
     public var reconciliationSource: String?
     public var reconciliationNote: String?
+    /// The cue that the segment was transcribed for (Stage 2.5).
+    public var cueID: String?
 
     public init(
         id: String,
@@ -126,7 +128,8 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
         primaryDialogueText: String? = nil,
         mossDialogueText: String? = nil,
         reconciliationSource: String? = nil,
-        reconciliationNote: String? = nil
+        reconciliationNote: String? = nil,
+        cueID: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -140,6 +143,7 @@ public struct WorkerSTTSegmentInput: Equatable, Codable, Sendable {
         self.mossDialogueText = mossDialogueText
         self.reconciliationSource = reconciliationSource
         self.reconciliationNote = reconciliationNote
+        self.cueID = cueID
     }
 }
 
@@ -2886,6 +2890,7 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
     /// Honorific-bearing English (`enm` source) when `honorificSpans` is non-empty; nil means identical to `englishTranslation`.
     public var englishWithHonorifics: String?
     public var honorificSpans: [WorkerHonorificSpan]?
+    public var cueID: String?
 
     public init(
         id: String,
@@ -2901,7 +2906,8 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         reconciliationSource: String? = nil,
         reconciliationNote: String? = nil,
         englishWithHonorifics: String? = nil,
-        honorificSpans: [WorkerHonorificSpan]? = nil
+        honorificSpans: [WorkerHonorificSpan]? = nil,
+        cueID: String? = nil
     ) {
         self.id = id
         self.startMs = startMs
@@ -2917,6 +2923,36 @@ public struct WorkerStage25SegmentOutput: Equatable, Codable, Sendable {
         self.reconciliationNote = reconciliationNote
         self.englishWithHonorifics = englishWithHonorifics
         self.honorificSpans = honorificSpans
+        self.cueID = cueID
+    }
+}
+
+/// A line that Stage 2.5 finished without, because no try brought a valid answer for it.
+public struct WorkerStage25MissingLine: Equatable, Codable, Sendable {
+    public var id: String
+    public var cueID: String?
+    public var startMs: Int
+    public var text: String
+
+    public init(id: String, cueID: String? = nil, startMs: Int, text: String) {
+        self.id = id
+        self.cueID = cueID
+        self.startMs = startMs
+        self.text = text
+    }
+
+    /// Names the first lines by time and text, or nil when none is missing. `again` says how to ask for them once more.
+    public static func notice(for lines: [Self], again: String) -> String? {
+        guard !lines.isEmpty else { return nil }
+        let named = lines.prefix(5).map { line in
+            let seconds = max(0, line.startMs) / 1_000
+            let time = String(format: "%d:%02d:%02d", seconds / 3_600, seconds / 60 % 60, seconds % 60)
+            let text = line.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return "\(time) “\(text.count > 30 ? "\(text.prefix(30))…" : text)”"
+        }.joined(separator: ", ")
+        let more = lines.count > 5 ? " and \(lines.count - 5) more" : ""
+        return "The model gave no valid answer for \(lines.count == 1 ? "1 line" : "\(lines.count) lines"): \(named)\(more). "
+            + "What it left out stays empty. \(again) to ask only for \(lines.count == 1 ? "this line" : "these lines") again."
     }
 }
 
@@ -2933,6 +2969,8 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
     public var retryAfterSeconds: Double?
     public var quotaScope: String?
     public var usage: StageTokenUsage?
+    /// Lines that the model left out or garbled in every try. Their text stays empty.
+    public var missingLines: [WorkerStage25MissingLine]?
 
     public init(
         segments: [WorkerStage25SegmentOutput],
@@ -2946,7 +2984,8 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
         pausedRateLimited: Bool? = nil,
         retryAfterSeconds: Double? = nil,
         quotaScope: String? = nil,
-        usage: StageTokenUsage? = nil
+        usage: StageTokenUsage? = nil,
+        missingLines: [WorkerStage25MissingLine]? = nil
     ) {
         self.segments = segments
         self.romanizerProvider = romanizerProvider
@@ -2960,6 +2999,7 @@ public struct WorkerStage25EnrichResult: Equatable, Codable, Sendable {
         self.retryAfterSeconds = retryAfterSeconds
         self.quotaScope = quotaScope
         self.usage = usage
+        self.missingLines = missingLines
     }
 }
 

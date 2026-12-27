@@ -6,6 +6,7 @@ from multi_lock_on_system_worker import hepburn
 from multi_lock_on_system_worker.hepburn import (
     RubyMark,
     apply_ruby_readings,
+    glossary_readings,
     kana_to_hepburn,
     normalize_ascii_hepburn,
     parse_ruby,
@@ -201,3 +202,40 @@ def test_kana_tier_reports_unread_kanji_instead_of_guessing(monkeypatch: pytest.
     assert romanize_japanese("東京(とうきょう)へ行(い)く") == "Toukyou e iku"
     assert romanize_japanese("きんえん ちょっと まっちゃ") == "Kin'en chotto matcha"
     assert romanize_japanese("ガンダム") == "Gandamu"
+
+
+# MARK: - Show Glossary names
+
+
+def test_glossary_readings_by_kana_hepburn_and_name_order(cutlet_tier: None) -> None:
+    def names(term: str, reading: str = "", category: str = "Name") -> dict[str, str]:
+        return glossary_readings([{"term": term, "reading": reading, "category": category}])
+
+    assert names("朝霧 海斗", "あさぎり かいと")["朝霧海斗"] == "Asagiri Kaito"
+    # Cast lists write the given name first.
+    assert names("Hana Sakuragi", "桜木 花") == {"桜木": "Sakuragi", "花": "Hana", "桜木花": "Sakuragi Hana", "桜木・花": "Sakuragi Hana"}
+    assert names("Tokyo", "東京") == {"東京": "Toukyou"}, "long vowels stay ou/uu/ei"
+    assert names("Green-Leaf Signal", "青葉の合図 (Aoba no Aizu)", "Term") == {"青葉の合図": "aoba no aizu"}
+    assert names("Rooftop Observatory", "屋上観測所", "Place") == {} == names("Lily", "百合"), "a translation is no reading"
+    assert names("Lockon Stratos", "ロックオン・ストラトス")["ロックオン"] == "Rokkuon"
+    assert glossary_readings(None) == {} == glossary_readings(["x", {"term": None}, {"term": "Haro", "reading": ""}])
+
+
+def test_known_names_stand_as_words_of_their_own(cutlet_tier: None) -> None:
+    names = glossary_readings([
+        {"term": "Hana", "reading": "花"}, {"term": "Hikaru", "reading": "光"}, {"term": "Haro", "reading": "ハロ"},
+        {"term": "Kasato", "reading": "花里"}, {"term": "純也", "reading": "Jun'ya"},
+    ])
+    for line, romaji in {
+        "花が花火を見た": "Hana ga hanabi o mita", "光通信と光": "Hikari tsuushin to Hikaru", "ハロウィンのハロ": "Haroin no Haro",
+        "優花里が来た": romanize_japanese("優花里が来た"), "隊長花里！": "Taichou Kasato!", "純也、行くぞ": "Jun'ya, iku zo",
+        "花(はなこ)が来た": romanize_japanese("花(はなこ)が来た"), "行くぞ": "Iku zo",
+    }.items():
+        assert romanize_japanese(line, names=names) == romaji
+    assert romanize_japanese("光が見える") == "Hikari ga mieru", "nothing changes without a glossary"
+
+
+def test_known_names_help_where_no_dictionary_reads_kanji(monkeypatch: pytest.MonkeyPatch) -> None:
+    _force_tier(monkeypatch, "kana")
+    names = {"花": "Hana"}
+    assert romanize_japanese("花が") == "" and romanize_japanese("花が", names=names) == "Hana ga"
