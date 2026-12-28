@@ -16,6 +16,9 @@ public enum CueFlagReason: String, CaseIterable, Identifiable, Codable, Sendable
     case periodInsteadOfComma = "Period Instead of Comma"
     case commaInsteadOfPeriod = "Comma Instead of Period"
     case strayPunctuation = "Stray Punctuation"
+    // 21s (S-183): foreign reference OCR coverage flags
+    case missingOCRFromForeign = "Empty OCR (Foreign Ref)"
+    case truncatedOCRFromForeign = "Truncated OCR (Foreign Ref)"
 
     public var id: String { rawValue }
 
@@ -32,6 +35,7 @@ public enum CueFlagReason: String, CaseIterable, Identifiable, Codable, Sendable
         case .translationQA: "sparkles"
         case .possibleMisspelling: "textformat.abc.dottedunderline"
         case .periodInsteadOfComma, .commaInsteadOfPeriod, .strayPunctuation: "exclamationmark.bubble.fill"
+        case .missingOCRFromForeign, .truncatedOCRFromForeign: "doc.text.magnifyingglass"
         }
     }
 }

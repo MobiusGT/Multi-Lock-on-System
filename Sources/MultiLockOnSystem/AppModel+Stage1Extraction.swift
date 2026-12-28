@@ -30,7 +30,8 @@ extension AppModel {
         for jobUID: UUID,
         forceRerun: Bool = false,
         launchOverride: WorkerLaunchConfiguration? = nil,
-        allowOverwriteImportedLines: Bool = false
+        allowOverwriteImportedLines: Bool = false,
+        skipForeignSyncProbe: Bool = false
     ) {
         if let job = fetchJob(uid: jobUID), job.hasImportedSubtitleSource, !job.hasAudioMedia {
             extractionErrorMessage = "Attach a video file before running Stage 1 extraction."
@@ -45,20 +46,32 @@ extension AppModel {
                     for: jobUID,
                     forceRerun: forceRerun,
                     launchOverride: launchOverride,
-                    allowOverwriteImportedLines: true
+                    allowOverwriteImportedLines: true,
+                    skipForeignSyncProbe: skipForeignSyncProbe
                 )
             }
         ) {
             return
         }
         prepareStage(.stage1CueDetection, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
-            model.launchStage1(jobUID: jobUID, prepared: prepared,
-                launchOverride: launchOverride)
+            model.launchStage1(
+                jobUID: jobUID,
+                prepared: prepared,
+                launchOverride: launchOverride,
+                forceRerun: forceRerun,
+                allowOverwriteImportedLines: allowOverwriteImportedLines,
+                skipForeignSyncProbe: skipForeignSyncProbe
+            )
         }
     }
 
     private func launchStage1(
-        jobUID: UUID, prepared: StagePreparation, launchOverride: WorkerLaunchConfiguration?
+        jobUID: UUID,
+        prepared: StagePreparation,
+        launchOverride: WorkerLaunchConfiguration?,
+        forceRerun: Bool = false,
+        allowOverwriteImportedLines: Bool = false,
+        skipForeignSyncProbe: Bool = false
     ) {
         guard let job = fetchJob(uid: jobUID) else { return }
 
@@ -67,6 +80,16 @@ extension AppModel {
         extractionErrorMessage = nil
         let inputs = prepared.inputs
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
+        let foreignConfig = job.foreignReferenceConfig
+        let cachedForeignTrack: ForeignReferenceTrack? = foreignConfig.flatMap { cfg in
+            if let existing = capturePipeline.foreignReference.loadedTracks[jobUID],
+               existing.offsetMs == cfg.offsetMs,
+               existing.contentDigest == cfg.contentDigest
+            {
+                return existing
+            }
+            return nil
+        }
 
         // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg/worker unless forced.
         if let cachedCues = prepared.stage1 {
@@ -96,26 +119,20 @@ extension AppModel {
                 return
             }
 
-            let bitmapRequest = Stage1BitmapRunRequest(
-                jobUID: job.uid,
-                sourceKind: job.inputSourceKind,
-                sourcePath: job.sourcePath,
-                companionSubPath: job.companionSubPath.isEmpty ? nil : job.companionSubPath,
-                companionIFOPath: job.companionIFOPath.isEmpty ? nil : job.companionIFOPath,
-                subtitleStreamID: job.dvdSubtitleStreamID,
-                subtitleTrackIndex: job.selectedSubtitleTrackIndex,
-                subtitleCodec: job.selectedSubtitleCodec,
-                subtitleTrackLanguage: job.resolvedBitmapSubtitleLanguage,
-                subtitleTrackLabel: job.dvdSubtitleTrackLabel.isEmpty ? nil : job.dvdSubtitleTrackLabel,
-                presetOCRLanguage: inputs.preset.subtitleOCRLanguage,
-                customWords: Stage1VisionSupport.buildCustomWords(from: inputs.preset),
-                titleNumber: job.dvdTitleNumber,
-                forcedOnly: job.forcedSubtitlesOnly,
-                ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath,
-                launchConfiguration: launch,
-                cacheRootDirectory: presetAssetsRootDirectory,
-                stage1Fingerprint: fingerprints.stage1
-            )
+            let baseCustomWords = Stage1VisionSupport.buildCustomWords(from: inputs.preset)
+            let jobSourceKind = job.inputSourceKind
+            let jobSourcePath = job.sourcePath
+            let jobCompanionSub = job.companionSubPath.isEmpty ? nil : job.companionSubPath
+            let jobCompanionIFO = job.companionIFOPath.isEmpty ? nil : job.companionIFOPath
+            let jobStreamID = job.dvdSubtitleStreamID
+            let jobSubTrackIdx = job.selectedSubtitleTrackIndex
+            let jobSubCodec = job.selectedSubtitleCodec
+            let jobSubLang = job.resolvedBitmapSubtitleLanguage
+            let jobSubLabel = job.dvdSubtitleTrackLabel.isEmpty ? nil : job.dvdSubtitleTrackLabel
+            let jobTitleNum = job.dvdTitleNumber
+            let jobForcedOnly = job.forcedSubtitlesOnly
+            let ffmpegPath = dependencies.probes[.ffmpeg]?.executablePath
+            let assetsRoot = presetAssetsRootDirectory
 
             isExtracting = true
             activeRunningStage = .stage1CueDetection
@@ -138,21 +155,73 @@ extension AppModel {
             extractionTask = Task { [weak self] in
                 guard !Task.isCancelled, self?.extractionRunToken == token else { return }
                 do {
-                    let detached = Task.detached(priority: .userInitiated) {
-                        try await Stage1BitmapRunner.run(
+                    let detached = Task.detached(priority: .userInitiated) { () async throws -> (Stage1RunOutcome, ForeignReferenceTrack?) in
+                        let resolvedTrack: ForeignReferenceTrack?
+                        if let cfg = foreignConfig {
+                            if let cachedForeignTrack {
+                                resolvedTrack = cachedForeignTrack
+                            } else {
+                                resolvedTrack = try ForeignReferenceGuideEngine.loadAndClassify(
+                                    url: URL(fileURLWithPath: cfg.filePath),
+                                    offsetMs: cfg.offsetMs
+                                )
+                            }
+                        } else {
+                            resolvedTrack = nil
+                        }
+                        let hints = (foreignConfig?.hintProperNouns == true && resolvedTrack != nil)
+                            ? ForeignReferenceGuideEngine.extractProperNouns(from: resolvedTrack!.dialogue)
+                            : []
+                        let words = ForeignReferenceGuideEngine.supplementedCustomWords(
+                            base: baseCustomWords,
+                            foreignHints: hints
+                        )
+                        let bitmapRequest = Stage1BitmapRunRequest(
+                            jobUID: jobUID,
+                            sourceKind: jobSourceKind,
+                            sourcePath: jobSourcePath,
+                            companionSubPath: jobCompanionSub,
+                            companionIFOPath: jobCompanionIFO,
+                            subtitleStreamID: jobStreamID,
+                            subtitleTrackIndex: jobSubTrackIdx,
+                            subtitleCodec: jobSubCodec,
+                            subtitleTrackLanguage: jobSubLang,
+                            subtitleTrackLabel: jobSubLabel,
+                            presetOCRLanguage: inputs.preset.subtitleOCRLanguage,
+                            customWords: words,
+                            titleNumber: jobTitleNum,
+                            forcedOnly: jobForcedOnly,
+                            ffmpegPath: ffmpegPath,
+                            launchConfiguration: launch,
+                            cacheRootDirectory: assetsRoot,
+                            stage1Fingerprint: fingerprints.stage1,
+                            foreignReferenceTrack: resolvedTrack,
+                            foreignReferenceConfig: foreignConfig
+                        )
+                        let outcome = try await Stage1BitmapRunner.run(
                             request: bitmapRequest,
                             processBox: processBox,
-                            checkpoint: checkpoint, onProgress: progressHandler
+                            checkpoint: checkpoint,
+                            onProgress: progressHandler
                         )
+                        return (outcome, resolvedTrack)
                     }
-                    let outcome = try await withTaskCancellationHandler {
+                    let (outcome, resolvedTrack) = try await withTaskCancellationHandler {
                         try await detached.value
                     } onCancel: {
                         detached.cancel()
                         processBox.terminateTreeAndClear()
                     }
                     guard let self, self.extractionRunToken == token else { return }
-                    self.finishStage1Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+                    if let resolvedTrack {
+                        self.capturePipeline.foreignReference.loadedTracks[jobUID] = resolvedTrack
+                    }
+                    self.finishStage1Extraction(
+                        jobUID: jobUID,
+                        outcome: outcome,
+                        error: nil,
+                        foreignTrack: resolvedTrack
+                    )
                 } catch is CancellationError {
                     guard let self, self.extractionRunToken == token else { return }
                     self.finishStage1Extraction(
@@ -173,21 +242,15 @@ extension AppModel {
             return
         }
 
-        let request = Stage1RunRequest(
-            jobUID: job.uid,
-            videoPath: job.sourcePath,
-            codedWidth: max(2, job.videoWidth),
-            codedHeight: max(2, job.videoHeight),
-            sampleAspectRatio: job.sampleAspectRatio,
-            frameRate: job.frameRate,
-            durationSeconds: job.durationSeconds,
-            preset: inputs.preset,
-            engines: inputs.engines,
-            ffmpegPath: ffmpegPath,
-            cacheRootDirectory: presetAssetsRootDirectory,
-            stage1Fingerprint: fingerprints.stage1,
-            probedChapters: job.probedChapters
-        )
+        let jobVideoPath = job.sourcePath
+        let jobTitle = job.title
+        let jobWidth = max(2, job.videoWidth)
+        let jobHeight = max(2, job.videoHeight)
+        let jobSAR = job.sampleAspectRatio
+        let jobFPS = job.frameRate
+        let jobDuration = job.durationSeconds
+        let jobChapters = job.probedChapters
+        let assetsRoot = presetAssetsRootDirectory
 
         isExtracting = true
         activeRunningStage = .stage1CueDetection
@@ -202,7 +265,7 @@ extension AppModel {
         extractionJobUID = jobUID
         extractionProcessBox = ActiveProcessBox()
         let processBox = extractionProcessBox
-        startScanWatchdog(token: token, usesVision: request.engines.stage1Engine == .appleVision)
+        startScanWatchdog(token: token, usesVision: inputs.engines.stage1Engine == .appleVision)
         let progressHandler: @Sendable (Stage1ProgressUpdate) -> Void = { [weak self] update in
             DispatchQueue.main.async { [weak self] in
                 self?.receiveScanProgress(update, token: token)
@@ -211,14 +274,89 @@ extension AppModel {
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
-                let detached = Task.detached(executorPreference: MediaScanExecutor.shared, priority: .userInitiated) {
-                    try await Stage1Runner.run(
+                enum GuidedStage1Result: Sendable {
+                    case completed(Stage1RunOutcome, ForeignReferenceTrack?)
+                    case syncProbePaused(ForeignSyncProbeResult, ForeignReferenceTrack)
+                }
+
+                let detached = Task.detached(executorPreference: MediaScanExecutor.shared, priority: .userInitiated) { () async throws -> GuidedStage1Result in
+                    let resolvedTrack: ForeignReferenceTrack?
+                    if let cfg = foreignConfig {
+                        if let cachedForeignTrack {
+                            resolvedTrack = cachedForeignTrack
+                        } else {
+                            resolvedTrack = try ForeignReferenceGuideEngine.loadAndClassify(
+                                url: URL(fileURLWithPath: cfg.filePath),
+                                offsetMs: cfg.offsetMs
+                            )
+                        }
+                    } else {
+                        resolvedTrack = nil
+                    }
+
+                    let hints = (foreignConfig?.hintProperNouns == true && resolvedTrack != nil)
+                        ? ForeignReferenceGuideEngine.extractProperNouns(from: resolvedTrack!.dialogue)
+                        : []
+
+                    let maxVideoMs = max(1, Int((max(0.1, jobDuration) * 1_000.0).rounded()))
+                    let windowRanges: [ClosedRange<Int>]
+                    if let cfg = foreignConfig, let track = resolvedTrack, cfg.mode == .windowedScan {
+                        windowRanges = ForeignReferenceGuideEngine.windowedScanRanges(
+                            for: track.dialogue,
+                            maxDurationMs: maxVideoMs
+                        )
+                    } else {
+                        windowRanges = []
+                    }
+
+                    let request = Stage1RunRequest(
+                        jobUID: jobUID,
+                        videoPath: jobVideoPath,
+                        codedWidth: jobWidth,
+                        codedHeight: jobHeight,
+                        sampleAspectRatio: jobSAR,
+                        frameRate: jobFPS,
+                        durationSeconds: jobDuration,
+                        preset: inputs.preset,
+                        engines: inputs.engines,
+                        ffmpegPath: ffmpegPath,
+                        cacheRootDirectory: assetsRoot,
+                        stage1Fingerprint: fingerprints.stage1,
+                        probedChapters: jobChapters,
+                        foreignReferenceTrack: resolvedTrack,
+                        foreignReferenceConfig: foreignConfig,
+                        scanWindowRanges: windowRanges,
+                        extraCustomWords: hints,
+                        skipSyncProbe: skipForeignSyncProbe
+                    )
+
+                    // 21s Requirement 3: Pre-OCR Sync Probe before Exact Timing Overlay.
+                    if let cfg = foreignConfig,
+                       let track = resolvedTrack,
+                       cfg.mode == .exactTimingOverlay,
+                       !skipForeignSyncProbe,
+                       !track.dialogue.isEmpty
+                    {
+                        let probe = try await Stage1Runner.runForeignSyncProbe(
+                            request: request,
+                            track: track,
+                            processBox: processBox,
+                            onProgress: progressHandler
+                        )
+                        if probe.shouldWarn {
+                            return .syncProbePaused(probe, track)
+                        }
+                    }
+
+                    let outcome = try await Stage1Runner.run(
                         request: request,
                         processBox: processBox,
-                        checkpoint: checkpoint, onProgress: progressHandler
+                        checkpoint: checkpoint,
+                        onProgress: progressHandler
                     )
+                    return .completed(outcome, resolvedTrack)
                 }
-                let outcome = try await withTaskCancellationHandler {
+                let result = try await withTaskCancellationHandler {
                     try await detached.value
                 } onCancel: {
                     detached.cancel()
@@ -226,7 +364,28 @@ extension AppModel {
                 }
 
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage1Extraction(jobUID: jobUID, outcome: outcome, error: nil)
+                switch result {
+                case .syncProbePaused(let probe, let track):
+                    self.capturePipeline.foreignReference.loadedTracks[jobUID] = track
+                    self.pauseStage1ForSyncProbeWarning(
+                        jobUID: jobUID,
+                        jobTitle: jobTitle,
+                        probe: probe,
+                        currentOffsetMs: foreignConfig?.offsetMs ?? 0,
+                        forceRerun: forceRerun,
+                        allowOverwriteImportedLines: allowOverwriteImportedLines
+                    )
+                case .completed(let outcome, let resolvedTrack):
+                    if let resolvedTrack {
+                        self.capturePipeline.foreignReference.loadedTracks[jobUID] = resolvedTrack
+                    }
+                    self.finishStage1Extraction(
+                        jobUID: jobUID,
+                        outcome: outcome,
+                        error: nil,
+                        foreignTrack: resolvedTrack
+                    )
+                }
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage1Extraction(
@@ -239,6 +398,40 @@ extension AppModel {
                 self.finishStage1Extraction(jobUID: jobUID, outcome: nil, error: error)
             }
         }
+    }
+
+    private func pauseStage1ForSyncProbeWarning(
+        jobUID: UUID,
+        jobTitle: String,
+        probe: ForeignSyncProbeResult,
+        currentOffsetMs: Int,
+        forceRerun: Bool,
+        allowOverwriteImportedLines: Bool
+    ) {
+        cancelScanWatchdog()
+        extractionRunToken &+= 1
+        extractionJobUID = nil
+        extractionTask = nil
+        isExtracting = false
+        activeRunningStage = nil
+        defer { endExtractionActivity() }
+
+        capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
+        if let job = fetchJob(uid: jobUID) {
+            job.status = .queued
+            job.activeStageSummary = "Paused: Sync Probe (\(probe.summaryText))"
+            try? container.mainContext.save()
+        }
+        capturePipeline.foreignReference.pendingSyncProbeWarning = PendingForeignSyncProbeWarning(
+            jobUID: jobUID,
+            jobTitle: jobTitle,
+            probeResult: probe,
+            currentOffsetMs: currentOffsetMs,
+            forceRerun: forceRerun,
+            allowOverwriteImportedLines: allowOverwriteImportedLines
+        )
+        cacheRevision &+= 1
+        syncMenuState()
     }
 
     func receiveScanProgress(_ update: Stage1ProgressUpdate, token: UInt64) {
@@ -343,7 +536,8 @@ extension AppModel {
     private func finishStage1Extraction(
         jobUID: UUID,
         outcome: Stage1RunOutcome?,
-        error: Error?
+        error: Error?,
+        foreignTrack: ForeignReferenceTrack? = nil
     ) {
         cancelScanWatchdog()
         capturePipeline.visionCheckpoints[jobUID] = nil
@@ -372,6 +566,13 @@ extension AppModel {
             } else {
                 capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 syncSubtitleCues(from: outcome.cues, for: job)
+                if let cfg = job.foreignReferenceConfig,
+                   cfg.harvestRomajiKaraoke,
+                   let track = foreignTrack ?? capturePipeline.foreignReference.loadedTracks[jobUID],
+                   !track.romajiKaraoke.isEmpty
+                {
+                    _ = harvestForeignRomajiKaraoke(from: track, for: job)
+                }
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage1CueDetection)
                 job.staleStages = remainingStale
@@ -412,6 +613,7 @@ extension AppModel {
                 engineAText: item.rawText,
                 engineBText: "",
                 editedText: item.rawText,
+                isItalic: item.isItalic,
                 cropFilename: item.cropFilename ?? "",
                 effectiveCropRect: item.effectiveCropRect,
                 wasAutoExpanded: item.wasAutoExpanded,
@@ -421,14 +623,24 @@ extension AppModel {
             if !job.inputSourceKind.isBitmapSubtitle {
                 cue.stage2Confidence = item.confidence
                 cue.visionDraft = job.enableStage2VLM && !item.rawText.isEmpty
-                if !job.enableStage2VLM { cue.flagLowVisionConfidence() }
+                if !job.enableStage2VLM && !item.rawText.isEmpty { cue.flagLowVisionConfidence() }
             }
             cue.isTypesetSweepProbe = item.isTypesetSweepProbe
             cue.typesetBounds = item.typesetBounds
             cue.isForced = item.isForced
-            if item.isTypeset || item.isTypesetSweepProbe {
+            if item.isTypeset || item.isTypesetSweepProbe || item.isSign {
                 cue.isTypeset = true
             }
+            if item.isSign {
+                cue.isSignMarked = true
+                cue.signComment = item.signComment
+            }
+            if !item.speakerLabel.isEmpty {
+                cue.sttSpeakerLabel = item.speakerLabel
+            }
+            cue.importedASSState = item.importedASS
+            cue.foreignReferenceText = item.foreignReferenceText
+            cue.refreshForeignOCRCoverageFlags()
             container.mainContext.insert(cue)
         }
         job.cueCount = cached.count

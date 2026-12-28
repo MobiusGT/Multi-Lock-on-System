@@ -568,6 +568,7 @@ extension AppModel {
             cue.frameTiming = item.frameTiming
             cue.karaoke = item.karaoke
             cue.importedASSState = item.importedASS
+            cue.foreignReferenceText = item.foreignReferenceText
 
             container.mainContext.insert(cue)
             inserted.append(cue)

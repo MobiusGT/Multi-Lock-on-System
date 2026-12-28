@@ -27,6 +27,8 @@ nonisolated struct Stage1BitmapRunRequest: Sendable {
     let launchConfiguration: WorkerLaunchConfiguration
     let cacheRootDirectory: URL
     let stage1Fingerprint: String
+    let foreignReferenceTrack: ForeignReferenceTrack?
+    let foreignReferenceConfig: ForeignReferenceConfig?
 
     nonisolated init(
         jobUID: UUID,
@@ -46,7 +48,9 @@ nonisolated struct Stage1BitmapRunRequest: Sendable {
         ffmpegPath: String? = nil,
         launchConfiguration: WorkerLaunchConfiguration,
         cacheRootDirectory: URL,
-        stage1Fingerprint: String
+        stage1Fingerprint: String,
+        foreignReferenceTrack: ForeignReferenceTrack? = nil,
+        foreignReferenceConfig: ForeignReferenceConfig? = nil
     ) {
         self.jobUID = jobUID
         self.sourceKind = sourceKind
@@ -66,6 +70,8 @@ nonisolated struct Stage1BitmapRunRequest: Sendable {
         self.launchConfiguration = launchConfiguration
         self.cacheRootDirectory = cacheRootDirectory
         self.stage1Fingerprint = stage1Fingerprint
+        self.foreignReferenceTrack = foreignReferenceTrack
+        self.foreignReferenceConfig = foreignReferenceConfig
     }
 
     nonisolated var resolvedVisionLanguages: [String] {
@@ -206,7 +212,7 @@ enum Stage1BitmapRunner {
         // Run native Apple Vision (`VNRecognizeTextRequest`, 4-way bounded concurrency) on every rendered bitmap PNG as Engine A.
         let total = decoded.cues.count
         let recognitionLanguages = request.resolvedVisionLanguages
-        let (stage1Cues, wasCancelled) = try await recognizeDecodedBitmapCues(
+        var (stage1Cues, wasCancelled) = try await recognizeDecodedBitmapCues(
             decoded.cues,
             cropsDir: cropsDir,
             languages: recognitionLanguages,
@@ -217,6 +223,12 @@ enum Stage1BitmapRunner {
 
         if wasCancelled {
             return Stage1RunOutcome(cues: [], scannedFrames: stage1Cues.count, usedCache: false, wasCancelled: true)
+        }
+
+        if let track = request.foreignReferenceTrack,
+           let config = request.foreignReferenceConfig
+        {
+            stage1Cues = Stage1Runner.applyForeignMetadataAndSigns(to: stage1Cues, track: track, config: config)
         }
 
         try cacheManager.saveStage1Cues(

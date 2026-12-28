@@ -151,6 +151,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var importedSubtitleDocument: ImportedSubtitleDocument?
     /// 21r (S-182): optional selected bitmap subtitle track language code (nil for older archives).
     public var selectedSubtitleLanguage: String?
+    /// 21s (S-183): optional foreign reference guide configuration (nil for older archives).
+    public var foreignReferenceConfig: ForeignReferenceConfig?
     public var createdAtMs: Int64
 
     public init(
@@ -206,6 +208,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         mossSpeakerMappings: [MOSSSpeakerMappingEntry]? = nil,
         importedSubtitleDocument: ImportedSubtitleDocument? = nil,
         selectedSubtitleLanguage: String? = nil,
+        foreignReferenceConfig: ForeignReferenceConfig? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -260,6 +263,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.mossSpeakerMappings = mossSpeakerMappings
         self.importedSubtitleDocument = importedSubtitleDocument
         self.selectedSubtitleLanguage = selectedSubtitleLanguage
+        self.foreignReferenceConfig = foreignReferenceConfig
         self.createdAtMs = createdAtMs
     }
 }
@@ -336,6 +340,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var sttRawSpeakerTag: String?
     /// 21l (S-176): lossless snapshot of imported `.ass` / `.ssa` event(s). Nil for non-imported cues.
     public var importedASSState: ImportedASSCueState?
+    /// 21s (S-183): optional matched foreign reference dialogue line (nil for older archives / unguided cues).
+    public var foreignReferenceText: String?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -402,7 +408,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         frameTiming: FrameTiming? = nil,
         karaokeRaw: String = "",
         sttRawSpeakerTag: String = "",
-        importedASSState: ImportedASSCueState? = nil
+        importedASSState: ImportedASSCueState? = nil,
+        foreignReferenceText: String? = nil
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -465,6 +472,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.karaokeRaw = karaokeRaw.isEmpty ? nil : karaokeRaw
         self.sttRawSpeakerTag = sttRawSpeakerTag.isEmpty ? nil : sttRawSpeakerTag
         self.importedASSState = importedASSState
+        self.foreignReferenceText = foreignReferenceText
     }
 }
 

@@ -445,6 +445,7 @@ extension ArchivedExtractionJob {
             mossSpeakerMappings: job.mossSpeakerMappings.isEmpty ? nil : job.mossSpeakerMappings,
             importedSubtitleDocument: job.importedSubtitleDocument,
             selectedSubtitleLanguage: job.selectedSubtitleLanguage,
+            foreignReferenceConfig: job.foreignReferenceConfig,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -503,6 +504,7 @@ extension ArchivedExtractionJob {
         job.mossSpeakerMappings = mossSpeakerMappings ?? []
         job.importedSubtitleDocument = importedSubtitleDocument
         job.selectedSubtitleLanguage = selectedSubtitleLanguage
+        job.foreignReferenceConfig = foreignReferenceConfig
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }
@@ -578,7 +580,8 @@ extension ArchivedSubtitleCue {
             frameTiming: cue.frameTiming,
             karaokeRaw: cue.karaokeRaw,
             sttRawSpeakerTag: cue.sttRawSpeakerTag,
-            importedASSState: cue.importedASSState
+            importedASSState: cue.importedASSState,
+            foreignReferenceText: cue.foreignReferenceText
         )
     }
 }
@@ -650,6 +653,7 @@ extension SubtitleCue {
         karaokeRaw = cue.karaokeRaw ?? ""
         sttRawSpeakerTag = cue.sttRawSpeakerTag ?? ""
         importedASSState = cue.importedASSState
+        foreignReferenceText = cue.foreignReferenceText
     }
 }
 

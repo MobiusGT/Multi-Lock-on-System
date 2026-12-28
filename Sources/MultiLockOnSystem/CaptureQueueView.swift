@@ -577,6 +577,16 @@ struct CaptureQueuePage: View {
                     .sheetCanvas()
             }
         }
+        .sheet(
+            item: Binding(
+                get: { model.capturePipeline.foreignReference.pendingSyncProbeWarning },
+                set: { if $0 == nil { model.dismissSyncProbeWarning() } }
+            )
+        ) { warning in
+            ForeignSyncProbeWarningSheet(warning: warning)
+                .environment(model)
+                .sheetCanvas()
+        }
         .task(id: selectedJob?.uid) {
             guard !Task.isCancelled else { return }
             model.frameScrubber.cancelAll()
@@ -1135,6 +1145,18 @@ private struct SelectedJobMetadataCard: View {
                             help: "Attenuate stereo BGM locally before Stage 1.5 STT (zero silent downloads; separated in Stage 1.5 cache key)"
                         ) { $0.title }
                         .labelsHidden()
+                    }
+                    GridRow {
+                        HStack(spacing: Space.xs) {
+                            Text("Foreign Reference Sub")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            InfoPopoverButton(
+                                title: "Foreign Reference Sub",
+                                message: "Attach an optional foreign-language .ass, .ssa, .srt, or .vtt subtitle before Stage 1 to guide hardsub scanning (Windowed Scan or Exact Timing Overlay), transfer speakers/italics/top alignment onto hardsub or bitmap cues, import positioned signs, harvest Romaji \\k karaoke, and enable one-click Fill from Foreign Sub in Sub Review."
+                            )
+                        }
+                        ForeignReferenceControlSection(job: job)
                     }
                     GridRow {
                         HStack(spacing: Space.xs) {

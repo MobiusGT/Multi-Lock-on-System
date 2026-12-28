@@ -308,6 +308,7 @@ final class LineActions {
     func togglePlaying() { performSelected { $1.toggleAudioClip(for: $0) } }
     func verify() { perform { $1.verifyAndJumpNext($0, $2, undoManager) } }
     func polish() { perform { $2.openDialoguePolisher(forCueUID: $0.uid) } }
+    func fillFromForeignSub() { perform { cue, _, model in _ = model.fillCueFromForeignReference(cueUID: cue.uid, undoManager: undoManager) } }
     func toggleBookmark() { perform { $2.toggleCueBookmark(uid: $0.uid, undoManager: undoManager) } }
     func toggleTextLock() { perform { $2.toggleCueTextLock(uid: $0.uid, undoManager: undoManager) } }
     func toggleTimingLock() { perform { $2.toggleCueTimingLock(uid: $0.uid, undoManager: undoManager) } }
@@ -403,6 +404,7 @@ extension CompareLine {
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, locks: cue.cueLocks,
             isDrawing: model.isCueVectorDrawing(cue), width: list.widths.report(for: cue), warning: list.hygiene.warning(for: cue),
             review: KitCueReviewControls.Values(reviewing: cue), hasTwoLines: cue.editedText.contains("\n"),
+            foreignReferenceText: cue.foreignReferenceText,
             labels: model.sttCompareTimingDisplay == .frames ? Times(model.frameRange(of: cue)) : Times(startMs: cue.startMs, endMs: cue.endMs)
         )
     }
@@ -620,6 +622,25 @@ private struct TableRow: View {
                 .kitConfidenceOutline(line.review?.confidence, radius: Radius.xs)
             }
             RowPart(step: 6) { HygieneRow(line: line, actions: actions) }
+            RowPart(step: 6) {
+                if let foreign = line.foreignReferenceText,
+                   !foreign.isEmpty,
+                   (actions.isSelected
+                    || line.reasons.contains(CueFlagReason.missingOCRFromForeign.rawValue)
+                    || line.reasons.contains(CueFlagReason.truncatedOCRFromForeign.rawValue))
+                {
+                    ForeignReferenceContextRow(
+                        cueUID: line.uid,
+                        foreignText: foreign,
+                        isCoverageFlagged: line.reasons.contains(CueFlagReason.missingOCRFromForeign.rawValue)
+                            || line.reasons.contains(CueFlagReason.truncatedOCRFromForeign.rawValue),
+                        isTextLocked: !line.locks.canMutateText,
+                        isCompact: true
+                    ) {
+                        actions.fillFromForeignSub()
+                    }
+                }
+            }
             RowPart(step: 7) { ReviewAndTags(line: line, actions: actions) }
             RowPart(step: 7) {
                 KeptPart(line.isSign ? SignNote(line) : nil, actions) { note, actions in
@@ -784,6 +805,12 @@ private struct RowMenu: View {
             model.combineLines(at: uid, undoManager: undoManager)
         }
         .disabled(count < 2 && isLast)
+        if let foreign = cue.foreignReferenceText, !foreign.isEmpty {
+            Button("Fill from Foreign Sub", systemImage: "sparkles") {
+                _ = model.fillCueFromForeignReference(cueUID: uid, undoManager: undoManager)
+            }
+            .disabled(!cue.cueLocks.canMutateText)
+        }
         Button("OP/ED Lyrics…", systemImage: "music.note") {
             model.openThemeLyrics(for: cue.jobUID, section: cue.song.section)
         }

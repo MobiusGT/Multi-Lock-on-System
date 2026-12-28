@@ -110,6 +110,22 @@ final class ExtractionJob {
     var localLyricsJSON: String? = nil
     /// 21l (S-176): optional imported subtitle document JSON for lossless round-trip export (`nil` for non-imported jobs).
     var importedSubtitleDocumentJSON: String? = nil
+    /// 21s (S-183): optional foreign reference guide configuration JSON (`nil` when unattached for SwiftData migration safety).
+    var foreignReferenceConfigJSON: String? = nil
+
+    var foreignReferenceConfig: ForeignReferenceConfig? {
+        get {
+            guard let json = foreignReferenceConfigJSON else { return nil }
+            return try? JSONDecoder().decode(ForeignReferenceConfig.self, from: Data(json.utf8))
+        }
+        set {
+            guard let newValue, let data = try? JSONEncoder().encode(newValue) else {
+                foreignReferenceConfigJSON = nil
+                return
+            }
+            foreignReferenceConfigJSON = String(decoding: data, as: UTF8.self)
+        }
+    }
 
     var importedSubtitleDocument: ImportedSubtitleDocument? {
         get {
@@ -585,6 +601,8 @@ nonisolated final class SubtitleCue {
     var karaokeRaw: String = ""
     /// 21l (S-176): optional lossless snapshot of imported `.ass` / `.ssa` event(s) (`nil` for non-imported cues).
     var importedASSStateJSON: String? = nil
+    /// 21s (S-183): optional matched foreign reference dialogue line (`nil` for unguided / legacy cues).
+    var foreignReferenceText: String? = nil
 
     var importedASSState: ImportedASSCueState? {
         get {
@@ -715,6 +733,12 @@ nonisolated final class SubtitleCue {
         guard !flagReasonsRaw.isEmpty else { return [] }
         var reasons = flagReasonsRaw.split(separator: "|").map(String.init)
         if isKaraoke || hasSettledText { reasons.removeAll(where: OCRTextConfidence.isFinding) }
+        if hasSettledText || isSign || isNoise {
+            reasons.removeAll {
+                $0 == CueFlagReason.missingOCRFromForeign.rawValue
+                    || $0 == CueFlagReason.truncatedOCRFromForeign.rawValue
+            }
+        }
         return isKaraoke ? reasons.filter { $0 != CueFlagReason.unknownTerm.rawValue } : reasons
     }
 

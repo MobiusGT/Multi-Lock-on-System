@@ -68,6 +68,11 @@ public struct LumaFrameInfoParser: Sendable {
                 timestampMs: microseconds.map { Int((Double($0) / 1_000).rounded()) }, sceneScore: Double(text.dropFirst(18)) ?? 0
             ))
             microseconds = nil
+        } else if text.hasPrefix("mls.t=") {
+            ready.append(Info(
+                timestampMs: microseconds.map { Int((Double($0) / 1_000).rounded()) }, sceneScore: 0
+            ))
+            microseconds = nil
         }
     }
 }

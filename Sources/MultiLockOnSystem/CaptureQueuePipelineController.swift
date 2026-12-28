@@ -22,6 +22,8 @@ final class CaptureQueuePipelineController {
 
     /// Lines that Stage 2.5 finished without, until a stage that brings new ones starts.
     var missingLines: [UUID: [WorkerStage25MissingLine]] = [:]
+    /// 21s (S-183): Transient foreign reference track parse/probe/fill UI state (kept off `Models.swift`).
+    let foreignReference = ForeignReferenceUIState()
 
     @ObservationIgnored private var activeStageStartTime: Double? = nil
     @ObservationIgnored private var orphanScanTask: Task<Void, Never>? = nil
@@ -232,5 +234,6 @@ final class CaptureQueuePipelineController {
         orphanScanTask?.cancel()
         orphanScanTask = nil
         isScanningOrphans = false
+        foreignReference.cancelAll()
     }
 }

@@ -44,6 +44,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
     public var isBookmarked: Bool
     /// 21l (S-176): optional lossless snapshot of imported `.ass` / `.ssa` event(s). `nil` for non-imported cues.
     public var importedASS: ImportedASSCueState?
+    /// 21s (S-183): optional foreign reference dialogue line (never a file path). Written only in opt-in `mls:data` review comments.
+    public var foreignReferenceText: String?
 
     /// The ASS Actor column shares storage with the existing diarization label.
     public var speakerName: String? {
@@ -87,7 +89,8 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         sttEnglish: String = "",
         cueLocks: CueLockFlags = [],
         isBookmarked: Bool = false,
-        importedASS: ImportedASSCueState? = nil
+        importedASS: ImportedASSCueState? = nil,
+        foreignReferenceText: String? = nil
     ) {
         self.index = index
         self.startMs = max(0, startMs)
@@ -124,6 +127,7 @@ public struct ExportableSubtitleCue: Equatable, Sendable {
         self.cueLocks = cueLocks
         self.isBookmarked = isBookmarked
         self.importedASS = importedASS
+        self.foreignReferenceText = foreignReferenceText
     }
 }
 

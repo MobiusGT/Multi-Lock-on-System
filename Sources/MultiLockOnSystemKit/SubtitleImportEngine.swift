@@ -361,6 +361,8 @@ public struct ImportedSubtitleCue: Equatable, Sendable {
     public var sttRomanized: String
     public var sttEnglish: String
     public var importedASS: ImportedASSCueState?
+    /// 21s (S-183): restored foreign reference dialogue text from `mls:data` review metadata (`nil` when absent).
+    public var foreignReferenceText: String?
 
     public init(
         cueID: UUID? = nil,
@@ -391,7 +393,8 @@ public struct ImportedSubtitleCue: Equatable, Sendable {
         sttOriginal: String = "",
         sttRomanized: String = "",
         sttEnglish: String = "",
-        importedASS: ImportedASSCueState? = nil
+        importedASS: ImportedASSCueState? = nil,
+        foreignReferenceText: String? = nil
     ) {
         self.cueID = cueID
         self.index = index
@@ -422,6 +425,7 @@ public struct ImportedSubtitleCue: Equatable, Sendable {
         self.sttRomanized = sttRomanized
         self.sttEnglish = sttEnglish
         self.importedASS = importedASS
+        self.foreignReferenceText = foreignReferenceText
     }
 }
 
@@ -1313,7 +1317,8 @@ public enum SubtitleImportEngine: Sendable {
             sttOriginal: entry.stt,
             sttRomanized: entry.romaji,
             sttEnglish: entry.ai,
-            importedASS: importedState
+            importedASS: importedState,
+            foreignReferenceText: meta.foreignReferenceText
         )
     }
 
@@ -1411,7 +1416,8 @@ public enum SubtitleImportEngine: Sendable {
             sttOriginal: entry.stt,
             sttRomanized: entry.romaji,
             sttEnglish: entry.ai,
-            importedASS: importedState
+            importedASS: importedState,
+            foreignReferenceText: meta.foreignReferenceText
         )
         return (cue, droppedTextApproval, droppedTimingApproval)
     }

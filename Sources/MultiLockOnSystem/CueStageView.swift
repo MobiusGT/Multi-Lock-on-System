@@ -297,6 +297,8 @@ struct CueLineSteps: View {
 
 /// The line itself: its place, its text in both tracks, its warnings, what was said, and its tags.
 private struct CueStageEditor: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
     let rows: [SubtitleCue]
     let layers: STTLayerVisibility
@@ -319,6 +321,17 @@ private struct CueStageEditor: View {
                     CueStageText(
                         cue: cue, warning: hygiene.warning(for: cue), track: $track, focus: $focus, spelling: spelling, isTight: isTight
                     )
+                    if let foreign = cue.foreignReferenceText, !foreign.isEmpty {
+                        ForeignReferenceContextRow(
+                            cueUID: cue.uid,
+                            foreignText: foreign,
+                            isCoverageFlagged: cue.hasForeignOCRCoverageIssue,
+                            isTextLocked: !cue.cueLocks.canMutateText,
+                            isCompact: isTight
+                        ) {
+                            _ = model.fillCueFromForeignReference(cueUID: cue.uid, undoManager: undoManager)
+                        }
+                    }
                     if !CueSpeech.isEmpty(cue, layers) {
                         CueSpeech(cue: cue, layers: layers, isTight: isTight)
                             .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.xs, style: .continuous))

@@ -27,6 +27,10 @@ public enum FFmpegStage1Pipeline: Sendable {
 
     /// Builds `ffmpeg` arguments to stream masked, cropped raw `rgba` frames at `sampleFPS` over
     /// `pipe:1` for constant-memory Stage 1 scanning.
+    ///
+    /// When `ranges` is non-empty (21s Windowed Scan), only frames inside those ascending millisecond
+    /// ranges are cropped and emitted (`-fps_mode passthrough`), printing per-frame `pts` notes to `pipe:2`
+    /// in the format parsed by `LumaFrameInfoParser`.
     public static func streamArguments(
         videoPath: String,
         zone: NormalizedRect,
@@ -35,6 +39,7 @@ public enum FFmpegStage1Pipeline: Sendable {
         codedHeight: Int,
         sampleAspectRatio: String = "1:1",
         sampleFPS: Double = 4.0,
+        ranges: [ClosedRange<Int>] = [],
         useVideoToolbox: Bool = true
     ) -> [String] {
         let clampedFPS = min(max(0.5, sampleFPS.isFinite ? sampleFPS : 4.0), 30.0)
@@ -47,13 +52,43 @@ public enum FFmpegStage1Pipeline: Sendable {
             codedHeight: codedHeight,
             sampleAspectRatio: sampleAspectRatio
         )
-        // Resample FPS before drawbox/crop so skipped frames incur zero filter cost, while
-        // preserving exact full-frame drawbox coordinates BEFORE crop.
-        let vf = "\(onScreenFrames(at: fpsString)),\(cropChain)"
+
+        if ranges.isEmpty {
+            // Resample FPS before drawbox/crop so skipped frames incur zero filter cost, while
+            // preserving exact full-frame drawbox coordinates BEFORE crop.
+            let vf = "\(onScreenFrames(at: fpsString)),\(cropChain)"
+
+            var args: [String] = [
+                "-hide_banner",
+                "-loglevel", "error",
+            ]
+            if useVideoToolbox {
+                args.append(contentsOf: ["-hwaccel", "videotoolbox"])
+            }
+            args.append(contentsOf: [
+                "-nostdin", "-protocol_whitelist", "file,pipe",
+                "-i", videoPath,
+                "-an", "-sn", "-dn",
+                "-vf", vf,
+                "-f", "rawvideo",
+                "-pix_fmt", "rgba",
+                "pipe:1",
+            ])
+            return args
+        }
+
+        func seconds(_ ms: Int) -> String {
+            String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1_000)
+        }
+        let selectExpr = anyOf(ranges.map { "between(t,\(seconds($0.lowerBound)),\(seconds($0.upperBound)))" })
+        let trimPrefix = ranges.last.map { "trim=end=\(seconds($0.upperBound + 1))," } ?? ""
+        let vf = "\(trimPrefix)\(onScreenFrames(at: fpsString)),select='\(selectExpr)',settb=1/1000000,"
+            + "metadata=mode=add:key=mls.t:value=1,metadata=mode=print:key=mls.t:file=pipe\\\\:2:direct=1,"
+            + cropChain
 
         var args: [String] = [
             "-hide_banner",
-            "-loglevel", "error",
+            "-loglevel", "quiet",
         ]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
@@ -63,6 +98,7 @@ public enum FFmpegStage1Pipeline: Sendable {
             "-i", videoPath,
             "-an", "-sn", "-dn",
             "-vf", vf,
+            "-fps_mode", "passthrough",
             "-f", "rawvideo",
             "-pix_fmt", "rgba",
             "pipe:1",
@@ -392,6 +428,29 @@ public enum FFmpegStage1Pipeline: Sendable {
         }
     }
 
+    /// Intersects `primary` ranges against a sorted/merged `windowRanges` mask so windowed Stage 1
+    /// timing passes skip stretches outside the attached foreign dialogue brackets.
+    public static func intersectTimeRanges(
+        _ primary: [ClosedRange<Int>],
+        with windowRanges: [ClosedRange<Int>]
+    ) -> [ClosedRange<Int>] {
+        guard !primary.isEmpty, !windowRanges.isEmpty else { return primary }
+        let mergedWindows = mergeTimeRanges(windowRanges, mergeGapMs: 0)
+        var intersected: [ClosedRange<Int>] = []
+        for range in primary {
+            for win in mergedWindows {
+                if win.lowerBound > range.upperBound { break }
+                if win.upperBound < range.lowerBound { continue }
+                let low = max(range.lowerBound, win.lowerBound)
+                let high = min(range.upperBound, win.upperBound)
+                if high > low {
+                    intersected.append(low...high)
+                }
+            }
+        }
+        return mergeTimeRanges(intersected, mergeGapMs: 0)
+    }
+
     /// Builds single-decode `ffmpeg` arguments that crop BOTH Bottom and Top zones (after shared full-frame
     /// `drawbox` Exclusion Masks) and emit them stacked into one raw `rgba` stream over `pipe:1`.
     public static func dualZoneStreamArguments(
@@ -403,6 +462,7 @@ public enum FFmpegStage1Pipeline: Sendable {
         codedHeight: Int,
         sampleAspectRatio: String = "1:1",
         sampleFPS: Double = 4.0,
+        ranges: [ClosedRange<Int>] = [],
         useVideoToolbox: Bool = true
     ) -> (arguments: [String], layout: DualZoneStackLayout) {
         let clampedFPS = min(max(0.5, sampleFPS.isFinite ? sampleFPS : 4.0), 30.0)
@@ -417,7 +477,23 @@ public enum FFmpegStage1Pipeline: Sendable {
             bottomWidth: bDims.width, bottomHeight: bDims.height, topWidth: tDims.width, topHeight: tDims.height
         )
 
-        var sharedPrefix: [String] = [onScreenFrames(at: fpsString)]
+        var sharedPrefix: [String] = []
+        if !ranges.isEmpty {
+            func seconds(_ ms: Int) -> String {
+                String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1_000)
+            }
+            if let last = ranges.last {
+                sharedPrefix.append("trim=end=\(seconds(last.upperBound + 1))")
+            }
+            sharedPrefix.append(onScreenFrames(at: fpsString))
+            let selectExpr = anyOf(ranges.map { "between(t,\(seconds($0.lowerBound)),\(seconds($0.upperBound)))" })
+            sharedPrefix.append("select='\(selectExpr)'")
+            sharedPrefix.append("settb=1/1000000")
+            sharedPrefix.append("metadata=mode=add:key=mls.t:value=1")
+            sharedPrefix.append("metadata=mode=print:key=mls.t:file=pipe\\\\:2:direct=1")
+        } else {
+            sharedPrefix.append(onScreenFrames(at: fpsString))
+        }
         for mask in exclusionMasks {
             sharedPrefix.append(CropFilterBuilder.drawboxFilter(for: mask, codedWidth: codedWidth, codedHeight: codedHeight))
         }
@@ -446,7 +522,7 @@ public enum FFmpegStage1Pipeline: Sendable {
             "[b][t]vstack=inputs=2[vout]",
         ].joined(separator: ";")
 
-        var args: [String] = ["-hide_banner", "-loglevel", "error"]
+        var args: [String] = ["-hide_banner", "-loglevel", ranges.isEmpty ? "error" : "quiet"]
         if useVideoToolbox {
             args.append(contentsOf: ["-hwaccel", "videotoolbox"])
         }
@@ -456,6 +532,11 @@ public enum FFmpegStage1Pipeline: Sendable {
             "-an", "-sn", "-dn",
             "-filter_complex", filterComplex,
             "-map", "[vout]",
+        ])
+        if !ranges.isEmpty {
+            args.append(contentsOf: ["-fps_mode", "passthrough"])
+        }
+        args.append(contentsOf: [
             "-f", "rawvideo",
             "-pix_fmt", "rgba",
             "pipe:1",

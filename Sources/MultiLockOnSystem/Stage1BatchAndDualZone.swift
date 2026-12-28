@@ -101,18 +101,21 @@ extension Stage1Runner {
             codedHeight: request.codedHeight,
             sampleAspectRatio: request.sampleAspectRatio,
             sampleFPS: scanFPS,
+            ranges: request.scanWindowRanges,
             useVideoToolbox: useVideoToolbox
         )
         let bytesPerFrame = layout.rgbaBytesPerFrame
         guard bytesPerFrame > 0, !Task.isCancelled else { return ([], [], 0) }
 
+        let hasWindowRanges = !request.scanWindowRanges.isEmpty
         let process = Process()
         process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
         process.arguments = args
         let outPipe = Pipe()
+        let infoPipe: Pipe? = hasWindowRanges ? Pipe() : nil
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = outPipe
-        process.standardError = FileHandle.nullDevice
+        process.standardError = infoPipe ?? FileHandle.nullDevice
 
         let (exitStatus, exited) = AsyncStream.makeStream(of: Int32.self)
         process.terminationHandler = {
@@ -122,6 +125,7 @@ extension Stage1Runner {
         try process.run()
         processBox.register(process)
         let reader = outPipe.fileHandleForReading
+        let notes = infoPipe.map { LumaFrameNotes(readingFrom: $0.fileHandleForReading) }
         defer {
             try? reader.close()
             ActiveProcessBox.terminateSafely(process)
@@ -314,6 +318,8 @@ extension Stage1Runner {
             }
         }
 
+        let stepMs = max(1, Int((1_000.0 / scanFPS).rounded()))
+        var lastTimestampMs: Int? = nil
         let skipIntervals: [Range<Int>] = request.preset.skipOPEDChaptersInOCR
             ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
             : []
@@ -332,7 +338,18 @@ extension Stage1Runner {
                 let frameBytes = Data(buffer[start..<(start + bytesPerFrame)])
                 readOffset += bytesPerFrame
 
-                let timestampMs = Int((Double(frameIdx) * 1000.0 / scanFPS).rounded())
+                let timestampMs: Int
+                if let notes {
+                    let info = notes.next()
+                    timestampMs = info?.timestampMs ?? ((lastTimestampMs ?? -stepMs) + stepMs)
+                    if let prevTs = lastTimestampMs, timestampMs - prevTs > stepMs * 2 {
+                        lastBottomBytes = nil
+                        lastTopBytes = nil
+                    }
+                    lastTimestampMs = timestampMs
+                } else {
+                    timestampMs = Int((Double(frameIdx) * 1000.0 / scanFPS).rounded())
+                }
                 if !skipIntervals.isEmpty && ChapterHelper.shouldSkip(timestampMs: timestampMs, skipIntervals: skipIntervals) {
                     lastBottomBytes = nil
                     lastTopBytes = nil
@@ -511,7 +528,7 @@ extension Stage1Runner {
         return results
     }
 
-    private nonisolated static func runBatchedCropFFmpeg(
+    nonisolated static func runBatchedCropFFmpeg(
         request: Stage1RunRequest,
         specs: [FFmpegStage1Pipeline.BatchedCropExtractionSpec],
         zoneRect: CropNormRect,

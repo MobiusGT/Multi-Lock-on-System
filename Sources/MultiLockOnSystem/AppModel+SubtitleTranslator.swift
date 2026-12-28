@@ -29,7 +29,7 @@ struct RelayPendingDiffApplySession: Identifiable, Sendable {
 
 /// Bridges MLS's existing worker `translate_subtitles` command (or Apple Foundation Models when selected)
 /// into `SubtitleTranslationProviderProtocol` with strict `PRIMARY` credential boundaries.
-private nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTranslationProviderProtocol {
+nonisolated struct MLSWorkerSubtitleTranslationProvider: SubtitleTranslationProviderProtocol {
     let backend: SubtitleTranslationBackend = .mlsAIProvider
     let target: LinePolishProviderTarget
     let launch: WorkerLaunchConfiguration?

@@ -51,6 +51,13 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
     public var isForced: Bool
     public var typesetBounds: NormalizedRect?
     public var confidence: Double
+    /// 21s (S-183): optional foreign reference metadata transferred during guided Stage 1 or bitmap OCR.
+    public var foreignReferenceText: String?
+    public var speakerLabel: String
+    public var isItalic: Bool
+    public var isSign: Bool
+    public var signComment: String
+    public var importedASS: ImportedASSCueState?
 
     public init(
         id: UUID = UUID(),
@@ -70,7 +77,13 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         isNoise: Bool = false,
         isForced: Bool = false,
         typesetBounds: NormalizedRect? = nil,
-        confidence: Double = 1.0
+        confidence: Double = 1.0,
+        foreignReferenceText: String? = nil,
+        speakerLabel: String = "",
+        isItalic: Bool = false,
+        isSign: Bool = false,
+        signComment: String = "",
+        importedASS: ImportedASSCueState? = nil
     ) {
         self.id = id
         self.index = index
@@ -90,6 +103,12 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         self.isForced = isForced
         self.typesetBounds = typesetBounds
         self.confidence = confidence
+        self.foreignReferenceText = foreignReferenceText
+        self.speakerLabel = speakerLabel
+        self.isItalic = isItalic
+        self.isSign = isSign
+        self.signComment = signComment
+        self.importedASS = importedASS
     }
 
     public init(from decoder: Decoder) throws {
@@ -112,6 +131,12 @@ public struct CachedStage1Cue: Identifiable, Equatable, Codable, Sendable {
         isForced = try c.decodeIfPresent(Bool.self, forKey: .isForced) ?? false
         typesetBounds = try c.decodeIfPresent(NormalizedRect.self, forKey: .typesetBounds)
         confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
+        foreignReferenceText = try c.decodeIfPresent(String.self, forKey: .foreignReferenceText)
+        speakerLabel = try c.decodeIfPresent(String.self, forKey: .speakerLabel) ?? ""
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        isSign = try c.decodeIfPresent(Bool.self, forKey: .isSign) ?? false
+        signComment = try c.decodeIfPresent(String.self, forKey: .signComment) ?? ""
+        importedASS = try c.decodeIfPresent(ImportedASSCueState.self, forKey: .importedASS)
     }
 }
 
@@ -213,6 +238,8 @@ public struct StageCacheInputs: Equatable, Sendable {
     public var audioLanguageTag: String?
     public var preset: ShowPresetSnapshot
     public var engines: EngineConfiguration
+    /// 21s (S-183): optional path-free foreign reference digest/mode fragment (`nil` when unattached so pre-21s fingerprints stay identical).
+    public var foreignReferenceFingerprint: String?
 
     public init(
         sourcePath: String,
@@ -222,7 +249,8 @@ public struct StageCacheInputs: Equatable, Sendable {
         selectedAudioTrackIndex: Int,
         audioLanguageTag: String? = nil,
         preset: ShowPresetSnapshot,
-        engines: EngineConfiguration
+        engines: EngineConfiguration,
+        foreignReferenceFingerprint: String? = nil
     ) {
         self.sourcePath = sourcePath
         self.videoWidth = videoWidth
@@ -232,6 +260,7 @@ public struct StageCacheInputs: Equatable, Sendable {
         self.audioLanguageTag = audioLanguageTag
         self.preset = preset
         self.engines = engines
+        self.foreignReferenceFingerprint = foreignReferenceFingerprint
     }
 }
 
@@ -539,6 +568,9 @@ public struct StageCacheManager: Sendable {
         ]
         if let ocrLang = inputs.preset.subtitleOCRLanguage, ocrLang != .auto {
             fp1Parts.append("ocrLang=\(ocrLang.rawValue)")
+        }
+        if let refFP = inputs.foreignReferenceFingerprint, !refFP.isEmpty {
+            fp1Parts.append(refFP)
         }
         let fp1 = sha256Hex(fp1Parts.joined(separator: "\n"))
 

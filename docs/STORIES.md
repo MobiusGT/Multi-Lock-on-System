@@ -2272,6 +2272,17 @@ I get cleaner, faster Stage 1 Apple Vision OCR across hardsubs, bitmap tracks, s
 
 Status: done
 
+### S-183 Cross-language Foreign Reference Track for Guided Stage 1 OCR, Metadata/Sign/Karaoke Transfer, and Targeted Relay Rescue (`21s`)
+
+I can attach an optional foreign-language subtitle file (`.ass`, `.ssa`, `.srt`, `.vtt`) with a constant **Time Offset (`ms`)** before Stage 1 extraction for both Hardsub and Bitmap (PGS/VobSub) jobs to accelerate scanning, transfer structural metadata, signs, and Romaji `\k` karaoke, detect dropped or truncated OCR lines, and rescue individual lines via `S-081`.
+
+- **Attach Foreign Reference Sub & Off-Main Parsing**: Compact picker and drag-and-drop control in Capture & Queue and Bitmap Subs parses off `@MainActor` through `SubtitleImportEngine` (32 MB / 100k events / binary-NUL bounds), stores optional `nil`-defaulting job metadata (`ExtractionJob.foreignReferenceConfigJSON`, `.stts` archive compatible), and keeps all transient parse/probe/fill UI state off `Models.swift` inside `CaptureQueuePipelineController`.
+- **Guided Hardsub Stage 1 Modes & Pre-OCR Sync Probe**: Defaults to **Windowed Scan (Hardsub Timing)** (expanding offset-adjusted foreign dialogue cues by `±1.0 s`, clamped to video duration, and passing merged `ranges:` into both `Stage1Runner` scan and `Stage1TimingPass`) plus **Exact Timing Overlay (Fastest)** (skipping full-episode scanning and `Stage1TimingPass`, running a Pre-OCR Sync Probe on 8–10 evenly spread cues with a warning sheet offering **Adjust Offset**, **Switch to Windowed Scan**, or **Continue Anyway** when `> 30%` return blank OCR, then sampling 3-frame `[start + 20%, mid, end - 20%]` temporal medians via `21r` batched `compositeCrop` + Vision, deduplicating consecutive identical OCR reads while preserving empty-OCR cues flagged) and **Off / Metadata Only**. All progress and cancellation route strictly through `ActivityCenter`.
+- **Structural Metadata, Positioned Signs, Romaji `\k` Karaoke & Proper-Noun Hinting**: `ForeignReferenceGuideEngine` classifies events into Dialogue, Signs (`Sign`/`Title`/`Note` styles or `\pos`/`\move`/`\org`), and Japanese Romaji `\k`/`\kf`/`\ko`/`\K` Karaoke (excluding Signs and Karaoke from dialogue OCR). Transfers `Actor`, `\i1`, and `\an8` onto Hardsub and Bitmap cues (respecting `CueLockFlags.text`/`.timing`), optionally imports positioned `.ass` signs with original coordinates/styles/timings, optionally harvests Romaji `\k` lines and song span while preserving `21p` timing-source protection, and optionally extracts repeated Latin proper nouns into run-only `customWords` without mutating Show Glossary or breaking `21r` zero-glossary cache churn.
+- **Empty/Truncated OCR Detection & One-Click Fill from Foreign Sub**: Optional `nil`-defaulting `SubtitleCue.foreignReferenceText` round-trips through `.stts` archives and opt-in `ASSReviewMetadata` `mls:data` with zero local path leakage while keeping Clean Copy and default-OFF `SubtitleExporter` fixtures 100% byte-identical. Sub Review flags empty or `< 30%` truncated reads on multi-word foreign lines, shows subtle foreign context when selected or flagged, and provides one-click **Fill from Foreign Sub** via `S-081` (`SubtitleRelayTranslationEngine`) in one atomic `⌘Z` step respecting `CueLockFlags.text`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

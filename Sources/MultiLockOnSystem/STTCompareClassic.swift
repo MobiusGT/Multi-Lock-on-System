@@ -175,6 +175,17 @@ private struct ClassicLineEditor<Memory: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     HygieneCallout(hygiene.warning(for: cue), of: cue, model: model, undoManager: undoManager, isTight: isTight)
+                    if let foreign = cue.foreignReferenceText, !foreign.isEmpty {
+                        ForeignReferenceContextRow(
+                            cueUID: cue.uid,
+                            foreignText: foreign,
+                            isCoverageFlagged: cue.hasForeignOCRCoverageIssue,
+                            isTextLocked: !cue.cueLocks.canMutateText,
+                            isCompact: isTight
+                        ) {
+                            _ = model.fillCueFromForeignReference(cueUID: cue.uid, undoManager: undoManager)
+                        }
+                    }
                     let sign = SignTag(cue, model: model, undoManager: undoManager)
                     if sign.isSign { SignCommentField(tag: sign) }
                     if !notices.isEmpty { EpisodeNoticeCard(notices: notices) }

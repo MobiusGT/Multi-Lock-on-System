@@ -61,8 +61,53 @@ public struct ASSReviewMetadata: Equatable, Sendable {
         public let speakerLabel: String
         public let frameTiming: FrameTiming?
         public let karaoke: CueKaraoke?
+        /// 21s (S-183): optional foreign reference dialogue text (sanitized; strictly never a local file path).
+        /// Omitted from JSON when `nil` so v1 payloads remain byte-identical.
+        public let foreignReferenceText: String?
         public let eventCount: Int
         public let events: [Event]
+
+        public init(
+            version: Int,
+            cueID: UUID,
+            startMs: Int,
+            endMs: Int,
+            song: SongTag,
+            isSign: Bool,
+            signComment: String,
+            locks: CueLockFlags,
+            userApprovedText: Bool,
+            userApprovedTiming: Bool,
+            userModifiedText: Bool,
+            userModifiedTiming: Bool,
+            isBookmarked: Bool,
+            speakerLabel: String,
+            frameTiming: FrameTiming?,
+            karaoke: CueKaraoke?,
+            foreignReferenceText: String? = nil,
+            eventCount: Int,
+            events: [Event]
+        ) {
+            self.version = version
+            self.cueID = cueID
+            self.startMs = startMs
+            self.endMs = endMs
+            self.song = song
+            self.isSign = isSign
+            self.signComment = signComment
+            self.locks = locks
+            self.userApprovedText = userApprovedText
+            self.userApprovedTiming = userApprovedTiming
+            self.userModifiedText = userModifiedText
+            self.userModifiedTiming = userModifiedTiming
+            self.isBookmarked = isBookmarked
+            self.speakerLabel = speakerLabel
+            self.frameTiming = frameTiming
+            self.karaoke = karaoke
+            self.foreignReferenceText = foreignReferenceText
+            self.eventCount = eventCount
+            self.events = events
+        }
     }
 
     public struct Record: Equatable, Sendable {
@@ -97,6 +142,10 @@ public struct ASSReviewMetadata: Equatable, Sendable {
               privateValue.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil,
               DiagnosticRedactor.redact(text) == text else { return "" }
         return text
+    }
+
+    fileprivate static func isSafeForeignReferenceText(_ text: String) -> Bool {
+        safe(text) == text
     }
 
     // Inspect decoded string values, so JSON escapes for ordinary ASS overrides never
@@ -140,13 +189,17 @@ public struct ASSReviewMetadata: Equatable, Sendable {
         // Kit callers without persisted IDs still need a distinct, reproducible key within this file.
         let id = cue.cueID ?? UUID(uuidString: String(format: "00000000-0000-4000-8000-%012llx", ordinal))!
         let karaoke = cue.karaoke.flatMap(shareable)
+        let sanitizedForeignRef: String? = cue.foreignReferenceText.flatMap { raw in
+            let cleaned = safe(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : cleaned
+        }
         let data = Cue(
             version: version, cueID: id, startMs: cue.startMs, endMs: cue.endMs, song: cue.song,
             isSign: cue.isSign, signComment: safe(cue.signComment), locks: cue.cueLocks,
             userApprovedText: cue.userApprovedText, userApprovedTiming: cue.userApprovedTiming,
             userModifiedText: cue.userModifiedText, userModifiedTiming: cue.userModifiedTiming,
             isBookmarked: cue.isBookmarked, speakerLabel: safe(cue.speakerLabel), frameTiming: cue.frameTiming,
-            karaoke: karaoke, eventCount: events.count, events: events
+            karaoke: karaoke, foreignReferenceText: sanitizedForeignRef, eventCount: events.count, events: events
         )
         guard data.isValid, let payload = encode(data)?.base64EncodedString(), payload.utf8.count <= payloadLimit else { return [] }
         let start = ASSExporter.formatTimestamp(first.startMs), end = ASSExporter.formatTimestamp(first.endMs)
@@ -396,6 +449,10 @@ private extension ASSReviewMetadata.Cue {
         if let karaoke {
             guard !karaoke.syllables.isEmpty, (0...limit / 10).contains(karaoke.leadCs),
                   karaoke.syllables.allSatisfy({ (0...limit / 10).contains($0.durationCs) }) else { return false }
+        }
+        if let foreignRef = foreignReferenceText {
+            let trimmed = foreignRef.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, ASSReviewMetadata.isSafeForeignReferenceText(foreignRef) else { return false }
         }
         return true
     }

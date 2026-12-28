@@ -68,6 +68,11 @@ nonisolated struct Stage1RunRequest: Sendable {
     let cacheRootDirectory: URL
     let stage1Fingerprint: String
     let probedChapters: [MediaChapter]
+    let foreignReferenceTrack: ForeignReferenceTrack?
+    let foreignReferenceConfig: ForeignReferenceConfig?
+    let scanWindowRanges: [ClosedRange<Int>]
+    let extraCustomWords: [String]
+    let skipSyncProbe: Bool
 
     nonisolated init(
         jobUID: UUID,
@@ -82,7 +87,12 @@ nonisolated struct Stage1RunRequest: Sendable {
         ffmpegPath: String,
         cacheRootDirectory: URL,
         stage1Fingerprint: String,
-        probedChapters: [MediaChapter] = []
+        probedChapters: [MediaChapter] = [],
+        foreignReferenceTrack: ForeignReferenceTrack? = nil,
+        foreignReferenceConfig: ForeignReferenceConfig? = nil,
+        scanWindowRanges: [ClosedRange<Int>] = [],
+        extraCustomWords: [String] = [],
+        skipSyncProbe: Bool = false
     ) {
         self.jobUID = jobUID
         self.videoPath = videoPath
@@ -97,6 +107,11 @@ nonisolated struct Stage1RunRequest: Sendable {
         self.cacheRootDirectory = cacheRootDirectory
         self.stage1Fingerprint = stage1Fingerprint
         self.probedChapters = probedChapters
+        self.foreignReferenceTrack = foreignReferenceTrack
+        self.foreignReferenceConfig = foreignReferenceConfig
+        self.scanWindowRanges = scanWindowRanges
+        self.extraCustomWords = extraCustomWords
+        self.skipSyncProbe = skipSyncProbe
     }
 }
 
@@ -207,15 +222,35 @@ enum Stage1Runner {
             throw Stage1RunnerError.unsupportedEngine("PaddleOCR Local Stage 1")
         }
 
+        // 21s (S-183): Exact Timing Overlay skips full-episode scanning and Stage1TimingPass entirely.
+        if let track = request.foreignReferenceTrack,
+           let config = request.foreignReferenceConfig,
+           config.mode == .exactTimingOverlay
+        {
+            return try await runExactTimingOverlay(
+                request: request,
+                track: track,
+                config: config,
+                processBox: processBox,
+                onProgress: onProgress
+            )
+        }
+
         let zones: [(ZoneKind, CropNormRect)] = request.preset.hasTopZone
             ? [(.bottom, request.preset.bottomZone), (.top, request.preset.topZone)]
             : [(.bottom, request.preset.bottomZone)]
 
         let masks = request.preset.exclusionMasks.map(\.rect)
         let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
-        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
+        let customWords = ForeignReferenceGuideEngine.supplementedCustomWords(
+            base: Stage1VisionSupport.buildCustomWords(from: request.preset),
+            foreignHints: request.extraCustomWords
+        )
         let scanFPS = min(max(0.5, request.engines.stage1ScanFPS), 30.0)
-        let estimatedPerZone = max(1, Int((max(0.25, request.durationSeconds) * scanFPS).rounded(.up)))
+        let coveredSeconds: Double = request.scanWindowRanges.isEmpty
+            ? request.durationSeconds
+            : Double(request.scanWindowRanges.reduce(0) { $0 + $1.count }) / 1_000.0
+        let estimatedPerZone = max(1, Int((max(0.25, coveredSeconds) * scanFPS).rounded(.up)))
         let totalEstimatedFrames = request.preset.hasTopZone ? estimatedPerZone : (estimatedPerZone * zones.count)
 
         let saved = checkpoint?.state.withLock { $0 } ?? VisionCheckpoint.Snapshot()
@@ -611,6 +646,12 @@ enum Stage1Runner {
             }
             let sweepDuration = ContinuousClock.now - sweepStart
             typesetSweepDurationSeconds = Double(sweepDuration.components.seconds) + Double(sweepDuration.components.attoseconds) / 1e18
+        }
+
+        if let track = request.foreignReferenceTrack,
+           let config = request.foreignReferenceConfig
+        {
+            cachedCues = applyForeignMetadataAndSigns(to: cachedCues, track: track, config: config)
         }
 
         try cacheManager.saveStage1Cues(
@@ -1453,18 +1494,21 @@ enum Stage1Runner {
             codedHeight: request.codedHeight,
             sampleAspectRatio: request.sampleAspectRatio,
             sampleFPS: scanFPS,
+            ranges: request.scanWindowRanges,
             useVideoToolbox: useVideoToolbox
         )
 
         guard !Task.isCancelled else { return ([], 0) }
 
+        let hasWindowRanges = !request.scanWindowRanges.isEmpty
         let process = Process()
         process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
         process.arguments = args
         let outPipe = Pipe()
+        let infoPipe: Pipe? = hasWindowRanges ? Pipe() : nil
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = outPipe
-        process.standardError = FileHandle.nullDevice
+        process.standardError = infoPipe ?? FileHandle.nullDevice
 
         // `waitUntilExit()` can wait forever when it runs on another thread than `run()`, as it does after an `await`.
         let (exitStatus, exited) = AsyncStream.makeStream(of: Int32.self)
@@ -1475,6 +1519,7 @@ enum Stage1Runner {
         try process.run()
         processBox.register(process)
         let reader = outPipe.fileHandleForReading
+        let notes = infoPipe.map { LumaFrameNotes(readingFrom: $0.fileHandleForReading) }
         defer {
             try? reader.close()
             ActiveProcessBox.terminateSafely(process)
@@ -1611,6 +1656,8 @@ enum Stage1Runner {
             }
         }
 
+        let stepMs = max(1, Int((1_000.0 / scanFPS).rounded()))
+        var lastTimestampMs: Int? = nil
         let skipIntervals: [Range<Int>] = request.preset.skipOPEDChaptersInOCR
             ? ChapterHelper.skipIntervalsMs(from: request.probedChapters)
             : []
@@ -1636,7 +1683,17 @@ enum Stage1Runner {
                 let frameBytes = Data(buffer[start..<(start + bytesPerFrame)])
                 readOffset += bytesPerFrame
 
-                let timestampMs = Int((Double(frameIdx) * 1000.0 / scanFPS).rounded())
+                let timestampMs: Int
+                if let notes {
+                    let info = notes.next()
+                    timestampMs = info?.timestampMs ?? ((lastTimestampMs ?? -stepMs) + stepMs)
+                    if let prevTs = lastTimestampMs, timestampMs - prevTs > stepMs * 2 {
+                        lastFrameBytes = nil
+                    }
+                    lastTimestampMs = timestampMs
+                } else {
+                    timestampMs = Int((Double(frameIdx) * 1000.0 / scanFPS).rounded())
+                }
                 if !skipIntervals.isEmpty && ChapterHelper.shouldSkip(timestampMs: timestampMs, skipIntervals: skipIntervals) {
                     lastFrameBytes = nil
                     frameIdx += 1

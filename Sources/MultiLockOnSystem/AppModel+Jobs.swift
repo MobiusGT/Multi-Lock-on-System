@@ -540,7 +540,8 @@ extension AppModel {
             selectedAudioTrackIndex: job.selectedAudioTrackIndex,
             audioLanguageTag: job.probedAudioTracks.first { $0.audioIndex == job.selectedAudioTrackIndex }?.languageCode,
             preset: presetSnapshot,
-            engines: resolvedEngines
+            engines: resolvedEngines,
+            foreignReferenceFingerprint: job.foreignReferenceConfig?.stage1FingerprintComponent
         )
     }
 

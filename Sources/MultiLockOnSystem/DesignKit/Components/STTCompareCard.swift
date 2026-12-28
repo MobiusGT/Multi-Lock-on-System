@@ -41,6 +41,8 @@ struct CompareLine: Equatable {
     var warning: CueHygieneIndex.Warning? = nil
     var review: KitCueReviewControls.Values? = nil
     var hasTwoLines = false
+    /// 21s (S-183): optional matched foreign reference dialogue line shown subtly when selected or flagged.
+    var foreignReferenceText: String? = nil
 
     /// 18o: the times as the rows show them. Made once for a line, so a row that scrolls into sight formats nothing.
     var labels: Times? = nil
@@ -112,6 +114,7 @@ struct STTCompareCard: View {
                 RowPart(step: 4) { EditorTitle(line: line, text: text, actions: actions, isSample: source == nil) }
                 RowPart(step: 5) { Editor(line: line, text: $text, actions: actions, source: source) }
                 RowPart(step: 6) { HygieneRow(line: line, actions: actions) }
+                RowPart(step: 6) { ForeignRefRow(line: line, actions: actions) }
                 RowPart(step: 6) { KeptPart(line.review, actions) { review, actions in KitCueReviewControls(review, actions) } }
                 RowPart(step: 7) { Tags(line: line, actions: actions, isSample: source == nil) }
                 RowPart(step: 7) {
@@ -341,10 +344,13 @@ struct STTCompareCard: View {
                 ForEach(0..<3, id: \.self) { place in
                     KeptPart(reasons.indices.contains(place) ? reasons[place] : nil, actions) { reason, _ in
                         let parsed = CueFlagReason(rawValue: reason)
+                        let isWarning = parsed == .sttMeaningDivergence
+                            || parsed == .missingOCRFromForeign
+                            || parsed == .truncatedOCRFromForeign
                         StatusBadge(
                             title: reason,
                             symbol: parsed?.symbol ?? "exclamationmark.triangle.fill",
-                            tone: parsed == .sttMeaningDivergence ? .warning : .info
+                            tone: isWarning ? .warning : .info
                         )
                     }
                 }
@@ -532,6 +538,32 @@ struct STTCompareCard: View {
             }
             .buttonStyle(.plain)
             .help(help)
+        }
+    }
+
+    private struct ForeignRefRow: View {
+        let line: CompareLine
+        let actions: LineActions
+
+        private var isCoverageFlagged: Bool {
+            line.reasons.contains(CueFlagReason.missingOCRFromForeign.rawValue)
+                || line.reasons.contains(CueFlagReason.truncatedOCRFromForeign.rawValue)
+        }
+
+        var body: some View {
+            if let foreign = line.foreignReferenceText,
+               !foreign.isEmpty,
+               (actions.isSelected || isCoverageFlagged)
+            {
+                ForeignReferenceContextRow(
+                    cueUID: line.uid,
+                    foreignText: foreign,
+                    isCoverageFlagged: isCoverageFlagged,
+                    isTextLocked: !line.locks.canMutateText
+                ) {
+                    actions.fillFromForeignSub()
+                }
+            }
         }
     }
 

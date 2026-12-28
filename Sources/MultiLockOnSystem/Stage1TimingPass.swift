@@ -93,10 +93,19 @@ extension Stage1Runner {
             sampleAspectRatio: request.sampleAspectRatio
         )
         let maxVideoMs = max(1, Int((request.durationSeconds * 1_000).rounded(.up)) + 1_000)
-        let selected = FFmpegStage1Pipeline.cueTimingBracketRanges(for: cues, maxDurationMs: maxVideoMs)
+        let cueBrackets = FFmpegStage1Pipeline.cueTimingBracketRanges(for: cues, maxDurationMs: maxVideoMs)
+        let selected: [ClosedRange<Int>] = {
+            guard !request.scanWindowRanges.isEmpty else { return cueBrackets }
+            let intersected = FFmpegStage1Pipeline.intersectTimeRanges(cueBrackets, with: request.scanWindowRanges)
+            let cueSpans = cues.map { max(0, $0.startMs - 500)...min(maxVideoMs, max($0.startMs + 1, $0.endMs + 500)) }
+            return FFmpegStage1Pipeline.mergeTimeRanges(intersected + cueSpans, mergeGapMs: 500)
+        }()
         let selectedMs = max(1, selected.reduce(0) { $0 + $1.count })
         let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
-        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
+        let customWords = ForeignReferenceGuideEngine.supplementedCustomWords(
+            base: Stage1VisionSupport.buildCustomWords(from: request.preset),
+            foreignHints: request.extraCustomWords
+        )
         var reachedMs = 0, hasFrames = false, timedCues = 0
         var lastReport = ContinuousClock.now
         func report() {
@@ -146,10 +155,21 @@ extension Stage1Runner {
         let maxVideoMs = max(1, Int((request.durationSeconds * 1_000).rounded(.up)) + 1_000)
         let bottomRanges = FFmpegStage1Pipeline.cueTimingBracketRanges(for: bottomCues, maxDurationMs: maxVideoMs)
         let topRanges = FFmpegStage1Pipeline.cueTimingBracketRanges(for: topCues, maxDurationMs: maxVideoMs)
-        let selected = FFmpegStage1Pipeline.mergeTimeRanges(bottomRanges + topRanges, mergeGapMs: 500)
+        let mergedBrackets = FFmpegStage1Pipeline.mergeTimeRanges(bottomRanges + topRanges, mergeGapMs: 500)
+        let selected: [ClosedRange<Int>] = {
+            guard !request.scanWindowRanges.isEmpty else { return mergedBrackets }
+            let intersected = FFmpegStage1Pipeline.intersectTimeRanges(mergedBrackets, with: request.scanWindowRanges)
+            let cueSpans = (bottomCues + topCues).map {
+                max(0, $0.startMs - 500)...min(maxVideoMs, max($0.startMs + 1, $0.endMs + 500))
+            }
+            return FFmpegStage1Pipeline.mergeTimeRanges(intersected + cueSpans, mergeGapMs: 500)
+        }()
         let selectedMs = max(1, selected.reduce(0) { $0 + $1.count })
         let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
-        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
+        let customWords = ForeignReferenceGuideEngine.supplementedCustomWords(
+            base: Stage1VisionSupport.buildCustomWords(from: request.preset),
+            foreignHints: request.extraCustomWords
+        )
 
         let (args, layout) = FFmpegStage1Pipeline.dualZoneLumaStreamArguments(
             videoPath: request.videoPath,
@@ -392,7 +412,7 @@ extension Stage1Runner {
 
 /// Collects ffmpeg's note about each frame on its own thread, so ffmpeg never has to wait to write one, whatever
 /// else a damaged file makes it print.
-private final class LumaFrameNotes: @unchecked Sendable {
+final class LumaFrameNotes: @unchecked Sendable {
     private let condition = NSCondition()
     // Both are read and written only while `condition` is locked.
     private nonisolated(unsafe) var parser = LumaFrameInfoParser()

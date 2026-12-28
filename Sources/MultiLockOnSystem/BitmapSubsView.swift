@@ -390,6 +390,19 @@ struct BitmapSubsPage: View {
                             }
                         }
                     }
+
+                    GridRow {
+                        HStack(spacing: Space.xs) {
+                            Text("Foreign Reference Sub")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            InfoPopoverButton(
+                                title: "Foreign Reference Sub",
+                                message: "Attach an optional foreign-language .ass, .ssa, .srt, or .vtt subtitle to transfer speakers, italics, and \\an8 top alignment onto decoded bitmap cues, import positioned signs, harvest Romaji \\k karaoke, and rescue unreadable lines via Fill from Foreign Sub."
+                            )
+                        }
+                        ForeignReferenceControlSection(job: job)
+                    }
                 }
             }
         }
