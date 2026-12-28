@@ -1385,6 +1385,8 @@ def _prepare_song(
     separator_loader: Callable[[str, Path], Any] | None, reclaim_fn: Callable[[], None],
     on_progress: Callable[[float, int, int, str], None] | None,
     on_memory: Callable[[MemoryReleaseReport], None] | None,
+    *,
+    whole_song: bool = False,
 ) -> _SongSound:
     raw_audio = str(payload.get("audioPath") or "").strip()
     if not raw_audio:
@@ -1435,17 +1437,273 @@ def _prepare_song(
             dry_stem_path = dry_res.output_wav_path
             warnings.extend(dry_res.warnings)
 
-    start = max(0, min(_int(row.get("startMs")) for row in lines) - ALIGN_SLICE_PAD_MS)
-    end = max(_int(row.get("endMs")) for row in lines) + ALIGN_SLICE_PAD_MS
+    if whole_song:
+        raw_start = payload.get("songStartMs")
+        raw_end = payload.get("songEndMs")
+        start_opt: int | None = max(0, _int(raw_start) - ALIGN_SLICE_PAD_MS) if raw_start is not None else None
+        end_opt: int | None = (
+            max((start_opt or 0) + 100, _int(raw_end) + ALIGN_SLICE_PAD_MS)
+            if raw_end is not None and _int(raw_end) > 0
+            else None
+        )
 
-    def prepare(path: Path) -> PreparedPCM:
-        return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end))
+        def prepare(path: Path) -> PreparedPCM:
+            return prepare_pcm(path, start_ms=start_opt, end_ms=end_opt)
+    else:
+        start = max(0, min(_int(row.get("startMs")) for row in lines) - ALIGN_SLICE_PAD_MS)
+        end = max(_int(row.get("endMs")) for row in lines) + ALIGN_SLICE_PAD_MS
+
+        def prepare(path: Path) -> PreparedPCM:
+            return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end))
 
     return _SongSound(
         prepare(audio_path) if dry_stem_path is None or compare_raw_and_dry else None,
         prepare(dry_stem_path) if dry_stem_path else None,
         dry_stem_path if vocal_cache_dir else None, warnings,
     )
+
+
+def _whole_song_span_ms(payload: dict[str, Any], total_ms: int) -> tuple[int, int]:
+    """Resolves `[songStartMs, songEndMs]` for whole-song alignment, falling back to full clip bounds."""
+    raw_start = payload.get("songStartMs")
+    raw_end = payload.get("songEndMs")
+    start_ms = _int(raw_start) if raw_start is not None else 0
+    if raw_end is not None and _int(raw_end) > 0:
+        end_ms = min(total_ms, _int(raw_end)) if total_ms > 0 else _int(raw_end)
+    else:
+        end_ms = total_ms
+    if end_ms <= start_ms:
+        raise KaraokeError("Whole-song alignment requires a song span with endMs > startMs.")
+    return start_ms, end_ms
+
+
+def _run_mms_encoder_log_probs(
+    aligner: Any,
+    audio_16k: np.ndarray,
+    *,
+    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+) -> np.ndarray:
+    """Runs one MMS forward pass on 16 kHz mono audio, converts to NumPy float64 log-probs, and frees MLX buffers."""
+    x = np.asarray(audio_16k, dtype=np.float32)
+    x_norm = (x - float(np.mean(x))) / (float(np.std(x)) + 1e-7)
+
+    mx_mod: Any = None
+    try:
+        import mlx.core as mx  # type: ignore[import-not-found]
+
+        if callable(getattr(mx, "array", None)):
+            mx_mod = mx
+    except Exception:
+        mx_mod = None
+
+    batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
+    logits = aligner(batch_in)
+    logits_np = mlx_to_numpy_float32(logits)
+    del batch_in, logits
+    reclaim_fn()
+
+    if logits_np.ndim == 3:
+        logits_np = logits_np[0]
+    return _log_softmax_np(logits_np.astype(np.float64))
+
+
+def _align_whole_song_mms(
+    payload: dict[str, Any],
+    rows: list[dict[str, Any]],
+    sound: _SongSound,
+    model_spec: str,
+    loaded: Any,
+    reclaim_fn: Callable[[], None],
+) -> list[dict[str, Any]]:
+    """21q (S-181): Whole-song MMS CTC forced alignment for unlinked pasted lyrics without real cue times.
+
+    Joins all lines' syllables in sequence across `[songStartMs, songEndMs]` (falling back to full clip bounds
+    when unset), runs one MMS encoder pass + one global CTC Viterbi alignment, and derives monotonic,
+    non-overlapping per-line `startMs`, `endMs`, and syllable spans.
+    """
+    if isinstance(loaded, tuple) and len(loaded) == 3:
+        aligner, vocab, blank_id = loaded
+    else:
+        aligner, vocab, blank_id = loaded, dict(MMS_VOCAB), MMS_BLANK_TOKEN_ID
+
+    split_morae = True if payload.get("splitMorae") is None else bool(payload.get("splitMorae"))
+    raw, dry = sound.raw, sound.dry
+    compare_raw_and_dry = raw is not None and dry is not None
+    base_warnings = sound.warnings.copy()
+
+    # Prepare per-line syllable lists and global flattened token sequences once.
+    all_syllables: list[str] = []
+    all_token_lists: list[list[int]] = []
+    row_meta: list[tuple[list[str], int, int, list[bool]]] = []
+    for row in rows:
+        raw_syllables = row.get("syllables")
+        if raw_syllables is not None and (
+            not isinstance(raw_syllables, list) or not all(isinstance(s, str) for s in raw_syllables)
+        ):
+            raise KaraokeError("Expected a list of syllables.")
+        if isinstance(raw_syllables, list) and raw_syllables:
+            syls = [str(s) for s in raw_syllables]
+        else:
+            syls = split_japanese_morae_for_alignment(str(row.get("text") or ""), split_morae=split_morae)
+        sl_start = len(all_syllables)
+        has_tokens: list[bool] = []
+        for syl in syls:
+            toks = syllable_to_mms_tokens(syl, vocab, split_morae=split_morae)
+            all_syllables.append(syl)
+            all_token_lists.append(toks)
+            has_tokens.append(bool(toks))
+        row_meta.append((syls, sl_start, len(all_syllables), has_tokens))
+
+    if not any(all_token_lists):
+        raise KaraokeError(
+            "MMS-300M whole-song alignment failed: no alignable Romaji or Japanese kana characters were found."
+        )
+
+    def _align_source(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str], float, bool]:
+        span_start_ms, span_end_ms = _whole_song_span_ms(payload, source_wav.total_ms)
+        mono_16k, slice_start_s = _read_audio_16k_mono_slice(
+            source_wav,
+            start_ms=span_start_ms,
+            end_ms=span_end_ms,
+            pad_ms=ALIGN_SLICE_PAD_MS,
+        )
+        span_start_s = span_start_ms / 1000.0
+        actual_clip_end_s = slice_start_s + len(mono_16k) / float(MMS_SAMPLE_RATE)
+        span_end_s = min(span_end_ms / 1000.0, actual_clip_end_s)
+        if span_end_s <= span_start_s:
+            raise KaraokeError("Audio slice is empty for the requested whole-song span.")
+
+        log_probs = _run_mms_encoder_log_probs(aligner, mono_16k, reclaim_fn=reclaim_fn)
+        global_spans, ctc_warnings = ctc_forced_align_syllables(
+            log_probs,
+            all_syllables,
+            all_token_lists,
+            slice_start_seconds=slice_start_s,
+            line_start_seconds=span_start_s,
+            line_end_seconds=span_end_s,
+            blank_id=blank_id,
+            frame_stride_seconds=MMS_FRAME_DURATION_SECONDS,
+        )
+        mean_conf, non_degenerate = _mean_syllable_confidence(global_spans)
+
+        # Slice global monotonic spans into non-overlapping per-line bounds & spans.
+        span_end_cs = int(round(span_end_s * 100.0))
+        prev_end_cs = int(round(span_start_s * 100.0))
+        per_line: list[dict[str, Any]] = []
+        for syls, sl_start, sl_end, has_tokens in row_meta:
+            raw_spans = global_spans[sl_start:sl_end]
+            matched = [
+                (j, s) for j, s in enumerate(raw_spans)
+                if has_tokens[j] and float(s["endSeconds"]) > float(s["startSeconds"])
+            ]
+            if not syls or not matched:
+                per_line.append(
+                    {
+                        "model": model_spec,
+                        "syllables": [],
+                        "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
+                        "error": "Could not locate this line's syllables in the song audio.",
+                    }
+                )
+                continue
+
+            first_s = float(matched[0][1]["startSeconds"])
+            last_s = float(matched[-1][1]["endSeconds"])
+            line_start_cs = max(prev_end_cs, int(round(first_s * 100.0)))
+            line_end_cs = min(span_end_cs, int(round(last_s * 100.0)))
+            if line_end_cs <= line_start_cs:
+                if line_start_cs < span_end_cs:
+                    line_end_cs = line_start_cs + 1
+                else:
+                    per_line.append(
+                        {
+                            "model": model_spec,
+                            "syllables": [],
+                            "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
+                            "error": "Line timing collapsed at the end of the song span.",
+                        }
+                    )
+                    continue
+
+            line_start_ms = line_start_cs * 10
+            line_end_ms = line_end_cs * 10
+            line_start_sec = line_start_ms / 1000.0
+            line_end_sec = line_end_ms / 1000.0
+            prev_end_cs = line_end_cs
+
+            cursor = line_start_sec
+            norm_spans: list[dict[str, Any]] = []
+            for j, s in enumerate(raw_spans):
+                if not has_tokens[j] or float(s["endSeconds"]) <= float(s["startSeconds"]):
+                    norm_spans.append(
+                        {
+                            "index": j,
+                            "text": str(syls[j]),
+                            "startSeconds": round(cursor, 4),
+                            "endSeconds": round(cursor, 4),
+                            "confidence": 0.0,
+                        }
+                    )
+                else:
+                    cs_s = min(line_end_sec, max(cursor, float(s["startSeconds"])))
+                    cs_e = min(line_end_sec, max(cs_s, float(s["endSeconds"])))
+                    norm_spans.append(
+                        {
+                            "index": j,
+                            "text": str(syls[j]),
+                            "startSeconds": round(cs_s, 4),
+                            "endSeconds": round(cs_e, 4),
+                            "confidence": round(float(s["confidence"]), 4),
+                        }
+                    )
+                    cursor = cs_e
+
+            line_conf, _ = _mean_syllable_confidence(norm_spans)
+            per_line.append(
+                {
+                    "model": model_spec,
+                    "startMs": line_start_ms,
+                    "endMs": line_end_ms,
+                    "syllables": norm_spans,
+                    "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
+                    "_lineConf": line_conf,
+                }
+            )
+        return per_line, ctc_warnings, mean_conf, non_degenerate
+
+    raw_conf: float | None = None
+    dry_conf: float | None = None
+    if dry is None:
+        chosen_lines, _, raw_conf, _ = _align_source(raw)
+        selected_source = "raw"
+    elif not compare_raw_and_dry:
+        chosen_lines, _, dry_conf, _ = _align_source(dry)
+        selected_source = "dry"
+    else:
+        raw_lines, _, raw_conf, raw_ok = _align_source(raw)
+        reclaim_fn()
+        dry_lines, _, dry_conf, dry_ok = _align_source(dry)
+        if raw_ok != dry_ok:
+            pick_dry = dry_ok
+        elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:
+            pick_dry = False  # Near-tie: MMS-300M favors raw mix.
+        else:
+            pick_dry = dry_conf > raw_conf
+        chosen_lines = dry_lines if pick_dry else raw_lines
+        selected_source = "dry" if pick_dry else "raw"
+
+    out: list[dict[str, Any]] = []
+    for entry in chosen_lines:
+        item = {k: v for k, v in entry.items() if k != "_lineConf"}
+        item["selectedSource"] = selected_source
+        if raw_conf is not None:
+            item["rawConfidence"] = round(raw_conf, 4)
+        if dry_conf is not None:
+            item["dryConfidence"] = round(dry_conf, 4)
+        if sound.saved_stem is not None:
+            item["dryStemPath"] = str(sound.saved_stem)
+        out.append(item)
+    return out
 
 
 def _align_line(
@@ -1585,8 +1843,9 @@ def run_align_karaoke_syllables(
     on_line: Callable[[dict[str, Any], int, int], None] | None = None,
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
 ) -> dict[str, Any]:
-    """Prepare each cut once, then stream independent lines in model order."""
+    """Prepare each cut once, then stream independent lines in model order (or one whole-song MMS pass)."""
     batch = payload.get("lines") is not None
+    whole_song = bool(payload.get("wholeSong", False))
     rows = payload["lines"] if batch else [payload]
     if not rows:
         raise KaraokeError("Expected at least one line.")
@@ -1602,6 +1861,49 @@ def run_align_karaoke_syllables(
             on_line(reply, done, len(rows))
         else:
             collected.append(reply)
+
+    if whole_song:
+        if not batch:
+            raise KaraokeError("Whole-song alignment requires a non-empty list of lines.")
+        spec = str(payload.get("model") or MMS_KARAOKE_JA_REPO).strip() or MMS_KARAOKE_JA_REPO
+        family = _classify_aligner_family(spec)
+        if family != "mms":
+            raise KaraokeError("Whole-song alignment requires an MMS forced aligner.")
+        path = str(payload.get("audioPath") or "").strip()
+        if not path:
+            raise KaraokeError("align_karaoke_syllables requires audioPath.")
+        options = dict(payload, audioPath=path)
+        if "vocalCacheDir" in rows[0]:
+            options["vocalCacheDir"] = rows[0]["vocalCacheDir"]
+        needs_temp = bool(options.get("vocalIsolationModel")) and not options.get("vocalCacheDir")
+        with (tempfile.TemporaryDirectory(prefix="mlos-karaoke-dry-") if needs_temp else nullcontext()) as temp:
+            sound = _prepare_song(
+                options, rows, temp, separator_loader, reclaim_fn,
+                (lambda _frac, cur, tot, msg: on_progress(0.0, cur, tot, msg)) if on_progress else None,
+                on_memory, whole_song=True,
+            )
+        if on_progress:
+            on_progress(0.0, 0, len(rows), "Loading MMS forced aligner…")
+        loaded = None
+        try:
+            if aligner_loader:
+                loaded = aligner_loader(family, spec)
+            else:
+                loaded = load_mms_aligner_model(spec)
+            if on_progress:
+                on_progress(0.0, 0, len(rows), f"Aligning {len(rows)} unlinked lines across song…")
+            line_results = _align_whole_song_mms(options, rows, sound, spec, loaded, reclaim_fn)
+            for row, result in zip(rows, line_results):
+                publish(row, result)
+        finally:
+            del loaded
+            report = release_accelerator_memory("karaoke_forced_align")
+            if on_memory:
+                on_memory(report)
+        summary: dict[str, Any] = dict(model=spec, syllables=[])
+        if collected:
+            summary["lines"] = collected
+        return summary
 
     cuts: dict[str, list[dict]] = {}
     groups: dict[str, list[dict]] = {}

@@ -45,6 +45,22 @@ public enum KaraokeAlignerModel: String, CaseIterable, Codable, Identifiable, Se
         }
     }
 
+    /// Compact label used in per-line retry menus (e.g., "Retry with Qwen3 ForcedAligner").
+    public var retryLabel: String {
+        switch self {
+        case .mmsKaraokeJapanese: "MMS 300M Karaoke"
+        case .qwen3: "Qwen3 ForcedAligner"
+        }
+    }
+
+    /// The other installed-or-installable aligner offered in one-off per-line retries.
+    public var alternate: Self {
+        switch self {
+        case .mmsKaraokeJapanese: .qwen3
+        case .qwen3: .mmsKaraokeJapanese
+        }
+    }
+
     /// - Parameter language: Of the song, as in `ja` or `jpn`. Nil or `"auto"` goes by the text alone.
     public static func recommended(for text: String, language: String? = nil) -> Self {
         guard permitsJapanese(language) else { return .qwen3 }
@@ -115,6 +131,12 @@ public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
 
     /// When present, these replace the single line. Each progress event carries one result by ID.
     public var lines: [WorkerKaraokeAlignmentLine]?
+    /// 21q: When true with `lines`, join all lines' syllables in sequence across `[songStartMs, songEndMs]`
+    /// (falling back to full clip bounds if unset) in one global MMS CTC pass to derive per-line bounds
+    /// and syllable spans for unlinked pasted lyrics. Omitted/false preserves `21p` per-line alignment.
+    public var wholeSong: Bool?
+    public var songStartMs: Int?
+    public var songEndMs: Int?
 
     fileprivate static func sung(_ syllable: String) -> String {
         syllable.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'’"))))
@@ -181,6 +203,9 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     /// A batch streams one of these per line before the terminal result.
     public var id: String?
     public var error: String?
+    /// 21q: Derived non-overlapping line bounds (ms in the cut/audio timebase) returned by `wholeSong` mode.
+    public var startMs: Int?
+    public var endMs: Int?
 
     public init(
         model: String,
@@ -189,13 +214,17 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
         selectedSource: String? = nil,
         rawConfidence: Double? = nil,
         dryConfidence: Double? = nil,
-        dryStemPath: String? = nil
+        dryStemPath: String? = nil,
+        startMs: Int? = nil,
+        endMs: Int? = nil
     ) {
         (self.model, self.syllables, self.warnings) = (model, syllables, warnings)
         self.selectedSource = selectedSource
         self.rawConfidence = rawConfidence
         self.dryConfidence = dryConfidence
         self.dryStemPath = dryStemPath
+        self.startMs = startMs
+        self.endMs = endMs
     }
 
     /// The mean of the syllables that have one.

@@ -318,6 +318,8 @@ extension AppModel {
             }
         }
         replaceKaraokeLines([updated], actionName: actionName, undoManager: undoManager)
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
+        karaokeTimingReview.clearSuspectFlags(forCues: Set(cues.map(\.uid)))
         undoManager?.setActionName(actionName)
         if needsGroup { undoManager?.endUndoGrouping() }
         karaokeStatusMessage = "Fitted line #\(line.index + 1) to its sung vocals."

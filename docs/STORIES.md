@@ -2250,6 +2250,16 @@ MMS handles mixed Japanese songs line by line on the raw mix by default. Explici
 
 Status: done
 
+### S-181 Whole-song timing for pasted lyrics, per-line retry menu, and jump to suspect & overlapping lines (`21q`)
+
+I can time unlinked pasted lyrics without cue times on the Karaoke page via a single whole-song MMS CTC forced-alignment pass across the song span (falling back to full clip bounds when unset), deriving non-overlapping line bounds and syllable spans while linked Karaoke lines and Sub Review cues stay pinned on the `21p` per-line path.
+
+I can retry timing on any Karaoke line or Sub Review cue selection via the compact **Retry Timing** menu (**Retry Line**, **Retry with MMS 300M Karaoke** / **Retry with Qwen3 ForcedAligner**, **Retry on Isolated Vocals** / **Retry on Raw Mix**) or click **Retry Failed Lines** on the Karaoke timing warning banner without changing saved global pipeline settings. Every retry respects timing locks, preserves earlier aligned/tapped/imported/hand-edited timing on failure, runs in one atomic `⌘Z` step, and reports progress strictly through `ActivityCenter`.
+
+I see line-level **Overlap** and **Suspect** flags (never noisy per-syllable tinting) stored strictly in transient UI state, including single low-confidence outlier words ("Check lyrics or reading"), with a compact **Suspect Lines** jump bar (**Previous**, **Next Suspect**, **Mark Reviewed**) in Karaoke **Lines** and Sub Review when karaoke timing is active.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

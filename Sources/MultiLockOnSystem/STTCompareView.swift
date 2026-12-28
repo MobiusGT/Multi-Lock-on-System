@@ -368,6 +368,7 @@ private struct STTCompareWorkspace: View {
             }
 
             SubReviewToolBanner()
+            SubReviewKaraokeSuspectBar(episodeCues: episodeCues)
             if let jobUID = rewrapJobUID { KaraokeSongBadges(episode: jobUID) }
 
             // The gallery and Classic have them in their editor, so they take no height from the video.

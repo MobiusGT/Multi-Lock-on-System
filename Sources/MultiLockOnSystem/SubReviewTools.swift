@@ -102,6 +102,8 @@ final class SubReviewTools {
     let subtitleImport = SubReviewSubtitleImportState()
     /// 21m (S-177): Unified Songs, Save to Songs, and Fix OP/ED UI state (kept out of `Models.swift`).
     let showSongs = ShowSongsUIState()
+    /// 21q (S-181): Transient line-level suspect & overlap timing review state (kept out of `Models.swift`).
+    let timingReview = KaraokeTimingReviewState()
 
     /// Keeps a style under its name. One with the same name goes.
     func save(_ style: KaraokeStyle) {
@@ -261,6 +263,7 @@ extension AppModel {
             guard let times = plan.changes[cue.uid], !cue.cueLocks.isTimingLocked else { return }
             cue.setTimes(times, in: timeline, movesSyllables: movesSyllables)
         }.changed
+        if changed > 0 { karaokeTimingReview.clearSuspectFlags(forCues: Set(plan.changes.keys)) }
         lastBatchSkippedLockedCount = plan.skippedLocked
         return CueToolResult(changed: changed, skippedLocked: plan.skippedLocked)
     }

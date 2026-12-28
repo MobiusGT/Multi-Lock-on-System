@@ -189,6 +189,7 @@ extension AppModel {
         karaokeStateRestoreTask?.cancel()
         isKaraokePersistenceSuspended = true
         karaokeJobUID = uid
+        karaokeTimingReview.resetKaraoke()
         resetKaraokeCues(for: uid)
         guard let uid, let job = fetchJob(uid: uid) else {
             configureKaraokeMedia(url: nil, title: "", width: 1920, height: 1080, chapters: [])
@@ -495,15 +496,15 @@ extension AppModel {
                 if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
                 var notes: [String] = []
                 var interruption: String?
+                var runDiagnostics: [Int: KaraokeLineAlignmentDiagnostic] = [:]
+                var wholeSongAlignedAny = false
                 if leftOutOutdated, !isFromEpisode {
                     notes.append("The Stage 1.5 transcript is outdated, so its old lines were left out. Re-run Speech to Text in Sub Review for better line timing.")
-                } else if anchors.isEmpty && !isFromEpisode {
-                    notes.append("No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone.")
                 }
 
-                // 20n-QA4 / 20n-QA5: Drive syllable timings off the forced aligner whenever audio, aligner,
-                // and runtime are ready. A missing vocal separator or de-reverb model falls back to the raw mix
-                // with a warning rather than skipping alignment.
+                // 20n-QA4 / 20n-QA5 / 21q: Drive syllable timings off the forced aligner whenever audio, aligner,
+                // and runtime are ready. Unlinked pasted songs using MMS run whole-song alignment across the song span;
+                // linked cue songs keep `21p`'s per-line path and never alter cue bounds.
                 let audioSource: AudioPCMSource? = if let jobUID {
                     await self.episodeSound(of: jobUID)
                 } else {
@@ -520,17 +521,20 @@ extension AppModel {
                             pipeline = readiness.effectivePipeline(from: pipeline)
                             if let warning = readiness.rawMixFallbackWarning { notes.append(warning) }
                         }
+                        let useWholeSong = cueRows.isEmpty && pipeline.aligner == .mmsKaraokeJapanese
                         let requests = document.lines.compactMap { line -> SyllableRequest? in
                             let row = cueRows[line.sourceIndex]
-                            guard !line.syllables.isEmpty, line.endMs > line.startMs, !self.timingLocked(row) else { return nil }
+                            guard !line.syllables.isEmpty, useWholeSong || line.endMs > line.startMs, !self.timingLocked(row) else { return nil }
                             return .songLine(line, row: row)
                         }
+                        let wholeSongSpan: ClosedRange<Int>? = useWholeSong && songEnd > songStart ? songStart...songEnd : nil
                         let outcome = try await Self.alignSyllables(
                             requests, language: language, source: audioSource, pipeline: pipeline,
                             vocals: pipeline.isolatesVocals ? jobUID.map { cache.stage15VocalIsolatedDirectory(for: $0, create: false) } : nil,
                             subRoformerModelDir: pipeline.vocalIsolation == .fourStems
                                 ? self.modelCache.localModelDirectoryURL(forRepoID: SubRoformerModelBundle.repositoryID) : nil,
-                            launch: syllableLaunch, box: box, activity: run, synthesis: true
+                            launch: syllableLaunch, box: box, activity: run, synthesis: true,
+                            wholeSong: useWholeSong, wholeSongSpan: wholeSongSpan
                         )
                         guard self.karaokeProcessBox === box, self.karaokeUndoEpoch == epoch,
                               self.karaokeJobUID == jobUID, self.karaokeDocument == previous else { return }
@@ -554,8 +558,17 @@ extension AppModel {
                                 if let old { document.lines[idx] = old }
                             } else if let timing = outcome.found[.line(line.index)] {
                                 Self.applySyllableTiming(timing, to: &document.lines[idx], preserveBounds: row != nil)
+                                if useWholeSong { wholeSongAlignedAny = true }
+                                if let diag = outcome.diagnostics[.line(line.index)], diag.isSuspect {
+                                    runDiagnostics[line.index] = diag
+                                }
                             } else if let reason = outcome.rejected[.line(line.index)] {
+                                let hadEarlier = old.map(Self.hasEarlierTiming) ?? false
                                 notes.append(Self.rejectedTiming(&document.lines[idx], previous: old, reason: reason))
+                                runDiagnostics[line.index] = KaraokeTimingReviewEngine.failedDiagnostic(
+                                    reason: reason,
+                                    keptEarlierTiming: hadEarlier && document.lines[idx].timingSource != .estimated
+                                )
                             } else if let old {
                                 document.lines[idx] = old
                             }
@@ -567,8 +580,12 @@ extension AppModel {
                 } else if !hasAudio {
                     notes.append("No audio file is attached, so syllable timings are estimated uniformly. Attach video/audio and click Auto-Time Syllables for true per-syllable timing.")
                 }
+                if anchors.isEmpty && !isFromEpisode && !leftOutOutdated && !wholeSongAlignedAny {
+                    notes.insert("No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone.", at: 0)
+                }
 
                 self.applyKaraokeDocument(document, mediaPath: mediaPath, notes: notes, undoManager: undoManager)
+                self.karaokeTimingReview.setKaraokeRunDiagnostics(runDiagnostics)
                 if let interruption { self.karaokeStatusMessage = interruption }
             } catch is CancellationError {
                 guard self.karaokeProcessBox === box else { return }
@@ -633,6 +650,7 @@ extension AppModel {
             document: karaokeDocument, mediaPath: karaokeDocumentMediaPath, warnings: karaokeWarnings,
             selectedLine: karaokeSelectedLineIndex
         )
+        karaokeTimingReview.resetKaraoke()
         karaokeDocument = result.document
         karaokeDocumentMediaPath = result.mediaPath
         karaokeWarnings = result.warnings
@@ -652,6 +670,7 @@ extension AppModel {
 
     func clearKaraokeDocument() {
         karaokeUndoEpoch &+= 1
+        karaokeTimingReview.resetKaraoke()
         karaokeDocument = nil
         karaokeDocumentMediaPath = nil
         karaokeWarnings = []
@@ -737,6 +756,7 @@ extension AppModel {
             line.startMs = start
             line.endMs = max(start + 100, endMs ?? line.endMs)
         }
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
     }
 
     func nudgeKaraokeLine(_ index: Int, byMs delta: Int, undoManager: UndoManager?) {
@@ -745,6 +765,7 @@ extension AppModel {
             line.startMs += shift
             line.endMs += shift
         }
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
     }
 
     func updateKaraokeSyllableRomaji(_ index: Int, syllable: Int, romaji: String, undoManager: UndoManager?) {
@@ -775,6 +796,7 @@ extension AppModel {
             line.syllables[syllable].durationCs = updated
             line.syllables[neighbor].durationCs = pool - updated
         }
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
     }
 
     /// 19d-3b / 20n-QA5: the timed syllables of a line for the dividers on its waveform, preserving lead and tail silence.
@@ -799,6 +821,7 @@ extension AppModel {
                 line.syllables[k].durationCs = syllable.durationCs
             }
         }
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
     }
 
     nonisolated static func joinedKaraokeRomaji(_ syllables: [KaraokeSyllable]) -> String {
@@ -875,6 +898,7 @@ extension AppModel {
         }
         guard !edited.isEmpty else { return }
         replaceKaraokeLines(edited, actionName: mode.title, undoManager: undoManager)
+        for line in edited { karaokeTimingReview.clearSuspectFlag(forKaraokeLine: line.index) }
     }
 
     func replaceKaraokeLines(_ lines: [KaraokeLine], actionName: String, undoManager: UndoManager?) {

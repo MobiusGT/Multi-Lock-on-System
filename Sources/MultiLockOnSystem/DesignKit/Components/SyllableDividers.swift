@@ -319,6 +319,8 @@ extension AppModel {
             reportTool("The timing of this line is locked", on: [uid])
             return false
         }
-        return changeCues([uid], name: name, respectsTextLock: false, undoManager: undoManager) { $0.karaoke = karaoke }.changed > 0
+        let changed = changeCues([uid], name: name, respectsTextLock: false, undoManager: undoManager) { $0.karaoke = karaoke }.changed > 0
+        if changed { karaokeTimingReview.clearSuspectFlag(forCue: uid) }
+        return changed
     }
 }

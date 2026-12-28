@@ -288,6 +288,7 @@ extension AppModel {
             line.syllables[place].durationCs = syllable.durationCs
         }
         replaceKaraokeLines([line], actionName: name, undoManager: undoManager)
+        karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
         return true
     }
 

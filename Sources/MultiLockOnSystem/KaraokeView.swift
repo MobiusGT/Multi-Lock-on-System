@@ -23,6 +23,7 @@ enum KaraokeSection: String, CaseIterable {
 struct KaraokePage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedField: KaraokeField?
     @State private var showRenderSettings = false
     @State private var showExcludedLines = false
@@ -50,6 +51,11 @@ struct KaraokePage: View {
         let base: StageZoomResetKey
         let width: Int
         let height: Int
+    }
+
+    private struct KaraokeDryStemKey: Hashable {
+        let jobUID: UUID?
+        let revision: Int
     }
 
     private var stageZoomResetKey: StageZoomResetKey {
@@ -148,6 +154,9 @@ struct KaraokePage: View {
         .gridArea("page")
         .noInitialFocus()
         .task { model.prepareKaraokeWorkspace() }
+        .task(id: KaraokeDryStemKey(jobUID: model.karaokeJobUID, revision: model.cacheRevision)) {
+            await model.refreshEpisodeDryStemAvailability(for: model.karaokeJobUID)
+        }
         .onDisappear {
             // Leaving the page pauses playback; `teardownAllPlaybackControllers()` releases media on close and quit.
             model.karaokePreviewPlayer.pause()
@@ -266,11 +275,15 @@ struct KaraokePage: View {
             }
             .onChange(of: destination, initial: true) { _, target in
                 guard let target else { return }
+                let scrollAnimation = KitMotion.smooth.animation(reduceMotion: reduceMotion)
                 switch target {
                 case .animations: reader.scrollTo(Self.animationsID, anchor: .top)
                 case .song(let id): reader.scrollTo(id, anchor: .top)
                 case .group(let id): reader.scrollTo(Optional(id), anchor: .center)
-                case .line(let index): reader.scrollTo(index, anchor: .center)
+                case .line(let index):
+                    withAnimation(scrollAnimation) {
+                        reader.scrollTo(index, anchor: .center)
+                    }
                 }
                 destination = nil
             }
@@ -723,11 +736,37 @@ struct KaraokePage: View {
     @ViewBuilder
     private var linesSection: some View {
         if let document = model.karaokeDocument {
+            let reviewFlags = model.karaokeTimingReview.karaokeFlags(for: document.lines)
+            let flagByLine = Dictionary(uniqueKeysWithValues: reviewFlags.map { ($0.id, $0) })
+            let retryableFailed = model.karaokeTimingReview.retryableKaraokeIndices(in: document)
+            let firstTimingWarningIndex = model.karaokeWarnings.firstIndex(where: Self.isTimingWarning)
+
             VStack(alignment: .leading, spacing: Space.sm) {
                 linesHeader(document)
 
-                ForEach(model.karaokeWarnings, id: \.self) { warning in
-                    warningRow(warning)
+                if !reviewFlags.isEmpty {
+                    KaraokeSuspectJumpBar(
+                        flags: reviewFlags,
+                        selectedID: model.karaokeSelectedLineIndex,
+                        onPrevious: { model.jumpToSuspectKaraokeLine(by: -1) },
+                        onNext: { model.jumpToSuspectKaraokeLine(by: 1) },
+                        onMarkReviewed: { model.markKaraokeLineReviewed($0) }
+                    )
+                }
+
+                ForEach(Array(model.karaokeWarnings.enumerated()), id: \.element) { offset, warning in
+                    warningRow(
+                        warning,
+                        retryFailedCount: (offset == firstTimingWarningIndex) ? retryableFailed.count : 0
+                    )
+                }
+
+                if firstTimingWarningIndex == nil, !retryableFailed.isEmpty {
+                    let count = retryableFailed.count
+                    warningRow(
+                        "\(count) \(count == 1 ? "line was" : "lines were") flagged for timing review in the last run.",
+                        retryFailedCount: count
+                    )
                 }
 
                 excludedLines(document)
@@ -746,9 +785,14 @@ struct KaraokePage: View {
                             canFitToVocals: canFit,
                             isTimingLocked: linkState?.isTimingLocked == true,
                             isBusy: model.karaokeIsAligning || model.subReviewTools.activity != nil,
+                            reviewFlag: flagByLine[line.index],
+                            retryAvailability: model.karaokeRetryAvailability(for: [line.text], episode: model.karaokeJobUID),
                             focus: $focusedField,
                             onSelect: { model.selectKaraokeLine(line.index) },
                             onPreview: { model.previewKaraokeLine(line.index) },
+                            onRetry: { override in
+                                model.retryKaraokeLines([line.index], override: override, undoManager: undoManager)
+                            },
                             onFitToVocals: { model.fitKaraokeLineToVocals(line.index, undoManager: undoManager) },
                             onCommitTranslation: { model.updateKaraokeLineTranslation(line.index, text: $0, undoManager: undoManager) },
                             onCommitStart: { model.updateKaraokeLineTiming(line.index, startMs: $0, undoManager: undoManager) },
@@ -830,8 +874,18 @@ struct KaraokePage: View {
         return readiness.aligner.isReady ? [] : readiness.availableAlternativeAligners
     }
 
-    private func warningRow(_ warning: String) -> some View {
+    private static func isTimingWarning(_ warning: String) -> Bool {
+        warning.contains("kept its earlier timing.")
+            || warning.contains("uses estimated timing.")
+            || warning.contains("was rejected as a weak alignment")
+            || warning.contains("line was not timed")
+            || warning.contains("lines were not timed")
+            || warning.contains("flagged for timing review")
+    }
+
+    private func warningRow(_ warning: String, retryFailedCount: Int = 0) -> some View {
         let alternatives = warning.contains("Missing Karaoke Pipeline requirement") ? offeredAlternativeAligners : []
+        let hasActions = !alternatives.isEmpty || retryFailedCount > 0
         return HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(Surface.warning)
@@ -840,6 +894,16 @@ struct KaraokePage: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if retryFailedCount > 0 {
+                Button("Retry Failed Lines", systemImage: "arrow.clockwise") {
+                    model.retryFailedKaraokeLines(undoManager: undoManager)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
+                .help("Re-run syllable alignment for the \(retryFailedCount) failed or suspect \(retryFailedCount == 1 ? "line" : "lines") from the last run (undo with ⌘Z)")
+            }
             ForEach(alternatives) { alt in
                 Button("Switch to \(alt.title)") {
                     model.switchKaraokeAligner(to: alt, undoManager: undoManager)
@@ -853,7 +917,7 @@ struct KaraokePage: View {
         .padding(.horizontal, Space.md)
         .padding(.vertical, Space.sm)
         .background(Surface.warningFill, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .accessibilityElement(children: alternatives.isEmpty ? .combine : .contain)
+        .accessibilityElement(children: hasActions ? .contain : .combine)
         .accessibilityLabel("Warning: \(warning)")
     }
 
@@ -1356,9 +1420,12 @@ private struct KaraokeLineRow: View {
     let canFitToVocals: Bool
     let isTimingLocked: Bool
     let isBusy: Bool
+    let reviewFlag: KaraokeTimingReviewFlag<Int>?
+    let retryAvailability: KaraokeTimingRetryAvailability
     let focus: FocusState<KaraokeField?>.Binding
     let onSelect: () -> Void
     let onPreview: () -> Void
+    let onRetry: (KaraokeTimingRetryOverride) -> Void
     let onFitToVocals: () -> Void
     let onCommitTranslation: (String) -> Void
     let onCommitStart: (Int) -> Void
@@ -1453,7 +1520,35 @@ private struct KaraokeLineRow: View {
                     .foregroundStyle(.secondary)
                     .help("How closely the transcript anchor matched this lyric line")
             }
+            if let flag = reviewFlag {
+                if flag.isOverlapping {
+                    StatusBadge(title: "Overlap", symbol: "rectangle.on.rectangle.angled", tone: .warning)
+                        .help("Overlaps another line in this song")
+                }
+                if let diag = flag.diagnostic, diag.isSuspect {
+                    StatusBadge(title: "Suspect", symbol: "exclamationmark.circle.fill", tone: .warning)
+                        .help(diag.detail)
+                }
+            }
             Spacer(minLength: Space.sm)
+            Menu {
+                KaraokeRetryTimingMenuItems(
+                    availability: retryAvailability,
+                    retryLabel: "Retry Line",
+                    isDisabled: isTimingLocked || isBusy,
+                    onRetry: onRetry
+                )
+            } label: {
+                Label("Retry Timing", systemImage: "arrow.clockwise")
+                    .font(.caption.weight(.medium))
+            }
+            .menuStyle(.borderlessButton)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(isTimingLocked || isBusy)
+            .help(isTimingLocked
+                ? "Timing is locked for this line in Sub Review"
+                : "Retry Timing: re-align this line with the active aligner, alternate aligner, isolated vocals, or raw mix")
             Button(action: onPreview) {
                 Label("Preview", systemImage: "play.fill")
                     .font(.caption.weight(.medium))

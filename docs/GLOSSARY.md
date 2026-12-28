@@ -213,6 +213,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Split Cue at Playhead | Start a new cue at the frame that the video shows | Cut Here |
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
+| Retry Timing | Compact per-line menu on Karaoke lines and Sub Review cues: **Retry Line**, **Retry with MMS 300M Karaoke** / **Retry with Qwen3 ForcedAligner**, and **Retry on Isolated Vocals** / **Retry on Raw Mix** without changing saved global Karaoke Pipeline settings | Re-Align, Override Timing |
+| Retry Failed Lines | One-click action on the Karaoke timing warning banner that re-runs syllable alignment only for lines that failed or were flagged suspect in the last run | Retry All Errors |
+| Suspect Lines | Compact jump bar (**Previous**, **Next Suspect**, **Mark Reviewed**) in Karaoke **Lines** and Sub Review for line-level **Overlap** and **Suspect** flags (failed alignment, low confidence, collapsed syllables, or a single low-confidence outlier word) | Bad Lines, Confidence Highlights |
 | Space Syllables Evenly | Give every syllable of the line the same time | Distribute |
 | Tap Timing | Play a karaoke line and hold Space while each syllable is sung. A short tap lasts until the next one. **Finish Take** keeps all of it in one `⌘Z` step, and **Cancel** leaves the line as it was | Live Record, Recording Mode |
 | Take | What was tapped in one go, for one line | Recording, Pass |

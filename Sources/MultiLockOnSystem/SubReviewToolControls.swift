@@ -23,7 +23,7 @@ struct LineSoundPanels: View {
     }
 }
 
-/// The tools of the line in view, beside its tags. A sung line also has **Auto-Time Syllables**.
+/// The tools of the line in view, beside its tags. A sung line also has **Auto-Time Syllables** and **Retry Timing**.
 struct LineToolButtons: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
@@ -32,6 +32,7 @@ struct LineToolButtons: View {
     var body: some View {
         if cue.song.isKaraoke || !cue.karaokeRaw.isEmpty {
             let isLocked = cue.cueLocks.isTimingLocked
+            let isBusy = model.subReviewTools.activity != nil
             // Then the line shows and exports without karaoke, until its syllables are timed again.
             let isOutdated = cue.karaoke.map { !$0.fits(cue.editedText) } ?? false
             Button { model.autoTimeSyllables(of: [cue.uid], undoManager: undoManager) } label: {
@@ -39,10 +40,28 @@ struct LineToolButtons: View {
                     .foregroundStyle(isOutdated ? AnyShapeStyle(Surface.warning) : AnyShapeStyle(.primary))
             }
             .labelStyle(.iconOnly)
-            .disabled(isLocked || model.subReviewTools.activity != nil)
+            .disabled(isLocked || isBusy)
             .help(isLocked ? "Unlock the timing to time the syllables"
                 : isOutdated ? "The text changed after its syllables were timed. Click to time them again (undo with ⌘Z)"
                 : "Auto-Time Syllables: find when each one is sung, with a model on this Mac (undo with ⌘Z)")
+
+            Menu("Retry Timing", systemImage: "arrow.clockwise") {
+                KaraokeRetryTimingMenuItems(
+                    availability: model.karaokeRetryAvailability(for: [cue.editedText], episode: cue.jobUID),
+                    retryLabel: "Retry Line",
+                    isDisabled: isLocked || isBusy
+                ) { override in
+                    model.retrySyllables(of: [cue.uid], override: override, undoManager: undoManager)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(isLocked || isBusy)
+            .help(isLocked
+                ? "Unlock the timing to retry syllable alignment"
+                : "Retry Timing: re-align this cue with the active aligner, alternate aligner, isolated vocals, or raw mix")
         }
         LineToolsMenu(lines: [cue.uid], cue: cue)
     }
@@ -93,6 +112,18 @@ struct LineToolItems: View {
             Button("Auto-Time Syllables", systemImage: "metronome") { model.autoTimeSyllables(of: lines, undoManager: undoManager) }
                 .disabled(tools.activity != nil)
                 .help("Find when each syllable is sung, with a model on this Mac")
+            Menu("Retry Timing", systemImage: "arrow.clockwise") {
+                let texts = cue.map { [$0.editedText] } ?? lines.compactMap { model.fetchCue(uid: $0)?.editedText }
+                let allLocked = cue.map(\.cueLocks.isTimingLocked) ?? lines.allSatisfy { model.fetchCue(uid: $0)?.cueLocks.isTimingLocked == true }
+                KaraokeRetryTimingMenuItems(
+                    availability: model.karaokeRetryAvailability(for: texts, episode: cue?.jobUID ?? tools.episode),
+                    retryLabel: lines.count > 1 ? "Retry Selected Lines" : "Retry Line",
+                    isDisabled: allLocked || tools.activity != nil
+                ) { override in
+                    model.retrySyllables(of: lines, override: override, undoManager: undoManager)
+                }
+            }
+            .disabled(tools.activity != nil)
             Button("Space Syllables Evenly", systemImage: "equal") { model.spaceSyllablesEvenly(in: lines, undoManager: undoManager) }
                 .help("Give every syllable the same time")
             styleMenu
@@ -245,7 +276,10 @@ struct SubReviewToolSheets: ViewModifier {
         content
             .task(id: jobUID) {
                 tools.episode = jobUID
-                if let jobUID { await model.loadSceneCuts(of: jobUID) }
+                if let jobUID {
+                    await model.loadSceneCuts(of: jobUID)
+                    await model.refreshEpisodeDryStemAvailability(for: jobUID)
+                }
             }
             .onChange(of: tools.note) { if let note = tools.note { showNote(note.text) } }
             // The steps belong to the page, so ⌘Z works after the sheet is closed.
