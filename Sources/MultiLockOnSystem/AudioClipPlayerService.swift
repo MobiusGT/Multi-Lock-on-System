@@ -49,8 +49,8 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         audioOwnership?.claim(self)
         lastError = nil
 
-        let safeStart = max(0, startMs)
-        let safeEnd = max(safeStart + 250, endMs)
+        let safeStart = min(max(0, startMs), Self.latestMs)
+        let safeEnd = min(max(safeStart + 250, endMs), safeStart + Self.longestPreviewMs)
 
         // Fast path: slice PCM bytes directly from cached 16 kHz mono WAV on disk (zero process overhead).
         if let wavURL = stage15AudioWavURL,
@@ -70,15 +70,13 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
             playingCueUID = cueUID
             isPlaying = true
             extractionTask = Task { [weak self] in
-                let data = await Task.detached(priority: .userInitiated) {
-                    Self.extractSnippetWithFFmpeg(
-                        ffmpegPath: ffmpegPath,
-                        videoPath: videoPath,
-                        audioTrackIndex: audioTrackIndex,
-                        startMs: safeStart,
-                        endMs: safeEnd
-                    )
-                }.value
+                let data = await Self.snippet(
+                    ffmpegPath: ffmpegPath,
+                    videoPath: videoPath,
+                    audioTrackIndex: audioTrackIndex,
+                    startMs: safeStart,
+                    endMs: safeEnd
+                )
                 guard let self, !Task.isCancelled else { return }
                 if let data {
                     self.playWaveData(data, cueUID: cueUID)
@@ -132,53 +130,63 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
 
     // MARK: - Pure PCM WAV Slicing & FFmpeg Fallback
 
-    /// Slices `[startMs, endMs]` out of a standard PCM RIFF/WAVE file into a standalone in-memory WAV buffer.
+    /// 21v (S-187): far beyond any video, and small enough that no sum of times overflows.
+    nonisolated static let latestMs = 1_000 * 3_600_000
+    /// A clip is in memory as a whole, so its length has a limit: 10 MB for a line, 58 MB for the sound of a song.
+    nonisolated static let longestPreviewMs = 5 * 60_000
+    nonisolated static let longestSnippetMs = 30 * 60_000
+
+    /// Cuts `[startMs, endMs]` out of the cached 16 kHz mono PCM16 WAV of an episode. Only that part is read from the disk.
+    /// Any other or damaged file returns nil, and FFmpeg reads the video instead.
     nonisolated static func slicePCM16Wave(at url: URL, startMs: Int, endMs: Int) -> Data? {
-        guard let raw = try? Data(contentsOf: url, options: .mappedIfSafe),
-              raw.count > 44
+        guard startMs >= 0, startMs <= latestMs, endMs > startMs, endMs - startMs <= longestSnippetMs,
+              let handle = try? FileHandle(forReadingFrom: url)
         else { return nil }
-
-        guard raw.prefix(4) == Data("RIFF".utf8),
-              raw.subdata(in: 8..<12) == Data("WAVE".utf8)
-        else { return nil }
-
-        // Parse fmt and data chunks safely (handles extended headers cleanly).
-        var offset = 12
-        var channels: UInt16 = 1
-        var sampleRate: UInt32 = 16_000
-        var bitsPerSample: UInt16 = 16
-        var dataRange: Range<Int>? = nil
-
-        while offset + 8 <= raw.count {
-            let chunkID = String(data: raw.subdata(in: offset..<(offset + 4)), encoding: .ascii) ?? ""
-            let chunkSize = Int(readUInt32LE(raw, at: offset + 4))
-            let bodyStart = offset + 8
-            let bodyEnd = min(raw.count, bodyStart + chunkSize)
-
-            if chunkID == "fmt " && bodyEnd - bodyStart >= 16 {
-                channels = readUInt16LE(raw, at: bodyStart + 2)
-                sampleRate = readUInt32LE(raw, at: bodyStart + 4)
-                bitsPerSample = readUInt16LE(raw, at: bodyStart + 14)
-            } else if chunkID == "data" {
-                dataRange = bodyStart..<bodyEnd
-                break
-            }
-            offset = bodyStart + chunkSize + (chunkSize % 2)
+        defer { try? handle.close() }
+        func read(_ count: Int, at offset: Int) -> Data? {
+            guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
+                  let data = try? handle.read(upToCount: count), data.count == count else { return nil }
+            return data
         }
+        guard let size = try? handle.seekToEnd(), let fileSize = Int(exactly: size),
+              let riff = read(12, at: 0), riff.prefix(4) == Data("RIFF".utf8), riff.suffix(4) == Data("WAVE".utf8)
+        else { return nil }
+        let riffEnd = 8 + Int(readUInt32LE(riff, at: 4))
+        guard riffEnd <= fileSize else { return nil }
 
-        guard let range = dataRange, channels > 0, sampleRate > 0, bitsPerSample >= 8 else { return nil }
-        let blockAlign = Int(channels) * Int(bitsPerSample / 8)
-        guard blockAlign > 0 else { return nil }
+        var offset = 12
+        var hasFormat = false
+        while offset + 8 <= riffEnd, let head = read(8, at: offset) {
+            let chunkSize = Int(readUInt32LE(head, at: 4))
+            let body = offset + 8
+            // Every chunk has to be there in full, with the byte that fills up an odd one.
+            guard body + chunkSize + chunkSize % 2 <= riffEnd else { return nil }
+            if head.prefix(4) == Data("fmt ".utf8) {
+                guard !hasFormat, chunkSize >= 16, let format = read(16, at: body),
+                      readUInt16LE(format, at: 0) == 1, readUInt16LE(format, at: 2) == 1,
+                      readUInt32LE(format, at: 4) == 16_000, readUInt32LE(format, at: 8) == 32_000,
+                      readUInt16LE(format, at: 12) == 2, readUInt16LE(format, at: 14) == 16
+                else { return nil }
+                hasFormat = true
+            } else if head.prefix(4) == Data("data".utf8) {
+                guard hasFormat, chunkSize.isMultiple(of: 2) else { return nil }
+                let start = min(startMs * 16, chunkSize / 2), end = min(endMs * 16, chunkSize / 2)
+                guard end > start, let pcm = read((end - start) * 2, at: body + start * 2) else { return nil }
+                return buildWaveContainer(pcm: pcm, sampleRate: 16_000, channels: 1, bitsPerSample: 16)
+            }
+            offset = body + chunkSize + chunkSize % 2
+        }
+        return nil
+    }
 
-        let totalFrames = (range.upperBound - range.lowerBound) / blockAlign
-        let startFrame = min(totalFrames, max(0, Int((Double(startMs) / 1000.0) * Double(sampleRate))))
-        let endFrame = min(totalFrames, max(startFrame, Int((Double(endMs) / 1000.0) * Double(sampleRate))))
-        guard endFrame > startFrame else { return nil }
-
-        let pcmStart = range.lowerBound + startFrame * blockAlign
-        let pcmEnd = range.lowerBound + endFrame * blockAlign
-        let pcmSlice = raw.subdata(in: pcmStart..<pcmEnd)
-        return buildWaveContainer(pcm: pcmSlice, sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample)
+    /// Reads a part of a video. Cancelling the task ends FFmpeg at once.
+    nonisolated static func snippet(
+        ffmpegPath: String, videoPath: String, audioTrackIndex: Int, startMs: Int, endMs: Int
+    ) async -> Data? {
+        guard let request = SnippetRequest(videoPath: videoPath, track: audioTrackIndex, startMs: startMs, endMs: endMs) else { return nil }
+        return request.wave(try? await LocalProcessBox().run(
+            executable: ffmpegPath, arguments: request.arguments, timeout: SnippetRequest.timeout, stdoutLimit: request.byteLimit
+        ))
     }
 
     nonisolated static func extractSnippetWithFFmpeg(
@@ -188,42 +196,47 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         startMs: Int,
         endMs: Int
     ) -> Data? {
-        let startSec = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(startMs) / 1000.0)
-        let durSec = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), max(0.25, Double(endMs - startMs) / 1000.0))
+        guard let request = SnippetRequest(videoPath: videoPath, track: audioTrackIndex, startMs: startMs, endMs: endMs) else { return nil }
+        return request.wave(try? LocalProcessBox().runBlocking(
+            executable: ffmpegPath, arguments: request.arguments, timeout: SnippetRequest.timeout, stdoutLimit: request.byteLimit
+        ))
+    }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: ffmpegPath)
-        proc.arguments = [
-            "-hide_banner", "-loglevel", "error",
-            "-ss", startSec,
-            "-t", durSec,
-            "-nostdin", "-protocol_whitelist", "file,pipe",
-            "-i", videoPath,
-            "-map", "0:a:\(max(0, audioTrackIndex))",
-            "-vn", "-sn", "-dn",
-            "-ac", "1", "-ar", "16000",
-            // FFmpeg can't go back in a pipe to write the length into a WAV header, so it only sends samples.
-            "-f", "s16le", "-c:a", "pcm_s16le",
-            "pipe:1",
-        ]
-        let outPipe = Pipe()
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = outPipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return nil
+    private nonisolated struct SnippetRequest {
+        static let timeout: TimeInterval = 300
+        let arguments: [String]
+        /// With a second of room for a decoder that sends a whole packet more.
+        let byteLimit: Int
+
+        init?(videoPath: String, track: Int, startMs: Int, endMs: Int) {
+            guard startMs >= 0, startMs <= latestMs, endMs >= startMs, endMs - startMs <= longestSnippetMs else { return nil }
+            let durationMs = max(250, endMs - startMs)
+            func seconds(_ ms: Int) -> String { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1_000) }
+            byteLimit = (durationMs + 1_000) * 32
+            arguments = [
+                "-hide_banner", "-loglevel", "error",
+                "-ss", seconds(startMs),
+                "-t", seconds(durationMs),
+                "-nostdin", "-protocol_whitelist", "file,pipe",
+                "-i", videoPath,
+                "-map", "0:a:\(max(0, track))",
+                "-vn", "-sn", "-dn",
+                "-ac", "1", "-ar", "16000",
+                // FFmpeg can't go back in a pipe to write the length into a WAV header, so it only sends samples.
+                "-f", "s16le", "-c:a", "pcm_s16le",
+                "pipe:1",
+            ]
         }
-        let pcm = outPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0, !pcm.isEmpty else { return nil }
-        return buildWaveContainer(pcm: pcm, sampleRate: 16_000, channels: 1, bitsPerSample: 16)
+
+        func wave(_ output: LocalProcessBox.Output?) -> Data? {
+            guard let output, output.status == 0, !output.stdout.isEmpty, output.stdout.count.isMultiple(of: 2) else { return nil }
+            return buildWaveContainer(pcm: output.stdout, sampleRate: 16_000, channels: 1, bitsPerSample: 16)
+        }
     }
 
     nonisolated static func synthesizeQuietPreviewTone(durationMs: Int) -> Data? {
         let sampleRate: UInt32 = 16_000
-        let frameCount = max(1600, Int(Double(durationMs) / 1000.0 * Double(sampleRate)))
+        let frameCount = max(1600, min(max(0, durationMs), longestSnippetMs) * 16)
         let pcm = Data(count: frameCount * 2) // 16-bit silent PCM buffer
         return buildWaveContainer(pcm: pcm, sampleRate: sampleRate, channels: 1, bitsPerSample: 16)
     }
@@ -233,13 +246,21 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         sampleRate: UInt32,
         channels: UInt16,
         bitsPerSample: UInt16
-    ) -> Data {
-        let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
-        let blockAlign = channels * (bitsPerSample / 8)
-        let dataSize = UInt32(pcm.count)
-        let riffSize = UInt32(36) + dataSize
+    ) -> Data? {
+        waveHeader(byteCount: pcm.count, sampleRate: sampleRate, channels: channels, bitsPerSample: bitsPerSample).map { $0 + pcm }
+    }
 
-        var header = Data(capacity: 44 + pcm.count)
+    /// Nil for a sound that a WAV cannot hold: its header has 32 bits for a length.
+    nonisolated static func waveHeader(byteCount: Int, sampleRate: UInt32, channels: UInt16, bitsPerSample: UInt16) -> Data? {
+        let (blockAlign, tooWide) = channels.multipliedReportingOverflow(by: bitsPerSample / 8)
+        let (byteRate, tooFast) = sampleRate.multipliedReportingOverflow(by: UInt32(blockAlign))
+        guard !tooWide, !tooFast, blockAlign > 0, sampleRate > 0, bitsPerSample.isMultiple(of: 8),
+              let dataSize = UInt32(exactly: byteCount), byteCount.isMultiple(of: Int(blockAlign))
+        else { return nil }
+        let (riffSize, tooLong) = dataSize.addingReportingOverflow(36)
+        guard !tooLong else { return nil }
+
+        var header = Data(capacity: 44)
         header.append(contentsOf: "RIFF".utf8)
         header.append(littleEndian: riffSize)
         header.append(contentsOf: "WAVE".utf8)
@@ -253,7 +274,6 @@ final class AudioClipPlayerService: NSObject, AVAudioPlayerDelegate, AudioTransp
         header.append(littleEndian: bitsPerSample)
         header.append(contentsOf: "data".utf8)
         header.append(littleEndian: dataSize)
-        header.append(pcm)
         return header
     }
 

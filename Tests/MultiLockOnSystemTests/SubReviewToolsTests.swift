@@ -270,6 +270,8 @@ struct SubReviewToolsTests {
         model.autoTimeSyllables(of: [bench.cues[0].uid], launchOverride: try bench.worker(before: "time.sleep(30)"), undoManager: bench.undo)
         #expect(bench.tools.activity != nil)
         bench.tools.stop()
+        #expect(bench.tools.activity != nil, "The work stays the active one until its last results are kept")
+        await bench.tools.finish()
         #expect(bench.tools.activity == nil && bench.tools.failure == nil && !bench.undo.canUndo && bench.cues[0].karaokeRaw.isEmpty)
     }
 

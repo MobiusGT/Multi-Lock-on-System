@@ -371,6 +371,18 @@ private final class HostedRow<Content: View>: ReusedRow {
     /// it does not use them. A row never lies under anything but the edge of the list.
     private final class Host: NSHostingView<Line> {
         override var safeAreaInsets: NSEdgeInsets { NSEdgeInsetsZero }
+
+        // 21v (S-187): rows that pass under the pointer look up no help, cursor or hover. The list makes up for it when it rests.
+        private var restsHover: Bool { (superview as? ReusedRows)?.isLiveScrolling == true }
+
+        override func updateTrackingAreas() {
+            guard let rows = superview as? ReusedRows, rows.isLiveScrolling else { return super.updateTrackingAreas() }
+            rows.updateTrackingLater(of: self)
+        }
+
+        override func mouseEntered(with event: NSEvent) { if !restsHover { super.mouseEntered(with: event) } }
+        override func mouseMoved(with event: NSEvent) { if !restsHover { super.mouseMoved(with: event) } }
+        override func cursorUpdate(with event: NSEvent) { if !restsHover { super.cursorUpdate(with: event) } }
     }
 
     private(set) var line: any ReusedLine
@@ -469,8 +481,17 @@ final class ReusedRows: NSView {
     private var isScrollingUp = false
     private var lastScroll = ContinuousClock.now
     private var preparing: Task<Void, Never>?
-    private var observer: (any NSObjectProtocol)?
+    private var observers: [any NSObjectProtocol] = []
     private let owner = UUID()
+
+    /// 21v (S-187): someone scrolls with a trackpad or a wheel right now, or did so a moment ago. Jumps and drags don't count.
+    private(set) var isLiveScrolling = false
+    /// AppKit announced the end of this scrolling. A wheel with notches only reports its single steps.
+    private var hasLiveEnd = false
+    private var resting: Task<Void, Never>?
+    private let waiting = NSHashTable<NSView>.weakObjects()
+    /// How long the list rests before the row under the pointer gets its hover back.
+    nonisolated static let hoverDelay = Duration.milliseconds(150)
 
     /// How many rows were built since the list opened. The rest of the time it uses them again.
     private(set) var builtCount = 0
@@ -495,10 +516,16 @@ final class ReusedRows: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard observer == nil, let clip else { return }
-        observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scrolled() }
+        guard observers.isEmpty, let clip, let scrollView = enclosingScrollView else { return }
+        func observe(_ name: Notification.Name, _ object: NSView, _ action: @escaping @MainActor (ReusedRows) -> Void) {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self) } }
+            })
         }
+        observe(NSView.boundsDidChangeNotification, clip) { $0.scrolled() }
+        observe(NSScrollView.willStartLiveScrollNotification, scrollView) { $0.liveScrollStarted(hasEnd: true) }
+        observe(NSScrollView.didLiveScrollNotification, scrollView) { if !$0.hasLiveEnd { $0.liveScrollStarted(hasEnd: false) } }
+        observe(NSScrollView.didEndLiveScrollNotification, scrollView) { $0.restoreHoverLater() }
     }
 
     override func removeFromSuperview() {
@@ -514,14 +541,74 @@ final class ReusedRows: NSView {
     private func close() {
         preparing?.cancel()
         preparing = nil
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        restoreHover()
         if let probe { GridProbes.shared.remove(kind: .probe, name: probe, owner: owner) }
     }
 
     /// Rows are used again in any order, and VoiceOver reads them from the top.
     override func accessibilityChildren() -> [Any]? {
         NSAccessibility.unignoredChildren(from: subviews.sorted { $0.frame.minY < $1.frame.minY })
+    }
+
+    // MARK: Hover while scrolling
+
+    private func liveScrollStarted(hasEnd: Bool) {
+        (isLiveScrolling, hasLiveEnd) = (true, hasEnd)
+        if hasEnd {
+            resting?.cancel()
+            resting = nil
+        } else {
+            restoreHoverLater()
+        }
+    }
+
+    private func restoreHoverLater() {
+        hasLiveEnd = false
+        resting?.cancel()
+        resting = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.hoverDelay)) != nil else { return }
+            self?.restoreHover()
+        }
+    }
+
+    fileprivate func updateTrackingLater(of row: NSView) { waiting.add(row) }
+
+    /// Rows that still have the tracking areas from before the scrolling.
+    var waitingRowCount: Int { waiting.allObjects.count }
+
+    /// Brings help, cursors and hover up to date, also for the row that now lies under a pointer that did not move.
+    private func restoreHover() {
+        resting?.cancel()
+        resting = nil
+        guard isLiveScrolling else { return }
+        (isLiveScrolling, hasLiveEnd) = (false, false)
+        let rows = waiting.allObjects
+        waiting.removeAllObjects()
+        for row in rows where row.superview === self { row.updateTrackingAreas() }
+        guard let window, window.isVisible, let clip else { return }
+        window.resetCursorRects()
+        let pointer = window.mouseLocationOutsideOfEventStream
+        guard window.isKeyWindow, NSMouseInRect(clip.convert(pointer, from: nil), clip.bounds, clip.isFlipped),
+              let row = subviews.first(where: { $0.frame.contains(convert(pointer, from: nil)) }),
+              let event = NSEvent.mouseEvent(
+                  with: .mouseMoved, location: pointer, modifierFlags: NSEvent.modifierFlags, timestamp: ProcessInfo.processInfo.systemUptime,
+                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+              ) else { return }
+        row.mouseMoved(with: event)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { hitTest(point, for: window?.currentEvent?.type) }
+
+    /// While the list scrolls, only hovering ends at the list. A click, a drag or a menu always finds its row.
+    func hitTest(_ point: NSPoint, for event: NSEvent.EventType?) -> NSView? {
+        switch event {
+        case .mouseMoved, .mouseEntered, .cursorUpdate:
+            if isLiveScrolling { return frame.contains(point) ? self : nil }
+        default: break
+        }
+        return super.hitTest(point)
     }
 
     // MARK: The lines

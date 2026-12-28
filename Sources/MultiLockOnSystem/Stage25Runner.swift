@@ -45,6 +45,18 @@ struct Stage25RunRequest: Sendable {
     let mockBatchResponses: [String]?
 }
 
+extension Stage25RunRequest {
+    /// The lines that lack something this run was asked for. Romaji of the local rules can be empty, and that is its answer.
+    nonisolated func unanswered(in segments: [CachedEnrichedSTTSegment]) -> [WorkerStage25MissingLine] {
+        func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+        return segments.filter { segment in
+            !isBlank(segment.text)
+                && (engines.translatorEngine != .disabled && isBlank(segment.englishTranslation)
+                    || engines.romanizerEngine == .llm && isBlank(segment.romanized))
+        }.map { .init(id: $0.id.uuidString, cueID: $0.cueID, startMs: $0.startMs, text: $0.text) }
+    }
+}
+
 struct Stage25RunOutcome: Sendable {
     let segments: [CachedEnrichedSTTSegment]
     let batchesProcessed: Int
@@ -124,6 +136,7 @@ enum Stage25Runner {
         request: Stage25RunRequest,
         processBox: WorkerProcessBox,
         checkpoint: AppleBatchCheckpoint? = nil,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool = { true },
         onProgress: @escaping @Sendable (Stage25ProgressUpdate) -> Void
     ) async throws -> Stage25RunOutcome {
         guard !request.sttSegments.isEmpty else {
@@ -131,11 +144,14 @@ enum Stage25Runner {
         }
 
         let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        // 21v (S-187): the worker keeps its batches and its own result here, so an unfinished run never touches `enrich.json`,
+        // which the app reuses.
         let stage25Dir = cacheManager.stage25EnrichURL(for: request.jobUID).deletingLastPathComponent()
+            .appending(path: "run", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: stage25Dir, withIntermediateDirectories: true)
 
         if request.engines.translatorEngine == .appleFoundationModels {
-            return try await AppleFoundationModelsRunner(checkpoint: checkpoint).enrich(request, progress: onProgress)
+            return try await AppleFoundationModelsRunner(checkpoint: checkpoint).enrich(request, isCurrent: isCurrent, progress: onProgress)
         }
         guard let launch = request.launchConfiguration else { throw Stage25RunnerError.workerEnvironmentUnavailable }
 
@@ -241,14 +257,12 @@ enum Stage25Runner {
         }
 
         let paused = result.pausedRateLimited == true
+        var missing = result.missingLines ?? []
         if !paused {
             guard expected.isEmpty else { throw Stage25RunnerError.missingStage25Result }
-            try cacheManager.saveStage25Enrichment(
-                enriched,
-                fingerprint: request.stage25Fingerprint,
-                jobUID: request.jobUID,
-                tokenUsage: result.usage
-            )
+            let named = Set(missing.map(\.id))
+            missing += request.unanswered(in: enriched).filter { !named.contains($0.id) }
+            try await publish(enriched, missing: missing, for: request, tokenUsage: result.usage, isCurrent: isCurrent)
             onProgress(Stage25ProgressUpdate(fraction: 1.0, message: "Stage 2.5 complete (\(enriched.count) segments)"))
         }
 
@@ -262,7 +276,21 @@ enum Stage25Runner {
             quotaScope: result.quotaScope,
             usedCache: false,
             wasCancelled: false,
-            missingLines: result.missingLines ?? []
+            missingLines: missing
+        )
+    }
+
+    /// 21v (S-187): the cache of an episode only ever holds a result in which every line has its answer, from the run that is
+    /// still wanted.
+    nonisolated static func publish(
+        _ segments: [CachedEnrichedSTTSegment], missing: [WorkerStage25MissingLine], for request: Stage25RunRequest,
+        tokenUsage: StageTokenUsage? = nil, isCurrent: @MainActor @Sendable () -> Bool
+    ) async throws {
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
+        guard missing.isEmpty else { return }
+        try StageCacheManager(rootDirectory: request.cacheRootDirectory).saveStage25Enrichment(
+            segments, fingerprint: request.stage25Fingerprint, jobUID: request.jobUID, tokenUsage: tokenUsage
         )
     }
 }

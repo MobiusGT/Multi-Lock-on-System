@@ -70,6 +70,20 @@ public struct WorkerLaunchConfiguration: Equatable, Sendable {
         self.environmentOverrides = environmentOverrides
     }
 
+    package static let trustedRootsKey = "MLS_TRUSTED_ROOTS"
+
+    /// The folders from which the worker may read sound, cached voices and models and in which it may keep them. They travel in the
+    /// environment, never in the request, so nothing inside a request can widen them. Without them the worker trusts only the
+    /// temporary folder.
+    package mutating func trust(_ folders: [URL]) throws {
+        var paths: [String] = []
+        for folder in folders {
+            let path = folder.standardizedFileURL.path(percentEncoded: false)
+            if folder.isFileURL, path.count > 1, !paths.contains(path) { paths.append(path) }
+        }
+        environmentOverrides[Self.trustedRootsKey] = String(decoding: try JSONEncoder().encode(paths), as: UTF8.self)
+    }
+
     /// Start with transport overrides only, even if a caller reuses a previous launch.
     package mutating func clearEndpointCredentials() {
         environmentOverrides = environmentOverrides.filter { name, _ in

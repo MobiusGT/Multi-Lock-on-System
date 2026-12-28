@@ -492,6 +492,7 @@ extension AppModel {
         }
 
         let credentialRevision = engines.credentialRevision, transcriptCues = prepared.transcriptCues
+        let asked = Dictionary(fetchCues(for: jobUID).map { ($0.uid, CueSpeech($0)) }, uniquingKeysWith: { first, _ in first })
         extractionTask = Task { [weak self] in
             guard !Task.isCancelled, self?.extractionRunToken == token else { return }
             do {
@@ -499,6 +500,7 @@ extension AppModel {
                     try await Stage25Runner.run(
                         request: request,
                         processBox: processBox, checkpoint: checkpoint,
+                        isCurrent: { [weak self] in self?.extractionRunToken == token && self?.isExtracting == true },
                         onProgress: progressHandler
                     )
                 }
@@ -509,7 +511,7 @@ extension AppModel {
                     processBox.terminateTreeAndClear()
                 }
                 guard let self, self.extractionRunToken == token else { return }
-                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil, transcriptCues: transcriptCues)
+                self.finishStage25Extraction(jobUID: jobUID, outcome: outcome, error: nil, transcriptCues: transcriptCues, asked: asked)
             } catch is CancellationError {
                 guard let self, self.extractionRunToken == token else { return }
                 self.finishStage25Extraction(
@@ -540,7 +542,8 @@ extension AppModel {
         jobUID: UUID,
         outcome: Stage25RunOutcome?,
         error: Error?,
-        transcriptCues: [WorkerSubtitleCueSpan]? = nil
+        transcriptCues: [WorkerSubtitleCueSpan]? = nil,
+        asked: [UUID: CueSpeech]? = nil
     ) {
         extractionTask = nil
         extractionJobUID = nil
@@ -567,7 +570,7 @@ extension AppModel {
             } else if outcome.pausedRateLimited {
                 capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: false, failed: false, clearPendingPause: !isBatchRunning)
                 if !outcome.segments.isEmpty {
-                    applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues)
+                    applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues, asked: asked)
                 }
                 job.status = .pausedRateLimited
                 let savedMsg = "Paused after \(outcome.batchesProcessed) / \(outcome.totalBatches) enrichment batches (saved on disk). Resume whenever quota resets."
@@ -577,7 +580,7 @@ extension AppModel {
                 rateLimitPausedStage = .stage25Enrichment
             } else {
                 capturePipeline.finishStage(.stage25Enrichment, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
-                applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues)
+                applyStage25Enrichment(outcome.segments, to: job, transcriptCues: transcriptCues, asked: asked)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage25Enrichment)
                 job.staleStages = remainingStale
@@ -587,7 +590,7 @@ extension AppModel {
                 capturePipeline.missingLines[jobUID] = missing == 0 ? nil : outcome.missingLines
             }
         }
-        try? container.mainContext.save()
+        saveStage25Changes()
         cacheRevision &+= 1
         syncMenuState()
     }
@@ -645,10 +648,22 @@ extension AppModel {
         }
     }
 
+    /// What a cue knew about its speech when Stage 2.5 was asked.
+    struct CueSpeech: Equatable {
+        let original: String, romanized: String, english: String, honorifics: String
+
+        init(_ cue: SubtitleCue) {
+            (original, romanized, english, honorifics) = (cue.sttOriginal, cue.sttRomanized, cue.sttEnglish, cue.sttHonorificsJSON)
+        }
+    }
+
     /// Gives every `SubtitleCue` the enriched segments of its own speech, by the rules of `attachStage15`, and flags obvious
     /// OCR-vs-STT meaning divergences with `"STT Meaning Divergence"`. A verified cue gets them too and stays verified.
+    /// 21v (S-187): a field changes only when every segment of the cue has an answer for it. A cue without segments, one that a
+    /// paused run did not reach and one whose transcript changed since it was `asked` for keep what they have.
     func applyStage25Enrichment(
-        _ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, transcriptCues: [WorkerSubtitleCueSpan]? = nil
+        _ segments: [CachedEnrichedSTTSegment], to job: ExtractionJob, transcriptCues: [WorkerSubtitleCueSpan]? = nil,
+        asked: [UUID: CueSpeech]? = nil
     ) {
         let cues = fetchCues(for: job.uid)
         let mappings = job.mossSpeakerMappings
@@ -656,33 +671,62 @@ extension AppModel {
         let alignedByID = Stage15SubtitleWindowAligner.align(
             cues: transcriptCues ?? transcriptCueSpans(of: cues), enriched: segments, mediaDurationMs: durationMs
         )
+        let byID = Dictionary(segments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for cue in cues {
-            let aligned = alignedByID[cue.uid.uuidString] ?? AlignedSTTContext()
-            cue.sttOriginal = aligned.original
-            cue.sttRomanized = aligned.romanized
-            cue.sttEnglish = aligned.english
+            guard let aligned = alignedByID[cue.uid.uuidString], !aligned.matchedSegmentIDs.isEmpty else { continue }
+            if let asked, asked[cue.uid] != CueSpeech(cue) { continue }
+            let spoken = aligned.matchedSegmentIDs.compactMap { byID[$0] }.filter { !$0.text.allSatisfy(\.isWhitespace) }
+            func isAnswered(_ field: KeyPath<CachedEnrichedSTTSegment, String>) -> Bool {
+                !spoken.isEmpty && spoken.allSatisfy { !$0[keyPath: field].allSatisfy(\.isWhitespace) }
+            }
+
+            // Other words than before: what belonged to those is gone, as in `attachStage15`.
+            if !cue.sttOriginal.isEmpty, !aligned.original.isEmpty,
+               cue.sttOriginal.filter({ !$0.isWhitespace }) != aligned.original.filter({ !$0.isWhitespace }) {
+                (cue.sttRomanized, cue.sttEnglish, cue.sttHonorificsJSON) = ("", "", "")
+            }
+            if !aligned.original.isEmpty { cue.sttOriginal = aligned.original }
+            if isAnswered(\.romanized) { cue.sttRomanized = aligned.romanized }
+            if isAnswered(\.englishTranslation) {
+                if let evidence = CueHonorificEvidence(aligned)?.encoded() {
+                    cue.sttHonorificsJSON = evidence
+                } else if cue.sttEnglish != aligned.english {
+                    cue.sttHonorificsJSON = ""
+                }
+                cue.sttEnglish = aligned.english
+            }
             // The tag is always the one of this run, and the names that the user gave the speakers stay with them.
             // A line with locked text keeps its name, but never gets a new one.
             let name = MOSSSpeakerMappingEngine.mappedLabel(for: aligned.speakerLabel, mappings: mappings)
             cue.sttSpeakerLabel = cue.cueLocks.canMutateText || cue.sttSpeakerLabel == name ? name : aligned.speakerLabel
             cue.sttRawSpeakerTag = MOSSSpeakerMappingEngine.canonicalSource(for: aligned.speakerLabel) ?? ""
-            cue.sttPrimaryDialogueText = aligned.primaryDialogueText
-            cue.sttMossDialogueText = aligned.mossDialogueText
-            cue.sttReconciliationSource = aligned.reconciliationSource
-            cue.sttReconciliationNote = aligned.reconciliationNote
-            cue.sttHonorificsJSON = CueHonorificEvidence(aligned)?.encoded() ?? ""
+            if ![aligned.primaryDialogueText, aligned.mossDialogueText, aligned.reconciliationSource, aligned.reconciliationNote]
+                .allSatisfy(\.isEmpty) {
+                cue.sttPrimaryDialogueText = aligned.primaryDialogueText
+                cue.sttMossDialogueText = aligned.mossDialogueText
+                cue.sttReconciliationSource = aligned.reconciliationSource
+                cue.sttReconciliationNote = aligned.reconciliationNote
+            }
 
             let ocrText = cue.editedText.isEmpty ? (cue.engineBText.isEmpty ? cue.engineAText : cue.engineBText) : cue.editedText
             let diverged = !cue.isNoise && STTTimestampAligner.detectMeaningDivergence(
                 ocrEnglish: ocrText,
-                sttEnglish: aligned.english
+                sttEnglish: cue.sttEnglish
             )
             var reasons = cue.flagReasons.filter { $0 != "STT Meaning Divergence" }
             if diverged { reasons.append("STT Meaning Divergence") }
             cue.flagReasonsRaw = reasons.joined(separator: "|")
         }
         job.flaggedCount = cues.filter(\.isFlagged).count
-        try? container.mainContext.save()
+        saveStage25Changes()
+    }
+
+    private func saveStage25Changes() {
+        do {
+            try container.mainContext.save()
+        } catch {
+            extractionErrorMessage = "Couldn’t save the transcript of Stage 2.5: \(error.localizedDescription)"
+        }
     }
 
     /// Resolves optional 2nd-pass MOSS Remote LAN server URL/token and single-shot LLM tie-breaker provider

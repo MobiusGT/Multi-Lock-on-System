@@ -142,7 +142,13 @@ def test_every_translation_stage_uses_the_smaller_batch(monkeypatch: pytest.Monk
         run_generate_ai_draft({"engine": "localLLM", "model": model, "cues": _cues(60)})
 
     assert batches(enrich, enriched) == [2, 4]
-    assert batches(draft) == [2, 4]
+
+    def drafted(prompt: str) -> str:
+        # 21v: a row without English or Romaji is asked for again, so this answer has both.
+        rows = json.loads(_translation(prompt))["cues"]
+        return json.dumps({"cues": [{"id": row["id"], "englishText": row["translatedText"], "romajiText": "iku zo"} for row in rows]})
+
+    assert batches(draft, drafted) == [2, 4]
 
     def qa(experimental: bool) -> int:
         configure_mlx_memory_policy(experimental_ram=experimental)

@@ -30,17 +30,37 @@ final class ForeignReferenceUIState {
     var fillErrorMessage: String? = nil
 
     @ObservationIgnored var parseTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored var fillTask: Task<Void, Never>? = nil
-    @ObservationIgnored var fillProcessBox: WorkerProcessBox? = nil
+    /// 21v (S-187): the one fill that may still write. A run that was stopped or replaced finds another number here.
+    @ObservationIgnored private(set) var fillRunID: UUID? = nil
+    @ObservationIgnored private var fillTask: Task<Bool, Never>? = nil
+    @ObservationIgnored private var fillProcessBox: WorkerProcessBox? = nil
+
+    func beginFill(_ id: UUID, cue: UUID, box: WorkerProcessBox?) {
+        cancelFill()
+        (fillRunID, fillingCueUID, fillProcessBox) = (id, cue, box)
+    }
+
+    func setFillTask(_ task: Task<Bool, Never>, id: UUID) {
+        if fillRunID == id { fillTask = task } else { task.cancel() }
+    }
+
+    /// Without an `id` it stops whichever fill runs.
+    func cancelFill(_ id: UUID? = nil) {
+        guard let current = fillRunID, id.map({ $0 == current }) ?? true else { return }
+        fillTask?.cancel()
+        fillProcessBox?.terminateTreeAndClear()
+        endFill(current)
+    }
+
+    func endFill(_ id: UUID) {
+        guard fillRunID == id else { return }
+        (fillRunID, fillTask, fillProcessBox, fillingCueUID) = (nil, nil, nil, nil)
+    }
 
     func cancelAll() {
         for task in parseTasks.values { task.cancel() }
         parseTasks.removeAll()
-        fillTask?.cancel()
-        fillTask = nil
-        fillProcessBox?.terminateTreeAndClear()
-        fillProcessBox = nil
-        fillingCueUID = nil
+        cancelFill()
     }
 
     func clear(jobUID: UUID) {
@@ -999,11 +1019,10 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) -> Task<Bool, Never> {
         let state = capturePipeline.foreignReference
-        state.fillTask?.cancel()
-        state.fillProcessBox?.terminateTreeAndClear()
+        state.cancelFill()
         state.fillErrorMessage = nil
 
-        guard let cue = fetchCue(uid: cueUID) else {
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: cueUID) else {
             return Task { false }
         }
         guard cue.cueLocks.canMutateText else {
@@ -1019,6 +1038,8 @@ extension AppModel {
 
         let jobUID = cue.jobUID
         let cueIndex = cue.index
+        let original = (text: cue.editedText, second: cue.secondaryText, foreign: cue.foreignReferenceText, isApproved: cue.userApprovedText)
+        let id = UUID()
         let job = fetchJob(uid: jobUID)
         let preset = job.flatMap { resolvedPreset(for: $0) }
         let sourceCue = RelaySourceCue(
@@ -1071,9 +1092,9 @@ extension AppModel {
             jobUID: jobUID,
             step: "Translating line #\(cueIndex)…"
         ) { [weak self] in
-            self?.capturePipeline.foreignReference.fillTask?.cancel()
-            self?.capturePipeline.foreignReference.fillProcessBox?.terminateTreeAndClear()
+            self?.capturePipeline.foreignReference.cancelFill(id)
         }
+        var processBox: WorkerProcessBox?
 
         if let providerOverride {
             resolvedProvider = providerOverride
@@ -1081,7 +1102,7 @@ extension AppModel {
             do {
                 let (target, launch) = try textEngineLaunch(override: launchOverride, mocked: mockResponses != nil)
                 let box = run.workerBox()
-                state.fillProcessBox = box
+                processBox = box
                 resolvedProvider = MLSWorkerSubtitleTranslationProvider(
                     target: target,
                     launch: launch,
@@ -1099,18 +1120,16 @@ extension AppModel {
             }
         }
 
-        state.fillingCueUID = cueUID
+        state.beginFill(id, cue: cueUID, box: processBox)
         let task = Task<Bool, Never> { @MainActor [weak self] in
-            guard let self else {
-                run.finish()
-                return false
-            }
             defer {
-                if state.fillingCueUID == cueUID {
-                    state.fillingCueUID = nil
-                }
-                state.fillTask = nil
-                state.fillProcessBox = nil
+                run.finish()
+                state.endFill(id)
+            }
+            guard let self else { return false }
+            @MainActor func isCurrent() -> Bool {
+                guard !Task.isCancelled else { return false }
+                return state.fillRunID == id
             }
             do {
                 let result = try await SubtitleRelayTranslationEngine.translate(
@@ -1124,7 +1143,7 @@ extension AppModel {
                         )
                     }
                 }
-                try Task.checkCancellation()
+                guard isCurrent() else { throw CancellationError() }
                 guard let translated = result.items.first?.translatedText
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                     !translated.isEmpty
@@ -1136,15 +1155,19 @@ extension AppModel {
                     return false
                 }
 
-                // Re-check live cue and lock state after await (actor reentrancy safety).
-                guard let liveCue = self.fetchCue(uid: cueUID) else {
-                    run.finish()
+                // Re-check live cue and lock state after await (actor reentrancy safety). What is still being typed counts too.
+                guard self.flushPendingCueEdits(), isCurrent(), let liveCue = self.fetchCue(uid: cueUID), liveCue.jobUID == jobUID else {
                     return false
                 }
                 guard liveCue.cueLocks.canMutateText else {
                     self.lastBatchSkippedLockedCount = 1
-                    run.finish()
                     self.reportTool("Line text is locked", on: [cueUID])
+                    return false
+                }
+                guard liveCue.editedText == original.text, liveCue.secondaryText == original.second,
+                      liveCue.foreignReferenceText == original.foreign, liveCue.userApprovedText == original.isApproved
+                else {
+                    self.reportTool("Line changed during the translation, so it stayed as it is", on: [cueUID])
                     return false
                 }
 
@@ -1159,23 +1182,20 @@ extension AppModel {
                     target.removeForeignOCRCoverageFlags()
                 }.changed
 
-                run.finish()
                 if changed > 0 {
                     self.reportTool("Filled line #\(liveCue.index) from foreign sub (⌘Z to undo)", on: [cueUID])
                     return true
                 }
                 return false
-            } catch is CancellationError {
-                run.finish()
-                return false
             } catch {
+                guard isCurrent(), !(error is CancellationError) else { return false }
                 run.fail(error)
                 state.fillErrorMessage = error.localizedDescription
                 self.reportTool(error.localizedDescription, on: [cueUID])
                 return false
             }
         }
-        state.fillTask = Task { _ = await task.value }
+        state.setFillTask(task, id: id)
         return task
     }
 }

@@ -872,6 +872,7 @@ def main():
         if not os.path.ismount("/Volumes/" + volume):
             raise SystemExit(f"Missing volume {volume}")
     os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["MLOS_MODELS_DIR"] = str(MODELS)
     with (ROOT / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         specs = dict(enumerate(read(ROOT / "songs.json"), 1))

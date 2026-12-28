@@ -936,9 +936,13 @@ def run_stage25_enrich(
                 )
             apply(batch, rows)
 
-        checkpoint_store.write_manifest(status="completed", completed_batches=list(range(total_batches)))
         honorific_fields = _honorific_fields()
-        atomic_write_json(output_dir / "enrich.json", segments)
+        if unanswered:
+            # 21v (S-187): `enrich.json` is the whole episode or nothing. The batches keep the answers for the next run.
+            checkpoint_store.write_manifest(status="in_progress")
+        else:
+            checkpoint_store.write_manifest(status="completed", completed_batches=list(range(total_batches)))
+            atomic_write_json(output_dir / "enrich.json", segments)
     finally:
         local_models.clear()
         del local_models

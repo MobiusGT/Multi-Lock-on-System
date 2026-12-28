@@ -184,6 +184,8 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
                 if (not isinstance(line, dict) or not isinstance(line.get("id"), str)
                         or not line["id"] or line["id"] in ids):
                     raise ProtocolError("invalid_karaoke_syllables", "Each line needs a unique string ID.")
+                if any(line.get(key) is not None and not isinstance(line[key], str) for key in ("audioPath", "vocalCacheDir", "model")):
+                    raise ProtocolError("invalid_karaoke_syllables", "The audio, cache and model of a line must be strings.")
                 ids.add(line["id"])
         else:
             start_ms = payload.get("startMs")
@@ -207,6 +209,10 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         models = payload.get("models")
         if not isinstance(models, list) or not models or not all(isinstance(m, (str, dict)) for m in models):
             raise ProtocolError("invalid_shootout", "vocalIsolationShootout.models must be a non-empty list.")
+        paths = [payload.get("outputDir"), payload.get("vocalCacheDir")]
+        paths += [model.get("cachedDryWavPath") for model in models if isinstance(model, dict)]
+        if any(path is not None and not isinstance(path, str) for path in paths):
+            raise ProtocolError("invalid_shootout", "The folders and cached stems of a shootout must be strings.")
 
     # 12-4 mastering commands: zero credentials, local paths only. Shape checks only here; each module owns its
     # domain rules (modes, timebases, bounds, honorifics policy) and reports them with stable error codes.

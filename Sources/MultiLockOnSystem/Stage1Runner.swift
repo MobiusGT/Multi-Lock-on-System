@@ -1731,8 +1731,8 @@ enum Stage1Runner {
             return (samples, noiseCount)
         }
         try? reader.close()
-        // Cancelling ends the wait too.
-        if let status = await exitStatus.first(where: { _ in true }), !Task.isCancelled, status != 0, samples.isEmpty {
+        // Cancelling ends the wait too. 21v (S-187): a scan that FFmpeg gave up on is not the whole episode, however many frames came.
+        if let status = await exitStatus.first(where: { _ in true }), !Task.isCancelled, status != 0 {
             throw Stage1RunnerError.ffmpegFailed(status)
         }
         return (samples, noiseCount)

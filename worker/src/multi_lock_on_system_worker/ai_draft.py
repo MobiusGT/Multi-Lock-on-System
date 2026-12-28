@@ -37,7 +37,7 @@ from multi_lock_on_system_worker.safety import (
     strip_json_fences,
 )
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
-from multi_lock_on_system_worker.stage25_enrich import build_text_batches
+from multi_lock_on_system_worker.stage25_enrich import build_text_batches, has_words
 from multi_lock_on_system_worker.telemetry import TokenUsageAccumulator
 
 
@@ -164,6 +164,10 @@ def _parse_ai_draft_batch(
     raw_text: str,
     batch: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, str]], list[str]]:
+    """The answers by cue ID, and every letter that is not allowed in them.
+
+    An ID that comes twice has no answer: nobody can tell which one is right. A row without English
+    is left out too, so what is missing here is what has to be asked for again."""
     cleaned = strip_json_fences(raw_text)
     if not cleaned:
         raise AIDraftError("AI draft returned an empty response.")
@@ -176,16 +180,21 @@ def _parse_ai_draft_batch(
     if not isinstance(raw_items, list):
         raise AIDraftError("AI draft JSON missing 'cues' list.")
 
-    expected_ids = {str(c["id"]) for c in batch}
     by_id: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
     disallowed: list[str] = []
+    texts = {str(c["id"]): str(c.get("text") or "") for c in batch}
 
     for entry in raw_items:
         if not isinstance(entry, dict):
             continue
         cue_id = str(entry.get("id") or "").strip()
-        if cue_id not in expected_ids or cue_id in by_id:
+        if cue_id not in texts:
             continue
+        if cue_id in seen:
+            by_id.pop(cue_id, None)
+            continue
+        seen.add(cue_id)
         english = strip_ass_override_tags(
             unicodedata.normalize(
                 "NFKC",
@@ -201,6 +210,9 @@ def _parse_ai_draft_batch(
         if confidence not in ("high", "medium", "low"):
             confidence = "medium"
 
+        if not english and has_words(texts[cue_id]):
+            continue
+
         for field_val in (english, romaji):
             if field_val and not validate_english_romaji_only(field_val):
                 disallowed.extend(contains_disallowed_script(field_val))
@@ -211,9 +223,16 @@ def _parse_ai_draft_batch(
             "confidence": confidence,
         }
 
-    if not by_id:
-        raise AIDraftError("AI draft returned zero matching cue translations.")
     return by_id, disallowed
+
+
+def _flaws(row: dict[str, str] | None, text: str) -> int:
+    """How far a row is from complete: 3 without an answer, 2 with other letters than English and Romaji, 1 without Romaji."""
+    if row is None:
+        return 3 if has_words(text) else 0
+    if not all(validate_english_romaji_only(row[field]) for field in ("englishText", "romajiText") if row[field]):
+        return 2
+    return 0 if row["romajiText"] or not contains_disallowed_script(text) or not has_words(text) else 1
 
 
 def run_generate_ai_draft(
@@ -331,23 +350,40 @@ def run_generate_ai_draft(
                 glossary=glossary,
             )
 
-            raw = _invoke(prompt, batch_idx)
-            by_id, bad_chars = _parse_ai_draft_batch(raw, batch)
-            if bad_chars:
-                retried_for_script = True
-                sample = "".join(dict.fromkeys(bad_chars))[:12]
-                retry_prompt = (
-                    prompt
-                    + f"\n\nSTRICT CORRECTION: Your previous JSON contained disallowed non-Latin characters ({sample}). "
-                    + "Rewrite using ONLY English and strict ASCII Modified Hepburn Romaji (zero macrons, zero Hiragana/Katakana/Kanji)."
-                )
+            by_id, bad_chars = _parse_ai_draft_batch(_invoke(prompt, batch_idx), batch)
+            # 21v (S-187): a second answer only replaces a row when it is more complete than the first one. Rows without English
+            # get one more try than the others, because the draft cannot do without them.
+            for attempt in range(2):
+                flaws = {c["id"]: _flaws(by_id.get(c["id"]), c["text"]) for c in batch}
+                pending = [cue_id for cue_id, flaw in flaws.items() if flaw > (2 if attempt else 0)]
+                if not pending:
+                    break
+                corrections = []
+                if not attempt and 2 in flaws.values():
+                    retried_for_script = True
+                    sample = "".join(dict.fromkeys(bad_chars))[:12]
+                    corrections.append(
+                        f"\n\nSTRICT CORRECTION: Your previous JSON contained disallowed non-Latin characters ({sample}). "
+                        "Rewrite using ONLY English and strict ASCII Modified Hepburn Romaji (zero macrons, zero Hiragana/Katakana/Kanji)."
+                    )
+                if incomplete := [cue_id for cue_id in pending if flaws[cue_id] != 2]:
+                    corrections.append(
+                        "\n\nAn earlier answer left these cues out, named them twice or had no romajiText for them. "
+                        f"Return exactly one complete row for each of {json.dumps(incomplete)}."
+                    )
                 try:
-                    retry_raw = _invoke(retry_prompt, batch_idx)
-                    retry_by_id, retry_bad = _parse_ai_draft_batch(retry_raw, batch)
-                    if not retry_bad:
-                        by_id = retry_by_id
+                    again, _ = _parse_ai_draft_batch(_invoke(prompt + "".join(corrections), batch_idx), batch)
                 except AIDraftError:
-                    pass
+                    continue
+                for cue in batch:
+                    row = again.get(cue["id"])
+                    if row and _flaws(row, cue["text"]) < flaws[cue["id"]]:
+                        by_id[cue["id"]] = row
+            if unanswered := [c for c in batch if c["id"] not in by_id and has_words(c["text"])]:
+                raise AIDraftError(
+                    f"The AI draft has no answer for {len(unanswered)} of {len(batch)} lines "
+                    f"(the first is line {unanswered[0]['index']}). Choose another model or try again."
+                )
 
             for cue in batch:
                 matched = by_id.get(cue["id"]) or {}

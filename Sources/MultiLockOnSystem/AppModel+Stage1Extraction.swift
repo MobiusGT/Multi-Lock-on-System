@@ -686,6 +686,7 @@ extension AppModel {
                 cue.visionDraft = job.enableStage2VLM && !item.rawText.isEmpty
                 if !job.enableStage2VLM && !item.rawText.isEmpty { cue.flagLowVisionConfidence() }
             }
+            cue.isMissingLineProbe = item.isMissingLineProbe
             cue.isTypesetSweepProbe = item.isTypesetSweepProbe
             cue.typesetBounds = item.typesetBounds
             cue.isForced = item.isForced

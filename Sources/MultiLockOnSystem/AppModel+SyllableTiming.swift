@@ -110,11 +110,9 @@ nonisolated struct SyllableSound: Sendable {
         guard let ffmpeg = source.ffmpegPath, !ffmpeg.isEmpty else {
             throw KaraokeSyllableAlignmentError.unusable("Install FFmpeg in Settings > Dependencies to read the sound of the video.")
         }
-        let data = await BackgroundIO.run {
-            AudioClipPlayerService.extractSnippetWithFFmpeg(
-                ffmpegPath: ffmpeg, videoPath: video.path, audioTrackIndex: source.audioTrackIndex, startMs: request.startMs, endMs: request.endMs
-            )
-        }
+        let data = await AudioClipPlayerService.snippet(
+            ffmpegPath: ffmpeg, videoPath: video.path, audioTrackIndex: source.audioTrackIndex, startMs: request.startMs, endMs: request.endMs
+        )
         try Task.checkCancellation()
         guard let data else { throw KaraokeSyllableAlignmentError.unusable("The sound of this line could not be read.") }
         let url = FileManager.default.temporaryDirectory.appending(path: "mls-syllables-\(UUID().uuidString).wav")
@@ -192,6 +190,8 @@ extension AppModel {
                 wordGroups: KaraokeTimingReviewEngine.wordGroups(forRawSyllables: syllables)
             )
         }
+        // 21v (S-187): a tap or a divider edit can leave the text and the times of the line as they were.
+        let before = Dictionary(uniqueKeysWithValues: open.map { ($0.uid, $0.karaoke.map(KaraokeTimes.init)) })
         let nothing = open.count - requests.count
         guard let jobUID = cues.first?.jobUID, !requests.isEmpty else {
             lastBatchSkippedLockedCount = locked
@@ -212,11 +212,14 @@ extension AppModel {
             let asked = Dictionary(uniqueKeysWithValues: requests.map { ($0.target, $0) })
             let (tag, style) = newKaraokeLook
             let uids = Set(found.keys.compactMap { if case .cue(let uid) = $0 { uid } else { nil } })
+            var timed: Set<UUID> = []
             let changed = changeCues(uids, name: resolvedAction, respectsTextLock: false, undoManager: undoManager) { cue in
                 // Someone may have edited or locked the line since then.
                 guard let request = asked[.cue(cue.uid)], let timing = found[.cue(cue.uid)], !cue.cueLocks.isTimingLocked,
-                      cue.editedText == request.text, cue.startMs == request.startMs, cue.endMs == request.endMs
+                      cue.editedText == request.text, cue.startMs == request.startMs, cue.endMs == request.endMs,
+                      let original = before[cue.uid], cue.karaoke.map(KaraokeTimes.init) == original
                 else { return }
+                timed.insert(cue.uid)
                 cue.karaoke = CueKaraoke(
                     leadCs: timing.leadCs, syllables: zip(request.syllables, timing.durations).map { .init(text: $0, durationCs: $1) },
                     tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style
@@ -227,6 +230,7 @@ extension AppModel {
             for request in requests {
                 guard case .cue(let uid) = request.target else { continue }
                 if found[request.target] != nil {
+                    guard timed.contains(uid) else { continue }
                     cueUpdates[uid] = diagnostics[request.target]
                 } else if let reason = rejected[request.target] {
                     let hadTiming = fetchCue(uid: uid)?.karaoke != nil
@@ -599,7 +603,7 @@ extension AppModel {
         let forceIsolatedVocals = retryOverride.isolatesVocals == true
         let explicitSeparator = retryOverride.vocalIsolationModel
         let checkReadiness = shouldCheckReadiness
-        subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { run.finish(); box.terminateTreeAndClear() }) { [weak self] in
+        subReviewTools.run(.timingSyllables(line: 1, of: requests.count), process: { box.terminateTreeAndClear() }) { [weak self] in
             defer { run.finish() }
             do {
                 guard let source = await sound() else {
@@ -904,6 +908,14 @@ extension AppModel {
         }
         if let message = result.message { reportTool(message, on: lines) }
     }
+}
+
+/// The part of a line's karaoke that a tap, a divider or the aligner sets. How the line looks can change during a run.
+private struct KaraokeTimes: Equatable {
+    let leadCs: Int
+    let syllables: [CueKaraoke.Syllable]
+
+    init(_ karaoke: CueKaraoke) { (leadCs, syllables) = (karaoke.leadCs, karaoke.syllables) }
 }
 
 extension CueKaraoke {

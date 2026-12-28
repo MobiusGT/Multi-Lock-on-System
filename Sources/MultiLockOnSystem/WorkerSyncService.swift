@@ -56,6 +56,8 @@ final class WorkerSyncService {
     private(set) var installation = WorkerInstallation()
     var installedExtras: Set<WorkerExtra> { installation.extras }
     @ObservationIgnored weak var modelCache: ModelCacheManager?
+    /// `Cache/` of the open store, beside which a job of the worker may only use the models and the temporary folder.
+    @ObservationIgnored var cacheRoot: () -> URL? = { nil }
     private(set) var state: WorkerEnvironmentState = .needsSync("Checking Python environment…")
     private(set) var lastPlan: WorkerSyncPlan?
     private(set) var errorMessage: String?
@@ -89,17 +91,24 @@ final class WorkerSyncService {
             environmentOverrides["HF_HUB_CACHE"] = modelCache.rootDirectory.path
             environmentOverrides["MLOS_MODELS_DIR"] = modelCache.rootDirectory.path
         }
-        if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
-            return .uvRun(
+        var launch: WorkerLaunchConfiguration = if let uvPath, FileManager.default.isExecutableFile(atPath: uvPath) {
+            .uvRun(
                 uvPath: uvPath,
                 workerDirectory: runtimeDirectory,
                 environmentOverrides: environmentOverrides
             )
+        } else {
+            .venvPython(
+                workerDirectory: runtimeDirectory,
+                environmentOverrides: environmentOverrides
+            )
         }
-        return .venvPython(
-            workerDirectory: runtimeDirectory,
-            environmentOverrides: environmentOverrides
-        )
+        do {
+            try launch.trust([cacheRoot(), modelCache?.rootDirectory, FileManager.default.temporaryDirectory].compactMap(\.self))
+        } catch {
+            return nil
+        }
+        return launch
     }
 
     var activeExtrasSummary: String {

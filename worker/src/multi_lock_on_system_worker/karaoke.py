@@ -28,7 +28,7 @@ from multi_lock_on_system_worker.memory import (
     reclaim_mlx_memory,
     release_accelerator_memory,
 )
-from multi_lock_on_system_worker.safety import read_json, redact, without_repository_code
+from multi_lock_on_system_worker.safety import confined_directory, confined_path, read_json, redact, trusted_roots, without_repository_code
 from multi_lock_on_system_worker.vocal_isolation import (
     VocalIsolationError,
     PreparedPCM,
@@ -1183,11 +1183,14 @@ def align_slice_with_mms(
     except Exception:
         mx_mod = None
 
-    batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
-    logits = model(batch_in)
-    logits_np = mlx_to_numpy_float32(logits)
-    del batch_in, logits
-    reclaim_fn()
+    batch_in = logits = None
+    try:
+        batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
+        logits = model(batch_in)
+        logits_np = mlx_to_numpy_float32(logits)
+    finally:
+        del batch_in, logits
+        reclaim_fn()
 
     if logits_np.ndim == 3:
         logits_np = logits_np[0]
@@ -1254,38 +1257,41 @@ def align_slice_with_qwen3(
     if not non_empty_units:
         raise KaraokeError("Qwen3-ForcedAligner failed: no alignable syllables were provided.")
 
-    input_features, feature_attention_mask, num_audio_tokens = model._preprocess_audio(audio_np)
-    aligner_input_text = (
-        "<|audio_start|>"
-        + ("<|audio_pad|>" * int(num_audio_tokens))
-        + "<|audio_end|>"
-        + "<timestamp><timestamp>".join(non_empty_units)
-        + "<timestamp><timestamp>"
-    )
-
-    encoded = model._tokenizer.encode(aligner_input_text, return_tensors="np", add_special_tokens=False)
-    input_ids_np = np.asarray(encoded, dtype=np.int64)
-    if input_ids_np.ndim == 1:
-        input_ids_np = input_ids_np[None, :]
-
-    mx_mod: Any = None
+    input_features = feature_attention_mask = input_ids_arg = logits = None
     try:
-        import mlx.core as mx  # type: ignore[import-not-found]
+        input_features, feature_attention_mask, num_audio_tokens = model._preprocess_audio(audio_np)
+        aligner_input_text = (
+            "<|audio_start|>"
+            + ("<|audio_pad|>" * int(num_audio_tokens))
+            + "<|audio_end|>"
+            + "<timestamp><timestamp>".join(non_empty_units)
+            + "<timestamp><timestamp>"
+        )
 
-        if callable(getattr(mx, "array", None)):
-            mx_mod = mx
-    except Exception:
-        mx_mod = None
+        encoded = model._tokenizer.encode(aligner_input_text, return_tensors="np", add_special_tokens=False)
+        input_ids_np = np.asarray(encoded, dtype=np.int64)
+        if input_ids_np.ndim == 1:
+            input_ids_np = input_ids_np[None, :]
 
-    input_ids_arg = mx_mod.array(input_ids_np) if mx_mod is not None else input_ids_np
-    logits = model(
-        input_ids_arg,
-        input_features=input_features,
-        feature_attention_mask=feature_attention_mask,
-    )
-    logits_np = mlx_to_numpy_float32(logits)
-    del input_ids_arg, logits, input_features, feature_attention_mask
-    reclaim_fn()
+        mx_mod: Any = None
+        try:
+            import mlx.core as mx  # type: ignore[import-not-found]
+
+            if callable(getattr(mx, "array", None)):
+                mx_mod = mx
+        except Exception:
+            mx_mod = None
+
+        input_ids_arg = mx_mod.array(input_ids_np) if mx_mod is not None else input_ids_np
+        logits = model(
+            input_ids_arg,
+            input_features=input_features,
+            feature_attention_mask=feature_attention_mask,
+        )
+        logits_np = mlx_to_numpy_float32(logits)
+    finally:
+        del input_ids_arg, logits, input_features, feature_attention_mask
+        reclaim_fn()
 
     cfg = getattr(model, "config", None)
     timestamp_token_id = int(getattr(cfg, "timestamp_token_id", QWEN3_TIMESTAMP_TOKEN_ID))
@@ -1380,6 +1386,18 @@ class _SongSound:
     warnings: list[str]
 
 
+def _check_song_folders(options: dict[str, Any]) -> None:
+    """The sound and the cache of the whole song or of one line have to be in a trusted folder."""
+    for key in ("audioPath", "vocalCacheDir"):
+        value = options.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            confined_path(Path(value), trusted_roots())
+        except (TypeError, ValueError) as exc:
+            raise KaraokeError(f"{key} is outside the folders of the app.") from exc
+
+
 def _prepare_song(
     payload: dict[str, Any], lines: list[dict[str, Any]], temp_dir: str | None,
     separator_loader: Callable[[str, Path], Any] | None, reclaim_fn: Callable[[], None],
@@ -1391,8 +1409,10 @@ def _prepare_song(
     raw_audio = str(payload.get("audioPath") or "").strip()
     if not raw_audio:
         raise KaraokeError("align_karaoke_syllables requires audioPath.")
+    _check_song_folders(payload)
+    roots = trusted_roots(*([Path(temp_dir)] if temp_dir else []))
     try:
-        audio_path = validate_wav_input_path(Path(raw_audio))
+        audio_path = validate_wav_input_path(Path(raw_audio), roots)
     except VocalIsolationError as exc:
         raise KaraokeError(str(exc)) from exc
 
@@ -1412,7 +1432,8 @@ def _prepare_song(
                 audio_path,
                 vocal_isolation_model=vocal_model,
                 dereverb_model=dereverb_model or None,
-                vocal_cache_dir=target_cache,
+                vocal_cache_dir=confined_directory(target_cache, roots, "vocal_isolated"),
+                allowed_roots=roots,
                 model_loader=separator_loader,
                 reclaim_fn=reclaim_fn,
                 on_memory=on_memory,
@@ -1448,13 +1469,13 @@ def _prepare_song(
         )
 
         def prepare(path: Path) -> PreparedPCM:
-            return prepare_pcm(path, start_ms=start_opt, end_ms=end_opt)
+            return prepare_pcm(path, start_ms=start_opt, end_ms=end_opt, allowed_roots=roots)
     else:
         start = max(0, min(_int(row.get("startMs")) for row in lines) - ALIGN_SLICE_PAD_MS)
         end = max(_int(row.get("endMs")) for row in lines) + ALIGN_SLICE_PAD_MS
 
         def prepare(path: Path) -> PreparedPCM:
-            return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end))
+            return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end), allowed_roots=roots)
 
     return _SongSound(
         prepare(audio_path) if dry_stem_path is None or compare_raw_and_dry else None,
@@ -1496,11 +1517,14 @@ def _run_mms_encoder_log_probs(
     except Exception:
         mx_mod = None
 
-    batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
-    logits = aligner(batch_in)
-    logits_np = mlx_to_numpy_float32(logits)
-    del batch_in, logits
-    reclaim_fn()
+    batch_in = logits = None
+    try:
+        batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
+        logits = aligner(batch_in)
+        logits_np = mlx_to_numpy_float32(logits)
+    finally:
+        del batch_in, logits
+        reclaim_fn()
 
     if logits_np.ndim == 3:
         logits_np = logits_np[0]
@@ -1872,6 +1896,8 @@ def run_align_karaoke_syllables(
         path = str(payload.get("audioPath") or "").strip()
         if not path:
             raise KaraokeError("align_karaoke_syllables requires audioPath.")
+        for row in rows:
+            _check_song_folders(row)
         options = dict(payload, audioPath=path)
         if "vocalCacheDir" in rows[0]:
             options["vocalCacheDir"] = rows[0]["vocalCacheDir"]
@@ -1914,6 +1940,13 @@ def run_align_karaoke_syllables(
                              for key in ("startMs", "endMs"))
                       or _int(row["endMs"]) <= _int(row["startMs"])):
             publish(row, dict(model="", syllables=[], error="Expected audio and a line end after its start."))
+            continue
+        try:
+            _check_song_folders(row)
+        except KaraokeError as exc:
+            if not batch:
+                raise
+            publish(row, dict(model="", syllables=[], error=str(exc)))
             continue
         spec = str(row.get("model") or payload.get("model") or MMS_KARAOKE_JA_REPO).strip()
         cuts.setdefault(path, []).append(row)
@@ -1967,6 +2000,9 @@ def run_align_karaoke_syllables(
                     result = dict(model=spec, syllables=[], error=redact(exc))
                 if not batch:
                     return result
+                if result.get("error"):
+                    # Until here the exception itself held on to the tensors of the line that failed.
+                    reclaim_fn()
                 publish(row, result)
         finally:
             del loaded

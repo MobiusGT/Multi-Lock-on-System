@@ -510,6 +510,8 @@ extension AppModel {
                 } else {
                     self.karaokePCMSource
                 }
+                // 21v (S-187): every path below replaces the document, so it still has to be the one this run started from.
+                guard self.ownsKaraokeRun(box, jobUID: jobUID, epoch: epoch, previous: previous) else { return }
                 let hasAudio = audioSource.map { $0.cachedWavURL != nil || ($0.videoURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) } ?? false
                 if hasAudio, let audioSource, shouldRunForcedAlignment {
                     let language = self.songLanguage(jobUID)
@@ -536,8 +538,7 @@ extension AppModel {
                             launch: syllableLaunch, box: box, activity: run, synthesis: true,
                             wholeSong: useWholeSong, wholeSongSpan: wholeSongSpan
                         )
-                        guard self.karaokeProcessBox === box, self.karaokeUndoEpoch == epoch,
-                              self.karaokeJobUID == jobUID, self.karaokeDocument == previous else { return }
+                        guard self.ownsKaraokeRun(box, jobUID: jobUID, epoch: epoch, previous: previous) else { return }
                         if let failure = outcome.failure {
                             run.finish(error: failure)
                             self.karaokeErrorMessage = failure
@@ -574,11 +575,19 @@ extension AppModel {
                             }
                         }
                         notes.append(contentsOf: outcome.warnings)
-                    } else if let blocking = readiness.blockingErrorDescription {
-                        notes.append(blocking)
+                    } else {
+                        if let blocking = readiness.blockingErrorDescription { notes.append(blocking) }
+                        guard !Task.isCancelled else { throw CancellationError() }
+                        if let kept = self.keepEarlierTiming(in: &document, previous: previous, rows: cueRows, song: songStart...songEnd) {
+                            notes.append(kept)
+                        }
                     }
-                } else if !hasAudio {
-                    notes.append("No audio file is attached, so syllable timings are estimated uniformly. Attach video/audio and click Auto-Time Syllables for true per-syllable timing.")
+                } else {
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    if let kept = self.keepEarlierTiming(in: &document, previous: previous, rows: cueRows, song: songStart...songEnd) {
+                        notes.append(kept)
+                    }
+                    if !hasAudio { notes.append("No audio file is attached, so syllable timings are estimated uniformly. Attach video/audio and click Auto-Time Syllables for true per-syllable timing.") }
                 }
                 if anchors.isEmpty && !isFromEpisode && !leftOutOutdated && !wholeSongAlignedAny {
                     notes.insert("No Stage 1.5 transcript overlaps this song span, so the TV cut and line timing come from lyric structure alone.", at: 0)
@@ -596,6 +605,40 @@ extension AppModel {
                 self.karaokeErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func ownsKaraokeRun(_ box: WorkerProcessBox, jobUID: UUID?, epoch: UInt64, previous: KaraokeDocument?) -> Bool {
+        karaokeProcessBox === box && karaokeUndoEpoch == epoch && karaokeJobUID == jobUID && karaokeDocument == previous
+    }
+
+    /// 21v (S-187): without sound or an aligner a run only has estimates, and those never replace timing that is locked,
+    /// aligned or set by hand. A cue that changed since the run started keeps its line too.
+    private func keepEarlierTiming(
+        in document: inout KaraokeDocument, previous: KaraokeDocument?, rows: [Int: KaraokeCueBlock.Row], song: ClosedRange<Int>
+    ) -> String? {
+        guard let previous else { return nil }
+        let liveRows = linkedKaraokeLyrics().rows
+        var kept = 0
+        for idx in document.lines.indices {
+            let line = document.lines[idx], row = rows[line.sourceIndex]
+            guard let old = previous.lines.first(where: { $0.sourceIndex == line.sourceIndex && $0.text == line.text }) else { continue }
+            if timingLocked(row) || liveRows[line.sourceIndex] != row {
+                document.lines[idx] = old
+                document.lines[idx].index = line.index
+            } else if Self.hasEarlierTiming(old) {
+                var timed = line
+                if row == nil, song.contains(old.startMs), song.contains(old.endMs) {
+                    (timed.startMs, timed.endMs) = (old.startMs, old.endMs)
+                }
+                _ = Self.rejectedTiming(&timed, previous: old, reason: "")
+                guard timed.syllables == old.syllables else { continue }
+                document.lines[idx] = timed
+            } else {
+                continue
+            }
+            kept += 1
+        }
+        return kept == 0 ? nil : "Kept earlier timing for \(kept) \(kept == 1 ? "line" : "lines")."
     }
 
     /// Explicitly switches the Karaoke Pipeline's Syllable Aligner when the user accepts an offered installed alternative.

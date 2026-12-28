@@ -50,7 +50,7 @@ final class ShowSongsUIState {
     /// Incremented after Songs mutations so Songs cards refresh signatures and episode Song Blocks.
     private(set) var revision: UInt64 = 0
     @ObservationIgnored var activeTask: Task<Void, Never>?
-    @ObservationIgnored private var scanTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var scanTasks: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
 
     func bumpRevision() {
         revision &+= 1
@@ -78,17 +78,22 @@ final class ShowSongsUIState {
         return []
     }
 
-    func setScanTask(_ task: Task<Void, Never>, for jobUID: UUID) {
-        scanTasks[jobUID]?.cancel()
-        scanTasks[jobUID] = task
+    func setScanTask(_ task: Task<Void, Never>, id: UUID, for jobUID: UUID) {
+        scanTasks[jobUID]?.task.cancel()
+        scanTasks[jobUID] = (id, task)
     }
 
-    func clearScanTask(for jobUID: UUID) {
-        scanTasks.removeValue(forKey: jobUID)
+    /// 21v (S-187): an episode has one scan at a time, and a scan that is no longer it changes nothing.
+    func isCurrentScan(_ id: UUID, for jobUID: UUID) -> Bool { scanTasks[jobUID]?.id == id }
+
+    func clearScanTask(_ id: UUID, for jobUID: UUID) {
+        if isCurrentScan(id, for: jobUID) { scanTasks.removeValue(forKey: jobUID) }
     }
 
-    func cancelScan(for jobUID: UUID) {
-        scanTasks[jobUID]?.cancel()
+    /// Without an `id` it stops whichever scan the episode has.
+    func cancelScan(_ id: UUID? = nil, for jobUID: UUID) {
+        guard let scan = scanTasks[jobUID], id == nil || scan.id == id else { return }
+        scan.task.cancel()
         scanTasks.removeValue(forKey: jobUID)
     }
 
@@ -100,7 +105,7 @@ final class ShowSongsUIState {
     func cancel() {
         activeTask?.cancel()
         activeTask = nil
-        for task in scanTasks.values { task.cancel() }
+        for scan in scanTasks.values { scan.task.cancel() }
         scanTasks.removeAll()
     }
 }

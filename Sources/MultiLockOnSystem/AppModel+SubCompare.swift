@@ -2145,7 +2145,11 @@ extension AppModel {
                 }
             }
             do {
-                let outcome = try await Stage25Runner.run(request: request, processBox: procBox, onProgress: onProgress)
+                let outcome = try await Stage25Runner.run(
+                    request: request, processBox: procBox,
+                    isCurrent: { [weak self] in self?.subCompareSessionID == capturedSessionID && self?.subCompareEnrichProcessBox === procBox },
+                    onProgress: onProgress
+                )
                 guard self.subCompareSessionID == capturedSessionID, !Task.isCancelled else { return }
                 self.isSubCompareBusy = false
                 guard !outcome.pausedRateLimited, !outcome.wasCancelled else {

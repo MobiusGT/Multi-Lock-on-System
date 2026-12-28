@@ -185,7 +185,10 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
     }
 
     @concurrent
-    func enrich(_ request: Stage25RunRequest, progress: @Sendable (Stage25ProgressUpdate) -> Void) async throws -> Stage25RunOutcome {
+    func enrich(
+        _ request: Stage25RunRequest, isCurrent: @MainActor @Sendable () -> Bool = { true },
+        progress: @Sendable (Stage25ProgressUpdate) -> Void
+    ) async throws -> Stage25RunOutcome {
         let glossary = request.preset.glossaryEntries.map {
             WorkerGlossaryTerm(term: $0.term, reading: $0.readingOrAlias, category: $0.category)
         }
@@ -203,11 +206,11 @@ nonisolated struct AppleFoundationModelsRunner: Sendable {
                 reconciliationSource: cue.reconciliationSource, reconciliationNote: cue.reconciliationNote,
                 windowIndex: cue.windowIndex, cueID: cue.cueID)
         }
-        try Task.checkCancellation()
-        try StageCacheManager(rootDirectory: request.cacheRootDirectory).saveStage25Enrichment(
-            enriched, fingerprint: request.stage25Fingerprint, jobUID: request.jobUID)
+        let missing = request.unanswered(in: enriched)
+        try await Stage25Runner.publish(enriched, missing: missing, for: request, isCurrent: isCurrent)
         return Stage25RunOutcome(segments: enriched, batchesProcessed: count, totalBatches: count, memoryReleased: true,
-                                 pausedRateLimited: false, retryAfterSeconds: nil, quotaScope: nil, usedCache: false, wasCancelled: false)
+                                 pausedRateLimited: false, retryAfterSeconds: nil, quotaScope: nil, usedCache: false, wasCancelled: false,
+                                 missingLines: missing)
     }
 
     @concurrent

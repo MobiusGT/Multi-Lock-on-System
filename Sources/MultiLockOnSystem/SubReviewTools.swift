@@ -166,16 +166,17 @@ final class SubReviewTools {
         (self.activity, failure, stopProcess) = (activity, nil, process)
         task = Task { [weak self] in
             await work()
-            guard !Task.isCancelled, let self else { return }
+            guard let self else { return }
             (self.activity, self.task, stopProcess) = (nil, nil, nil)
         }
     }
 
     /// Auto-Time commits the results received before Stop as the worker exits.
+    /// 21v (S-187): the work stays the active one until then, so nothing else can start in between.
     func stop() {
         task?.cancel()
         stopProcess?()
-        (activity, stopProcess) = (nil, nil)
+        stopProcess = nil
         subtitleImport.cancel()
         showSongs.cancel()
     }
@@ -303,7 +304,7 @@ extension AppModel {
         let folder = sceneCutDirectory, video = URL(fileURLWithPath: path), box = LocalProcessBox()
         guard subReviewTools.activity == nil else { return }
         let run = activity("Scene Cuts", page: .sttCompare, jobUID: jobUID, step: "Reading video…") { [weak self] in self?.subReviewTools.stop() }
-        subReviewTools.run(.findingSceneCuts, process: { run.finish(); box.cancel() }) { [weak self] in
+        subReviewTools.run(.findingSceneCuts, process: { box.cancel() }) { [weak self] in
             defer { run.finish() }
             do {
                 let found = try await Self.detectTimingFixerSceneCuts(video: video, ffmpeg: ffmpeg, box: box)

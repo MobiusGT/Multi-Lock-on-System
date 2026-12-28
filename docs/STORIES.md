@@ -2316,6 +2316,20 @@ I can restore a project as a separate copy, rerun extraction and import subtitle
 
 Status: done
 
+### S-187 Late, partial and foreign results never replace good ones (`21v`)
+
+I can stop a run, edit a line or switch the episode while something works, and what I have stays as it is.
+
+- Karaoke estimates never replace locked, aligned or hand-made timing. A stopped retry keeps the lines that it finished, but not over a tap or a divider that was moved meanwhile.
+- **Fill from Foreign Sub**, song detection and AI Drafts belong to one run. A late, stopped or replaced run writes nothing, an ending never touches an opening on the Karaoke page, and Undo of a song banner takes back only what it applied.
+- Stage 1 rejects a scan whose `ffmpeg` failed and flags bitmap lines without an image. Stage 2.5 gives answered lines to the episode and publishes only complete results to the cache.
+- An AI Draft needs one answer for each line, and a retry never replaces a more complete answer.
+- Previews read only valid PCM of limited length, and Stop ends their `ffmpeg`.
+- The worker reads sound and models only from folders that the app trusts, through private copies of at most 2 GiB, and frees the memory of MLX after an error too.
+- Rows that scroll by get no help, pointer or hover work until 150 ms after the list rests.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

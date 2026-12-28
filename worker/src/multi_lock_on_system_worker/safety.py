@@ -130,11 +130,36 @@ def output_directory(value: Any, label: str) -> Path:
         raise ValueError("Unsafe worker output directory.") from exc
 
 
-@contextmanager
-def confined_file(path: Path, roots, limit: int):
+MAX_AUDIO_BYTES = 2 * 1024**3
+TRUSTED_ROOTS_KEY = "MLS_TRUSTED_ROOTS"
+
+
+def trusted_roots(*internal: Path) -> list[Path]:
+    """Folders from which a request may name sound, caches and models. The app lists its own in the environment, as a JSON
+    list. A request can never add one. Without a list, only the temporary folder counts. `internal` is for folders that the
+    worker made itself."""
+    listed = os.environ.get(TRUSTED_ROOTS_KEY, "").strip()
+    folders = bounded_json(listed) if listed else [tempfile.gettempdir()]
+    if not isinstance(folders, list) or not all(isinstance(folder, str) and folder for folder in folders):
+        raise ValueError("Invalid list of trusted folders.")
+    return [_absolute(Path(folder)) for folder in (*folders, *internal)]
+
+
+def confined_path(path: Path, roots) -> Path:
     path = _absolute(path)
     if roots is not None and not any(path.is_relative_to(_absolute(root)) for root in roots):
         raise ValueError("Input escapes the allowed root.")
+    return path
+
+
+def confined_directory(value: Any, roots, label: str) -> Path:
+    """An output folder that a request chose, or a new private one."""
+    return output_directory(confined_path(Path(value), roots) if value else None, label)
+
+
+@contextmanager
+def confined_file(path: Path, roots, limit: int):
+    path = confined_path(path, roots)
     with directory_fd(path.parent) as parent:
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as file:
@@ -152,6 +177,23 @@ def confined_bytes(path: Path, roots, limit: int) -> bytes:
         if len(data) > limit:
             raise OverflowError("File grew beyond its size limit.")
         return data
+
+
+def private_copy(source: Path, roots, folder: Path, limit: int = MAX_AUDIO_BYTES) -> Path:
+    """Copies the file behind one open descriptor into a folder of this run, so that every later step reads the same bytes even
+    if somebody replaces the source or a folder above it."""
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in source.stem)[:64] or "audio"
+    target = folder / f"{stem}.wav"
+    size = 0
+    with confined_file(source, roots, limit) as file:
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as copy:
+            while block := file.read(4 * 1024**2):
+                size += len(block)
+                if size > limit:
+                    raise OverflowError("File grew beyond its size limit.")
+                copy.write(block)
+    return target
 
 
 @contextmanager

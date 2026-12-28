@@ -13,4 +13,4 @@
 
 ## Tests: `worker/tests/`
 
-`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_milestone21q_whole_song_mms`, `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_v130_mlx_audio_pipeline`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.
+`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_milestone21q_whole_song_mms`, `test_milestone21v_confinement_and_safety` (folders, private copies, AI Draft answers, memory after errors), `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_v130_mlx_audio_pipeline`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.

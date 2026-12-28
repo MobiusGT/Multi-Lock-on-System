@@ -89,6 +89,7 @@ enum Stage1BitmapRunnerError: Error, LocalizedError, Sendable {
     case embeddedTrackExtractionFailed(String)
     case missingDecodeResult
     case noBitmapCuesDecoded
+    case bitmapImagesMissing(Int)
 
     var errorDescription: String? {
         switch self {
@@ -102,6 +103,8 @@ enum Stage1BitmapRunnerError: Error, LocalizedError, Sendable {
             "Python worker finished without returning decoded bitmap subtitles."
         case .noBitmapCuesDecoded:
             "No bitmap subtitle packets were found in the selected stream."
+        case .bitmapImagesMissing(let count):
+            "The images of all \(count) bitmap subtitles are missing. Check the free space on the disk and run Stage 1 again."
         }
     }
 }
@@ -145,7 +148,7 @@ enum Stage1BitmapRunner {
                 )
             )
 
-            try extractEmbeddedBitmapTrack(
+            try await extractEmbeddedBitmapTrack(
                 ffmpegPath: ffmpegPath,
                 inputPath: request.sourcePath,
                 subtitleTrackIndex: request.subtitleTrackIndex,
@@ -374,27 +377,38 @@ enum Stage1BitmapRunner {
             }
         }
 
-        let finished = ordered.compactMap(\.self)
+        let read = ordered.compactMap(\.self)
         if Task.isCancelled {
-            let rows = Dictionary(finished.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+            let rows = Dictionary(read.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
             checkpoint?.state.withLock { $0.refined = rows }
-            return (finished, true)
+            return (read, true)
         }
         try visionFailure.check()
+        guard !read.isEmpty || total == 0 else { throw Stage1BitmapRunnerError.bitmapImagesMissing(total) }
+        // 21v (S-187): a subtitle without its image keeps its times and shows up in Flagged Review.
+        let finished = zip(items, ordered).map { item, cue in
+            cue ?? CachedStage1Cue(
+                index: item.index, startMs: item.startMs, endMs: item.endMs, zone: item.zone == "top" ? .top : .bottom,
+                rawText: "", effectiveCropRect: item.typesetBounds, isMissingLineProbe: true,
+                isTypeset: item.isTypeset, isForced: item.isForced, typesetBounds: item.typesetBounds, confidence: 0
+            )
+        }
         return (finished, false)
     }
 
     /// Demuxes an embedded MKV/M2TS PGS or VobSub stream off the main actor via `ffmpeg -c:s copy`.
+    /// 21v (S-187): cancelling the task ends FFmpeg, and `outputURL` only ever has a complete track.
     nonisolated static func extractEmbeddedBitmapTrack(
         ffmpegPath: String,
         inputPath: String,
         subtitleTrackIndex: Int,
         isVobSub: Bool,
         outputURL: URL
-    ) throws {
+    ) async throws {
+        let partial = outputURL.deletingLastPathComponent()
+            .appending(path: "partial-\(UUID().uuidString).\(outputURL.pathExtension)")
+        defer { try? FileManager.default.removeItem(at: partial) }
         try? FileManager.default.removeItem(at: outputURL)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: ffmpegPath)
         var args = [
             "-y", "-v", "error",
             "-nostdin", "-protocol_whitelist", "file",
@@ -405,22 +419,13 @@ enum Stage1BitmapRunner {
         if isVobSub {
             args.append(contentsOf: ["-f", "matroska"])
         }
-        args.append(outputURL.path)
-        proc.arguments = args
+        args.append(partial.path)
 
-        let errPipe = Pipe()
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = errPipe
-
-        try proc.run()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-
-        guard proc.terminationStatus == 0, FileManager.default.fileExists(atPath: outputURL.path) else {
-            let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "ffmpeg exit \(proc.terminationStatus)"
-            throw Stage1BitmapRunnerError.embeddedTrackExtractionFailed(msg.isEmpty ? "ffmpeg exit \(proc.terminationStatus)" : msg)
+        let output = try await LocalProcessBox().run(executable: ffmpegPath, arguments: args)
+        guard output.status == 0, FileManager.default.fileExists(atPath: partial.path) else {
+            throw Stage1BitmapRunnerError.embeddedTrackExtractionFailed(output.detail.isEmpty ? "ffmpeg exit \(output.status)" : output.detail)
         }
+        try FileManager.default.moveItem(at: partial, to: outputURL)
     }
 
     /// Runs `VNRecognizeTextRequest` (Revision 3, accurate, contrasting matte + border padding + 2× upscale

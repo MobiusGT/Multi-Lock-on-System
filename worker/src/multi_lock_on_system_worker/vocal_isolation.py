@@ -42,10 +42,20 @@ from multi_lock_on_system_worker.memory import (
     reclaim_mlx_memory,
     release_accelerator_memory,
 )
-from multi_lock_on_system_worker.safety import atomic_output, confined_file, local_subprocess_environment, output_directory, redact
+from multi_lock_on_system_worker.safety import (
+    MAX_AUDIO_BYTES,
+    atomic_output,
+    confined_directory,
+    confined_file,
+    local_subprocess_environment,
+    output_directory,
+    private_copy,
+    redact,
+    trusted_roots,
+)
 
 VOCAL_ISOLATION_MODES = frozenset({"off", "spectral_vocal_focus", "neural_if_installed"})
-MAX_WAV_BYTES = 2 * 1024**3
+MAX_WAV_BYTES = MAX_AUDIO_BYTES
 TARGET_SAMPLE_RATE = 16_000
 
 # v1.3.0 confirmed Hugging Face repositories (docs/reference/v130-worker-mlx-models.md)
@@ -515,14 +525,12 @@ def dry_stem_filename(vocal_model: str, dereverb_model: str | None = None) -> st
     return "+".join(safe_parts) + ".wav"
 
 
-def is_valid_cached_wav(path: Path) -> bool:
-    """Returns True if `path` is a non-symlink, non-empty readable PCM WAV."""
+def is_valid_cached_wav(path: Path, allowed_roots: Sequence[Path] | None = None) -> bool:
+    """Returns True if `path` is a non-symlink, non-empty readable PCM WAV inside `allowed_roots` when supplied."""
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size <= 44:
-            return False
-        with wave.open(str(path), "rb") as wf:
+        with confined_file(path, allowed_roots, MAX_WAV_BYTES) as file, wave.open(file, "rb") as wf:
             return wf.getnframes() > 0 and wf.getframerate() > 0 and wf.getnchannels() >= 1
-    except (OSError, wave.Error, EOFError):
+    except (OSError, ValueError, OverflowError, wave.Error, EOFError):
         return False
 
 
@@ -537,16 +545,19 @@ def resolve_local_audio_model_dir(model_spec: str) -> Path:
     if not raw:
         raise VocalIsolationError("Missing audio separation model path or repository ID.")
     direct = Path(raw)
-    if direct.is_dir():
+    env_roots = [Path(root) for key in ("MLOS_MODELS_DIR", "HF_HUB_CACHE", "HF_HOME") if (root := os.environ.get(key, "").strip())]
+    if ".." in direct.parts:
+        raise VocalIsolationError("Unsafe audio separation model path.")
+    if direct.is_absolute() and direct.is_dir():
+        # Hugging Face snapshots are links into `blobs/`, and the models folder may be on another disk, so compare real paths.
+        folder = direct.resolve()
+        if not any(folder.is_relative_to(root.resolve()) for root in (*env_roots, *trusted_roots())):
+            raise VocalIsolationError("The audio separation model is outside the models folder.")
         return direct
 
     slug = raw.replace("/", "--")
     candidates: list[Path] = []
-    for env_key in ("MLOS_MODELS_DIR", "HF_HUB_CACHE", "HF_HOME"):
-        root = os.environ.get(env_key, "").strip()
-        if not root:
-            continue
-        base = Path(root)
+    for base in env_roots:
         candidates.extend([base / slug, base / f"models--{slug}", base / "hub" / f"models--{slug}"])
     for cand in candidates:
         if not cand.is_dir():
@@ -1014,8 +1025,15 @@ def compute_dry_residual_metrics(raw_stereo: np.ndarray, dry_stereo: np.ndarray)
     }
 
 
-def run_vocal_isolation_shootout(
+def run_vocal_isolation_shootout(payload: dict[str, Any], **options: Any) -> dict[str, Any]:
+    """Runs the shootout on private copies of the audio and of cached stems, which go away with the run."""
+    with tempfile.TemporaryDirectory(prefix="mlos-shootout-") as scratch:
+        return _run_vocal_isolation_shootout(payload, Path(scratch), **options)
+
+
+def _run_vocal_isolation_shootout(
     payload: dict[str, Any],
+    scratch: Path,
     *,
     model_loader: Callable[[str, Path], Any] | None = None,
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
@@ -1032,7 +1050,14 @@ def run_vocal_isolation_shootout(
     raw_audio_path = str(payload.get("audioPath") or payload.get("audioWavPath") or "").strip()
     if not raw_audio_path:
         raise VocalIsolationError("vocal_isolation_shootout requires audioPath.")
-    audio_path = validate_wav_input_path(Path(raw_audio_path))
+    try:
+        roots = trusted_roots()
+        out_dir = confined_directory(payload.get("outputDir"), roots, "vocal_shootout")
+        cache_value = payload.get("vocalCacheDir")
+        vocal_cache_dir = confined_directory(cache_value, roots, "vocal_isolated") if cache_value else None
+        audio_path = private_copy(validate_wav_input_path(Path(raw_audio_path), roots), roots, scratch / "audio")
+    except (OSError, ValueError, OverflowError) as exc:
+        raise VocalIsolationError("Unsafe shootout input.") from exc
 
     raw_models = payload.get("models")
     if not isinstance(raw_models, list) or not raw_models:
@@ -1045,8 +1070,6 @@ def run_vocal_isolation_shootout(
         req_dur = int(payload.get("durationMs") or SHOOTOUT_DEFAULT_DURATION_MS)
     duration_ms = max(SHOOTOUT_MIN_DURATION_MS, min(SHOOTOUT_MAX_DURATION_MS, req_dur))
 
-    out_dir = output_directory(payload.get("outputDir"), "vocal_shootout")
-    vocal_cache_dir = payload.get("vocalCacheDir")
     chunk_override = payload.get("chunkSize")
     overlap_override = payload.get("numOverlap")
 
@@ -1117,13 +1140,15 @@ def run_vocal_isolation_shootout(
                 if cached_dry_override:
                     sub_candidates.append(Path(cached_dry_override))
                 if vocal_cache_dir:
-                    sub_candidates.append(Path(str(vocal_cache_dir)) / "SubRoformer.wav")
+                    sub_candidates.append(vocal_cache_dir / "SubRoformer.wav")
                 sub_candidates.append(out_dir / "SubRoformer.wav")
-                found_sub = next((p for p in sub_candidates if is_valid_cached_wav(p)), None)
+                sub_roots = [*roots, out_dir]
+                found_sub = next((p for p in sub_candidates if is_valid_cached_wav(p, sub_roots)), None)
                 if found_sub is None:
                     raise VocalIsolationError(
                         "SubRoformer shootout requires a pre-cached SubRoformer.wav produced by Swift Core ML."
                     )
+                found_sub = private_copy(found_sub, sub_roots, scratch / f"stem-{idx}")
                 used_subroformer = True
                 dry_stereo, _ = read_wav_stereo_f32(
                     found_sub,

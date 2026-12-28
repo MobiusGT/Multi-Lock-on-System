@@ -1294,6 +1294,7 @@ final class AppModel {
         modelCache.activityCenter = activityCenter
         self.engines.workerSync = workerSync
         self.workerSync.modelCache = modelCache
+        self.workerSync.cacheRoot = { [weak self] in self?.projectStorage.cacheRoot }
         self.engines.onConfigurationChanged = { [weak self] in
             self?.syncMenuState()
         }

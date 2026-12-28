@@ -52,7 +52,7 @@ nonisolated struct KaraokeSongSound: Sendable {
                 return song
             }
             guard let ffmpeg = source.ffmpegPath, !ffmpeg.isEmpty,
-                  let data = AudioClipPlayerService.extractSnippetWithFFmpeg(
+                  let data = await AudioClipPlayerService.snippet(
                       ffmpegPath: ffmpeg, videoPath: file.path, audioTrackIndex: wav == nil ? source.audioTrackIndex : 0,
                       startMs: start, endMs: end
                   ), !Task.isCancelled else {

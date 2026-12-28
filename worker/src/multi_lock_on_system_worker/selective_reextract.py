@@ -452,6 +452,7 @@ def run_selective_reextract(
                         on_memory=_forward_memory,
                         on_rate_limited=on_rate_limited,
                         provider_call=stt_provider_call,
+                        internal_roots=[Path(scratch)],
                     )
                 except Stage15ProviderError as exc:
                     raise SelectiveReextractError("re_transcribe_failed", str(exc)) from exc

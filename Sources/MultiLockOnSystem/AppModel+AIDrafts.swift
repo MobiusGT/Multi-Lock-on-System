@@ -283,6 +283,8 @@ extension AppModel {
             mockResponses: mockResponses
         )
 
+        // 21v (S-187): what the user edits or approves while the model works is worth more than its answer.
+        let source = (kind: aiDraftsSourceKind, label: collected.label, rows: aiDraftsRows)
         aiDraftsIsGenerating = true
         aiDraftsErrorMessage = nil
         aiDraftsStatusMessage = nil
@@ -327,6 +329,17 @@ extension AppModel {
                     result = try await AppleFoundationModelsRunner().draft(payload)
                 }
                 guard !Task.isCancelled, self.aiDraftsProcessBox === procBox else { return }
+                let current = self.collectAIDraftSourceCues()
+                guard self.aiDraftsRows == source.rows, self.aiDraftsSourceKind == source.kind,
+                      current.label == source.label, current.cues == collected.cues else {
+                    self.aiDraftsErrorMessage = "The drafts or their source changed during the AI Draft, so your rows stayed as they are. Generate the AI Draft again to replace them."
+                    return
+                }
+                let spoken = Set(collected.cues.map(\.id))
+                guard result.cues.count == spoken.count, Set(result.cues.map(\.id)) == spoken else {
+                    self.aiDraftsErrorMessage = "The AI Draft has \(result.cues.count) of \(spoken.count) lines, so your rows stayed as they are. Try again or choose another model."
+                    return
+                }
                 self.aiDraftsUndoEpoch &+= 1
                 self.aiDraftsRows = result.cues.map(AIDraftCueRow.init(output:))
                 self.aiDraftsSelectedRowID = self.aiDraftsRows.first?.id

@@ -403,7 +403,7 @@ extension Stage1Runner {
         if Task.isCancelled { return (bottomSamples, topSamples, noiseCount) }
         try? reader.close()
         if let status = await exitStatus.first(where: { _ in true }),
-           !Task.isCancelled, status != 0, bottomSamples.isEmpty && topSamples.isEmpty
+           !Task.isCancelled, status != 0
         {
             throw Stage1RunnerError.ffmpegFailed(status)
         }

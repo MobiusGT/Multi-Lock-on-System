@@ -325,6 +325,8 @@ struct RowHandle: View {
         /// Does what a double-click does, for snapshots.
         func openForTests() { open?() }
         override func resetCursorRects() {
+            // 21v (S-187): the list resets the cursors when it rests.
+            if (enclosingScrollView as? ReusedRowScrollView)?.rows.isLiveScrolling == true { return }
             guard hasHand else { return }
             addCursorRect(open == nil ? bounds : CGRect(x: 0, y: 0, width: Space.xxl + Space.sm, height: bounds.height), cursor: .openHand)
         }

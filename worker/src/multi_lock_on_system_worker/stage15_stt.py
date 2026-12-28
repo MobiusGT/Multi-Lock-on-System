@@ -20,12 +20,16 @@ import zlib
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from .run_manifest import checkpointed
 from .gemini import canonical_model
 from .diagnostics import capture
 from .safety import (
+    MAX_AUDIO_BYTES,
+    confined_file,
+    private_copy,
+    trusted_roots,
     local_subprocess_environment,
     bounded_json,
     strip_json_fences,
@@ -589,9 +593,24 @@ def normalize_stt_segments(
     return normalized
 
 
+def _stt_audio(path: Path | str, limit: int = MAX_AUDIO_BYTES):
+    """Opens sound for reading: only from a trusted folder or from the private folder of this run, and never through a link."""
+    return confined_file(Path(path), trusted_roots(Path(tempfile.gettempdir())), limit)
+
+
 def _check_wav(path: Path) -> None:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024**3:
-        raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB.")
+    try:
+        with _stt_audio(path):
+            pass
+    except (OSError, ValueError, OverflowError) as exc:
+        raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB in a folder of the app.") from exc
+
+
+def _private_wav(path: Path, roots: list[Path], folder: Path) -> Path:
+    try:
+        return private_copy(path, roots, folder)
+    except (OSError, ValueError, OverflowError) as exc:
+        raise Stage15ProviderError("Expected a regular WAV file up to 2 GiB in a folder of the app.") from exc
 
 
 def _normalize_subtitle_cue_spans(
@@ -1934,9 +1953,12 @@ def _call_gemini_stt_chunk(
     audio_path = Path(spec.path)
     uploaded = None
     try:
-        if audio_path.stat().st_size <= GEMINI_INLINE_BYTES:
-            audio = types.Part.from_bytes(data=audio_path.read_bytes(), mime_type="audio/wav")
+        with _stt_audio(audio_path) as file:
+            data = file.read(GEMINI_INLINE_BYTES + 1)
+        if len(data) <= GEMINI_INLINE_BYTES:
+            audio = types.Part.from_bytes(data=data, mime_type="audio/wav")
         else:
+            del data
             uploaded = client.files.upload(file=str(audio_path))
             audio = uploaded
             deadline = time.monotonic() + 120
@@ -1995,9 +2017,11 @@ def _call_openai_compatible_stt(
     audio_path: str, *, model: str, hints: list[str], base_url: str | None, api_key: str,
     vocabulary: list[str], prompt: str | None = None,
 ) -> str:
-
-    if Path(audio_path).stat().st_size > OPENAI_MAX_BYTES:
-        raise Stage15ProviderError("STT chunk exceeds the safe 24 MB upload limit.")
+    try:
+        with _stt_audio(audio_path, OPENAI_MAX_BYTES):
+            pass
+    except OverflowError as exc:
+        raise Stage15ProviderError("STT chunk exceeds the safe 24 MB upload limit.") from exc
     cleaned_base = validate_base_url(base_url or "https://api.openai.com/v1")
     if cleaned_base.endswith("/audio/transcriptions"):
         endpoint = cleaned_base
@@ -2031,7 +2055,7 @@ def _call_openai_compatible_stt(
         elif safe_prompt:
             data["prompt"] = safe_prompt
 
-    with open(audio_path, "rb") as audio_file:
+    with _stt_audio(audio_path, OPENAI_MAX_BYTES) as audio_file:
         files = {"file": (Path(audio_path).name, audio_file, "audio/wav")}
         resp = post(endpoint, headers=headers, data=data, files=files, timeout=300.0, trust_env=False)
         if resp.status_code == 429:
@@ -2190,15 +2214,18 @@ def run_stage15_stt(
     tie_breaker_call: Callable[[str], str] | None = None,
     cancelled: Callable[[], bool] | None = None,
     sleep_fn: Callable[[float], None] | None = None,
+    internal_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Executes Stage 1.5 Audio Speech-to-Text across all supported engines with canonical output,
-    chunked cloud checkpointing & rate-limit recovery, and explicit MLX Metal cache release."""
+    chunked cloud checkpointing & rate-limit recovery, and explicit MLX Metal cache release.
+
+    `internal_roots` are private folders of the calling worker code. They never come from a request."""
     # Only checkpoint JSON and the original WAV need to survive pauses. Never retain speech crops.
     with tempfile.TemporaryDirectory(prefix="mlos-stt-") as scratch:
         return _run_stage15_stt(
             payload, Path(scratch), on_progress=on_progress, on_memory=on_memory, on_rate_limited=on_rate_limited,
             provider_call=provider_call, moss_provider_call=moss_provider_call, tie_breaker_call=tie_breaker_call,
-            sleep_fn=sleep_fn, cancelled=cancelled,
+            sleep_fn=sleep_fn, cancelled=cancelled, internal_roots=internal_roots,
         )
 
 
@@ -2206,7 +2233,7 @@ def _run_stage15_stt(
     payload: dict[str, Any], scratch: Path, *,
     on_progress: Callable | None, on_memory: Callable | None, on_rate_limited: Callable | None,
     provider_call: Callable | None, moss_provider_call: Callable | None, tie_breaker_call: Callable | None,
-    sleep_fn: Callable | None, cancelled: Callable[[], bool] | None,
+    sleep_fn: Callable | None, cancelled: Callable[[], bool] | None, internal_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     engine = str(payload.get("engine") or "mlxWhisper")
     source_language = str(payload.get("sourceLanguage") or "jpn")
@@ -2295,8 +2322,9 @@ def _run_stage15_stt(
         chunk_seconds = max(min_c, min(max_c, chunk_seconds if min_c <= chunk_seconds <= max_c else default_c))
 
     wav_file = Path(audio_wav_path) if audio_wav_path else None
-    if wav_file is not None and (wav_file.exists() or wav_file.is_symlink()):
-        _check_wav(wav_file)
+    if wav_file is not None and os.path.lexists(wav_file):
+        # 21v (S-187): isolation, slices and providers all read this copy, so nobody can swap the sound under them.
+        wav_file = _private_wav(wav_file, trusted_roots(*internal_roots), scratch / "input")
 
     effective_wav_file = wav_file
     if vocal_isolation_mode != "off" and wav_file is not None and wav_file.is_file():
@@ -2310,7 +2338,7 @@ def _run_stage15_stt(
             )
         except VocalIsolationError as exc:
             raise Stage15ProviderError(f"Vocal isolation failed: {exc}") from exc
-        effective_wav_file = iso_result.output_wav_path
+        effective_wav_file = _private_wav(iso_result.output_wav_path, [output_dir], scratch / "vocal_isolated")
         vocal_isolation_applied = iso_result.applied
         vocal_isolation_backend = iso_result.backend
         vocal_isolation_warning = iso_result.warning

@@ -11,9 +11,9 @@ import Testing
 @MainActor
 final class Milestone21nAppTests {
     private let root = FileManager.default.temporaryDirectory.appending(path: "mls-21n-\(UUID().uuidString)", directoryHint: .isDirectory)
-    private let model: AppModel
-    private let preset: ShowPreset
-    private let undo = UndoManager()
+    let model: AppModel
+    let preset: ShowPreset
+    let undo = UndoManager()
 
     init() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ final class Milestone21nAppTests {
         }
     }
 
-    private static func synthSong(seconds: Double = 16.0, seed: UInt64 = 101, noteShift: Double = 1.0) -> [Float] {
+    static func synthSong(seconds: Double = 16.0, seed: UInt64 = 101, noteShift: Double = 1.0) -> [Float] {
         let sectionNotes: [[Double]] = [
             [261.6, 329.6, 392.0, 523.3, 440.0, 349.2, 293.7, 392.0],
             [293.7, 370.0, 440.0, 587.3, 493.9, 392.0, 329.6, 440.0],
@@ -81,7 +81,7 @@ final class Milestone21nAppTests {
         return out
     }
 
-    private static func synthBackground(seconds: Double = 36.0, seed: UInt64 = 777) -> [Float] {
+    static func synthBackground(seconds: Double = 36.0, seed: UInt64 = 777) -> [Float] {
         let count = Int(seconds * Double(sampleRate))
         var rng = SeededRNG(state: seed)
         let freqs: [Double] = [165, 515, 225, 745, 310, 610, 195, 840]
@@ -92,7 +92,7 @@ final class Milestone21nAppTests {
         }
     }
 
-    private static func mix(_ song: [Float], into bg: [Float], atMs startMs: Int) -> [Float] {
+    static func mix(_ song: [Float], into bg: [Float], atMs startMs: Int) -> [Float] {
         var out = bg
         let idx = Int((Double(startMs) * Double(sampleRate) / 1_000.0).rounded())
         for i in 0..<song.count where idx + i < out.count {
@@ -191,7 +191,7 @@ final class Milestone21nAppTests {
         return cue
     }
 
-    private func makeKaraokeDocument(originMs: Int) -> KaraokeDocument {
+    func makeKaraokeDocument(originMs: Int) -> KaraokeDocument {
         let lines: [KaraokeLine] = Self.verses.enumerated().map { idx, v in
             let start = originMs + v.start
             let end = originMs + v.end
@@ -238,24 +238,24 @@ final class Milestone21nAppTests {
         )
     }
 
-    private func sortedCueStates(of job: ExtractionJob) -> [CueEditState] {
+    func sortedCueStates(of job: ExtractionJob) -> [CueEditState] {
         model.fetchCues(for: job.uid).map(CueEditState.init).sorted { $0.uid.uuidString < $1.uid.uuidString }
     }
 
     /// Saves OP1 from Episode 1 (with 21g karaoke + Song Block + captured ShowSongAudioSignature).
     @discardableResult
-    private func seedSavedOP1WithAudio(songPCM: [Float], applyAutomatically: Bool, masterAutoApply: Bool) async throws -> ExtractionJob {
+    func seedSavedOP1WithAudio(songPCM: [Float], applyAutomatically: Bool, masterAutoApply: Bool, slot: ThemeSlot = ThemeSlot(.op, 1)) async throws -> ExtractionJob {
         let ep1 = makeEpisode(1)
         let origin = 4_000
         for v in Self.verses {
-            addCue(v.romaji, origin + v.start, origin + v.end, to: ep1, zone: .top, song: SongTag(section: .op, isKaraoke: true))
-            addCue(v.english, origin + v.start, origin + v.end, to: ep1, zone: .bottom, song: SongTag(section: .op, isKaraoke: false))
+            addCue(v.romaji, origin + v.start, origin + v.end, to: ep1, zone: .top, song: SongTag(section: slot.section, isKaraoke: true))
+            addCue(v.english, origin + v.start, origin + v.end, to: ep1, zone: .bottom, song: SongTag(section: slot.section, isKaraoke: false))
         }
         var config = KaraokeRenderConfig()
         config.tagStyle = .kf
         config.animation = make21gAnimation()
         let doc = makeKaraokeDocument(originMs: origin)
-        let block = makeSongBlock(name: "OP 1", section: .op, originMs: origin)
+        let block = makeSongBlock(name: slot.section == .ed ? "ED 1" : "OP 1", section: slot.section, originMs: origin)
         model.karaokeJobUID = ep1.uid
         model.applyKaraokeState(ZGMFXKaraokeState(
             rawLyrics: Self.verses.map(\.japanese).joined(separator: "\n"),
@@ -265,7 +265,6 @@ final class Milestone21nAppTests {
         ))
         try model.container.mainContext.save()
 
-        let slot = ThemeSlot(.op, 1)
         let candidate = try #require(model.buildSaveToSongsCandidate(
             source: .karaokePage, jobUID: ep1.uid, slot: slot, title: "Dawn Horizon", includeKaraoke: true
         ))
@@ -294,7 +293,7 @@ final class Milestone21nAppTests {
         return ep1
     }
 
-    private func makeEpisode2WithGarbledOP(at startMs: Int) -> (job: ExtractionJob, lockedText: SubtitleCue, lockedTiming: SubtitleCue, sign: SubtitleCue, dialogue: SubtitleCue) {
+    func makeEpisode2WithGarbledOP(at startMs: Int) -> (job: ExtractionJob, lockedText: SubtitleCue, lockedTiming: SubtitleCue, sign: SubtitleCue, dialogue: SubtitleCue) {
         let ep2 = makeEpisode(2)
         addCue("We have to leave now.", 1_000, 3_000, to: ep2)
         addCue("Kaze n0 naka dc kikocru", startMs + 420, startMs + 3_560, to: ep2, zone: .top)

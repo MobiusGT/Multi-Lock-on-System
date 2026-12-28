@@ -8,9 +8,64 @@ import SwiftData
 struct ShowSongAppliedUndoSnapshot: Equatable {
     var beforeCues: [UUID: CueEditState]
     var afterCues: [UUID: CueEditState]
-    var beforeSongBlocks: [ImportedKaraokeBlock]
-    var beforeKaraokeState: ZGMFXKaraokeState?
     var appliedKaraoke: Bool
+    /// 21v (S-187): only what the songs changed, so Undo leaves other songs and later edits alone.
+    var songBlocks: [UUID: SongBlockChange] = [:]
+    /// Nil when the Karaoke page stayed as it was.
+    var karaokePage: KaraokePageChange?
+
+    struct SongBlockChange: Equatable {
+        var before: ImportedKaraokeBlock?
+        var after: ImportedKaraokeBlock?
+
+        /// The rows that a template draws come from the song, so they are not an edit.
+        func isUnchanged(_ live: ImportedKaraokeBlock?) -> Bool {
+            guard var live, let after else { return live == nil && after == nil }
+            (live.effects, live.needsReapply) = (after.effects, after.needsReapply)
+            return live == after
+        }
+    }
+
+    struct KaraokePageChange: Equatable {
+        var before: ZGMFXKaraokeState?
+        var after: ZGMFXKaraokeState
+
+        /// Song Blocks and links to cues have their own rules.
+        func isUnchanged(_ live: ZGMFXKaraokeState?) -> Bool {
+            guard var live else { return false }
+            (live.importedBlocks, live.cueLinks) = (after.importedBlocks, after.cueLinks)
+            return live == after
+        }
+    }
+
+    /// Adds what one step changed. What an earlier step brought keeps the state from before that step, unless someone edited it since.
+    mutating func recordKaraoke(
+        blocks old: [ImportedKaraokeBlock], _ new: [ImportedKaraokeBlock],
+        page: (before: ZGMFXKaraokeState?, after: ZGMFXKaraokeState)?
+    ) {
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let after = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for id in Set(before.keys).union(after.keys) where before[id] != after[id] {
+            var change = SongBlockChange(before: before[id], after: after[id])
+            if let earlier = songBlocks[id], earlier.isUnchanged(before[id]) { change.before = earlier.before }
+            songBlocks[id] = change
+        }
+        guard let page else { return }
+        var change = KaraokePageChange(before: page.before, after: page.after)
+        if let earlier = karaokePage, earlier.isUnchanged(page.before) { change.before = earlier.before }
+        karaokePage = change
+    }
+
+    /// The Song Blocks without the ones that the songs brought and nobody edited since.
+    func undoing(_ live: [ImportedKaraokeBlock]) -> [ImportedKaraokeBlock] {
+        var blocks = live
+        for (id, change) in songBlocks {
+            guard change.isUnchanged(blocks.first { $0.id == id }) else { continue }
+            blocks.removeAll { $0.id == id }
+            if let before = change.before, !blocks.contains(where: { $0.name == before.name }) { blocks.append(before) }
+        }
+        return blocks == live ? live : blocks.sorted { ($0.startMs, $0.name) < ($1.startMs, $1.name) }
+    }
 }
 
 struct ShowSongPendingKaraoke: Equatable, Identifiable {
@@ -552,13 +607,13 @@ extension AppModel {
         for jobUID: UUID,
         pcmLoader: (@Sendable () async throws -> [Float]?)? = nil
     ) {
-        subReviewTools.showSongs.cancelScan(for: jobUID)
+        let id = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
-            _ = await self.runPostExtractionSongScan(for: jobUID, pcmLoader: pcmLoader, undoManager: self.mainUndoManager)
-            self.subReviewTools.showSongs.clearScanTask(for: jobUID)
+            _ = await self.runPostExtractionSongScan(for: jobUID, scan: id, pcmLoader: pcmLoader, undoManager: self.mainUndoManager)
+            self.subReviewTools.showSongs.clearScanTask(id, for: jobUID)
         }
-        subReviewTools.showSongs.setScanTask(task, for: jobUID)
+        subReviewTools.showSongs.setScanTask(task, id: id, for: jobUID)
     }
 
     /// Scans `jobUID` for the active show's saved songs off `@MainActor`:
@@ -570,6 +625,7 @@ extension AppModel {
     @discardableResult
     func runPostExtractionSongScan(
         for jobUID: UUID,
+        scan id: UUID? = nil,
         pcmLoader: (@Sendable () async throws -> [Float]?)? = nil,
         undoManager: UndoManager? = nil
     ) async -> [ShowSongAutoBanner] {
@@ -577,9 +633,15 @@ extension AppModel {
         let presetUID = preset.uid
         let jobTitle = job.title
         let series = preset.series
+        // 21v (S-187): a newer scan or another Show Preset makes everything that this one finds worthless.
+        func isCurrent() -> Bool {
+            guard !Task.isCancelled, id.map({ subReviewTools.showSongs.isCurrentScan($0, for: jobUID) }) ?? true,
+                  let live = fetchJob(uid: jobUID) else { return false }
+            return seriesPreset(for: live)?.uid == presetUID
+        }
 
         let catalog = await loadShowSongCatalog(for: preset)
-        guard !Task.isCancelled else { return [] }
+        guard isCurrent() else { return [] }
 
         // Select candidate songs eligible for this episode (respecting explicit slot choices and excluding source episode).
         let candidates: [ShowSong] = catalog.songs.filter { song in
@@ -604,7 +666,7 @@ extension AppModel {
         }
 
         let run = activity("Song Detection", page: .sttCompare, jobUID: jobUID, step: "Decoding episode audio…") { [weak self] in
-            self?.subReviewTools.showSongs.cancelScan(for: jobUID)
+            if let id { self?.subReviewTools.showSongs.cancelScan(id, for: jobUID) }
         }
         defer { run.finish() }
 
@@ -618,7 +680,7 @@ extension AppModel {
             } else {
                 samples = try await decodeEpisodePCM16k(for: jobUID)
             }
-            try Task.checkCancellation()
+            guard isCurrent() else { return [] }
             guard let samples, !samples.isEmpty else {
                 // Episode audio unavailable (e.g. offline/video-optional); skip audio scan quietly.
                 return []
@@ -626,29 +688,28 @@ extension AppModel {
 
             run.report("Indexing episode audio…", fraction: 0.25)
             let index = try await AcousticEpisodeIndex.make(samples: samples)
-            try Task.checkCancellation()
+            guard isCurrent() else { return [] }
 
             var matched: [ThemeSlot: ShowSongAudioMatch] = [:]
             for (offset, item) in audioCandidates.enumerated() {
-                try Task.checkCancellation()
+                guard isCurrent() else { return [] }
                 let fraction = 0.30 + 0.65 * (Double(offset) / Double(max(1, audioCandidates.count)))
                 run.report("Matching \(item.song.label)…", fraction: fraction)
                 if let hit = try await ShowSongAudioMatcher.match(songSignature: item.sig, in: index) {
                     matched[item.song.slot] = hit
                 }
             }
-            try Task.checkCancellation()
             audioMatches = matched
         } catch is CancellationError {
             return []
         } catch {
-            if !Task.isCancelled {
+            if isCurrent() {
                 run.fail(error)
             }
             return []
         }
 
-        guard !Task.isCancelled else { return [] }
+        guard isCurrent(), !run.stopped else { return [] }
         run.report("Checking matches…", fraction: 0.96)
 
         // Pick best matched song per section (.op, .ed).
@@ -674,7 +735,7 @@ extension AppModel {
 
         // Load episode Song Blocks + current Karaoke state before deciding / applying.
         await loadKaraokeSongs(of: jobUID)
-        guard !Task.isCancelled, let liveJob = fetchJob(uid: jobUID), let livePreset = fetchPresets().first(where: { $0.uid == presetUID }) else {
+        guard isCurrent(), !run.stopped, let liveJob = fetchJob(uid: jobUID), let livePreset = fetchPresets().first(where: { $0.uid == presetUID }) else {
             return []
         }
         let liveSeries = livePreset.series
@@ -688,6 +749,12 @@ extension AppModel {
         var toReview: [ShowSongAutoBanner.ReviewSongItem] = []
 
         for (song, match) in bestBySection {
+            // The choice for this episode may have changed during the scan.
+            switch themeAssignment(song.slot.section, of: liveJob, in: liveSeries) {
+            case .none: continue
+            case .slot(let assigned) where assigned != song.slot: continue
+            default: break
+            }
             let spanStart = match.matchedSections.map(\.episodeStartMs).min() ?? match.audioStartMs
             let spanEnd = match.matchedSections.map(\.episodeEndMs).max() ?? (spanStart + (song.durationMs > 0 ? song.durationMs : 60_000))
             let span = max(0, spanStart)...max(spanStart, spanEnd)
@@ -939,25 +1006,12 @@ extension AppModel {
         let labels = appliedItems.map(\.label).joined(separator: " and ")
         let actionName = anyAppliedKaraoke ? "Auto-Apply \(labels) with Karaoke" : "Auto-Apply \(labels)"
 
-        let snapshot = ShowSongAppliedUndoSnapshot(
+        var snapshot = ShowSongAppliedUndoSnapshot(
             beforeCues: beforeCueStates.filter { afterCueStates[$0.key] != $0.value },
             afterCues: afterCueStates.filter { beforeCueStates[$0.key] != $0.value },
-            beforeSongBlocks: beforeBlocks,
-            beforeKaraokeState: beforeKaraokeState,
             appliedKaraoke: anyAppliedKaraoke
         )
-        let banner = ShowSongAutoBanner(
-            id: UUID(),
-            jobUID: jobUID,
-            jobTitle: job.title,
-            presetUID: presetUID,
-            kind: .applied(
-                songs: appliedItems,
-                pendingKaraoke: pendingKaraoke,
-                skippedLocked: totalSkippedLocked,
-                undoSnapshot: snapshot
-            )
-        )
+        var banner: ShowSongAutoBanner?
 
         var saved = true
         inOneUndoStep(undoManager) {
@@ -976,7 +1030,9 @@ extension AppModel {
                 setKaraokeSongs(updated, of: jobUID, name: actionName, undoManager: undoManager)
             }
 
-            if let docPreview = latestDocPreview, let shiftedDoc = docPreview.shiftedDocument {
+            var page: (before: ZGMFXKaraokeState?, after: ZGMFXKaraokeState)?
+            if let docPreview = latestDocPreview, let shiftedDoc = docPreview.shiftedDocument,
+               Self.karaokePageHasRoom(for: shiftedDoc, in: beforeKaraokeState) {
                 let currentBlocks = karaokeSongs(of: jobUID)
                 let rawJP = shiftedDoc.lines.map(\.japanese).joined(separator: "\n")
                 let rawEN = shiftedDoc.lines.map(\.translation).contains(where: { !$0.isEmpty })
@@ -994,12 +1050,28 @@ extension AppModel {
                     beatGrid: docPreview.shiftedBeatGrid ?? beforeKaraokeState?.beatGrid,
                     cueLinks: beforeKaraokeState?.cueLinks
                 )
-                applyEpisodeKaraokeState(nextState, restoring: beforeKaraokeState, for: jobUID, actionName: actionName, undoManager: undoManager)
+                if applyEpisodeKaraokeState(nextState, restoring: beforeKaraokeState, for: jobUID, actionName: actionName, undoManager: undoManager) {
+                    page = (beforeKaraokeState, karaokeJobUID == jobUID ? currentKaraokeState() : nextState)
+                }
             }
 
+            snapshot.recordKaraoke(blocks: beforeBlocks, karaokeSongs(of: jobUID), page: page)
+            let applied = ShowSongAutoBanner(
+                id: UUID(),
+                jobUID: jobUID,
+                jobTitle: job.title,
+                presetUID: presetUID,
+                kind: .applied(
+                    songs: appliedItems,
+                    pendingKaraoke: pendingKaraoke,
+                    skippedLocked: totalSkippedLocked,
+                    undoSnapshot: snapshot
+                )
+            )
+            banner = applied
             var updatedBanners = subReviewTools.showSongs.banners[jobUID] ?? []
             updatedBanners.removeAll { if case .applied = $0.kind { true } else { false } }
-            updatedBanners.insert(banner, at: 0)
+            updatedBanners.insert(applied, at: 0)
             setShowSongAutoBanners(updatedBanners, for: jobUID, undoManager: undoManager)
             undoManager?.setActionName(actionName)
         }
@@ -1009,6 +1081,16 @@ extension AppModel {
             return banner
         }
         return nil
+    }
+
+    /// 21v (S-187): the Karaoke page has one song at a time. A song found by its sound only goes there when the page is empty or
+    /// has the lyrics of the same place in the episode. It always gets its own Song Block, so nothing is lost.
+    static func karaokePageHasRoom(for song: KaraokeDocument, in page: ZGMFXKaraokeState?) -> Bool {
+        guard let page else { return true }
+        guard let lines = page.document?.lines, !lines.isEmpty else {
+            return page.rawLyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return lines.contains { $0.endMs > song.songStartMs && $0.startMs < song.songEndMs }
     }
 
     /// One-click **Add Karaoke** action on the post-apply confirmation banner (when per-song `Apply Automatically` was OFF).
@@ -1121,18 +1203,6 @@ extension AppModel {
         updatedSnapshot.beforeCues = mergedBefore
         updatedSnapshot.afterCues = mergedAfter
 
-        let updatedBanner = ShowSongAutoBanner(
-            id: existingBanners[idx].id,
-            jobUID: jobUID,
-            jobTitle: job.title,
-            presetUID: preset.uid,
-            kind: .applied(
-                songs: updatedSongs,
-                pendingKaraoke: [],
-                skippedLocked: skippedLocked,
-                undoSnapshot: updatedSnapshot
-            )
-        )
         let actionName = "Add \(pendingKaraoke.map(\.songLabel).joined(separator: " and ")) Karaoke"
 
         var saved = true
@@ -1152,7 +1222,9 @@ extension AppModel {
                 setKaraokeSongs(updated, of: jobUID, name: actionName, undoManager: undoManager)
             }
 
-            if let docPreview = latestDocPreview, let shiftedDoc = docPreview.shiftedDocument {
+            var page: (before: ZGMFXKaraokeState?, after: ZGMFXKaraokeState)?
+            if let docPreview = latestDocPreview, let shiftedDoc = docPreview.shiftedDocument,
+               Self.karaokePageHasRoom(for: shiftedDoc, in: beforeKaraokeState) {
                 let currentBlocks = karaokeSongs(of: jobUID)
                 let rawJP = shiftedDoc.lines.map(\.japanese).joined(separator: "\n")
                 let rawEN = shiftedDoc.lines.map(\.translation).contains(where: { !$0.isEmpty })
@@ -1170,11 +1242,25 @@ extension AppModel {
                     beatGrid: docPreview.shiftedBeatGrid ?? beforeKaraokeState?.beatGrid,
                     cueLinks: beforeKaraokeState?.cueLinks
                 )
-                applyEpisodeKaraokeState(nextState, restoring: beforeKaraokeState, for: jobUID, actionName: actionName, undoManager: undoManager)
+                if applyEpisodeKaraokeState(nextState, restoring: beforeKaraokeState, for: jobUID, actionName: actionName, undoManager: undoManager) {
+                    page = (beforeKaraokeState, karaokeJobUID == jobUID ? currentKaraokeState() : nextState)
+                }
             }
 
+            updatedSnapshot.recordKaraoke(blocks: beforeBlocks, karaokeSongs(of: jobUID), page: page)
             var nextBanners = existingBanners
-            nextBanners[idx] = updatedBanner
+            nextBanners[idx] = ShowSongAutoBanner(
+                id: existingBanners[idx].id,
+                jobUID: jobUID,
+                jobTitle: job.title,
+                presetUID: preset.uid,
+                kind: .applied(
+                    songs: updatedSongs,
+                    pendingKaraoke: [],
+                    skippedLocked: skippedLocked,
+                    undoSnapshot: updatedSnapshot
+                )
+            )
             setShowSongAutoBanners(nextBanners, for: jobUID, undoManager: undoManager)
             undoManager?.setActionName(actionName)
         }
@@ -1238,10 +1324,16 @@ extension AppModel {
             saved = finishCueBatch(previousBatch, name: actionName, manager: undoManager)
             guard saved else { return }
 
-            if snapshot.appliedKaraoke {
-                setKaraokeSongs(snapshot.beforeSongBlocks, of: jobUID, name: actionName, undoManager: undoManager)
+            setKaraokeSongs(snapshot.undoing(karaokeSongs(of: jobUID)), of: jobUID, name: actionName, undoManager: undoManager)
+            if let page = snapshot.karaokePage, page.isUnchanged(liveKaraokeState) {
+                let songs = karaokeSongs(of: jobUID)
+                var restored = page.before
+                if restored != nil || !songs.isEmpty {
+                    restored = restored ?? ZGMFXKaraokeState(rawLyrics: "", songStartMs: 0, songEndMs: 0)
+                    restored?.importedBlocks = songs.isEmpty ? nil : songs
+                }
                 applyEpisodeKaraokeState(
-                    snapshot.beforeKaraokeState,
+                    restored,
                     restoring: liveKaraokeState,
                     for: jobUID,
                     actionName: actionName,

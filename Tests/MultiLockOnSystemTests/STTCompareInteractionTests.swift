@@ -519,6 +519,21 @@ final class Page {
         return CGRect(x: inWindow.minX, y: window.contentLayoutRect.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
     }
 
+    /// Every element with this label or value, from the top left of the content.
+    func frames(describedAs text: String) -> [CGRect] {
+        isDescribed = true
+        func find(in node: NSObject) -> [NSObject] {
+            _ = node.ask("accessibilityRole")
+            if ["accessibilityLabel", "accessibilityValue"].contains(where: { node.ask($0) as? String == text }) { return [node] }
+            return (node.ask("accessibilityChildren") as? [NSObject] ?? []).flatMap(find)
+        }
+        return (window.contentView.map(find) ?? []).compactMap { node in
+            guard let frame: NSRect = (node as AnyObject).accessibilityFrame?() else { return nil }
+            let inWindow = window.convertFromScreen(frame)
+            return CGRect(x: inWindow.minX, y: window.contentLayoutRect.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
+        }
+    }
+
     /// Moves a slider or divider up or down one step, as VoiceOver does it.
     func adjust(_ name: String, up: Bool) throws {
         isDescribed = true
