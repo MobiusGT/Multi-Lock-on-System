@@ -132,7 +132,7 @@ public struct ASSReviewMetadata: Equatable, Sendable {
     // Only review fields cross this boundary. Never encode options, a project, source names,
     // model settings or worker configuration. Also guard against paths and secrets pasted into text.
     private static let privateValue = try! NSRegularExpression(
-        pattern: #"(?i)://|(?:^|[\s"'(=:])(?:~?|\.\.?|models?)\/[^\s]|[a-z]:\\|\\\\[^\\\s]+\\"#
+        pattern: #"(?i)://|\bfile:|(?<![\p{L}\p{N}_])(?:~?|\.\.?|models?)/[^\s]|[a-z]:[\\/]|\\\\[^\\\s]+\\|(?:~|\.\.?)\\[^\s]"#
             + #"|\b[a-z][\w.-]*:\d{2,5}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\[[\da-f:]+\]:\d+"#
             + #"|\b(?:api[-_ ]?key|password|secret|token|endpoint|credential)s?\s*[:=]"#
     )
@@ -438,9 +438,14 @@ extension ASSReviewMetadata {
 }
 
 private extension ASSReviewMetadata.Cue {
+    func validInterval(startMs: Int, endMs: Int) -> Bool {
+        (0...SubtitleTime.limit).contains(startMs) && (0...SubtitleTime.limit).contains(endMs) && startMs <= endMs
+    }
+
     var isValid: Bool {
         let limit = SubtitleTime.limit
-        guard version == ASSReviewMetadata.version, (0...limit).contains(startMs), (startMs...limit).contains(endMs),
+        guard version == ASSReviewMetadata.version, validInterval(startMs: startMs, endMs: endMs),
+              events.allSatisfy({ validInterval(startMs: $0.startMs, endMs: $0.endMs) }),
               locks.isSubset(of: .all), (1...KaraokeEventBudget.hardEventCeiling).contains(eventCount),
               eventCount == events.count else { return false }
         for edge in [frameTiming?.start, frameTiming?.end].compactMap({ $0 }) {

@@ -320,7 +320,7 @@ extension AppModel {
                 var changedSeries = false
                 for sig in signatures {
                     if let slot = ThemeSlot.parse(label: sig.label),
-                       payload.contains(.preset) || series.audioSignature(slot) == nil {
+                       series.audioSignatureRecord(slot) == nil {
                         series.setAudioSignature(sig, for: slot)
                         changedSeries = true
                     }

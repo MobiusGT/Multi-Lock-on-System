@@ -1,0 +1,107 @@
+import Foundation
+
+extension ProjectArchiveEngine {
+    /// Undo and change detection keep their original records. Only the bytes sent to the ZIP are portable.
+    static func portableSnapshot(_ source: ProjectArchiveStateSnapshot) -> ProjectArchiveStateSnapshot {
+        var copy = source
+        if var job = copy.job {
+            job.sourcePath = basename(job.sourcePath)
+            job.companionVideoPath = basename(job.companionVideoPath)
+            job.companionIFOPath = basename(job.companionIFOPath)
+            job.companionSubPath = basename(job.companionSubPath)
+            job.mediaSourceDescriptor = job.mediaSourceDescriptor.map(portableDescriptor)
+            job.foreignReferenceConfig?.filePath = ""
+            copy.job = job
+        }
+        copy.showPreset?.series = source.showPreset?.series?.shared
+        if var session = copy.subCompareSession {
+            session.attachedVideoPath = nil
+            session.mediaSourceDescriptor = session.mediaSourceDescriptor.map(portableDescriptor)
+            for i in session.tracks.indices { session.tracks[i].sourcePath = nil }
+            copy.subCompareSession = session
+        }
+        return copy
+    }
+
+    private static func portableDescriptor(_ descriptor: MediaSourceDescriptor) -> MediaSourceDescriptor {
+        var result = descriptor
+        result.provenance?.originalBDMVRootPath = nil
+        switch descriptor.kind {
+        case .file(let path):
+            result.kind = .file(path: basename(path))
+        case .dvdTitle(let path, let title):
+            result.kind = .dvdTitle(videoTSPath: basename(path), titleIndex: title)
+        case .bdmvPlaylist(let path, let playlist, let angle, let chapters):
+            result.kind = .bdmvPlaylist(bdmvRootPath: basename(path), playlistID: playlist, angle: angle, chapterRange: chapters)
+        }
+        return result
+    }
+
+    private static func basename(_ value: String) -> String {
+        let name = value.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        return name == "." || name == ".." || name.contains(":") ? "" : name
+    }
+
+    private static let localPath = try! NSRegularExpression(
+        pattern: #"(?i)\bfile:\s*[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|(?<![\p{L}\p{N}_])(?:~?|\.\.?)/[^\s]"#
+    )
+
+    /// Walk decoded values, including legacy JSON strings inside checkpoints and conflict records.
+    /// Leave byte-identical data alone where possible and fail closed on ambiguous keys or excessive nesting.
+    static func portableJSON(_ data: Data) throws -> Data {
+        let invalid = ProjectArchiveError.corruptSnapshot("Local path in project metadata.")
+        func containsPath(_ text: String) -> Bool {
+            localPath.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+        func walk(_ value: Any, key: String, depth: Int, validate: Bool) throws -> Any {
+            guard depth <= 64 else { throw invalid }
+            if let fields = value as? [String: Any] {
+                var result = [String: Any]()
+                for (name, item) in fields {
+                    guard !containsPath(name) else { throw invalid }
+                    result[name] = try walk(item, key: name, depth: depth + 1, validate: validate)
+                }
+                return result
+            }
+            if let items = value as? [Any] {
+                return try items.map { try walk($0, key: key, depth: depth + 1, validate: validate) }
+            }
+            guard let text = value as? String, !text.isEmpty else { return value }
+            // Binary audio samples are Base64, which often includes consecutive slashes.
+            if (key == "quantizedFrames" || key == "quantizedSamples"),
+               Data(base64Encoded: text) != nil { return text }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
+               let nested = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
+                let cleaned = try walk(nested, key: "", depth: depth + 1, validate: validate)
+                if !(nested as AnyObject).isEqual(cleaned) {
+                    let bytes = try JSONSerialization.data(withJSONObject: cleaned, options: [.sortedKeys, .withoutEscapingSlashes])
+                    return String(decoding: bytes, as: UTF8.self)
+                }
+                return text
+            }
+            if validate {
+                guard !containsPath(text) else { throw invalid }
+                return text
+            }
+            switch key {
+            case "relativeFolderPath":
+                let parts = text.split(separator: "/", omittingEmptySubsequences: false)
+                return text.contains("\\") || text.contains(":") || parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) ? "" : text
+            case "sourceFileName", "fileName", "filename", "cropFilename", "destinationPaths", "fontAttachmentPaths":
+                return basename(text)
+            case "fontDependencies" where containsPath(text):
+                return basename(text)
+            default:
+                guard containsPath(text) else { return text }
+                // Strip only the affected header or diagnostic line, including paths containing spaces.
+                return text.components(separatedBy: "\n").map { containsPath($0) ? "" : $0 }.joined(separator: "\n")
+            }
+        }
+        let object = try JSONSerialization.jsonObject(with: data)
+        let cleaned = try walk(object, key: "", depth: 0, validate: false)
+        _ = try walk(cleaned, key: "", depth: 0, validate: true)
+        if (object as AnyObject).isEqual(cleaned) { return data }
+        return try JSONSerialization.data(withJSONObject: cleaned, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+}

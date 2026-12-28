@@ -116,7 +116,10 @@ public struct SubCompareSession: Identifiable, Equatable, Codable, Sendable {
         originalCCNudgeMs = max(-600_000, min(600_000, try c.decodeIfPresent(Int.self, forKey: .originalCCNudgeMs) ?? 0))
         if let decodedDescriptor = try c.decodeIfPresent(MediaSourceDescriptor.self, forKey: .mediaSourceDescriptor) {
             let primary = decodedDescriptor.primaryPath
-            if primary.hasPrefix("/"), !primary.contains("\0") {
+            // Detached archive descriptors retain a single filename for explicit relinking.
+            let detached = attachedVideoPath == nil && !primary.isEmpty && primary != "." && primary != ".."
+                && !primary.contains("/") && !primary.contains("\\") && !primary.contains(":")
+            if (primary.hasPrefix("/") || detached), !primary.contains("\0") {
                 mediaSourceDescriptor = decodedDescriptor
             } else {
                 mediaSourceDescriptor = nil

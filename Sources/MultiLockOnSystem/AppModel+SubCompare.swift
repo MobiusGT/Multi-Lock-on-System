@@ -3006,7 +3006,8 @@ extension AppModel {
     func applySubCompareSession(_ session: SubCompareSession) {
         cancelSubCompareImports()
         cancelSubCompareBackgroundWork()
-        let willReopenVideo = (session.attachedVideoPath?.isEmpty == false || session.mediaSourceDescriptor != nil) && !Store.isOverridden
+        let detached = session.mediaSourceDescriptor?.primaryPath.hasPrefix("/") == false
+        let willReopenVideo = !detached && (session.attachedVideoPath?.isEmpty == false || session.mediaSourceDescriptor != nil) && !Store.isOverridden
         if !willReopenVideo {
             let player = subComparePlayer
             Task { await player.teardown() }
@@ -3048,7 +3049,10 @@ extension AppModel {
         subCompareErrorMessage = nil
 
         subCompareMediaSourceDescriptor = session.mediaSourceDescriptor
-        if let descriptor = session.mediaSourceDescriptor,
+        if detached, let descriptor = session.mediaSourceDescriptor {
+            subCompareVideoURL = nil
+            subCompareMediaStatus = .missing(expectedPath: descriptor.primaryPath)
+        } else if let descriptor = session.mediaSourceDescriptor,
            case let .bdmvPlaylist(rootPath, playlistID, angle, _) = descriptor.kind
         {
             let rootURL = URL(fileURLWithPath: rootPath)

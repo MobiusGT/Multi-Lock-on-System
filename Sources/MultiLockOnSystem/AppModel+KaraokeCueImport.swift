@@ -91,12 +91,24 @@ extension AppModel {
         }
     }
 
+    private func ownedKaraokeCue(_ id: UUID) -> SubtitleCue? {
+        guard let episode = karaokeJobUID, karaokeCues.episode == episode,
+              let cue = fetchCue(uid: id), cue.jobUID == episode, !cue.isNoise else { return nil }
+        return cue
+    }
+
     /// Restores the cue-row link from a saved `ZGMFXKaraokeState` (or rebuilds it from detected episode blocks
     /// when opening an older saved state that has no `cueLinks`).
     func restoreKaraokeCueLinks(from state: ZGMFXKaraokeState) {
         let shelf = karaokeCues
-        shelf.episode = karaokeJobUID
-        if let links = state.cueLinks, !links.isEmpty {
+        resetKaraokeCues(for: karaokeJobUID)
+        if let saved = state.cueLinks, !saved.isEmpty {
+            let links = saved.compactMap { link -> KaraokeCueLink? in
+                var filtered = link
+                filtered.cues = link.cues.filter { ownedKaraokeCue($0) != nil }
+                return filtered.cues.isEmpty ? nil : filtered
+            }
+            guard !links.isEmpty else { shelf.imported = nil; return }
             let matched = shelf.blocks.first { block in
                 !Set(block.rows.flatMap(\.cues)).isDisjoint(with: Set(links.flatMap(\.cues)))
             }
@@ -122,7 +134,8 @@ extension AppModel {
     func refreshedKaraokeCueBlock(_ block: KaraokeCueBlock) -> KaraokeCueBlock {
         var updated = block
         for idx in updated.rows.indices {
-            let live = updated.rows[idx].cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+            let live = updated.rows[idx].cues.compactMap { ownedKaraokeCue($0) }
+            updated.rows[idx].cues = live.map(\.uid)
             if let start = live.map(\.startMs).min(), let end = live.map(\.endMs).max(), end > start {
                 updated.rows[idx].startMs = start
                 updated.rows[idx].endMs = end
@@ -233,7 +246,7 @@ extension AppModel {
     /// Live non-noise episode cues linked to `line`.
     func linkedKaraokeCues(for line: KaraokeLine) -> [SubtitleCue] {
         guard let row = linkedKaraokeRow(for: line) else { return [] }
-        return row.cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+        return row.cues.compactMap { ownedKaraokeCue($0) }
     }
 
     /// Precomputes linked and timing-locked status for every line in `document` in a single pass
@@ -247,7 +260,7 @@ extension AppModel {
                   inputs.indices.contains(line.sourceIndex),
                   inputs[line.sourceIndex].text == line.text
             else { continue }
-            let cues = row.cues.compactMap { fetchCue(uid: $0) }.filter { !$0.isNoise }
+            let cues = row.cues.compactMap { ownedKaraokeCue($0) }
             let locked = cues.contains { $0.cueLocks.isTimingLocked }
             states[line.index] = (isLinked: true, isTimingLocked: locked)
         }
@@ -313,7 +326,7 @@ extension AppModel {
             let cueIDs = Set(cues.map(\.uid))
             let timeline = cues.first.map { episodeFrames(of: $0.jobUID).timeline } ?? VideoFrameTimeline()
             _ = changeCues(cueIDs, name: actionName, respectsTextLock: false, undoManager: undoManager) { cue in
-                guard !cue.cueLocks.isTimingLocked else { return }
+                guard self.ownedKaraokeCue(cue.uid) === cue, !cue.cueLocks.isTimingLocked else { return }
                 cue.setTimes(span.startMs...span.endMs, in: timeline, movesSyllables: false)
             }
         }
@@ -347,9 +360,10 @@ extension AppModel {
     @discardableResult
     func writeKaraokeTimingsToCues(undoManager: UndoManager?) -> CueToolResult {
         let targets = karaokeCueTargets, (tag, style) = newKaraokeLook, splitsMorae = karaokePipeline.splitsMorae
-        let found = targets.keys.compactMap { fetchCue(uid: $0) }, open = found.filter { $0.cueLocks.canMutateText && !$0.cueLocks.isTimingLocked }
+        let found = targets.keys.compactMap { ownedKaraokeCue($0) }, open = found.filter { $0.cueLocks.canMutateText && !$0.cueLocks.isTimingLocked }
         let changed = changeCues(Set(open.map(\.uid)), name: "Write Karaoke Timings", undoManager: undoManager) { cue in
-            guard !cue.isNoise, !cue.isDualSpeaker, let line = targets[cue.uid], let timed = KaraokeCueImport.karaoke(
+            guard self.ownedKaraokeCue(cue.uid) === cue, cue.cueLocks.canMutateText, !cue.cueLocks.isTimingLocked,
+                  !cue.isDualSpeaker, let line = targets[cue.uid], let timed = KaraokeCueImport.karaoke(
                 for: cue.editedText, startMs: cue.startMs, endMs: cue.endMs, from: line, tagStyle: cue.karaoke?.tagStyle ?? tag, style: cue.karaoke?.style ?? style, splitsMorae: splitsMorae
             ) else { return }
             cue.karaoke = timed.following(cue.karaoke?.sound ?? knownKaraokeSound(of: cue))

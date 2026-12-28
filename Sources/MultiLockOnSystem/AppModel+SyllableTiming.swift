@@ -281,11 +281,7 @@ extension AppModel {
     /// Taps and divider edits in older documents kept the original source, even on an estimate.
     /// An untouched estimate divides the line by mora count, apart from centisecond rounding.
     nonisolated static func hasEarlierTiming(_ line: KaraokeLine) -> Bool {
-        guard line.syllables.contains(where: { $0.durationCs > 0 }) else { return false }
-        if line.timingSource != .estimated || line.effectiveLeadCs > 0 { return true }
-        let total = line.syllables.reduce(0) { $0 + $1.durationCs }
-        let morae = max(1, line.syllables.reduce(0) { $0 + $1.moraCount })
-        return line.syllables.contains { abs($0.durationCs - total * $0.moraCount / morae) > 1 }
+        ForeignReferenceGuideEngine.hasEarlierTiming(line)
     }
 
     nonisolated static func rejectedTiming(

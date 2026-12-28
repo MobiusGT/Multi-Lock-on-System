@@ -160,12 +160,13 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
 
     public subscript(slot: ThemeSlot) -> AnimeTheme? {
         let list = themes(slot.section)
-        return list.indices.contains(slot.number - 1) ? list[slot.number - 1] : nil
+        guard slot.isValid, slot.number <= list.count else { return nil }
+        return list[slot.number - 1]
     }
 
     /// Episodes can have a manually chosen slot even when there is no listing.
     public mutating func setLyrics(_ lyrics: ThemeLyrics, for slot: ThemeSlot) {
-        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        guard slot.isValid else { return }
         var list = themes(slot.section)
         while list.count < slot.number { list.append(AnimeTheme(title: ThemeSlot(slot.section, list.count + 1).title)) }
         list[slot.number - 1].lyrics = lyrics
@@ -174,7 +175,7 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
 
     /// 21m: Updates title, artist, and episode spans for one slot without disturbing its lyrics.
     public mutating func setMetadata(title: String, artist: String? = nil, episodes: [EpisodeSpan], for slot: ThemeSlot) {
-        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        guard slot.isValid else { return }
         var list = themes(slot.section)
         while list.count < slot.number { list.append(AnimeTheme(title: ThemeSlot(slot.section, list.count + 1).title)) }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -188,7 +189,7 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
     /// 21n (S-178): Sets or clears the per-song **Apply Automatically** karaoke switch.
     /// Turning OFF stores `nil` (omitted on encode) and never grows empty theme arrays.
     public mutating func setApplyAutomatically(_ enabled: Bool, for slot: ThemeSlot) {
-        guard slot.section != .none, slot.number > 0, slot.number <= 1_000 else { return }
+        guard slot.isValid else { return }
         var list = themes(slot.section)
         if !enabled {
             guard list.indices.contains(slot.number - 1) else { return }
@@ -201,7 +202,7 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
     }
 
     /// A refreshed listing can reorder songs. Only unnamed, manually created slots follow their number.
-    func keepingLyrics(from saved: AnimeThemes) -> AnimeThemes {
+    func keepingLyrics(from saved: AnimeThemes, includingConsent: Bool = true) -> AnimeThemes {
         var result = self
         for section in [SongSection.op, .ed] {
             for (index, song) in saved.themes(section).enumerated() where !song.lyrics.isEmpty || song.applyAutomatically == true {
@@ -213,7 +214,7 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
                 if !song.lyrics.isEmpty, current.lyrics.isEmpty {
                     result.setLyrics(song.lyrics, for: slot)
                 }
-                if song.applyAutomatically == true {
+                if includingConsent, song.applyAutomatically == true {
                     result.setApplyAutomatically(true, for: slot)
                 }
             }
@@ -231,6 +232,17 @@ public struct AnimeThemes: Codable, Equatable, Sendable {
 public struct ThemeSlot: Codable, Hashable, Sendable {
     public var section: SongSection
     public var number: Int
+
+    var isValid: Bool { (section == .op || section == .ed) && (1...1_000).contains(number) }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        section = try values.decode(SongSection.self, forKey: .section)
+        number = try values.decode(Int.self, forKey: .number)
+        guard isValid else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid OP/ED slot"))
+        }
+    }
 
     public init(_ section: SongSection, _ number: Int) {
         self.section = section
@@ -367,8 +379,8 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         templates = try c.decodeIfPresent([SeasonThemeTemplate].self, forKey: .templates) ?? []
         appliesThemes = try c.decodeIfPresent(Bool.self, forKey: .appliesThemes) ?? true
         nameChoices = try c.decodeIfPresent([NameSpellingChoice].self, forKey: .nameChoices) ?? []
-        karaokeBundles = (try? c.decodeIfPresent([ShowSongKaraokeBundle].self, forKey: .karaokeBundles)) ?? []
-        audioSignatures = (try? c.decodeIfPresent([ShowSongAudioSignature].self, forKey: .audioSignatures)) ?? []
+        karaokeBundles = try c.decodeIfPresent([ShowSongKaraokeBundle].self, forKey: .karaokeBundles) ?? []
+        audioSignatures = try c.decodeIfPresent([ShowSongAudioSignature].self, forKey: .audioSignatures) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -390,7 +402,10 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// Which opening or ending an episode has: what a person chose, else what MyAnimeList says. One song is always number 1.
     public func theme(_ section: SongSection, fileName: String, episode: Int?) -> ThemeAssignment {
-        if let choice = choice(section, fileName: fileName) { return choice > 0 ? .slot(ThemeSlot(section, choice)) : .none }
+        if let choice = choice(section, fileName: fileName) {
+            let slot = ThemeSlot(section, choice)
+            return slot.isValid ? .slot(slot) : .none
+        }
         return listedTheme(section, episode: episode)
     }
 
@@ -399,9 +414,11 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// The same without what a person chose.
     public func listedTheme(_ section: SongSection, episode: Int?) -> ThemeAssignment {
+        guard section == .op || section == .ed else { return .none }
         let listed = themes.themes(section)
         guard listed.count > 1 else { return .slot(ThemeSlot(section, 1)) }
         guard let episode, let index = listed.firstIndex(where: { $0.episodes.contains { $0.contains(episode) } }) else { return .unknown }
+        guard index < 1_000 else { return .unknown }
         return .slot(ThemeSlot(section, index + 1))
     }
 
@@ -418,17 +435,22 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// Every number in use: MyAnimeList's list, saved lines, saved karaoke, audio signatures, and what people chose.
     public func slotNumbers(_ section: SongSection) -> [Int] {
-        var numbers = Set(1...max(1, themes.themes(section).count))
+        guard section == .op || section == .ed else { return [] }
+        var numbers = Set(1...min(1_000, max(1, themes.themes(section).count)))
         numbers.formUnion(templates.lazy.filter { $0.slot.section == section }.map(\.slot.number))
         numbers.formUnion(karaokeBundles.lazy.filter { $0.slot.section == section }.map(\.slot.number))
         numbers.formUnion(audioSignatures.lazy.filter { $0.slot.section == section }.map(\.slot.number))
         numbers.formUnion(slotChoices.values.compactMap { $0[section] }.filter { $0 > 0 })
-        return numbers.sorted()
+        return numbers.filter { (1...1_000).contains($0) }.sorted()
     }
 
-    public func template(_ slot: ThemeSlot) -> SeasonThemeTemplate? { templates.first { $0.slot == slot } }
+    public func template(_ slot: ThemeSlot) -> SeasonThemeTemplate? {
+        guard slot.isValid else { return nil }
+        return templates.first { $0.slot == slot }
+    }
 
     public mutating func setTemplate(_ template: SeasonThemeTemplate?, for slot: ThemeSlot) {
+        guard slot.isValid, template == nil || template?.slot == slot else { return }
         templates.removeAll { $0.slot == slot }
         if let template { templates.append(template) }
         templates.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
@@ -436,11 +458,13 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// 21m: Saved karaoke bundle for one slot.
     public func karaokeBundle(_ slot: ThemeSlot) -> ShowSongKaraokeBundle? {
-        karaokeBundles.first { $0.slot == slot }
+        guard slot.isValid else { return nil }
+        return karaokeBundles.first { $0.slot == slot }
     }
 
     /// 21m: Stores or clears the saved karaoke bundle for one slot.
     public mutating func setKaraokeBundle(_ bundle: ShowSongKaraokeBundle?, for slot: ThemeSlot) {
+        guard slot.isValid, bundle == nil || bundle?.slot == slot else { return }
         karaokeBundles.removeAll { $0.slot == slot }
         if let bundle, !bundle.isEmpty { karaokeBundles.append(bundle) }
         karaokeBundles.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
@@ -448,16 +472,19 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// 21m: Saved audio signature for one slot.
     public func audioSignature(_ slot: ThemeSlot) -> AcousticThemeSignature? {
-        audioSignatures.first { $0.slot == slot }?.signature
+        guard slot.isValid else { return nil }
+        return audioSignatures.first { $0.slot == slot }?.signature
     }
 
     /// 21n: Full saved `ShowSongAudioSignature` (coarse + fine reference + lyric origin offset) for one slot.
     public func audioSignatureRecord(_ slot: ThemeSlot) -> ShowSongAudioSignature? {
-        audioSignatures.first { $0.slot == slot }
+        guard slot.isValid else { return nil }
+        return audioSignatures.first { $0.slot == slot }
     }
 
     /// 21m: Stores or clears the coarse audio signature for one slot.
     public mutating func setAudioSignature(_ signature: AcousticThemeSignature?, for slot: ThemeSlot) {
+        guard slot.isValid else { return }
         audioSignatures.removeAll { $0.slot == slot }
         if let signature { audioSignatures.append(ShowSongAudioSignature(slot: slot, signature: signature)) }
         audioSignatures.sort { ($0.slot.section == .op ? 0 : 1, $0.slot.number) < ($1.slot.section == .op ? 0 : 1, $1.slot.number) }
@@ -465,6 +492,7 @@ public struct ShowSeries: Codable, Equatable, Sendable {
 
     /// 21n: Stores or clears a full `ShowSongAudioSignature` (preserving fine reference and lyric origin offset) for one slot.
     public mutating func setAudioSignatureRecord(_ record: ShowSongAudioSignature?, for slot: ThemeSlot) {
+        guard slot.isValid else { return }
         audioSignatures.removeAll { $0.slot == slot }
         if var record {
             record.slot = slot
@@ -574,7 +602,7 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         if merged.title.isEmpty { merged.title = other.title }
         if merged.anime == nil { merged.anime = other.anime }
         if merged.themes.isEmpty { merged.themes = other.themes }
-        else if merged.anime == other.anime { merged.themes = merged.themes.keepingLyrics(from: other.themes) }
+        else if merged.anime == other.anime { merged.themes = merged.themes.keepingLyrics(from: other.themes, includingConsent: false) }
         merged.addEpisodes(other.episodes)
         merged.slotChoices.merge(other.slotChoices) { mine, _ in mine }
         for template in other.templates where merged.template(template.slot) == nil { merged.setTemplate(template, for: template.slot) }
@@ -583,7 +611,10 @@ public struct ShowSeries: Codable, Equatable, Sendable {
         for section in [SongSection.op, .ed] {
             for (idx, theme) in other.themes.themes(section).enumerated() where theme.applyAutomatically == true {
                 let slot = ThemeSlot(section, idx + 1)
-                if !merged.applyAutomatically(for: slot) {
+                // Consent follows a newly imported song only. Even a locally disabled switch is a choice.
+                if themes[slot] != nil || template(slot) != nil || karaokeBundle(slot) != nil || audioSignatureRecord(slot) != nil {
+                    merged.setApplyAutomatically(applyAutomatically(for: slot), for: slot)
+                } else if let imported = merged.themes[slot], imported.title == theme.title, imported.artist == theme.artist {
                     merged.setApplyAutomatically(true, for: slot)
                 }
             }

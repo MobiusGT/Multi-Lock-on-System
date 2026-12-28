@@ -42,6 +42,12 @@ extension ProjectArchiveEngine {
         let job = snapshot.job, session = snapshot.subCompareSession
         var paths = [job?.sourcePath, job?.companionVideoPath, job?.companionIFOPath, job?.companionSubPath,
                      job?.mediaSourceDescriptor?.primaryPath, session?.attachedVideoPath, session?.mediaSourceDescriptor?.primaryPath]
+        paths += [job?.foreignReferenceConfig?.filePath, job?.mediaSourceDescriptor?.provenance?.originalBDMVRootPath,
+                  session?.mediaSourceDescriptor?.provenance?.originalBDMVRootPath]
+        for episode in snapshot.showPreset?.series?.episodes ?? [] {
+            let item = episode.item
+            paths += [item.primaryPath, item.companionVideoPath, item.companionIFOPath, item.companionSubPath]
+        }
         paths += session?.tracks.map(\.sourcePath) ?? []
         return paths.compactMap { $0.flatMap(SourceIdentity.init) }
     }
@@ -118,7 +124,53 @@ extension ProjectArchiveEngine {
             return fresh
         }
 
+        mutating func updateBlock(_ block: inout ImportedKaraokeBlock) {
+            guard remapping else { return }
+            let pending = block.needsReapply
+            var lines = block.lines
+            for i in lines.indices {
+                if let old = lines[i].sourceCueID { lines[i].sourceCueID = id(old) }
+            }
+            block.lines = lines
+            block.needsReapply = pending
+        }
+
         mutating func update(_ snapshot: inout ProjectArchiveStateSnapshot, project: UUID, preset: UUID?, session: UUID?) {
+            let original = snapshot.job?.uid
+            if var state = snapshot.karaokeState {
+                state.cueLinks = state.cueLinks?.map { link in
+                    var updated = link
+                    updated.cues = link.cues.map { id($0) }
+                    return updated
+                }
+                if var blocks = state.importedBlocks {
+                    for i in blocks.indices { updateBlock(&blocks[i]) }
+                    state.importedBlocks = blocks
+                }
+                snapshot.karaokeState = state
+            }
+            if var series = snapshot.showPreset?.series {
+                for i in series.karaokeBundles.indices {
+                    if let original, series.karaokeBundles[i].sourceEpisodeID == original {
+                        series.karaokeBundles[i].sourceEpisodeID = project
+                    }
+                    if var block = series.karaokeBundles[i].songBlock {
+                        updateBlock(&block)
+                        series.karaokeBundles[i].songBlock = block
+                    }
+                }
+                for i in series.templates.indices where series.templates[i].episodeID == original {
+                    series.templates[i].episodeID = project
+                }
+                snapshot.showPreset?.series = series
+            }
+            if let marks = snapshot.showPreset?.seasonSongMarks {
+                snapshot.showPreset?.seasonSongMarks = SeasonSongMarks(marks.marks.map { mark in
+                    var result = mark
+                    if mark.episodeID == original { result.episodeID = project }
+                    return result
+                })
+            }
             if var job = snapshot.job {
                 if job.uid != project && !job.title.hasSuffix(" (Restored)") { job.title += " (Restored)" }
                 job.uid = project
@@ -231,7 +283,13 @@ extension ProjectArchiveEngine {
                 var value = try decoder.decode(EpisodeCheckpoint.self, from: data)
                 guard value.id == uid else { throw invalid }
                 try ids.history(&value.cues)
-                if ids.remapping { return try EpisodeCheckpointStore.encode(value) }
+                if ids.remapping {
+                    if var blocks = value.karaokeBlocks {
+                        for i in blocks.indices { ids.updateBlock(&blocks[i]) }
+                        value.karaokeBlocks = blocks
+                    }
+                    return try EpisodeCheckpointStore.encode(value)
+                }
             case .history(let uid):
                 var value = try decoder.decode(EpisodeExportRecord.self, from: data)
                 guard value.id == uid else { throw invalid }
@@ -301,8 +359,11 @@ extension ProjectArchiveEngine {
                     throw ProjectArchiveError.unsafeArchivePath(relative)
                 }
                 let path = projectsDirPrefix + relative
-                try budget.reserve(path, bytes: Int(info.st_size), fileLimit: artifact.limit)
-                let data = try SafeFiles.read(file, limit: Int(info.st_size))
+                var preflight = budget
+                try preflight.reserve(path, bytes: Int(info.st_size), fileLimit: artifact.limit)
+                let raw = try SafeFiles.read(file, limit: Int(info.st_size))
+                let data = name.hasSuffix(".png") ? raw : try portableJSON(raw)
+                try budget.reserve(path, bytes: data.count, fileLimit: artifact.limit)
                 _ = try artifact.process(data, ids: &ids)
                 let method: SafeZipCompressionMethod = name.hasSuffix(".png") ? .stored : .deflated
                 entries.append(SafeZipEntry(path: path, data: data, compressionMethod: method))

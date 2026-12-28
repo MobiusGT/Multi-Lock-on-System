@@ -290,7 +290,15 @@ extension AppModel {
                     context.insert(ShowPreset(archived: preset))
                 }
             }
-            if let job = snapshot.job {
+            if var job = snapshot.job {
+                // Keep the filename in the descriptor for Relink. A relative name must
+                // never open a similarly named file in the app's working directory.
+                let hint = job.companionVideoPath.isEmpty ? job.sourcePath : job.companionVideoPath
+                if job.mediaSourceDescriptor == nil, !hint.isEmpty { job.mediaSourceDescriptor = .file(path: hint) }
+                job.sourcePath = ""
+                job.companionVideoPath = ""
+                job.companionIFOPath = ""
+                job.companionSubPath = ""
                 let uid = job.uid
                 let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.uid == uid })
                 let matches = try context.fetch(descriptor)

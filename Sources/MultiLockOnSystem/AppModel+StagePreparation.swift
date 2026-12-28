@@ -1,6 +1,30 @@
 import Foundation
 import MultiLockOnSystemKit
 
+/// The same baseline follows the operation through cache preparation, a probe warning
+/// and pause/resume. Progress and status strings are deliberately not conflict signals.
+struct Stage1Baseline {
+    let batch: CueBatchState
+    let replaceImported: Bool
+    let karaoke: ZGMFXKaraokeState?
+    let locks: [UUID: CueLockFlags]
+    var fingerprint: String?
+
+    init(model: AppModel, job: ExtractionJob, replaceImported: Bool) {
+        let cues = model.fetchCues(for: job.uid)
+        batch = CueBatchState(job, cues: cues, selection: model.selectedCueUID, importedDocument: true)
+        self.replaceImported = replaceImported && job.hasImportedSubtitleSource
+        karaoke = job.foreignReferenceConfig?.harvestRomajiKaraoke == true ? model.harvestState(for: job.uid) : nil
+        locks = Dictionary(cues.map { ($0.uid, $0.cueLocks) }, uniquingKeysWith: { $0.union($1) })
+    }
+
+    func matches(_ current: CueBatchState) -> Bool {
+        batch.jobID == current.jobID && batch.cues == current.cues
+            && batch.importedDocument?.json == current.importedDocument?.json
+            && batch.importedDocument?.media == current.importedDocument?.media
+    }
+}
+
 /// Resolve just the artifacts needed for this run, independently of the inspector's cached display.
 nonisolated struct StagePreparation: Sendable {
     let inputs: StageCacheInputs
@@ -81,11 +105,13 @@ nonisolated struct StagePreparation: Sendable {
 extension AppModel {
     func prepareStage(
         _ stage: PipelineStage, jobUID: UUID, forceRerun: Bool,
+        stage1Baseline: Stage1Baseline? = nil,
         launch: @escaping @MainActor (AppModel, StagePreparation) -> Void
     ) {
         guard !isExtracting, let job = fetchJob(uid: jobUID), !job.isOfflineSample, flushPendingCueEdits() else { return }
         engines.selectSoleLocalLLM(modelCache.choices(for: .textAndTranslation, saved: "").installedIDs)
         if forceRerun { capturePipeline.clearPausedState(for: jobUID) }
+        if let stage1Baseline { capturePipeline.stage1Baselines[jobUID] = stage1Baseline }
         let needsAudio = stage == .stage15AudioSTT || stage == .stage25Enrichment || stage == .stage35TranslationQA
         let media = job.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         pipelineIssue = nil
@@ -133,6 +159,7 @@ extension AppModel {
             self.extractionTask = nil
             defer {
                 if self.extractionTask == nil {
+                    if stage1Baseline != nil { self.capturePipeline.stage1Baselines[jobUID] = nil }
                     self.endExtractionActivity()
                     self.extractionJobUID = nil
                     self.activeRunningStage = nil
@@ -144,8 +171,21 @@ extension AppModel {
                   stage != .stage1CueDetection || self.pipelineStages(for: current) == stages,
                   current.effectiveMediaPath.trimmingCharacters(in: .whitespacesAndNewlines) == media,
                   dvdTitle == nil || dvdTitle == current.dvdTitleNumber else {
-                self.extractionErrorMessage = "The job changed while its cache was loading. Start extraction again."
+                let message = "The job changed while its cache was loading. Start extraction again."
+                if stage1Baseline != nil, let job = self.fetchJob(uid: jobUID) {
+                    self.rejectStage1Replacement(job, message: message)
+                } else {
+                    self.extractionErrorMessage = message
+                }
                 return
+            }
+            if let stage1Baseline {
+                guard self.flushPendingCueEdits(),
+                      stage1Baseline.matches(CueBatchState(current, cues: self.fetchCues(for: jobUID), importedDocument: true))
+                else {
+                    self.rejectStage1Replacement(current)
+                    return
+                }
             }
             if let issue = self.firstPipelineIssue(stages: stages, bitmap: bitmap, inputs: snapshot.inputs, fixture: fixture) {
                 self.pipelineIssue = issue

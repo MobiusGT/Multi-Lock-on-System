@@ -46,7 +46,7 @@ extension AppModel {
 
     func makeMediaRelinkRecord(for job: ExtractionJob) -> MediaRelinkJobRecord {
         let desc = job.mediaSourceDescriptor
-        let expectedPath = job.effectiveMediaPath
+        let expectedPath = job.effectiveMediaPath.isEmpty ? desc?.primaryPath ?? "" : job.effectiveMediaPath
         let durationMs = job.durationSeconds > 0 ? Int((job.durationSeconds * 1000.0).rounded()) : nil
         return MediaRelinkJobRecord(
             id: job.uid,

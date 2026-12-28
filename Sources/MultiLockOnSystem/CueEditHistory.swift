@@ -7,11 +7,19 @@ struct CueEditState: Equatable {
     let record: ArchivedSubtitleCue
     let crop: String
     let bounds: String
+    let visionDraft: Bool
+    let frameTiming: String
+    let importedASS: String?
+    let songSection: String
 
     init(_ cue: SubtitleCue) {
         record = ArchivedSubtitleCue(record: cue)
         crop = cue.effectiveCropRectJSON
         bounds = cue.typesetBoundsJSON
+        visionDraft = cue.visionDraft
+        frameTiming = cue.frameTimingRaw
+        importedASS = cue.importedASSStateJSON
+        songSection = cue.songSectionRaw
     }
 
     var uid: UUID { record.uid }
@@ -21,17 +29,26 @@ struct CueEditState: Equatable {
         var numbered = record
         numbered.index = other.record.index
         return numbered == other.record && crop == other.crop && bounds == other.bounds
+            && visionDraft == other.visionDraft && frameTiming == other.frameTiming
+            && importedASS == other.importedASS && songSection == other.songSection
     }
 
     func makeCue() -> SubtitleCue {
         let cue = SubtitleCue(archived: record)
-        cue.effectiveCropRectJSON = crop
-        cue.typesetBoundsJSON = bounds
+        restoreEvidence(on: cue)
         return cue
     }
 
     func install(on cue: SubtitleCue) {
         cue.restoreFields(from: record)
+        restoreEvidence(on: cue)
+    }
+
+    private func restoreEvidence(on cue: SubtitleCue) {
+        cue.visionDraft = visionDraft
+        cue.frameTimingRaw = frameTiming
+        cue.importedASSStateJSON = importedASS
+        cue.songSectionRaw = songSection
         cue.effectiveCropRectJSON = crop
         cue.typesetBoundsJSON = bounds
     }
@@ -41,6 +58,83 @@ struct CueBatchState {
     struct ImportedDocumentSnapshot: Equatable {
         let json: String?
         let summary: String
+        let media: AttachedMedia
+    }
+
+    /// Only fields attachment and applyProbedInfo can change. Leave unrelated job settings alone.
+    struct AttachedMedia: Equatable {
+        let sourcePath: String
+        let videoWidth: Int
+        let videoHeight: Int
+        let videoCodec: String
+        let sampleAspectRatio: String
+        let displayAspectRatio: String
+        let durationSeconds: Double
+        let frameRate: Double
+        let enableAudioCrossCheck: Bool
+        let isAudioTrackManuallyPinned: Bool
+        let selectedAudioTrackIndex: Int
+        let selectedAudioTrackLabel: String
+        let selectedSubtitleTrackIndex: Int
+        let selectedSubtitleLanguage: String?
+        let selectedSubtitleCodec: String
+        let dvdSubtitleTrackLabel: String
+        let hasOrderedChapters: Bool
+        let resolution: String
+        let descriptor: String?
+        let audio: String
+        let subtitles: String
+        let chapters: String
+
+        init(_ job: ExtractionJob) {
+            sourcePath = job.sourcePath
+            videoWidth = job.videoWidth
+            videoHeight = job.videoHeight
+            videoCodec = job.videoCodec
+            sampleAspectRatio = job.sampleAspectRatio
+            displayAspectRatio = job.displayAspectRatio
+            durationSeconds = job.durationSeconds
+            frameRate = job.frameRate
+            enableAudioCrossCheck = job.enableAudioCrossCheck
+            isAudioTrackManuallyPinned = job.isAudioTrackManuallyPinned
+            selectedAudioTrackIndex = job.selectedAudioTrackIndex
+            selectedAudioTrackLabel = job.selectedAudioTrackLabel
+            selectedSubtitleTrackIndex = job.selectedSubtitleTrackIndex
+            selectedSubtitleLanguage = job.selectedSubtitleLanguage
+            selectedSubtitleCodec = job.selectedSubtitleCodec
+            dvdSubtitleTrackLabel = job.dvdSubtitleTrackLabel
+            hasOrderedChapters = job.hasOrderedChapters
+            resolution = job.videoResolution
+            descriptor = job.mediaSourceDescriptorJSON
+            audio = job.probedAudioTracksJSON
+            subtitles = job.probedSubtitleTracksJSON
+            chapters = job.probedChaptersJSON
+        }
+
+        func install(on job: ExtractionJob) {
+            job.videoResolution = resolution
+            job.mediaSourceDescriptorJSON = descriptor
+            job.probedAudioTracksJSON = audio
+            job.probedSubtitleTracksJSON = subtitles
+            job.probedChaptersJSON = chapters
+            job.sourcePath = sourcePath
+            job.videoWidth = videoWidth
+            job.videoHeight = videoHeight
+            job.videoCodec = videoCodec
+            job.sampleAspectRatio = sampleAspectRatio
+            job.displayAspectRatio = displayAspectRatio
+            job.durationSeconds = durationSeconds
+            job.frameRate = frameRate
+            job.enableAudioCrossCheck = enableAudioCrossCheck
+            job.isAudioTrackManuallyPinned = isAudioTrackManuallyPinned
+            job.selectedAudioTrackIndex = selectedAudioTrackIndex
+            job.selectedAudioTrackLabel = selectedAudioTrackLabel
+            job.selectedSubtitleTrackIndex = selectedSubtitleTrackIndex
+            job.selectedSubtitleLanguage = selectedSubtitleLanguage
+            job.selectedSubtitleCodec = selectedSubtitleCodec
+            job.dvdSubtitleTrackLabel = dvdSubtitleTrackLabel
+            job.hasOrderedChapters = hasOrderedChapters
+        }
     }
 
     let jobID: UUID
@@ -63,7 +157,7 @@ struct CueBatchState {
         self.chapters = chapters ? job.probedChaptersJSON : nil
         self.draft = draft ? job.isAIDraft : nil
         self.importedDocument = importedDocument
-            ? ImportedDocumentSnapshot(json: job.importedSubtitleDocumentJSON, summary: job.activeStageSummary)
+            ? ImportedDocumentSnapshot(json: job.importedSubtitleDocumentJSON, summary: job.activeStageSummary, media: AttachedMedia(job))
             : nil
         self.selection = selection
         insertedJob = inserted ? ArchivedExtractionJob(record: job) : nil
@@ -111,7 +205,10 @@ extension UndoManager {
 extension AppModel {
     /// Capture only the changed subset in history. Replaying it never regenerates inserted IDs.
     @discardableResult
-    func finishCueBatch(_ previous: CueBatchState, name: String, manager: UndoManager?, created: Bool = false) -> Bool {
+    func finishCueBatch(
+        _ previous: CueBatchState, name: String, manager: UndoManager?, created: Bool = false,
+        afterCommit: () -> Void = {}
+    ) -> Bool {
         let job = fetchJob(uid: previous.jobID)
         guard job != nil || previous.isWithoutJob else { return false }
         let cues = previous.episodes.flatMap { fetchCues(for: $0) }
@@ -137,7 +234,14 @@ extension AppModel {
         }
         if !before.cues.isEmpty || !next.cues.isEmpty || previous.chapters != next.chapters
             || previous.draft != next.draft || previous.importedDocument != next.importedDocument {
+            // Do not open an undo group until the save succeeded and there is a change.
+            let needsGroup = manager.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+            if needsGroup { manager?.beginUndoGrouping() }
             registerCueBatch(before, inverse: next, name: name, manager: manager)
+            afterCommit()
+            if needsGroup { manager?.endUndoGrouping() }
+        } else {
+            afterCommit()
         }
         invalidateExportContext()
         syncMenuState()
@@ -171,6 +275,7 @@ extension AppModel {
                 if let importedDoc = target.importedDocument {
                     job.importedSubtitleDocumentJSON = importedDoc.json
                     job.activeStageSummary = importedDoc.summary
+                    importedDoc.media.install(on: job)
                 }
                 job.cueCount = target.count
                 job.flaggedCount = target.flagged
@@ -181,6 +286,12 @@ extension AppModel {
                 context.rollback()
                 model.extractionErrorMessage = error.localizedDescription
                 return
+            }
+            if target.importedDocument != nil {
+                model.frameTimelines[target.jobID] = nil
+                model.estimatedFrames[target.jobID] = nil
+                model.refreshMediaStatus(for: target.jobID)
+                model.cacheRevision &+= 1
             }
             if target.selection != inverse.selection { model.selectedCueUID = target.selection }
             if inverse.insertedJob != nil { model.selectedJobUID = nil }

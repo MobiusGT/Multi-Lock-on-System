@@ -263,6 +263,10 @@ public enum MediaRelinkEngine: Sendable {
     ) -> MediaAvailabilityStatus {
         let fm = FileManager.default
 
+        // Archive basenames are relink hints, never paths relative to the launch directory.
+        for path in [record.expectedPath, record.descriptor?.primaryPath ?? ""] where !path.isEmpty && !path.hasPrefix("/") {
+            return .missing(expectedPath: path)
+        }
         if let descriptor = record.descriptor {
             switch descriptor.kind {
             case .bdmvPlaylist(let rootPath, let playlistID, _, _):

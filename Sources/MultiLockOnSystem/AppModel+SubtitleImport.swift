@@ -291,6 +291,17 @@ extension AppModel {
         undoManager: UndoManager? = nil
     ) async -> Bool {
         guard flushPendingCueEdits(), let job = fetchJob(uid: jobUID) else { return false }
+        var attachment: Attachment?
+        if let companionVideoURL, !job.hasAudioMedia {
+            let baseline = CueBatchState(job, cues: fetchCues(for: jobUID), importedDocument: true)
+            attachment = await inspectAttachment(companionVideoURL, jobUID: jobUID, duration: parsed.durationSeconds)
+            guard !Task.isCancelled, flushPendingCueEdits(), fetchJob(uid: jobUID) === job else { return false }
+            let current = CueBatchState(job, cues: fetchCues(for: jobUID), importedDocument: true)
+            guard current.cues == baseline.cues, current.importedDocument == baseline.importedDocument else {
+                subReviewTools.subtitleImport.errorMessage = "The episode changed while attaching video. Import again."
+                return false
+            }
+        }
         let existingCues = fetchCues(for: job.uid)
         let previous = CueBatchState(
             job,
@@ -315,6 +326,7 @@ extension AppModel {
         }
         selectedCueUID = inserted.first?.uid
 
+        if let attachment { installAttachment(attachment, on: job) }
         guard finishCueBatch(previous, name: "Replace Lines with Imported Subtitles", manager: undoManager) else {
             selectedCueUID = previous.selection
             return false
@@ -328,10 +340,12 @@ extension AppModel {
         cacheRevision &+= 1
 
         var summary = parsed.summary
-        if let companionVideoURL, !job.hasAudioMedia {
-            if await attachVideoToImportedEpisode(url: companionVideoURL, jobUID: job.uid, undoManager: nil) {
-                summary.companionVideoName = companionVideoURL.lastPathComponent
-            }
+        if let attachment {
+            summary.companionVideoName = attachment.url.lastPathComponent
+            stageCache.invalidateVocalIsolatedCache(for: jobUID)
+            frameTimelines[jobUID] = nil
+            estimatedFrames[jobUID] = nil
+            mediaStatusByJobUID[jobUID] = .available
         }
         subReviewTools.subtitleImport.summaries[job.uid] = summary
         return true
@@ -372,14 +386,13 @@ extension AppModel {
         return added
     }
 
-    /// Binds a video file cleanly to a video-optional imported episode, probing streams off `@MainActor`.
-    @discardableResult
-    func attachVideoToImportedEpisode(
-        url: URL,
-        jobUID: UUID,
-        undoManager: UndoManager? = nil
-    ) async -> Bool {
-        guard let initialJob = fetchJob(uid: jobUID) else { return false }
+    private struct Attachment {
+        let url: URL
+        let info: ProbedMediaInfo?
+        let fingerprint: ZGMFXMediaFingerprint?
+    }
+
+    private func inspectAttachment(_ url: URL, jobUID: UUID, duration: Double) async -> Attachment {
         let stdURL = url.standardizedFileURL
         let ffprobePath = dependencies.probes[.ffprobe]?.executablePath
         let run = activity("Attach Video", page: .sttCompare, jobUID: jobUID, step: "Inspecting \(stdURL.lastPathComponent)…")
@@ -389,10 +402,43 @@ extension AppModel {
         if let ffprobePath, !ffprobePath.isEmpty {
             probedInfo = try? await MediaProbeService.probe(videoURL: stdURL, ffprobePath: ffprobePath)
         }
-        let durationMs = Int(((probedInfo?.durationSeconds ?? initialJob.durationSeconds) * 1_000.0).rounded())
+        let durationMs = Int(((probedInfo?.durationSeconds ?? duration) * 1_000.0).rounded())
         let fingerprint = await BackgroundIO.run {
             try? ZGMFXMediaFingerprint.make(fileURL: stdURL, durationMs: max(0, durationMs))
         }
+        return Attachment(url: stdURL, info: probedInfo, fingerprint: fingerprint)
+    }
+
+    private func installAttachment(_ attachment: Attachment, on job: ExtractionJob) {
+        let (stdURL, probedInfo, fingerprint) = (attachment.url, attachment.info, attachment.fingerprint)
+        job.sourcePath = stdURL.path
+        job.enableAudioCrossCheck = true
+        job.isAudioTrackManuallyPinned = false
+        if let info = probedInfo {
+            job.applyProbedInfo(info, preferredLanguage: resolvedPreset(for: job)?.sourceLanguage)
+        } else {
+            job.selectedAudioTrackLabel = stdURL.lastPathComponent
+        }
+        job.mediaSourceDescriptor = .file(
+            path: stdURL.path,
+            provenance: fingerprint.map { fp in
+                .init(
+                    fingerprintSummary: MediaSourceDescriptor.formatFingerprintSummary(fp),
+                    mediaFingerprint: fp
+                )
+            }
+        )
+    }
+
+    /// Binds a video file cleanly to a video-optional imported episode, probing streams off `@MainActor`.
+    @discardableResult
+    func attachVideoToImportedEpisode(
+        url: URL,
+        jobUID: UUID,
+        undoManager: UndoManager? = nil
+    ) async -> Bool {
+        guard let initialJob = fetchJob(uid: jobUID) else { return false }
+        let attachment = await inspectAttachment(url, jobUID: jobUID, duration: initialJob.durationSeconds)
         guard !Task.isCancelled, let job = fetchJob(uid: jobUID) else { return false }
 
         let prevSourcePath = job.sourcePath
@@ -411,23 +457,8 @@ extension AppModel {
         let prevAudioCrossCheck = job.enableAudioCrossCheck
         let prevDescriptorJSON = job.mediaSourceDescriptorJSON
 
-        job.sourcePath = stdURL.path
-        job.enableAudioCrossCheck = true
-        job.isAudioTrackManuallyPinned = false
-        if let info = probedInfo {
-            job.applyProbedInfo(info, preferredLanguage: resolvedPreset(for: job)?.sourceLanguage)
-        } else {
-            job.selectedAudioTrackLabel = stdURL.lastPathComponent
-        }
-        job.mediaSourceDescriptor = .file(
-            path: stdURL.path,
-            provenance: fingerprint.map { fp in
-                .init(
-                    fingerprintSummary: MediaSourceDescriptor.formatFingerprintSummary(fp),
-                    mediaFingerprint: fp
-                )
-            }
-        )
+        installAttachment(attachment, on: job)
+        let stdURL = attachment.url
 
         do {
             try saveEditedModels()

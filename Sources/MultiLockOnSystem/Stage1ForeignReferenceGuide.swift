@@ -102,8 +102,8 @@ extension Stage1Runner {
                lastMs > firstMs
             {
                 let spanSec = Double(lastMs - firstMs) / 1000.0
-                let startSec = min(max(0.0, Double(firstMs) / 1000.0), max(0.0, request.durationSeconds - 0.05))
-                let sampleFPS = Double(timestamps.count - 1) / max(0.08, spanSec)
+                let startSec = min(max(0.0, Double(firstMs) / 1000.0), max(0.0, request.durationSeconds))
+                let sampleFPS = Double(timestamps.count - 1) / spanSec
                 specs.append(FFmpegStage1Pipeline.BatchedCropExtractionSpec(
                     cueIndex: item.index,
                     startSeconds: startSec,
@@ -674,6 +674,9 @@ extension Stage1Runner {
 
     // MARK: Post-OCR Metadata Transfer & Sign Import (Windowed Scan, Metadata-Only, & Bitmap OCR)
 
+    // Scoped to each runner task, including bitmap decoding. New detections have no source lock.
+    @TaskLocal nonisolated static var sourceLocks: [UUID: CueLockFlags] = [:]
+
     /// Matches discovered hardsub or bitmap OCR cues against offset-adjusted foreign dialogue cues
     /// by best temporal overlap, transfers `Actor`/speaker, `\i1` italic, `\an8` top-line alignment,
     /// and `foreignReferenceText`, and appends optional imported positioned signs.
@@ -697,7 +700,7 @@ extension Stage1Runner {
                 existingSpeaker: cue.speakerLabel,
                 existingIsItalic: cue.isItalic,
                 existingZone: cue.zone,
-                locks: [],
+                locks: sourceLocks[cue.id] ?? CueLockFlags(),
                 matchedForeign: match.primary,
                 combinedForeignText: match.combinedForeignText
             )
@@ -865,6 +868,7 @@ extension AppModel {
         for config: ForeignReferenceConfig,
         jobUID: UUID
     ) async throws -> ForeignReferenceTrack {
+        guard config.filePath.hasPrefix("/") else { throw CocoaError(.fileNoSuchFile) }
         if let cached = capturePipeline.foreignReference.loadedTracks[jobUID],
            cached.offsetMs == config.offsetMs,
            cached.contentDigest == config.contentDigest
@@ -890,7 +894,8 @@ extension AppModel {
         startStage1Extraction(
             for: warning.jobUID,
             forceRerun: warning.forceRerun,
-            allowOverwriteImportedLines: warning.allowOverwriteImportedLines
+            allowOverwriteImportedLines: warning.allowOverwriteImportedLines,
+            resumingProbe: true
         )
     }
 
@@ -901,7 +906,8 @@ extension AppModel {
         startStage1Extraction(
             for: warning.jobUID,
             forceRerun: warning.forceRerun,
-            allowOverwriteImportedLines: warning.allowOverwriteImportedLines
+            allowOverwriteImportedLines: warning.allowOverwriteImportedLines,
+            resumingProbe: true
         )
     }
 
@@ -912,32 +918,50 @@ extension AppModel {
             for: warning.jobUID,
             forceRerun: warning.forceRerun,
             allowOverwriteImportedLines: warning.allowOverwriteImportedLines,
-            skipForeignSyncProbe: true
+            skipForeignSyncProbe: true,
+            resumingProbe: true
         )
     }
 
     func dismissSyncProbeWarning() {
+        if let pending = capturePipeline.foreignReference.pendingSyncProbeWarning {
+            capturePipeline.stage1Baselines[pending.jobUID] = nil
+        }
         capturePipeline.foreignReference.pendingSyncProbeWarning = nil
     }
 
     // MARK: Romaji \k Karaoke Harvest (21p Timing-Source Protection)
+
+    func harvestState(for jobUID: UUID) -> ZGMFXKaraokeState? {
+        if karaokeJobUID == jobUID { return currentKaraokeState() }
+        let store = zgmfxStore
+        return sessionFiles.sync { store.loadKaraokeState(jobUID: jobUID) }
+    }
 
     /// Populates Karaoke lines and song span directly from harvested Romaji `\k` events while
     /// strictly preserving `21p` timing-source protection for existing aligned/tapped/hand-edited lines.
     @discardableResult
     func harvestForeignRomajiKaraoke(
         from track: ForeignReferenceTrack,
-        for job: ExtractionJob
+        for job: ExtractionJob,
+        undoManager: UndoManager? = nil
     ) -> HarvestedRomajiKaraokeResult? {
-        guard !track.romajiKaraoke.isEmpty else { return nil }
-        let existingState: ZGMFXKaraokeState? = (karaokeJobUID == job.uid)
-            ? currentKaraokeState()
-            : zgmfxStore.loadKaraokeState(jobUID: job.uid)
+        guard !track.romajiKaraoke.isEmpty, fetchJob(uid: job.uid) === job,
+              karaokeJobUID != job.uid || !isKaraokePersistenceSuspended else { return nil }
+        let existingState = harvestState(for: job.uid)
+        if let state = existingState {
+            guard state.rawTranslation.isEmpty else { return nil }
+            let original = state.document?.lines.map(\.romaji).joined(separator: "\n") ?? ""
+            guard state.rawLyrics.isEmpty || state.rawLyrics == original else { return nil }
+        } else if FileManager.default.fileExists(atPath: zgmfxStore.karaokeStateURL(jobUID: job.uid).path) {
+            karaokeErrorMessage = "Could not read the saved karaoke. Kept the existing song."
+            return nil
+        }
 
         guard let harvested = ForeignReferenceGuideEngine.buildHarvestedKaraokeDocument(
             from: track.romajiKaraoke,
             existingDocument: existingState?.document
-        ) else {
+        ), harvested.harvestedLineCount > 0 else {
             return nil
         }
 
@@ -954,20 +978,10 @@ extension AppModel {
             cueLinks: existingState?.cueLinks
         )
 
-        if karaokeJobUID == job.uid {
-            applyKaraokeState(updatedState)
-            persistKaraokeState()
-        } else {
-            let store = zgmfxStore
-            let jobUID = job.uid
-            if Store.isOverridden {
-                try? store.saveKaraokeState(updatedState, jobUID: jobUID)
-            } else {
-                sessionFiles.async {
-                    try? store.saveKaraokeState(updatedState, jobUID: jobUID)
-                }
-            }
-        }
+        guard harvestState(for: job.uid) == existingState,
+              applyEpisodeKaraokeState(updatedState, restoring: existingState, for: job.uid,
+                                       actionName: "Import Romaji Karaoke", undoManager: undoManager ?? mainUndoManager)
+        else { return nil }
         return harvested
     }
 

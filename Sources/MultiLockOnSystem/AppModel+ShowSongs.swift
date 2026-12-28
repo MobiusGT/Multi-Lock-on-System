@@ -1072,35 +1072,38 @@ extension AppModel {
     }
 
     /// Replaces one episode's `ZGMFXKaraokeState` (page document/config/beats) with full undo support.
+    @discardableResult
     func applyEpisodeKaraokeState(
         _ next: ZGMFXKaraokeState?,
         restoring previous: ZGMFXKaraokeState?,
         for jobUID: UUID,
         actionName: String,
         undoManager: UndoManager?
-    ) {
+    ) -> Bool {
         let store = zgmfxStore
-        if karaokeJobUID == jobUID {
-            let empty = ZGMFXKaraokeState(rawLyrics: "", songStartMs: 0, songEndMs: 0, importedBlocks: karaokeSongs(of: jobUID).nilIfEmpty)
-            var resolved = next ?? empty
-            resolved.importedBlocks = karaokeSongs(of: jobUID).nilIfEmpty
-            applyKaraokeState(resolved)
-        } else {
-            let persist: @Sendable () -> Void = {
-                try? store.saveKaraokeState(next, jobUID: jobUID, isActive: false)
-            }
-            if Store.isOverridden {
-                persist()
-            } else {
-                sessionFiles.async(execute: persist)
-            }
+        let active = karaokeJobUID == jobUID
+        var resolved = next
+        if active {
+            if resolved == nil { resolved = ZGMFXKaraokeState(rawLyrics: "", songStartMs: 0, songEndMs: 0) }
+            resolved?.importedBlocks = karaokeSongs(of: jobUID).nilIfEmpty
         }
+        do {
+            try sessionFiles.sync { try store.saveKaraokeState(resolved, jobUID: jobUID, isActive: active) }
+        } catch {
+            karaokeErrorMessage = error.localizedDescription
+            return false
+        }
+        if active, let resolved { applyKaraokeState(resolved) }
         invalidateExportContext()
 
+        let needsGroup = undoManager.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+        if needsGroup { undoManager?.beginUndoGrouping() }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.applyEpisodeKaraokeState(previous, restoring: next, for: jobUID, actionName: actionName, undoManager: undoManager)
         }
         undoManager?.setActionName(actionName)
+        if needsGroup { undoManager?.endUndoGrouping() }
+        return true
     }
 }
 

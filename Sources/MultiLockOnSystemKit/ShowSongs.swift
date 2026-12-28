@@ -26,13 +26,11 @@ extension ThemeSlot {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let match = trimmed.wholeMatch(of: /(?:op|opening)\s*#?\s*(\d*)/.ignoresCase()) {
-            let number = Int(match.output.1) ?? 1
-            guard (1...1_000).contains(number) else { return nil }
+            guard let number = match.output.1.isEmpty ? 1 : Int(match.output.1), (1...1_000).contains(number) else { return nil }
             return ThemeSlot(.op, number)
         }
         if let match = trimmed.wholeMatch(of: /(?:ed|ending)\s*#?\s*(\d*)/.ignoresCase()) {
-            let number = Int(match.output.1) ?? 1
-            guard (1...1_000).contains(number) else { return nil }
+            guard let number = match.output.1.isEmpty ? 1 : Int(match.output.1), (1...1_000).contains(number) else { return nil }
             return ThemeSlot(.ed, number)
         }
         return nil

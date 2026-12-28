@@ -68,6 +68,7 @@ final class CaptureQueuePipelineController {
 
     @ObservationIgnored private(set) var stageFraction = 0.0
     private(set) var pausedDuringStage: [UUID: PipelineStage] = [:]
+    @ObservationIgnored var stage1Baselines: [UUID: Stage1Baseline] = [:]
     @ObservationIgnored var visionCheckpoints: [UUID: VisionCheckpoint] = [:]
     private var pausedFraction: [UUID: Double] = [:]
     @ObservationIgnored private var lastCompleted = 0
@@ -147,6 +148,7 @@ final class CaptureQueuePipelineController {
     }
 
     func clearPausedState(for jobUID: UUID) {
+        stage1Baselines[jobUID] = nil
         visionCheckpoints[jobUID] = nil
         appleBatches[jobUID] = nil
         pausedDuringStage[jobUID] = nil

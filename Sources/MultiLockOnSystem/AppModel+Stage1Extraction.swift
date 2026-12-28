@@ -31,7 +31,8 @@ extension AppModel {
         forceRerun: Bool = false,
         launchOverride: WorkerLaunchConfiguration? = nil,
         allowOverwriteImportedLines: Bool = false,
-        skipForeignSyncProbe: Bool = false
+        skipForeignSyncProbe: Bool = false,
+        resumingProbe: Bool = false
     ) {
         if let job = fetchJob(uid: jobUID), job.hasImportedSubtitleSource, !job.hasAudioMedia {
             extractionErrorMessage = "Attach a video file before running Stage 1 extraction."
@@ -47,16 +48,34 @@ extension AppModel {
                     forceRerun: forceRerun,
                     launchOverride: launchOverride,
                     allowOverwriteImportedLines: true,
-                    skipForeignSyncProbe: skipForeignSyncProbe
+                    skipForeignSyncProbe: skipForeignSyncProbe,
+                    resumingProbe: resumingProbe
                 )
             }
         ) {
             return
         }
-        prepareStage(.stage1CueDetection, jobUID: jobUID, forceRerun: forceRerun) { model, prepared in
+        guard !isExtracting, let job = fetchJob(uid: jobUID), flushPendingCueEdits() else { return }
+        if job.sourcePath.isEmpty, job.mediaSourceDescriptor?.primaryPath.hasPrefix("/") == false {
+            extractionErrorMessage = "Relink the episode media before extraction."
+            return
+        }
+        if let config = job.foreignReferenceConfig, !config.filePath.hasPrefix("/") {
+            extractionErrorMessage = "Relink or remove the foreign reference before extraction."
+            return
+        }
+        let resume = resumingProbe || (!forceRerun && capturePipeline.pausedDuringStage[jobUID] == .stage1CueDetection)
+        let saved = resume ? capturePipeline.stage1Baselines[jobUID] : nil
+        if resumingProbe && saved == nil {
+            rejectStage1Replacement(job)
+            return
+        }
+        let baseline = saved ?? Stage1Baseline(model: self, job: job, replaceImported: allowOverwriteImportedLines)
+        prepareStage(.stage1CueDetection, jobUID: jobUID, forceRerun: forceRerun, stage1Baseline: baseline) { model, prepared in
             model.launchStage1(
                 jobUID: jobUID,
                 prepared: prepared,
+                baseline: baseline,
                 launchOverride: launchOverride,
                 forceRerun: forceRerun,
                 allowOverwriteImportedLines: allowOverwriteImportedLines,
@@ -68,6 +87,7 @@ extension AppModel {
     private func launchStage1(
         jobUID: UUID,
         prepared: StagePreparation,
+        baseline: Stage1Baseline,
         launchOverride: WorkerLaunchConfiguration?,
         forceRerun: Bool = false,
         allowOverwriteImportedLines: Bool = false,
@@ -79,6 +99,7 @@ extension AppModel {
         let token = extractionRunToken
         extractionErrorMessage = nil
         let inputs = prepared.inputs
+        let cueLocks = baseline.locks
         let fingerprints = StageCacheManager.computeFingerprints(inputs: inputs)
         let foreignConfig = job.foreignReferenceConfig
         let cachedForeignTrack: ForeignReferenceTrack? = foreignConfig.flatMap { cfg in
@@ -94,7 +115,10 @@ extension AppModel {
         // Reuse valid cached Stage 1 cues immediately without spawning ffmpeg/worker unless forced.
         if let cachedCues = prepared.stage1 {
             // Replaying upstream caches must not destroy a partially reviewed episode.
-            if !hasCues(for: job.uid) { syncSubtitleCues(from: cachedCues, for: job) }
+            capturePipeline.stage1Baselines[jobUID] = nil
+            if !hasCues(for: job.uid) || baseline.replaceImported {
+                guard syncSubtitleCues(from: cachedCues, for: job, baseline: baseline) else { return }
+            }
             job.status = .completed
             job.activeStageSummary = "Reused Stage 1 cache (\(cachedCues.count) cues)"
             try? container.mainContext.save()
@@ -102,6 +126,9 @@ extension AppModel {
             return
         }
 
+        var running = baseline
+        running.fingerprint = fingerprints.stage1
+        capturePipeline.stage1Baselines[jobUID] = running
         let checkpoint = capturePipeline.visionCheckpoints[jobUID].flatMap {
             $0.fingerprint == fingerprints.stage1 && capturePipeline.pausedDuringStage[jobUID] == .stage1CueDetection ? $0 : nil
         } ?? VisionCheckpoint(fingerprints.stage1)
@@ -198,12 +225,14 @@ extension AppModel {
                             foreignReferenceTrack: resolvedTrack,
                             foreignReferenceConfig: foreignConfig
                         )
-                        let outcome = try await Stage1BitmapRunner.run(
-                            request: bitmapRequest,
-                            processBox: processBox,
-                            checkpoint: checkpoint,
-                            onProgress: progressHandler
-                        )
+                        let outcome = try await Stage1Runner.$sourceLocks.withValue(cueLocks) {
+                            try await Stage1BitmapRunner.run(
+                                request: bitmapRequest,
+                                processBox: processBox,
+                                checkpoint: checkpoint,
+                                onProgress: progressHandler
+                            )
+                        }
                         return (outcome, resolvedTrack)
                     }
                     let (outcome, resolvedTrack) = try await withTaskCancellationHandler {
@@ -348,12 +377,14 @@ extension AppModel {
                         }
                     }
 
-                    let outcome = try await Stage1Runner.run(
-                        request: request,
-                        processBox: processBox,
-                        checkpoint: checkpoint,
-                        onProgress: progressHandler
-                    )
+                    let outcome = try await Stage1Runner.$sourceLocks.withValue(cueLocks) {
+                        try await Stage1Runner.run(
+                            request: request,
+                            processBox: processBox,
+                            checkpoint: checkpoint,
+                            onProgress: progressHandler
+                        )
+                    }
                     return .completed(outcome, resolvedTrack)
                 }
                 let result = try await withTaskCancellationHandler {
@@ -501,6 +532,9 @@ extension AppModel {
         cancelScanWatchdog()
         extractionRunToken &+= 1
         let stoppedJobUID = extractionJobUID ?? selectedJobUID
+        if let stoppedJobUID, capturePipeline.pausedDuringStage[stoppedJobUID] != .stage1CueDetection {
+            capturePipeline.stage1Baselines[stoppedJobUID] = nil
+        }
         extractionJobUID = nil
         extractionTask?.cancel()
         extractionProcessBox.terminateAndClear()
@@ -533,7 +567,7 @@ extension AppModel {
         }
     }
 
-    private func finishStage1Extraction(
+    func finishStage1Extraction(
         jobUID: UUID,
         outcome: Stage1RunOutcome?,
         error: Error?,
@@ -541,6 +575,7 @@ extension AppModel {
     ) {
         cancelScanWatchdog()
         capturePipeline.visionCheckpoints[jobUID] = nil
+        let baseline = capturePipeline.stage1Baselines.removeValue(forKey: jobUID)
         extractionRunToken &+= 1
         extractionJobUID = nil
         extractionTask = nil
@@ -564,15 +599,15 @@ extension AppModel {
                 job.status = .queued
                 job.activeStageSummary = "Stopped"
             } else {
-                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
-                syncSubtitleCues(from: outcome.cues, for: job)
-                if let cfg = job.foreignReferenceConfig,
-                   cfg.harvestRomajiKaraoke,
-                   let track = foreignTrack ?? capturePipeline.foreignReference.loadedTracks[jobUID],
-                   !track.romajiKaraoke.isEmpty
-                {
-                    _ = harvestForeignRomajiKaraoke(from: track, for: job)
+                guard let baseline,
+                      baseline.fingerprint == StageCacheManager.computeFingerprints(inputs: stageCacheInputs(for: job)).stage1
+                else {
+                    rejectStage1Replacement(job)
+                    return
                 }
+                let track = foreignTrack ?? capturePipeline.foreignReference.loadedTracks[jobUID]
+                guard syncSubtitleCues(from: outcome.cues, for: job, baseline: baseline, foreignTrack: track) else { return }
+                capturePipeline.finishStage(.stage1CueDetection, jobUID: jobUID, succeeded: true, failed: false, clearPendingPause: !isBatchRunning)
                 var remainingStale = job.staleStages
                 remainingStale.remove(.stage1CueDetection)
                 job.staleStages = remainingStale
@@ -591,12 +626,38 @@ extension AppModel {
         if !isBatchRunning, job.status == .completed, !job.enableStage2VLM { handlePostExtractionSongDetection(for: jobUID) }
     }
 
-    func syncSubtitleCues(from cached: [CachedStage1Cue], for job: ExtractionJob) {
-        flushPendingCueEdits()
-        seasonThemeNotices[job.uid] = nil
-        themeLyricsNotices[job.uid] = nil
-        subReviewTools.showSongs.clearJob(job.uid)
+    func rejectStage1Replacement(_ job: ExtractionJob, message: String? = nil) {
+        capturePipeline.clearPausedState(for: job.uid)
+        capturePipeline.finishStage(.stage1CueDetection, jobUID: job.uid, succeeded: false, failed: true)
+        job.status = .failed
+        job.activeStageSummary = "Stage 1 kept the current lines"
+        extractionErrorMessage = message ?? "Stage 1 kept the current lines because they changed, are protected, or the scan returned no lines."
+        invalidateStageCache(from: .stage1CueDetection, for: job.uid)
+        syncMenuState()
+    }
+
+    @discardableResult
+    func syncSubtitleCues(
+        from cached: [CachedStage1Cue], for job: ExtractionJob,
+        baseline: Stage1Baseline? = nil, foreignTrack: ForeignReferenceTrack? = nil
+    ) -> Bool {
+        guard flushPendingCueEdits() else {
+            rejectStage1Replacement(job, message: extractionErrorMessage)
+            return false
+        }
         let existing = fetchCues(for: job.uid)
+        let previous = CueBatchState(job, cues: existing, selection: selectedCueUID, importedDocument: true)
+        let authorized = baseline?.replaceImported == true && job.hasImportedSubtitleSource
+        guard baseline?.matches(previous) != false,
+              (!cached.isEmpty || (existing.isEmpty && !job.hasImportedSubtitleSource)),
+              Set(cached.map(\.id)).count == cached.count,
+              existing.allSatisfy({ $0.cueLocks.permits(structural: true) }),
+              authorized || (!job.hasImportedSubtitleSource && existing.allSatisfy({
+                  $0.isUntouched && !$0.isVerified && $0.karaokeRaw.isEmpty && $0.song.section == .none
+              })) else {
+            rejectStage1Replacement(job)
+            return false
+        }
         for cue in existing {
             container.mainContext.delete(cue)
         }
@@ -646,9 +707,23 @@ extension AppModel {
         job.cueCount = cached.count
         suppressShowNoise(in: job)
         checkOCRText(for: job.uid)
-        job.flaggedCount = fetchCues(for: job.uid).count { $0.isFlagged || ($0.isTextClipped && !$0.isNoise) }
-        try? container.mainContext.save()
-        syncMenuState()
+        if let selectedCueUID, previous.cues[selectedCueUID] != nil { self.selectedCueUID = cached.first?.id }
+        let manager = mainUndoManager
+        let saved = finishCueBatch(previous, name: "Replace Stage 1 Lines", manager: manager) {
+            guard let baseline, let foreignTrack, !foreignTrack.romajiKaraoke.isEmpty,
+                  job.foreignReferenceConfig?.harvestRomajiKaraoke == true,
+                  harvestState(for: job.uid) == baseline.karaoke else { return }
+            harvestForeignRomajiKaraoke(from: foreignTrack, for: job, undoManager: manager)
+        }
+        guard saved else {
+            selectedCueUID = previous.selection
+            rejectStage1Replacement(job, message: extractionErrorMessage)
+            return false
+        }
+        seasonThemeNotices[job.uid] = nil
+        themeLyricsNotices[job.uid] = nil
+        subReviewTools.showSongs.clearJob(job.uid)
+        return true
     }
 
     // MARK: - Unified Stage Re-Run & Rate-Limit Resume Dispatchers

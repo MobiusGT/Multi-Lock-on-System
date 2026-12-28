@@ -698,11 +698,15 @@ extension KaraokeEngine {
 
     /// Core Text objects stay inside one call, so only the `Double` crosses isolation boundaries.
     /// `fontSize` only selects the optical size; the ratio is otherwise size-independent.
+    private static func boundedFontSize(_ value: Double, fallback: Double) -> Double {
+        value.isFinite && value > 0 ? min(value, 400) : fallback
+    }
+
     static func measuredAdvanceRatio(fontName: String, fontSize: Double, sample: String?) -> Double? {
         let requested = String(fontName.trimmingCharacters(in: .whitespaces).drop { $0 == "@" })
             .trimmingCharacters(in: .whitespaces)
         guard !requested.isEmpty else { return nil }
-        let font = SystemFonts.ask { CTFontCreateWithName(requested as CFString, CGFloat(fontSize.isFinite && fontSize > 0 ? fontSize : 100), nil) }
+        let font = SystemFonts.ask { CTFontCreateWithName(requested as CFString, CGFloat(boundedFontSize(fontSize, fallback: 100)), nil) }
         // `CTFontCreateWithName` silently substitutes a default face for an unknown name.
         let names = [CTFontCopyFamilyName(font), CTFontCopyPostScriptName(font), CTFontCopyFullName(font), CTFontCopyDisplayName(font)]
         guard names.contains(where: { ($0 as String).caseInsensitiveCompare(requested) == .orderedSame }),
@@ -775,11 +779,11 @@ extension KaraokeEngine {
         let glowBlur: Double
 
         init(_ config: KaraokeRenderConfig) {
-            width = max(320, config.videoWidth)
-            height = max(240, config.videoHeight)
+            width = min(16_384, max(320, config.videoWidth))
+            height = min(16_384, max(240, config.videoHeight))
             let scale = Double(height) / 1080
             func size(_ value: Double, _ fallback: Double) -> Int {
-                max(8, Int(((value.isFinite && value > 0 ? value : fallback) * scale).rounded()))
+                max(8, Int(exactly: (boundedFontSize(value, fallback: fallback) * scale).rounded()) ?? 8)
             }
             func clamped(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
                 value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback

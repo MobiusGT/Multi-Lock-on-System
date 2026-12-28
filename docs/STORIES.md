@@ -2305,6 +2305,17 @@ I can scroll, flick and type in every workspace of the current `1.2.0` app witho
 
 Status: done
 
+### S-186 Pre-release data integrity and v1.2.0 migration (`21u`)
+
+I can restore a project as a separate copy, rerun extraction and import subtitles without losing edits or changing another episode.
+
+- Stage 1 checks the original lines and document before replacement, respects locks, and discards conflicting cache results. Undo restores the lines and imported document together. Subtitle import also restores the previous media.
+- Automatic Romaji import preserves drafts and prior timing. Exact Overlay keeps speakers and pauses separate. Song carryover preserves local consent, and full bundle import keeps fine alignment.
+- Shared projects keep relink information without local paths. Review import validates nested times, bounds matching work and clears stale approvals after external edits.
+- Song slots and karaoke rendering reject unsafe inputs. A populated on-disk 1.2.0 fixture migrates and reopens with all eleven defaults and no recovery.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -748,14 +748,16 @@ public enum ProjectArchiveEngine: Sendable {
 
         try validateOwnership(stateSnapshot, projectID: projectID)
         var budget = ArchiveBudget(limits: limits)
-        let snapshotData = try encodeJSON(stateSnapshot)
+        let sources = sourceIdentities(stateSnapshot)
+        guard !sources.contains(where: { $0.matches(destinationURL) }) else { throw ProjectArchiveError.invalidDestination }
+        let portable = portableSnapshot(stateSnapshot)
+        let snapshotData = try portableJSON(encodeJSON(portable))
+        _ = try JSONDecoder().decode(ProjectArchiveStateSnapshot.self, from: snapshotData)
         try budget.reserve(stateSnapshotPath, bytes: snapshotData.count)
         var payloadEntries = [SafeZipEntry(path: stateSnapshotPath, data: snapshotData, compressionMethod: .deflated)]
 
         let project = storageLayout.project(projectID)
         try storageLayout.migrateLegacyData(for: projectID)
-        let sources = sourceIdentities(stateSnapshot)
-        guard !sources.contains(where: { $0.matches(destinationURL) }) else { throw ProjectArchiveError.invalidDestination }
         try collectProjectFiles(project.directory, sources: sources, budget: &budget, entries: &payloadEntries)
 
         if let preset = stateSnapshot.showPreset, let assetsRoot = presetAssetsRoot {
@@ -817,7 +819,8 @@ public enum ProjectArchiveEngine: Sendable {
         )
 
         manifest.subCompareSessionID = stateSnapshot.subCompareSession?.id
-        let manifestData = try encodeJSON(manifest)
+        let manifestData = try portableJSON(encodeJSON(manifest))
+        manifest = try JSONDecoder().decode(ProjectArchiveManifest.self, from: manifestData)
         var allEntries = payloadEntries
         allEntries.append(SafeZipEntry(path: Self.manifestPath, data: manifestData, compressionMethod: .deflated))
 

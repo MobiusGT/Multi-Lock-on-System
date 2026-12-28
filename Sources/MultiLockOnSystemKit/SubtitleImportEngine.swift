@@ -692,7 +692,11 @@ public enum SubtitleImportEngine: Sendable {
 
         switch format {
         case .ass, .ssa:
-            return try parseASS(normalized, fileName: fileName, format: format, limits: limits)
+            do {
+                return try parseASS(normalized, fileName: fileName, format: format, limits: limits)
+            } catch is ASSRestorationBudget.Exhausted {
+                return try parseASS(normalized, fileName: fileName, format: format, limits: limits, restore: false)
+            }
         case .srt:
             return try parseSRT(normalized, fileName: fileName, limits: limits)
         case .vtt:
@@ -731,7 +735,8 @@ public enum SubtitleImportEngine: Sendable {
         _ content: String,
         fileName: String,
         format: SubtitleImportFormat,
-        limits: SubtitleImportLimits
+        limits: SubtitleImportLimits,
+        restore: Bool = true
     ) throws -> SubtitleImportResult {
         // 1. Validate line counts and per-line byte bounds up front.
         let rawLines = content.split(separator: "\n", omittingEmptySubsequences: false)
@@ -835,12 +840,14 @@ public enum SubtitleImportEngine: Sendable {
         // 2. Parse and strictly validate `mls:` review comments (if present).
         let rawMetadata: ASSReviewMetadata.RawImport?
         do {
-            rawMetadata = try ASSReviewMetadata.readForImport(
+            rawMetadata = restore ? try ASSReviewMetadata.readForImport(
                 content,
                 maxScriptBytes: limits.maxFileBytes,
                 maxPayloadBytes: limits.maxMetadataPayloadBytes,
                 maxEventCount: limits.maxEventCount
-            )
+            ) : nil
+        } catch is CancellationError {
+            throw CancellationError()
         } catch ASSReviewMetadata.ReadError.oversized {
             throw SubtitleImportError.oversizedReviewMetadata
         } catch {
@@ -903,30 +910,14 @@ public enum SubtitleImportEngine: Sendable {
         var importedCues: [(order: Int, cue: ImportedSubtitleCue)] = []
 
         if let rawMetadata {
-            var availableByKey: [ASSReviewMetadata.Event: [Int]] = [:]
-            for item in dialogues {
-                availableByKey[ASSReviewMetadata.Event(item.event), default: []].append(item.dialogueIndex)
-            }
-
+            var budget = ASSRestorationBudget()
+            var index = try ASSRestorationIndex(dialogues.map(\.event), budget: &budget)
             var unmatchedEntries: [(entryIndex: Int, entry: ASSReviewMetadata.RawEntry)] = []
 
             // Pass 1: Exact `(startMs, endMs, style, textHash)` across ALL events of each `mls:data` entry.
             for (entryIndex, entry) in rawMetadata.entries.enumerated() {
                 if entryIndex & 255 == 0 { try Task.checkCancellation() }
-                var reserved: [(key: ASSReviewMetadata.Event, dialogueIndex: Int)] = []
-                var matchedAll = !entry.cue.events.isEmpty
-                for key in entry.cue.events {
-                    if var queue = availableByKey[key], !queue.isEmpty {
-                        let picked = queue.removeFirst()
-                        availableByKey[key] = queue
-                        reserved.append((key, picked))
-                    } else {
-                        matchedAll = false
-                        break
-                    }
-                }
-                if matchedAll {
-                    let indices = reserved.map(\.dialogueIndex)
+                if let indices = try index.claim(entry.cue.events, budget: &budget) {
                     claimedDialogues.formUnion(indices)
                     let events = indices.map { dialogues[$0].event }
                     let firstOrder = indices.map { dialogues[$0].ordinal }.min() ?? entryIndex
@@ -939,12 +930,12 @@ public enum SubtitleImportEngine: Sendable {
                     summary.exactMetadataRestoredCount += 1
                     accumulateRestoredStats(for: cue, isAnimatedKaraoke: isAnimatedKaraokeEntry(entry.cue), into: &summary)
                 } else {
-                    // Roll back partial reservations in reverse order so queues stay chronological.
-                    for (key, picked) in reserved.reversed() {
-                        availableByKey[key, default: []].insert(picked, at: 0)
-                    }
                     unmatchedEntries.append((entryIndex, entry))
                 }
+            }
+
+            if !unmatchedEntries.isEmpty {
+                try index.buildIntervals(excluding: claimedDialogues, budget: &budget)
             }
 
             // Pass 2a: Separate animated karaoke entries that failed exact match.
@@ -954,7 +945,7 @@ public enum SubtitleImportEngine: Sendable {
             for item in unmatchedEntries {
                 let entry = item.entry
                 if isAnimatedKaraokeEntry(entry.cue) {
-                    if hasRelatedUnclaimedEvents(for: entry.cue, dialogues: dialogues, claimed: claimedDialogues) {
+                    if try hasRelatedUnclaimedEvents(for: entry.cue, dialogues: dialogues, index: index, budget: &budget) {
                         summary.modifiedAnimatedKaraokeCount += 1
                     } else {
                         summary.unmatchedMetadataCount += 1
@@ -966,10 +957,6 @@ public enum SubtitleImportEngine: Sendable {
 
             // Pass 2b: Fallback timestamp overlap + text similarity for non-animated single/dual entries.
             if !fuzzyCandidates.isEmpty {
-                let remainingCandidates = dialogues.filter {
-                    !claimedDialogues.contains($0.dialogueIndex) && !isPreservedNonDialogueEvent($0.event)
-                }
-
                 struct ScoredPair {
                     let entryPos: Int
                     let dialogueIndex: Int
@@ -983,7 +970,11 @@ public enum SubtitleImportEngine: Sendable {
                     if pos & 127 == 0 { try Task.checkCancellation() }
                     let entry = item.entry
                     guard let expected = entry.cue.events.first else { continue }
-                    for cand in remainingCandidates {
+                    for id in try index.candidates(expected, budget: &budget) {
+                        try budget.visit()
+                        let cand = dialogues[id]
+                        guard !isPreservedNonDialogueEvent(cand.event) else { continue }
+                        try budget.score()
                         if let match = scoreFuzzyMatch(entry: entry, expected: expected, candidate: cand.event) {
                             pairs.append(ScoredPair(
                                 entryPos: pos,
@@ -996,7 +987,8 @@ public enum SubtitleImportEngine: Sendable {
                     }
                 }
 
-                pairs.sort { lhs, rhs in
+                try pairs.sort { lhs, rhs in
+                    try budget.compare()
                     if lhs.score != rhs.score { return lhs.score > rhs.score }
                     if lhs.entryPos != rhs.entryPos { return lhs.entryPos < rhs.entryPos }
                     return lhs.dialogueIndex < rhs.dialogueIndex
@@ -1004,6 +996,7 @@ public enum SubtitleImportEngine: Sendable {
 
                 var matchedEntryPositions = Set<Int>()
                 for pair in pairs {
+                    try budget.visit()
                     guard !matchedEntryPositions.contains(pair.entryPos),
                           !claimedDialogues.contains(pair.dialogueIndex)
                     else { continue }
@@ -1015,14 +1008,9 @@ public enum SubtitleImportEngine: Sendable {
                     var secondaryEvent: KaraokeScriptEvent? = nil
                     if entry.cue.karaoke == nil, entry.cue.eventCount == 2 {
                         // Look for matching companion Secondary event at the same timing.
-                        if let companion = dialogues.first(where: {
-                            !claimedDialogues.contains($0.dialogueIndex)
-                                && $0.event.style.caseInsensitiveCompare("Secondary") == .orderedSame
-                                && abs($0.event.startMs - dialogue.event.startMs) <= 20
-                                && abs($0.event.endMs - dialogue.event.endMs) <= 20
-                        }) {
-                            claimedDialogues.insert(companion.dialogueIndex)
-                            secondaryEvent = companion.event
+                        if let id = try index.companion(for: dialogue.event, claimed: claimedDialogues, budget: &budget) {
+                            claimedDialogues.insert(id)
+                            secondaryEvent = dialogues[id].event
                         }
                     }
 
@@ -1091,7 +1079,10 @@ public enum SubtitleImportEngine: Sendable {
         }
 
         // Sort editable cues stably by `(startMs, originalOrder)` and assign 1-based indices.
-        importedCues.sort { lhs, rhs in
+        var sortComparisons = 0
+        try importedCues.sort { lhs, rhs in
+            sortComparisons += 1
+            if sortComparisons & 255 == 0 { try Task.checkCancellation() }
             if lhs.cue.startMs != rhs.cue.startMs { return lhs.cue.startMs < rhs.cue.startMs }
             return lhs.order < rhs.order
         }
@@ -1159,21 +1150,21 @@ public enum SubtitleImportEngine: Sendable {
     private static func hasRelatedUnclaimedEvents(
         for cue: ASSReviewMetadata.Cue,
         dialogues: [(dialogueIndex: Int, ordinal: Int, event: KaraokeScriptEvent)],
-        claimed: Set<Int>
-    ) -> Bool {
-        let expectedKeys = Set(cue.events)
+        index: ASSRestorationIndex,
+        budget: inout ASSRestorationBudget
+    ) throws -> Bool {
+        if try index.hasRemaining(cue.events, budget: &budget) { return true }
         let expectedStyles = Set(cue.events.map { $0.style.lowercased() })
         let expectedText = cue.karaoke?.text ?? ""
         let expandedStart = max(0, cue.startMs - 2_000)
         let expandedEnd = cue.endMs + 2_000
 
-        for item in dialogues where !claimed.contains(item.dialogueIndex) {
-            let ev = item.event
-            if expectedKeys.contains(ASSReviewMetadata.Event(ev)) { return true }
-            let overlaps = ev.endMs > expandedStart && ev.startMs < expandedEnd
-            guard overlaps else { continue }
+        for id in try index.overlaps(expandedStart, expandedEnd, budget: &budget) {
+            try budget.visit()
+            let ev = dialogues[id].event
             if expectedStyles.contains(ev.style.lowercased()) { return true }
             if !expectedText.isEmpty {
+                try budget.score()
                 let visible = extractASSVisibleInfo(ev.text, style: nil).visibleText
                 if textSimilarity(visible, expectedText) >= 0.45 { return true }
             }
@@ -1241,7 +1232,7 @@ public enum SubtitleImportEngine: Sendable {
         return FuzzyScore(
             score: finalScore,
             textChanged: !textExact,
-            timingChanged: !timingExact
+            timingChanged: startDelta != 0 || endDelta != 0
         )
     }
 
@@ -1334,8 +1325,14 @@ public enum SubtitleImportEngine: Sendable {
         let style = stylesByLower[event.style.lowercased()]
         let info = extractASSVisibleInfo(event.text, style: style)
 
-        let resolvedStartMs = timingChanged ? clampMs(event.startMs) : meta.startMs
-        let resolvedEndMs = timingChanged ? max(resolvedStartMs, clampMs(event.endMs)) : meta.endMs
+        let primaryRetimed = timingChanged
+        let expectedSecondary = meta.eventCount == 2 ? meta.events.last : nil
+        let actualSecondary = secondaryEvent.map(ASSReviewMetadata.Event.init)
+        let textChanged = textChanged || expectedSecondary?.textHash != actualSecondary?.textHash
+        let timingChanged = timingChanged || expectedSecondary?.startMs != actualSecondary?.startMs
+            || expectedSecondary?.endMs != actualSecondary?.endMs
+        let resolvedStartMs = primaryRetimed ? clampMs(event.startMs) : meta.startMs
+        let resolvedEndMs = primaryRetimed ? max(resolvedStartMs, clampMs(event.endMs)) : meta.endMs
         let resolvedFrameTiming = timingChanged ? nil : meta.frameTiming
 
         // External file edits win; drop stale approval flags for any externally modified dimension.

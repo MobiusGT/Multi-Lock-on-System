@@ -693,7 +693,7 @@ public enum ForeignReferenceGuideEngine: Sendable {
     /// Empty-OCR cues are NEVER merged or dropped so every dropped line remains individually reviewable.
     public static func deduplicateAdjacentExactOverlayCues(
         _ items: [ExactOverlayCueCandidate],
-        maxGapMs: Int = 1_000
+        maxGapMs: Int = 100
     ) -> [ExactOverlayCueCandidate] {
         guard !items.isEmpty else { return [] }
         var output: [ExactOverlayCueCandidate] = []
@@ -704,8 +704,9 @@ public enum ForeignReferenceGuideEngine: Sendable {
             if !normCurrent.isEmpty,
                let prev = output.last,
                prev.zone == item.zone,
+               prev.actor.isEmpty || item.actor.isEmpty || prev.actor == item.actor,
                normalizedOCRTextForDedup(prev.ocrText) == normCurrent,
-               item.startMs - prev.endMs <= maxGapMs
+               item.startMs >= prev.startMs, item.startMs - prev.endMs <= min(maxGapMs, 100)
             {
                 var merged = prev
                 merged.startMs = min(prev.startMs, item.startMs)
@@ -1112,24 +1113,16 @@ public enum ForeignReferenceGuideEngine: Sendable {
 
     /// Matches `21p`'s protection rule: aligned, manually tapped/edited, or non-uniform timed lines
     /// are never overwritten by automatic harvesting.
-    public static func hasProtectedTiming(_ line: KaraokeLine) -> Bool {
+    public static func hasEarlierTiming(_ line: KaraokeLine) -> Bool {
+        if line.effectiveLeadCs > 0 { return true }
         guard line.syllables.contains(where: { $0.durationCs > 0 }) else { return false }
-        if line.timingSource == .aligned || line.timingSource == .manual || line.effectiveLeadCs > 0 {
-            return true
-        }
-        if line.timingSource == .asrWords || line.timingSource == .asrSegment {
-            return true
-        }
-        if line.timingSource == .provided {
-            // Protect non-uniform hand-edited or previously timed `.provided` lines too.
-            let total = line.syllables.reduce(0) { $0 + $1.durationCs }
-            let morae = max(1, line.syllables.reduce(0) { $0 + $1.moraCount })
-            return line.syllables.contains { abs($0.durationCs - total * $0.moraCount / morae) > 1 }
-        }
-        let total = line.syllables.reduce(0) { $0 + $1.durationCs }
-        let morae = max(1, line.syllables.reduce(0) { $0 + $1.moraCount })
-        return line.syllables.contains { abs($0.durationCs - total * $0.moraCount / morae) > 1 }
+        if line.timingSource != .estimated { return true }
+        let total = line.syllables.reduce(0.0) { $0 + Double($1.durationCs) }
+        let morae = max(1, line.syllables.reduce(0.0) { $0 + Double($1.moraCount) })
+        return line.syllables.contains { abs(Double($0.durationCs) - (total * Double($0.moraCount) / morae).rounded(.down)) > 1 }
     }
+
+    public static func hasProtectedTiming(_ line: KaraokeLine) -> Bool { hasEarlierTiming(line) }
 
     /// Populates a `KaraokeDocument` and song span from harvested Romaji `\k` events while preserving
     /// any existing protected (`21p`) aligned/tapped/hand-edited lines untouched.
@@ -1139,32 +1132,32 @@ public enum ForeignReferenceGuideEngine: Sendable {
     ) -> HarvestedRomajiKaraokeResult? {
         guard !events.isEmpty else { return nil }
 
-        let existingProtected = (existingDocument?.lines ?? []).filter(hasProtectedTiming)
-        var usedProtectedIndices = Set<Int>()
+        let existing = existingDocument?.lines ?? []
+        // An automatic update needs an unambiguous, one-to-one match. Never rebuild a
+        // selected cut or an edited bilingual document from just its Romaji track.
+        guard existing.isEmpty || (existing.count == events.count
+            && existingDocument?.sourceLineCount == existing.count) else { return nil }
         var finalLines: [KaraokeLine] = []
         finalLines.reserveCapacity(events.count)
         var harvestedCount = 0
         var preservedCount = 0
 
         for (offset, event) in events.enumerated() {
-            // Check if an existing protected line matches this event by normalized text or strong time overlap.
-            if let protectedPos = matchingProtectedLineIndex(
-                for: event,
-                in: existingProtected,
-                excluding: usedProtectedIndices
-            ) {
-                usedProtectedIndices.insert(protectedPos)
-                var kept = existingProtected[protectedPos]
-                kept.index = offset
-                kept.sourceIndex = offset
-                finalLines.append(kept)
-                preservedCount += 1
-                continue
+            if !existing.isEmpty {
+                let line = existing[offset]
+                guard line.romaji == event.romajiText, line.text == event.romajiText,
+                      line.japanese.isEmpty || line.japanese == event.romajiText,
+                      line.translation.isEmpty else { return nil }
+                if hasEarlierTiming(line) || line.timingSource != .estimated {
+                    finalLines.append(line)
+                    preservedCount += 1
+                    continue
+                }
             }
 
             let syllables = convertCueKaraokeSyllables(event.cueKaraoke)
             guard !syllables.isEmpty else { continue }
-            let line = KaraokeLine(
+            var line = KaraokeLine(
                 index: offset,
                 sourceIndex: offset,
                 stanza: 0,
@@ -1180,31 +1173,33 @@ public enum ForeignReferenceGuideEngine: Sendable {
                 anchorScore: nil,
                 leadCs: event.leadCs > 0 ? event.leadCs : nil
             )
+            if !existing.isEmpty {
+                // Retain stanza, row identity, ruby, and the original lyric fields.
+                line = existing[offset]
+                line.startMs = event.startMs
+                line.endMs = event.endMs
+                line.syllables = syllables
+                line.timingSource = .provided
+                line.leadCs = event.leadCs > 0 ? event.leadCs : nil
+            }
             finalLines.append(line)
             harvestedCount += 1
         }
 
-        // Preserve any remaining protected lines from `existingDocument` that didn't match a foreign line.
-        for (pos, extra) in existingProtected.enumerated() where !usedProtectedIndices.contains(pos) {
-            var kept = extra
-            kept.index = finalLines.count
-            kept.sourceIndex = finalLines.count
-            finalLines.append(kept)
-            preservedCount += 1
-        }
-
-        guard !finalLines.isEmpty else { return nil }
-        finalLines.sort { $0.startMs < $1.startMs }
-        for idx in finalLines.indices {
-            finalLines[idx].index = idx
-            finalLines[idx].sourceIndex = idx
+        guard finalLines.count == events.count else { return nil }
+        if existing.isEmpty {
+            finalLines.sort { $0.startMs < $1.startMs }
+            for idx in finalLines.indices {
+                finalLines[idx].index = idx
+                finalLines[idx].sourceIndex = idx
+            }
         }
 
         let songStartMs = finalLines.map(\.startMs).min() ?? 0
         let songEndMs = max(songStartMs + 1_000, finalLines.map(\.endMs).max() ?? (songStartMs + 1_000))
         let rawLyrics = finalLines.map(\.romaji).joined(separator: "\n")
 
-        let document = KaraokeDocument(
+        var document = KaraokeDocument(
             requestedCutMode: existingDocument?.requestedCutMode ?? .auto,
             detectedCutMode: existingDocument?.detectedCutMode ?? .tvSize,
             resolvedCutMode: existingDocument?.resolvedCutMode ?? .tvSize,
@@ -1221,6 +1216,12 @@ public enum ForeignReferenceGuideEngine: Sendable {
             lines: finalLines
         )
 
+        if var previous = existingDocument, !existing.isEmpty {
+            previous.lines = finalLines
+            previous.songStartMs = songStartMs
+            previous.songEndMs = songEndMs
+            document = previous
+        }
         return HarvestedRomajiKaraokeResult(
             document: document,
             rawLyrics: rawLyrics,
@@ -1482,25 +1483,6 @@ public enum ForeignReferenceGuideEngine: Sendable {
         if b.isEmpty { return a }
         if normalizedOCRTextForDedup(a) == normalizedOCRTextForDedup(b) { return a }
         return "\(a)\n\(b)"
-    }
-
-    private static func matchingProtectedLineIndex(
-        for event: ForeignReferenceKaraokeEvent,
-        in protectedLines: [KaraokeLine],
-        excluding used: Set<Int>
-    ) -> Int? {
-        let targetNorm = normalizedOCRTextForDedup(event.romajiText)
-        for (idx, line) in protectedLines.enumerated() where !used.contains(idx) {
-            if normalizedOCRTextForDedup(line.romaji) == targetNorm || normalizedOCRTextForDedup(line.text) == targetNorm {
-                return idx
-            }
-            let overlap = min(event.endMs, line.endMs) - max(event.startMs, line.startMs)
-            let minDur = max(1, min(event.endMs - event.startMs, line.endMs - line.startMs))
-            if Double(overlap) / Double(minDur) >= 0.50 {
-                return idx
-            }
-        }
-        return nil
     }
 
     private static func convertCueKaraokeSyllables(_ cueKaraoke: CueKaraoke) -> [KaraokeSyllable] {

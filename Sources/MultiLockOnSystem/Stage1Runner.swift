@@ -1095,8 +1095,8 @@ enum Stage1Runner {
            lastMs > firstMs
         {
             let spanSec = Double(lastMs - firstMs) / 1000.0
-            let startSec = min(max(0.0, Double(firstMs) / 1000.0), max(0.0, request.durationSeconds - 0.05))
-            let sampleFPS = Double(timestampsMs.count - 1) / max(0.08, spanSec)
+            let startSec = min(max(0.0, Double(firstMs) / 1000.0), max(0.0, request.durationSeconds))
+            let sampleFPS = Double(timestampsMs.count - 1) / spanSec
             if let range = extractCroppedFrameRange(
                 request: request,
                 startSeconds: startSec,

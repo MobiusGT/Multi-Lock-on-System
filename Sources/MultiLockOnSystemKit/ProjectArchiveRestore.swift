@@ -160,8 +160,9 @@ extension ProjectArchiveEngine {
             }
             return uid
         }
-        let remap = project != original || session != snapshot.subCompareSession?.id
-            || (newCopy && snapshot.cues.contains { occupied.cues.contains($0.uid) })
+        // References may point to deleted cues absent from the top-level snapshot.
+        let remap = newCopy && (project != original || session != snapshot.subCompareSession?.id
+            || !occupied.cues.isEmpty)
         var ids = CueMap(remapping: remap)
         ids.update(&snapshot, project: project, preset: preset, session: session)
         if var comparison = snapshot.subCompareSession, remap {
