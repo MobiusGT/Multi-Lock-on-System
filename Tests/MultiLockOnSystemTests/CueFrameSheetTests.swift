@@ -93,6 +93,28 @@ struct CueFrameSheetTests {
         }
     }
 
+    @Test("The page gives its sheet the whole window, with the Activity Bar below it", arguments: [
+        CGSize(width: 880, height: 560), CGSize(width: 1_160, height: 760),
+    ])
+    func measuresWholeWindow(window: CGSize) async throws {
+        let page = try page()
+        defer { page.close() }
+        page.model.fetchJob(uid: page.cues[0].jobUID)?.displayAspectRatio = "4:3"
+        page.window.setContentSize(window)
+        page.show(VStack(spacing: 0) {
+            STTComparePage()
+            ActivityBar()
+        }, size: window)
+        try await page.press("Inspect full video frame at 00:00:01.000") { page.window.shownSheet != nil }
+        let sheet = try #require(page.window.shownSheet), size = CueFrameSheet.size(in: window, aspectRatio: 4.0 / 3)
+        // Without the title bar, which only the stand-in window of the tests gives a sheet.
+        try await page.wait("The sheet has the size that the snapshots expect, \(size)") {
+            let shown = sheet.contentLayoutRect.size
+            return abs(shown.width - size.width) < 1 && abs(shown.height - size.height) < 1
+        }
+        try await page.press("Done") { page.window.shownSheet == nil }
+    }
+
     @Test("A much longer line takes a little of the frame before anything scrolls")
     func growsForLongLines() async throws {
         // Tall enough that the editor goes below the frame.

@@ -425,8 +425,7 @@ private struct STTCompareWorkspace: View {
         .background { TranscriptStatusFollower(jobUID: rewrapJobUID, cues: activeJobCues, index: index) }
         .background { LineChangeFollower(list: list, cues: activeJobCues) { list.reorder.whileLanding { refresh(rebuild: true) } } }
         .onGeometryChange(for: CGSize.self) { proxy in
-            let frame = proxy.frame(in: .global)
-            return CGSize(width: frame.maxX, height: frame.maxY)
+            CueFrameSheet.window(behind: proxy.frame(in: .global))
         } action: { windowSize = $0 }
         .task(id: model.searchText) {
             let query = model.searchText

@@ -2,7 +2,7 @@
 
 A native macOS app that extracts, compares, times, translates and masters subtitles. It turns burned-in and bitmap subtitles into accurate `.srt` and styled `.ass` files with minimal manual review, combining Apple Vision, audio speech-to-text cross-checking, pluggable vision/LLM engines and inline multi-track editing, then exports verified MKVs.
 
-- **Current Release:** `v1.2.0`
+- **Current Release:** `v1.3.0`
 - **App Display Name:** `Multi Lock-on System` (`Multi Lock-on System.app`)
 - **Bundle ID:** `com.mobiusgt.multi-lock-on-system`
 - **Repository:** `https://github.com/MobiusGT/Multi-Lock-on-System`

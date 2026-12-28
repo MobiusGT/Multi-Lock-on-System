@@ -72,7 +72,7 @@ final class ProjectArchiveRestoreSession: Identifiable {
 
 extension AppModel {
     private var archiveAppVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
     }
 
     // MARK: - Snapshot & Export

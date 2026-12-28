@@ -120,6 +120,11 @@ struct CueFrameSheet: View {
         return CGSize(width: content.width + 2 * Space.xl, height: content.height + FrameStageLayout.headerHeight + 2 * Space.xl)
     }
 
+    /// The whole window of a page that ends at the Activity Bar, which is part of the window too.
+    nonisolated static func window(behind page: CGRect) -> CGSize {
+        CGSize(width: page.maxX, height: page.maxY + LayoutMetric.activityBarHeight)
+    }
+
     /// As large as the window allows with some of it left to see. The window of a full screen on a MacBook is used whole.
     static func fitting(_ window: CGSize) -> CGSize {
         func side(_ length: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {

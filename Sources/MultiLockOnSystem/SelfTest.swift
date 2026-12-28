@@ -785,7 +785,7 @@ enum SelfTest {
                             let beforeWorkerChecks = count
                             if detected.count >= 2 {
                                 job.enableStage2VLM = true
-                                let s2Launch = WorkerLaunchConfiguration(
+                                var s2Launch = WorkerLaunchConfiguration(
                                     executablePath: repoWorkerVenvPython,
                                     arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
                                     workingDirectory: model.workerSync.runtimeDirectory,
@@ -793,6 +793,12 @@ enum SelfTest {
                                         "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
                                     ]
                                 )
+                                // The same folders as `makeLaunchConfiguration`, because Stage 1.5 reads its sound only from those.
+                                do {
+                                    try s2Launch.trust([model.workerSync.cacheRoot(), FileManager.default.temporaryDirectory].compactMap(\.self))
+                                } catch {
+                                    check("The worker trusts the folders of the app", false, error.localizedDescription)
+                                }
                                 var mockItems: [[String: Any]] = []
                                 for idx in detected.indices {
                                     let label = String(format: "#%03d", idx + 1)

@@ -144,6 +144,24 @@ struct Milestone21uKitTests {
         }
     }
 
+    /// 20o: a line that only looks like a path came back empty.
+    @Test func portableArchiveKeepsTextAndCodeThatLookLikePaths() throws {
+        let texts = [
+            #"Alert:\NRun!"#, #"Plan B:\NGo\Nnow"#, #"Note:\hWait"#, "/whispers/ Come here.", #"{\i1}/Hey/{\i0}"#, "♪ /la la/ ♪", "../..", "D:/ no",
+            "https://example.com/a", "and/or 24/7", #"Open the file:\NNow"#, #"code once,return string.format("{\\an5\\move(%d)\\t(\\frz9)}", (x)/2)"#,
+        ]
+        let paths = [
+            "/Users/a b/c.mkv", "[/Volumes/Disk/c.mkv]", "~/Movies/c.mkv", #"C:\media\c.mkv"#, "D:/media/c.mkv", #"\\server\share\c"#,
+            "file:///Users/a/c.mkv", "file:/tmp/a",
+        ]
+        func clean(_ value: [String: [String]]) throws -> [String: [String]] {
+            try JSONDecoder().decode([String: [String]].self, from: ProjectArchiveEngine.portableJSON(JSONEncoder().encode(value)))
+        }
+        #expect(try clean(["editedText": texts]) == ["editedText": texts])
+        #expect(try clean(["editedText": paths]) == ["editedText": paths.map { _ in "" }])
+        #expect(try clean(["scriptInfoLines": ["Title: A", "Video File: ../b/c.mkv", "Audio File: /nas/c.mka"]]) == ["scriptInfoLines": ["Title: A", "", ""]])
+    }
+
     @Test func portableArchiveContainsNoAbsolutePathsAndRetainsRelinkIdentity() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

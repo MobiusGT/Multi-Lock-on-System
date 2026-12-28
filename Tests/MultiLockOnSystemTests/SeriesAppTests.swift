@@ -411,7 +411,8 @@ final class SeriesAppTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let fresh = try Self.model(in: folder)
         let copy = try #require(try await fresh.restoreProjectArchive(from: archive)), restored = try #require(fresh.fetchPresets().first { $0.uid == copy.presetUID })
-        #expect(restored.series.templates == preset.series.templates && restored.series.episodes.count == 3)
+        // The files of the season stay on this Mac, because an archive holds no paths.
+        #expect(restored.series.templates == preset.series.templates && preset.series.episodes.count == 3 && restored.series.episodes.isEmpty)
         #expect(restored.series.nameChoices == preset.series.nameChoices && fresh.fetchCues(for: copy.uid).count { $0.song.section == .op } == 12)
 
         let bundle = preset.shareableBundle, text = String(decoding: try JSONEncoder().encode(bundle), as: UTF8.self)

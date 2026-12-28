@@ -72,7 +72,7 @@ public struct MLSCLIExportJSONReport: Codable, Equatable, Sendable {
 /// Pure-Swift, strictly non-AI headless command engine powering `mls-cli`.
 public enum MLSCLICommandEngine: Sendable {
     public static let cliName = "mls-cli"
-    public static let versionString = "1.2.0"
+    public static let versionString = "1.3.0"
 
     public static let helpText = """
     Usage: mls-cli <command> [options]

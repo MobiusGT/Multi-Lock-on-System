@@ -142,9 +142,23 @@ struct LiveQA1Tests {
         other.userApprovedText = false
         other.userModifiedText = true
         #expect(!other.showsVisionDraft)
+        // A line that someone changed keeps Stage 1 from replacing any line of the episode.
+        #expect(!app.syncSubtitleCues(from: [.init(index: 1, startMs: 300, endMs: 1_100, rawText: "New text")], for: job))
+        #expect(job.status == .failed && other.editedText == "Other text")
+        #expect(Set(app.fetchCues(for: job.uid).map(\.uid)) == [first.id, second.id])
+        await app.teardownAllPlaybackControllers()
+    }
+
+    @Test func fastVisionHandoff() async throws {
+        let root = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try model(in: root)
+        let job = ExtractionJob(title: "Video", sourcePath: "/tmp/video", status: .queued)
+        app.container.mainContext.insert(job)
+        app.syncSubtitleCues(from: [CachedStage1Cue(index: 1, startMs: 100, endMs: 900, rawText: "Apple text", confidence: 0.4)], for: job)
         app.setFastVision(true, for: job)
         let fast = CachedStage1Cue(index: 1, startMs: 300, endMs: 1_100, rawText: "Fast text", confidence: 0.42)
-        app.syncSubtitleCues(from: [fast], for: job)
+        #expect(app.syncSubtitleCues(from: [fast], for: job), "Lines that nobody touched are replaced")
         let promoted = try #require(app.fetchCue(uid: fast.id))
         #expect(promoted.editedText == "Fast text" && promoted.stage2Confidence == 0.42)
         #expect(!promoted.showsVisionDraft && promoted.isFlagged)

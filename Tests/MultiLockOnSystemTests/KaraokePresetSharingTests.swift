@@ -215,7 +215,14 @@ struct KaraokePresetSharingTests {
         let output = MLSCLICommandEngine.run(arguments: ["verify-archive", url.path])
         #expect(output.exitCode == .success, "\(output)")
         let copy = try #require(try await fresh.model.restoreProjectArchive(from: url)), songs = try #require(fresh.model.zgmfxStore.loadKaraokeState(jobUID: copy.uid)?.importedBlocks)
-        #expect(songs == studio.songs && songs[0].cast?.profiles[0].style.animation.particles?.icon == icon && songs[0].placement?.y == -40)
+        // The copy has cues of its own, and its song belongs to those. Everything else is the same, down to the code of the template.
+        var original = studio.songs
+        let cues = Set(fresh.model.fetchCues(for: copy.uid).map(\.uid)), sources = songs[0].lines.compactMap(\.sourceCueID)
+        #expect(sources.count == songs[0].lines.count && cues.isSuperset(of: sources))
+        for place in original[0].lines.indices { original[0].lines[place].sourceCueID = songs[0].lines[place].sourceCueID }
+        original[0].needsReapply = studio.songs[0].needsReapply
+        #expect(!songs[0].templates.isEmpty && songs == original)
+        #expect(songs[0].cast?.profiles[0].style.animation.particles?.icon == icon && songs[0].placement?.y == -40)
         // Under another extension it is no archive of the app.
         let renamed = folder.appending(path: "clouds.zip")
         try FileManager.default.copyItem(at: url, to: renamed)

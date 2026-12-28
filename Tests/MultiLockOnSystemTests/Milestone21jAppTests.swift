@@ -9,6 +9,15 @@ import Testing
 @MainActor
 @Suite("21j Window activity", .serialized, .onScreen)
 struct Milestone21jAppTests {
+    /// The bar shows what changed at most ten times a second.
+    private func wait(_ what: Comment, until done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !done() {
+            try #require(ContinuousClock.now < deadline, what)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     @Test func priorityAndIndividualStop() async throws {
         let center = ActivityCenter()
         var stops = 0
@@ -16,16 +25,14 @@ struct Milestone21jAppTests {
         let first = center.start("First", page: .karaoke) {}
         let second = center.start("Second", page: .aiDrafts) {}
         let task = second.task { try? await Task.sleep(for: .seconds(30)) }
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(center.items.map(\.name) == ["First", "Second", "Queued"])
+        try await wait("Waiting work comes last") { center.items.map(\.name) == ["First", "Second", "Queued"] }
         center.stop(second.item.id)
         #expect(task.isCancelled && !first.stopped && !waiting.stopped)
         await task.value
         center.stop(waiting.item.id)
         center.stop(waiting.item.id)
         #expect(stops == 1)
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(center.items == [first.item])
+        try await wait("Only the first one is left") { center.items == [first.item] }
         first.finish()
     }
 

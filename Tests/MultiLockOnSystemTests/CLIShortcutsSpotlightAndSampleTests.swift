@@ -166,7 +166,7 @@ struct CLIShortcutsSpotlightAndSampleTests {
         // --version
         let versionRes = MLSCLICommandEngine.run(arguments: ["--version"])
         #expect(versionRes.exitCode == .success)
-        #expect(versionRes.stdout.contains("mls-cli 1.2.0"))
+        #expect(versionRes.stdout.contains("mls-cli 1.3.0"))
 
         // sample --output-dir
         let sampleDir = root.appending(path: "sample_out", directoryHint: .isDirectory)

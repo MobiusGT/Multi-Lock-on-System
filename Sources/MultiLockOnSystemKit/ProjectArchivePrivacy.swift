@@ -42,16 +42,25 @@ extension ProjectArchiveEngine {
         return name == "." || name == ".." || name.contains(":") ? "" : name
     }
 
-    private static let localPath = try! NSRegularExpression(
+    /// Headers and diagnostics name files, so anything that could be a path counts as one.
+    private static let anyPath = try! NSRegularExpression(
         pattern: #"(?i)\bfile:\s*[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|(?<![\p{L}\p{N}_])(?:~?|\.\.?)/[^\s]"#
     )
+    /// Everywhere else there can be subtitle text and template code. `Run:\N`, `/whispers/` and `"\\an5\\pos"` are no paths,
+    /// so only a folder of this Mac, a drive, a server or a `file:` address counts.
+    private static let localPath = try! NSRegularExpression(
+        pattern: #"(?i)\bfile:/|(?<![\p{L}\p{N}_])[a-z]:(?:/|\\(?!N|h))[^\s/\\]|\\\\[^\\\s]+\\[^\\\s]"#
+            + #"|(?<![\p{L}\p{N}_/])(?:/(?:Users|Volumes|home|private|tmp|var|opt|usr|mnt|Library|Applications|System)"#
+            + #"|~/(?:Desktop|Documents|Downloads|Library|Movies|Music|Pictures|Public))/[^\s]"#
+    )
+    private static let diagnosticKeys: Set<String> = ["scriptInfoLines", "scriptInfo", "lastErrorMessage", "activeStageSummary"]
 
     /// Walk decoded values, including legacy JSON strings inside checkpoints and conflict records.
     /// Leave byte-identical data alone where possible and fail closed on ambiguous keys or excessive nesting.
     static func portableJSON(_ data: Data) throws -> Data {
         let invalid = ProjectArchiveError.corruptSnapshot("Local path in project metadata.")
-        func containsPath(_ text: String) -> Bool {
-            localPath.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        func containsPath(_ text: String, key: String = "") -> Bool {
+            (diagnosticKeys.contains(key) ? anyPath : localPath).firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
         }
         func walk(_ value: Any, key: String, depth: Int, validate: Bool) throws -> Any {
             guard depth <= 64 else { throw invalid }
@@ -81,7 +90,7 @@ extension ProjectArchiveEngine {
                 return text
             }
             if validate {
-                guard !containsPath(text) else { throw invalid }
+                guard !containsPath(text, key: key) else { throw invalid }
                 return text
             }
             switch key {
@@ -93,9 +102,9 @@ extension ProjectArchiveEngine {
             case "fontDependencies" where containsPath(text):
                 return basename(text)
             default:
-                guard containsPath(text) else { return text }
+                guard containsPath(text, key: key) else { return text }
                 // Strip only the affected header or diagnostic line, including paths containing spaces.
-                return text.components(separatedBy: "\n").map { containsPath($0) ? "" : $0 }.joined(separator: "\n")
+                return text.components(separatedBy: "\n").map { containsPath($0, key: key) ? "" : $0 }.joined(separator: "\n")
             }
         }
         let object = try JSONSerialization.jsonObject(with: data)

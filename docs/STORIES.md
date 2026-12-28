@@ -2330,6 +2330,21 @@ I can stop a run, edit a line or switch the episode while something works, and w
 
 Status: done
 
+### S-188 Final `v1.3.0` release gate and version bump (`20o`)
+
+I can install one checked `1.3.0` build whose app, command line tool, README and disk image all name the same version.
+
+- The app, `mls-cli` and the versions written into archives and `.zgmfx` bundles say `1.3.0`. Version `1.2.0` was never published, so `1.3.0` follows `1.1.0`.
+- **Frame & Subtitle** measures the whole window again, with the Activity Bar, so the sheet is as large as before the bar came.
+- An `.stts` archive keeps lines such as `Alert:\NRun!` and `/whispers/`, web addresses and the code of karaoke templates. Since `21u` it took them for file paths and saved them empty. The fields for files keep only names, and folders such as `/Users`, `/Volumes` and `~/Movies` are still removed from all text.
+- The test of the hardsub handoff no longer replaces an edited episode and checks that Stage 1 refuses it. Fast Vision has a test of its own. The Activity Bar tests wait for a state and not for a fixed time.
+- The self-test gives its worker the same trusted folders as the app, which Stage 1.5 needs since `21v`.
+- 2,718 Swift tests (2,716 passed, 2 picture generators skipped), 480 worker tests (1 more skipped without its local model) and 180 self-test checks pass, and the installed app and the disk image are built from this version.
+- 179 layouts of all pages pass, and 82 more of Karaoke at 880 × 560, of Classic and of the video views. **Frame & Subtitle** has the right size for 4:3 video.
+- All 63 measurements at 120 Hz stay below 8.33 ms (p95) in one pass of the Release build: 7.59 ms at most, 6.33 ms in the median. Timing Fixer and AI Drafts had nothing to scroll and count for the Activity Bar only.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
