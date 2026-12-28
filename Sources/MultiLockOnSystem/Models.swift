@@ -364,6 +364,8 @@ final class AppModel {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored var cueSaveTask: Task<Void, Never>?
     @ObservationIgnored var pendingCueEdit: PendingCueEdit?
+    /// 20o: puts what is typed in a row of **Classic** into its line. Nil while the line has all of it.
+    @ObservationIgnored var storeTyping: (() -> Void)?
     @ObservationIgnored let cacheFiles = DispatchQueue(label: "com.mobiusgt.multi-lock-on-system.cache", qos: .utility)
     @ObservationIgnored var batchRecoveryTask: Task<Void, Never>?
 

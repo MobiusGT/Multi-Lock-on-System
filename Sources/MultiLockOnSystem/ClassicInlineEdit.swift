@@ -6,11 +6,20 @@ import SwiftUI
 
 /// The line of **Classic** that someone types in right in its row.
 ///
-/// What is typed goes to the line at once, so the editor above shows it too. All of it is one `⌘Z` step, however long someone
-/// pauses. Each row reads only `cueUID`, and only in the part with its text, so opening a box draws no row again.
+/// All that is typed is one `⌘Z` step, however long someone pauses. Each row reads only `cueUID`, so opening a box draws no row again.
+///
+/// 20o: a letter changes only the box. The editor above, the video, the badges and the checks of the page all follow the line, which
+/// takes longer than a frame at 120 Hz, so the line gets the text at the first short pause and at least every other second. Whatever else
+/// works with a line calls `AppModel.flushPendingCueEdits()` first, and that stores the text at once.
 @Observable
 final class ClassicInlineEdit {
     private(set) var cueUID: UUID?
+    /// What is typed and not in the line yet. The box shows it already, so nothing has to be drawn for it.
+    @ObservationIgnored private var typed: String?
+    /// Whether some of the text is not in the line yet.
+    private(set) var isTyping = false
+    @ObservationIgnored private var firstTyped: ContinuousClock.Instant?
+    @ObservationIgnored private var storing: Task<Void, Never>?
     @ObservationIgnored private var original = ""
     @ObservationIgnored private var episode: ExtractionJob?
 
@@ -26,14 +35,44 @@ final class ClassicInlineEdit {
         return true
     }
 
+    /// The text of the line with everything that is typed.
+    func text(of cue: SubtitleCue) -> String { cue.uid == cueUID ? typed ?? cue.editedText : cue.editedText }
+
     func type(_ text: String, in cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?) {
-        guard cue.uid == cueUID else { return }
-        model.editLine(Self.stored(text), of: cue, in: episode, isOneStep: true, undoManager: undoManager)
+        guard cue.uid == cueUID, cue.cueLocks.canMutateText else { return }
+        typed = Self.stored(text)
+        if !isTyping { isTyping = true }
+        let now = ContinuousClock.now, first = firstTyped ?? now
+        firstTyped = first
+        model.storeTyping = { [weak self, weak model, weak undoManager] in if let model { self?.store(cue, model, undoManager) } }
+        storing?.cancel()
+        storing = Task { [weak model] in
+            do { try await Task.sleep(until: min(now + .milliseconds(300), first + .seconds(2))) } catch { return }
+            model?.storeTyping?()
+        }
+    }
+
+    private func store(_ cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?) {
+        let text = forgetTyping(model)
+        guard let text, text != cue.editedText else { return }
+        model.editLine(text, of: cue, in: episode, isOneStep: true, undoManager: undoManager)
+    }
+
+    @discardableResult
+    private func forgetTyping(_ model: AppModel) -> String? {
+        storing?.cancel()
+        (storing, firstTyped, model.storeTyping) = (nil, nil, nil)
+        defer {
+            typed = nil
+            if isTyping { isTyping = false }
+        }
+        return typed
     }
 
     /// Closes the box. **Esc** does not keep what was typed. Typing that changed nothing in the end leaves no step behind.
     func end(keeps: Bool = true, _ model: AppModel, _ undoManager: UndoManager?) {
         guard let uid = cueUID else { return }
+        if keeps { model.storeTyping?() } else { forgetTyping(model) }
         (cueUID, episode) = (nil, nil)
         defer { model.flushPendingCueEdits() }
         guard let cue = model.fetchCue(uid: uid), !keeps || cue.editedText == original else { return }
@@ -69,22 +108,8 @@ extension STTCompareList {
     }
 }
 
-/// The text of a row, or the box to type in it.
-struct ClassicLine: View {
-    let cue: SubtitleCue
-    let list: STTCompareList
-
-    var body: some View {
-        if list.inline.cueUID == cue.uid, cue.cueLocks.canMutateText {
-            ClassicInlineField(cue: cue, list: list)
-        } else {
-            // The grip behind the row gets the pointer.
-            ClassicText(cue: cue, spelling: list.spelling).allowsHitTesting(false)
-        }
-    }
-}
-
-private struct ClassicInlineField: View {
+/// The box to type in a row.
+struct ClassicInlineField: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     let cue: SubtitleCue
@@ -94,8 +119,8 @@ private struct ClassicInlineField: View {
         let inline = list.inline
         SubtitleTextField(
             title: "Text of line \(cue.index)",
-            text: Binding(get: { ClassicInlineEdit.shown(cue.editedText) }, set: { inline.type($0, in: cue, model, undoManager) }),
-            style: .callout, isItalic: cue.isItalic, lines: 1...1, squiggles: list.spelling.squiggles(of: cue),
+            text: Binding(get: { ClassicInlineEdit.shown(inline.text(of: cue)) }, set: { inline.type($0, in: cue, model, undoManager) }),
+            style: .callout, isItalic: cue.isItalic, lines: 1...1, squiggles: inline.isTyping ? nil : list.spelling.squiggles(in: cue.editedText, of: cue),
             help: "Return keeps the text, Esc brings back the old one, and ⌥Return starts a new line, shown as \(ClassicInlineEdit.lineBreak)",
             focus: Binding(get: { inline.cueUID }, set: { [uid = cue.uid] in if $0 != uid, inline.cueUID == uid { inline.end(model, undoManager) } }),
             id: cue.uid, menu: menu, onCommand: perform
@@ -103,7 +128,7 @@ private struct ClassicInlineField: View {
     }
 
     private func menu(for squiggle: SubtitleSquiggle) -> NSMenu? {
-        SquiggleMenu(cue: cue, spelling: list.spelling, model: model, undoManager: undoManager, text: cue.editedText) { corrected, name in
+        SquiggleMenu(cue: cue, spelling: list.spelling, model: model, undoManager: undoManager, text: list.inline.text(of: cue)) { corrected, name in
             model.correctLine(corrected, uid: cue.uid, eng: nil, name: name, undoManager: undoManager)
         }
         .menu(for: squiggle)

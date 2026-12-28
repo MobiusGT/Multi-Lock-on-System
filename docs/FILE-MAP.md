@@ -58,6 +58,6 @@ A test is named after what it checks: `XTests.swift` or `test_x.py` for file `X`
 | Contracts | `AGENTS.md` (rules), `CLAUDE.md`, `README.md`, `CLA.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` |
 | Docs | `docs/FILE-MAP.md` and `docs/file-maps/`, `docs/BRIEF.md`, `docs/DESIGN.md`, `docs/GLOSSARY.md` (visible copy), `docs/STORIES.md`, `design/DESIGN-SYSTEM.md`, `design/KIT.md`, `docs/security_memory_audit_master_manifest.md`, `docs/audit-archive/` (`docs/reference/` and `/.llm-work-log.md` are local-only/gitignored) |
 | Build and release | `Package.swift`, `Info.plist.in` (version), `build.sh`, `tools/check-bundle.sh`, `tools/entitlements.plist`, `tools/make_dmg.sh`, `tools/dmgbuild_settings.py`, `.github/workflows/ci.yml` and `release.yml` (manual only) |
-| Checks | `tools/selftest.sh`, `tools/snap.sh` (including `stt-scroll` and `karaoke-scroll` at 20o), `tools/isolated-app.zsh` (own bundle ID and home), `tools/grid-lint.sh`, `tools/check-layout.swift` |
+| Checks | `tools/selftest.sh`, `tools/snap.sh` (including `stt-scroll`, `karaoke-scroll`, `workspace-scroll` and `karaoke-activity`), `tools/isolated-app.zsh` (own bundle ID and home), `tools/grid-lint.sh`, `tools/check-layout.swift` |
 | Karaoke alignment benchmark | `tools/karaoke_bench.py`, `tools/test_karaoke_bench.py`, [protocol and results](karaoke-bench.md) |
 | Icons | `Icon/source/`, `Icon/AppIcon.icon`, `Icon/AppIconActive.icon`, `Resources/`, `tools/make_icon.sh`, `tools/icon_review.sh`, `tools/icon_sheet.swift`, `tools/prepare_icon_assets.swift` |

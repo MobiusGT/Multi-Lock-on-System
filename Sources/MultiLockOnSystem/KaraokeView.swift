@@ -30,6 +30,7 @@ struct KaraokePage: View {
     @State private var showThemeSignatures = false
     @SceneStorage("karaoke.section") private var savedSection = KaraokeSection.lyrics
     @State private var section = KaraokeSection.lyrics
+    @State private var narrowToolbar = false
     @State private var signatureLabel = "OP1"
     @State private var showAnimations = true
     @State private var animationName = ""
@@ -90,8 +91,9 @@ struct KaraokePage: View {
 
     private var subtitleText: String {
         guard let document = model.karaokeDocument else {
-            return "Bilingual \\k and \\kf karaoke"
+            return narrowToolbar ? "Bilingual karaoke" : "Bilingual \\k and \\kf karaoke"
         }
+        if narrowToolbar { return document.lines.count == 1 ? "1 line" : "\(document.lines.count) lines" }
         let config = model.karaokeRenderConfig
         return "\(document.lines.count) karaoke lines • \(config.layout.title) • \(config.tagStyle.title)"
     }
@@ -163,6 +165,7 @@ struct KaraokePage: View {
         }
         .navigationTitle(SidebarItem.karaoke.title)
         .navigationSubtitle(subtitleText)
+        .onGeometryChange(for: Bool.self) { $0.size.width < LayoutMetric.compactPageWidth } action: { narrowToolbar = $0 }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 PipelinePresetToolbarMenu()
@@ -269,6 +272,14 @@ struct KaraokePage: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.margin)
                 .padding(.bottom, Space.margin)
+                // A jump can put the top of a card above the clip view. Check the
+                // scrolling cards together and the viewport against the fixed stage.
+                .gridArea("karaoke-content", scrolls: true)
+            }
+            .background {
+                if GridProbes.enabled {
+                    Color.clear.gridProbe("karaoke-viewport", area: "page").padding(.horizontal, Space.margin)
+                }
             }
             .onScrollPhaseChange { _, phase in
                 if section == .style { model.subReviewTools.animations.gallery.isScrolling = phase.isScrolling }
@@ -349,7 +360,7 @@ struct KaraokePage: View {
                 }
             }
         }
-        .gridProbe("karaoke-lyrics", area: "page")
+        .gridProbe("karaoke-lyrics", area: "karaoke-content")
     }
 
     private var songSpanRow: some View {
@@ -533,7 +544,7 @@ struct KaraokePage: View {
                 }
             }
         }
-        .gridProbe("karaoke-style", area: "page")
+        .gridProbe("karaoke-style", area: "karaoke-content")
     }
 
     private var animationTitle: String {
@@ -808,7 +819,7 @@ struct KaraokePage: View {
                     }
                 }
             }
-            .gridProbe("karaoke-lines", area: "page")
+            .gridProbe("karaoke-lines", area: "karaoke-content")
         } else if !model.karaokeIsAligning {
             SectionCard {
                 VStack(alignment: .leading, spacing: Space.xs) {
@@ -821,7 +832,7 @@ struct KaraokePage: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .gridProbe("karaoke-lines", area: "page")
+            .gridProbe("karaoke-lines", area: "karaoke-content")
         }
     }
 

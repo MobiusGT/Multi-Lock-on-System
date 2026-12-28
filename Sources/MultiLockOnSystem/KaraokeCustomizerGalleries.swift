@@ -835,15 +835,29 @@ struct KaraokeCustomizerGallery: View {
                         selectTransition(nil)
                     }
                 }
-                ForEach(transitionGenre.groups, id: \.self) { group in
-                    sectionHeader(group.rawValue)
-                    LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
-                        ForEach(group.kinds, id: \.self) { kind in transitionTile(kind, current: current) }
-                    }
+                KaraokeTileGrid(.option, shelves: transitionGenre.groups.map { ($0.rawValue, $0.kinds) }) { kind in
+                    transitionFace(kind, isOn: current == kind)
                 }
+                .frame(maxWidth: .infinity)
             }
         }
         .task { transitionIndex = await KaraokeTransitionChooser.loadIndex() }
+    }
+
+    private func transitionLook(_ kind: KaraokeWholeLineTransition) -> KaraokeOptionLook {
+        steps.look(kind.title, transitionSideIsExit ? .exit : .entrance) {
+            $0.animation.lineTransition = transitionSideIsExit ? KaraokeLineTransitionConfig(exit: kind) : KaraokeLineTransitionConfig(entry: kind)
+        }
+    }
+
+    /// The same tile without SwiftUI, for the list of all transitions.
+    private func transitionFace(_ kind: KaraokeWholeLineTransition, isOn: Bool) -> KaraokeTileFace {
+        let look = transitionLook(kind), pictures = model.subReviewTools.animations.optionPictures, isExit = transitionSideIsExit
+        return KaraokeTileFace(
+            title: kind.title, isOn: isOn, help: { KaraokeChoiceHint.text(kind.help(isExit: isExit), isOn: isOn, clears: true) }, hasCheckmark: true, look: look,
+            still: { try await pictures.picture(of: look) }, frames: { try await pictures.frames(of: look.sample) },
+            press: { selectTransition(isOn ? nil : kind) }
+        )
     }
 
     private func transitionTile(_ kind: KaraokeWholeLineTransition, current: KaraokeWholeLineTransition?) -> some View {
@@ -851,9 +865,7 @@ struct KaraokeCustomizerGallery: View {
             title: kind.title,
             isOn: current == kind,
             help: kind.help(isExit: transitionSideIsExit),
-            look: steps.look(kind.title, transitionSideIsExit ? .exit : .entrance) {
-                $0.animation.lineTransition = transitionSideIsExit ? KaraokeLineTransitionConfig(exit: kind) : KaraokeLineTransitionConfig(entry: kind)
-            },
+            look: transitionLook(kind),
             clear: { selectTransition(nil) }
         ) {
             selectTransition(kind)
@@ -1147,11 +1159,7 @@ struct KaraokeChoiceButton<Content: View>: View {
     let use: () -> Void
     @ViewBuilder let label: Content
 
-    private var hint: String {
-        guard isOn, clear != nil else { return help }
-        let action = resetTo.map { "Click again to reset to \($0)" } ?? "Click again to remove it"
-        return "\(help). \(action)"
-    }
+    private var hint: String { KaraokeChoiceHint.text(help, isOn: isOn, clears: clear != nil, resetTo: resetTo) }
 
     var body: some View {
         Button { if isOn, let clear { clear() } else { use() } } label: { label }
@@ -1160,6 +1168,15 @@ struct KaraokeChoiceButton<Content: View>: View {
             .accessibilityAddTraits(isOn ? .isSelected : [])
             .help(hint)
             .accessibilityHint(hint)
+    }
+}
+
+/// The help of something that a second click takes back.
+enum KaraokeChoiceHint {
+    static func text(_ help: String, isOn: Bool, clears: Bool, resetTo: String? = nil) -> String {
+        guard isOn, clears else { return help }
+        let action = resetTo.map { "Click again to reset to \($0)" } ?? "Click again to remove it"
+        return "\(help). \(action)"
     }
 }
 
@@ -1193,6 +1210,7 @@ struct KaraokeGalleryTile: View {
         KaraokeChoiceButton(title: title, value: subtitle ?? "", isOn: isOn, help: help, resetTo: resetTo, clear: clear, use: use) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 KaraokeOptionPicture(look: look)
+                    .id(look.sample.name)
                     .overlay(alignment: .topTrailing) {
                         if isOn {
                             Image(systemName: "checkmark.circle.fill")

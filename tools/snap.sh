@@ -16,7 +16,8 @@
 #        APP_SNAPSHOT_PAGES=stt-frames tools/snap.sh   every view of STT Compare with frame numbers, and with times to compare
 #        APP_SNAPSHOT_PAGES=stt-scroll tools/snap.sh   how long the frames of STT Compare take while a list of 460 lines scrolls
 #        APP_SNAPSHOT_PAGES=karaoke-scroll tools/snap.sh   Karaoke Library and Customize under the fixed stage
-#        APP_SNAPSHOT_PAGES=stt-scroll,karaoke-scroll tools/snap.sh   both scroll measurements at 20o
+#        APP_SNAPSHOT_PAGES=workspace-scroll tools/snap.sh   Activity Bar updates and available scroll views on all nine tabs
+#        APP_SNAPSHOT_PAGES=karaoke-activity APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   both galleries with the Activity Bar
 #        APP_SNAPSHOT_SIZE=880x560 tools/snap.sh   main window size in points
 #        APP_SNAPSHOT_MODE=dark tools/snap.sh      one of light and dark
 #        tools/snap.sh -AppleShowScrollBars Always

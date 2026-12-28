@@ -110,6 +110,49 @@ struct Milestone21dAppTests {
         }
     }
 
+    @Test("The first Library row fits below the toolbar and above the Activity Bar at minimum window size")
+    func compactLibraryRow() async throws {
+        let page = try Page(lines: 1, mode: .compact)
+        defer { page.close() }
+        page.model.sidebar = .karaoke
+        page.model.subReviewTools.animations.gallery.page = .library
+        page.model.karaokeSound.jump = .animations
+        // The snapshot's 880 × 560 window has a 220 pt sidebar and a 52 pt toolbar.
+        let size = CGSize(width: LayoutMetric.windowMinWidth - LayoutMetric.sidebarIdeal,
+                          height: LayoutMetric.windowMinHeight - 52 - LayoutMetric.activityBarHeight)
+        page.show(KaraokePage(), size: size)
+        try await page.wait("Library first row") { !page.frames("Classic Smooth Sweep").isEmpty }
+        try await page.settle()
+        let tile = try #require(page.frames("Classic Smooth Sweep").first)
+        #expect(tile.height > LayoutMetric.karaokeOptionPicture.height)
+        #expect(tile.maxY <= size.height)
+    }
+
+    @Test("Recycled tiles keep the action of the visible item across shelves and back")
+    func recycleTiles() async throws {
+        let page = try Page(lines: 1, mode: .compact)
+        defer { page.close() }
+        var selected: Int?
+        page.show(ScrollView {
+            KaraokeTileGrid(.preset, shelves: [("First", Array(0..<40)), ("Last", Array(40..<81))]) { (item: Int) in
+                KaraokeTileFace(title: "Tile \(item)", isOn: false, help: { "" }, look: item, still: { throw CancellationError() }, frames: { [] }) { selected = item }
+            }
+            .frame(maxWidth: .infinity)
+        }, size: CGSize(width: 560, height: 240))
+        try await page.wait("First tile") { !page.buttons("Tile 0").isEmpty }
+        let list = try #require(page.overflows().first)
+        let document = try #require(list.documentView)
+        let clip = list.contentView
+        for item in [80, 0] {
+            let y = item == 0 ? 0 : document.frame.height - clip.bounds.height
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            list.reflectScrolledClipView(clip)
+            try await page.wait("Reused tile") { !page.buttons("Tile \(item)").isEmpty }
+            try await page.press("Tile \(item)") { selected == item }
+            #expect(page.buttons("Tile \(80 - item)").isEmpty)
+        }
+    }
+
     @Test("Leaving a section keeps lyrics, translations, unsubmitted line text and the effect search")
     func drafts() async throws {
         let page = try page(CGSize(width: 1_160, height: 760)), model = page.model

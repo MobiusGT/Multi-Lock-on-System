@@ -103,16 +103,6 @@ struct MultiLockOnSystemApp: App {
                 .preferredColorScheme(preferredScheme)
         }
         .windowResizability(.contentSize)
-
-        MenuBarExtra {
-            MenuBarMonitorView(model: model)
-                .modelContainer(model.container)
-                .themed()
-                .preferredColorScheme(preferredScheme)
-        } label: {
-            MenuBarMonitorLabel(model: model)
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 

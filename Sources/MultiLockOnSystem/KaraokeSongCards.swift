@@ -69,7 +69,7 @@ struct KaraokeSongsCard: View {
                 }
             }
         }
-        .gridProbe("karaoke-songs", area: "page")
+        .gridProbe("karaoke-songs", area: "karaoke-content")
         // The step belongs to the page, so ⌘Z works after the sheet is closed.
         .sheet(item: $shelf.carrying) { KaraokeSongCarrySheet(request: $0, undoManager: undoManager).sheetCanvas() }
         // 19j

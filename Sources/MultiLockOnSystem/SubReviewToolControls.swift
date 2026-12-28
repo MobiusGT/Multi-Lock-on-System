@@ -249,18 +249,16 @@ struct SubReviewToolBanner: View {
 
     var body: some View {
         let tools = model.subReviewTools
-        Group {
-            if let failure = tools.failure {
-                InlineBanner(
-                    symbol: "exclamationmark.triangle.fill", title: failure.title, detail: failure.detail, tone: .error,
-                    actionTitle: "Dismiss", actionHelp: "Hide this message"
-                ) { tools.failure = nil }
-            }
+        if let failure = tools.failure {
+            InlineBanner(
+                symbol: "exclamationmark.triangle.fill", title: failure.title, detail: failure.detail, tone: .error,
+                actionTitle: "Dismiss", actionHelp: "Hide this message"
+            ) { tools.failure = nil }
+            .gridProbe("sub-review-tool", area: "page")
+            .padding(.horizontal, Space.margin)
+            .padding(.vertical, Space.sm)
+            .overlay(alignment: .bottom) { Divider() }
         }
-        .gridProbe("sub-review-tool", area: "page")
-        .padding(.horizontal, Space.margin)
-        .padding(.vertical, Space.sm)
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

@@ -35,7 +35,8 @@ enum LayoutMetric {
     static let karaokeCardWidth: CGFloat = 168
     /// Room for transport, the section picker and the first gallery rows below the stage picture.
     static let karaokeStageReserve: CGFloat = 440
-    static let karaokeStripHeight: CGFloat = 108
+    /// Leave the first row's labels and bottom border above the Activity Bar at 880 × 560.
+    static let karaokeStripHeight: CGFloat = 92
     /// Bounded card lists in popovers and sheets.
     static let karaokeCardsHeight: CGFloat = 320
     /// The dark backdrop that shows a preset where there is no video.
@@ -66,6 +67,8 @@ enum LayoutMetric {
     nonisolated static let comparePlaceWidth: CGFloat = 196
     nonisolated static let compareEditorWidth: CGFloat = 452
     nonisolated static let compareTranscriptsWidth: CGFloat = 180
+    /// The mini **Copy** button beside the translation.
+    nonisolated static let compareCopyWidth: CGFloat = 39 // grid: ok width of the native button
     nonisolated static let compareNarrowPlaceWidth: CGFloat = 156
     nonisolated static let compareNarrowEditorWidth: CGFloat = 236
 

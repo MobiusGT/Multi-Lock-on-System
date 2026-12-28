@@ -46,6 +46,9 @@ struct ClassicInlineEditTests {
         editor.insertText(text, replacementRange: NSRange(location: place, length: 0))
     }
 
+    /// What every other action does before it uses a line. The text gets there by itself at a pause.
+    private func store(_ page: Page) { page.model.flushPendingCueEdits(keepsOneStep: true) }
+
     @Test("Return or a double-click opens the box, the editor above shows what is typed, and pauses do not make a second undo step", arguments: [true, false])
     func editsInRow(byKey: Bool) async throws {
         let (page, list, undo) = try await page(), cue = page.cues[2], beeps = QuietKeys.shared.caught, offset = list.offset
@@ -53,9 +56,8 @@ struct ClassicInlineEditTests {
         let editor = try await open(2, page, list, byKey: byKey)
         for word in ["Now ", "right ", "here: "] {
             type(word, at: editor.string.count, in: editor)
-            // Longer than the pause that stores the text.
-            try await Task.sleep(for: .milliseconds(450))
-            #expect(!page.container.mainContext.hasChanges, "Stored while it is typed")
+            #expect(!cue.editedText.hasSuffix(word), "20o: a letter changes only the box")
+            try await page.wait("Stored at the pause") { cue.editedText.hasSuffix(word) && !page.container.mainContext.hasChanges }
         }
         #expect(cue.editedText == "Line 3Now right here: " && page.editor === editor)
         let main = page.views(SubtitleField.self, in: page.window.contentView).filter { !$0.isDescendant(of: list.scrollView) }
@@ -137,9 +139,9 @@ struct ClassicInlineEditTests {
         defer { page.close() }
         var editor = try await open(1, page, list)
         type("Not this ", in: editor)
-        try await Task.sleep(for: .milliseconds(450))
+        try await page.wait("Stored at the pause") { cue.editedText == "Not this Line 2" }
         type("or that ", in: editor)
-        #expect(cue.editedText == "or that Not this Line 2")
+        #expect(editor.string == "or that Not this Line 2" && cue.editedText == "Not this Line 2")
         page.press(.escape)
         try await page.wait("The box is closed") { box(page, list) == nil && page.editor == nil }
         #expect(cue.editedText == "Line 2" && !undo.canUndo && !cue.userModifiedText && page.model.selectedCueUID == cue.uid)
@@ -147,6 +149,7 @@ struct ClassicInlineEditTests {
         editor = try await open(1, page, list)
         type("x", in: editor)
         editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
+        store(page)
         #expect(cue.editedText == "Line 2")
         page.press(.enter)
         #expect(!undo.canUndo)
@@ -162,10 +165,12 @@ struct ClassicInlineEditTests {
         let editor = try await open(1, page, list)
         type("New ", in: editor)
         editor.undoManager?.undo()
+        store(page)
         #expect(cue.editedText == "Line 2" && editor.string == "Line 2")
         try await page.settle()
         #expect(cue.editedText == "Line 2" && editor.string == "Line 2" && page.editor === editor, "It stays that way, and so does the box")
         editor.undoManager?.redo()
+        store(page)
         #expect(cue.editedText == "New Line 2")
         editor.undoManager?.undo()
         type("Other ", in: editor)
@@ -210,12 +215,15 @@ struct ClassicInlineEditTests {
         let editor = try await open(1, page, list)
         #expect(editor.string == "Wait for me,↵Akari!")
         type("Please ", in: editor)
+        store(page)
         #expect(cue.editedText == "Please Wait for me,\nAkari!")
         editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
         editor.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor))
         type("Now!", at: editor.string.utf16.count, in: editor)
+        store(page)
         #expect(cue.editedText == "Please Wait for me,\nAkari!\nNow!" && page.editor === editor)
         editor.insertText("", replacementRange: NSRange(location: ("Please Wait for me," as NSString).length, length: 1))
+        store(page)
         #expect(cue.editedText == "Please Wait for me,Akari!\nNow!")
         #expect(try #require(box(page, list)).frame.height <= LayoutMetric.classicRowHeight, "The row stays as low as it was")
         page.press(.enter)
@@ -234,6 +242,7 @@ struct ClassicInlineEditTests {
 
         type("Two ", in: try await open(3, page, list))
         type("Three ", in: try await open(4, page, list))
+        store(page)
         #expect(page.cues[3].editedText == "Two Line 4" && page.cues[4].editedText == "Three Line 5", "From one box to the next")
         model.searchText = "Line 20"
         try await page.wait("The filter hides the line") { !model.sttCompareRows.contains(page.cues[4].uid) && box(page, list) == nil }
@@ -334,6 +343,7 @@ struct ClassicInlineEditTests {
             try await Task.sleep(for: .milliseconds(8))
         }
         times.sort()
+        store(page)
         // Without optimization. Reading all 400 lines for a letter took 140 ms.
         #expect(times[30] < .milliseconds(40), "\(times[30]), and \(times[56]) for one in twenty")
         #expect(page.cues[5].editedText == String(repeating: "a", count: 60) + "Line 6")

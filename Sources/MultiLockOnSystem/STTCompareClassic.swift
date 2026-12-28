@@ -42,8 +42,11 @@ struct STTCompareClassic<Memory: View>: View {
                     .classicPane(\.video)
                 divider(.editor, solver).classicPane(\.editorDivider)
                 waveform(height: layout.waveform.height).classicPane(\.waveform)
-                editor(height: layout.editor.height)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                // The solver owns the pane size, even when typing wraps a line.
+                Color.clear.overlay(alignment: .top) {
+                    editor(height: layout.editor.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
                     .gridProbe("classic-editor", area: "page", edge: "classic-editor")
                     .classicPane(\.editor)
                 divider(.list, solver).classicPane(\.listDivider)
@@ -379,53 +382,26 @@ private struct ClassicActionStrip: View {
 
 // MARK: - The list of lines
 
-/// The columns of the list, for the header and every row.
-private struct ClassicColumns<Handle: View, Number: View, Start: View, End: View, Tags: View, Line: View>: View {
-    @ViewBuilder let handle: Handle
-    @ViewBuilder let number: Number
-    @ViewBuilder let start: Start
-    @ViewBuilder let end: End
-    @ViewBuilder let tags: Tags
-    @ViewBuilder let line: Line
+extension LayoutMetric {
+    /// Where the tags of a row start, after the handle, the number and the times.
+    static let classicTagsInset = Space.xs + Space.xxl + classicNumberWidth + 2 * classicTimeWidth + 4 * Space.sm
+    /// Where its text starts.
+    static let classicTextInset = classicTagsInset + classicTagsWidth + Space.sm
+}
 
+/// The names of the columns, over what `ClassicRowFace` draws there.
+struct ClassicHeader: View {
     var body: some View {
         HStack(spacing: Space.sm) {
-            // The grip behind a row gets the pointer everywhere but over the tags, which have their help and a grip of their own.
-            Group {
-                handle.frame(width: Space.xxl)
-                number.frame(width: LayoutMetric.classicNumberWidth, alignment: .leading)
-                start.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
-                end.frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
-            }
-            .allowsHitTesting(false)
-            tags.frame(width: LayoutMetric.classicTagsWidth, alignment: .leading)
-            line.frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear.frame(width: Space.xxl, height: 0)
+            Text("#").frame(width: LayoutMetric.classicNumberWidth, alignment: .leading)
+            Text("Start").frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
+            Text("End").frame(width: LayoutMetric.classicTimeWidth, alignment: .leading)
+            Text("Tags").frame(width: LayoutMetric.classicTagsWidth, alignment: .leading)
+            Text("Subtitle").frame(maxWidth: .infinity, alignment: .leading)
         }
         .lineLimit(1)
         .padding(.horizontal, Space.xs)
-    }
-}
-
-private extension LayoutMetric {
-    /// Where the text of a row starts, after the other five columns.
-    static let classicTextInset = Space.xs + Space.xxl + classicNumberWidth + 2 * classicTimeWidth + classicTagsWidth + 5 * Space.sm
-}
-
-struct ClassicHeader: View {
-    var body: some View {
-        ClassicColumns {
-            Color.clear.frame(height: 0)
-        } number: {
-            Text("#")
-        } start: {
-            Text("Start")
-        } end: {
-            Text("End")
-        } tags: {
-            Text("Tags")
-        } line: {
-            Text("Subtitle")
-        }
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .frame(height: Space.xl)
@@ -444,20 +420,24 @@ struct ClassicRow: View {
     var body: some View {
         let _ = actions.follow(cue, in: list, model: model, undoManager: undoManager)
         let line = list.values(of: cue, model), handle = RowHandle(cue, in: list, model: model, undoManager: undoManager)
-        ClassicColumns {
-            handle
-        } number: {
-            Text(verbatim: String(format: "%03d", line.index))
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-        } start: {
-            time(line.times.start)
-        } end: {
-            time(line.times.end)
-        } tags: {
+        let isEdited = list.inline.cueUID == cue.uid && cue.cueLocks.canMutateText
+        ClassicRowFace(
+            content: .init(
+                index: line.index, start: line.times.start, end: line.times.end, text: isEdited ? nil : cue.editedText,
+                marks: isEdited ? [] : list.spelling.squiggles(of: cue), isItalic: line.isItalic, isNoise: cue.isNoise
+            ),
+            step: handle.step
+        )
+        .overlay(alignment: .leading) {
             ClassicTags(line: line, handle: handle) { [actions] in actions.editInRow() }
-        } line: {
-            ClassicLine(cue: cue, list: list)
+                .padding(.leading, LayoutMetric.classicTagsInset)
+        }
+        .overlay {
+            if isEdited {
+                ClassicInlineField(cue: cue, list: list)
+                    .padding(.leading, LayoutMetric.classicTextInset)
+                    .padding(.trailing, Space.xs)
+            }
         }
         .frame(height: LayoutMetric.classicRowHeight)
         // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its text box. 18p: the grip
@@ -473,13 +453,6 @@ struct ClassicRow: View {
         .accessibilityAction(named: "Select") { [actions] in actions.click([]) }
         .accessibilityAction(named: "Edit Text") { [actions] in actions.editInRow() }
         .accessibilityAction(named: "Open Frame & Subtitle") { [actions] in actions.openFrame() }
-    }
-
-    private func time(_ text: String) -> some View {
-        Text(verbatim: text)
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
     }
 
     /// The color and outline of the row, which are all that a selection changes.
@@ -498,39 +471,6 @@ struct ClassicRow: View {
                     .frame(maxHeight: .infinity, alignment: .bottom)
             }
         }
-    }
-}
-
-/// The text of a line with what is wrong in it underlined, as in the editor. The spelling was looked up in the background.
-struct ClassicText: View {
-    let cue: SubtitleCue
-    let spelling: SpellcheckIndex
-
-    var body: some View {
-        let text = cue.editedText
-        Text(Self.marked(text, with: spelling.squiggles(of: cue)))
-            .font(cue.isItalic ? .callout.italic() : .callout)
-            .foregroundStyle(cue.isNoise ? .secondary : .primary)
-            .truncationMode(.tail)
-    }
-
-    /// Whether a row with so much room cuts the text off.
-    static func isCutOff(_ text: String, isItalic: Bool, in width: CGFloat) -> Bool {
-        let line = NSAttributedString(
-            string: text.replacingOccurrences(of: "\n", with: " "), attributes: [.font: SubtitleTextField.font(.callout, isItalic: isItalic)]
-        )
-        return line.size().width.rounded(.up) > width
-    }
-
-    static func marked(_ text: String, with marks: [SubtitleSquiggle]) -> AttributedString {
-        // A space is as long as a line break, so every mark stays at its word.
-        var line = AttributedString(text.replacingOccurrences(of: "\n", with: " "))
-        for mark in marks {
-            guard let range = Range(mark.range, in: line) else { continue }
-            line[range].underlineStyle = mark.isSpelling ? .init(pattern: .dot, color: Surface.danger) : .init(pattern: .solid, color: Surface.warning)
-            if !mark.isSpelling { line[range].backgroundColor = Surface.warningFill }
-        }
-        return line
     }
 }
 

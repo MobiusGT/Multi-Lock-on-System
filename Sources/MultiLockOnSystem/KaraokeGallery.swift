@@ -85,6 +85,22 @@ final class KaraokeGallery {
         return complexity
     }
 
+    /// Nil until someone counted the events of the preset.
+    func knownComplexity(of preset: KaraokeAnimationPreset) -> KaraokeComplexity? { complexities[Look(fill: preset.fill, animation: preset.animation)] }
+
+    /// 20o: a flick brings a row of new cards into every other frame, and counting for one of them can take several frames.
+    func countedComplexity(of preset: KaraokeAnimationPreset) async -> KaraokeComplexity? {
+        let look = Look(fill: preset.fill, animation: preset.animation)
+        if let known = complexities[look] { return known }
+        guard let complexity = await Self.count(preset) else { return nil }
+        complexities[look] = complexity
+        return complexity
+    }
+
+    @concurrent nonisolated private static func count(_ preset: KaraokeAnimationPreset) async -> KaraokeComplexity? {
+        Task.isCancelled ? nil : preset.complexity
+    }
+
     /// 19j: the saved presets, with the ones of each pack below its name.
     static func custom(_ shelf: KaraokeAnimationShelf) -> [Shelf] {
         [Shelf(title: "Custom", presets: shelf.saved.filter(\.pack.isEmpty))] + shelf.packs.map { pack in Shelf(title: "Pack · \(pack)", presets: shelf.saved.filter { $0.pack == pack }) }

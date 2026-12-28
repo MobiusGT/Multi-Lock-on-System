@@ -61,7 +61,10 @@ struct TranscriptStatusFollower: View {
         )) {
             guard let jobUID else { return }
             // A letter or a drag of an edge changes the lines many times. The answer waits for a pause.
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                try await model.waitForPauseInTyping()
+            } catch { return }
             await model.refreshTranscriptStatus(for: jobUID, cues: cues.filter { $0.modelContext != nil && $0.jobUID == jobUID })
         }
     }

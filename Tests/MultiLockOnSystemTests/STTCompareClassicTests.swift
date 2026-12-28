@@ -376,11 +376,17 @@ struct STTCompareClassicTests {
     func marksText() {
         let text = "Wait ,\nYchko", marks = SubtitleHygieneEngine.punctuationSpans(in: text).map { SubtitleSquiggle(range: $0.range, kind: .punctuation($0)) }
             + [SubtitleSquiggle(range: NSRange(location: 7, length: 5), kind: .spelling(word: "Ychko"))]
-        let line = ClassicText.marked(text, with: marks)
-        #expect(String(line.characters) == "Wait , Ychko")
-        let underlined = line.runs.filter { $0.underlineStyle != nil }.map { String(line[$0.range].characters) }
-        #expect(underlined == [" ,", "Ychko"])
-        #expect(ClassicText.marked("Hi", with: marks).runs.allSatisfy { $0.underlineStyle == nil }, "Marks of an older text are left out")
+        let colors = SquiggleColors(spelling: .systemRed, punctuation: .systemOrange, ground: .systemYellow)
+        func underlined(_ line: NSAttributedString) -> [String] {
+            var found: [String] = []
+            line.enumerateAttribute(.underlineStyle, in: NSRange(location: 0, length: line.length)) { style, range, _ in
+                if style != nil { found.append(line.attributedSubstring(from: range).string) }
+            }
+            return found
+        }
+        let line = ClassicText.marked(text, with: marks, colors)
+        #expect(line.string == "Wait , Ychko" && underlined(line) == [" ,", "Ychko"])
+        #expect(underlined(ClassicText.marked("Hi", with: marks, colors)).isEmpty, "Marks of an older text are left out")
     }
 
     // MARK: - Room

@@ -167,7 +167,9 @@ struct PresetsGlossaryPage: View {
                                         model.sidebar = .captureQueue
                                     }
                                 )
+                                .gridArea("preset-content", inset: 0, scrolls: true)
                             }
+                            .gridProbe("preset-viewport", area: "page", edge: "editor")
                         }
                         .id(preset.uid)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -371,29 +373,29 @@ private struct PresetDetailEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             PresetThemeLyrics(preset: preset)
-                .gridProbe("reference-lyrics", area: "page", edge: "editor")
+                .gridProbe("reference-lyrics", area: "preset-content", edge: "editor")
             identityAndZonesCard
-                .gridProbe("identity", area: "page", edge: "editor")
+                .gridProbe("identity", area: "preset-content", edge: "editor")
             styleSamplesCard
-                .gridProbe("samples", area: "page", edge: "editor")
+                .gridProbe("samples", area: "preset-content", edge: "editor")
             timingRulesCard
-                .gridProbe("timing", area: "page", edge: "editor")
+                .gridProbe("timing", area: "preset-content", edge: "editor")
             assStylingCard
-                .gridProbe("ass-styling", area: "page", edge: "editor")
+                .gridProbe("ass-styling", area: "preset-content", edge: "editor")
             ASSStyleEditorSection(preset: preset)
-                .gridProbe("ass-typography", area: "page", edge: "editor")
+                .gridProbe("ass-typography", area: "preset-content", edge: "editor")
             StaffCreditsAndFilenameTemplateCard(preset: preset)
-                .gridProbe("staff-credits-template", area: "page", edge: "editor")
+                .gridProbe("staff-credits-template", area: "preset-content", edge: "editor")
             CharacterSheetSection(preset: preset)
-                .gridProbe("character-sheet", area: "page", edge: "editor")
+                .gridProbe("character-sheet", area: "preset-content", edge: "editor")
             glossaryCard
-                .gridProbe("glossary", area: "page", edge: "editor")
+                .gridProbe("glossary", area: "preset-content", edge: "editor")
             OCRCorrectionMemorySection(preset: preset)
-                .gridProbe("ocr-correction-memory", area: "page", edge: "editor")
+                .gridProbe("ocr-correction-memory", area: "preset-content", edge: "editor")
             ShowNoiseCard(preset: preset)
-                .gridProbe("show-noise", area: "page", edge: "editor")
+                .gridProbe("show-noise", area: "preset-content", edge: "editor")
             CustomHonorificsCard(preset: preset)
-                .gridProbe("custom-honorifics", area: "page", edge: "editor")
+                .gridProbe("custom-honorifics", area: "preset-content", edge: "editor")
         }
         .presetDraft(assFontKey, assFontDraft, isUnsaved: assFontDraft != nil) { [model, undoManager] typed in
             let font = (typed ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

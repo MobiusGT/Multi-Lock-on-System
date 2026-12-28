@@ -223,7 +223,9 @@ struct ContentView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             workspaceWithTheater
-            ActivityBar()
+            // The Activity Bar has a fixed height. A changing percentage or ETA
+            // must not make the workspace negotiate its size again.
+            Color.clear.frame(height: LayoutMetric.activityBarHeight).overlay { ActivityBar() }
         }
         .gridArea("window", inset: 0)
         .background { ShortcutSheetKeyMonitor() }
@@ -374,6 +376,7 @@ struct ContentView: View {
         .task {
             guard !model.didRunLaunchTasks else { return }
             model.didRunLaunchTasks = true
+            MenuBarMonitorItem.shared.start(model) { [openWindow] in openWindow(id: "main") }
             SeedData.insertIfRequested(into: model)
             model.restoreInterruptedBatchStateIfNeeded()
             if !Store.isOverridden { model.restoreLastSubCompareSessionIfNeeded() }

@@ -77,9 +77,13 @@ let labels: Set<String> = {
     // One string literal, with escapes and one level of parentheses inside an interpolation.
     let literal = #/"((?:\\\((?:[^()]|\([^()]*(?:\([^()]*\)[^()]*)*\))*\)|\\.|[^"\\\n])+)"/#
     let interpolation = #/\\\((?:[^()]|\([^()]*(?:\([^()]*\)[^()]*)*\))*\)/#
-    for case let file as URL in files where file.pathExtension == "swift" {
+    // The Activity Bar's ETA labels come from the shared formatter in Kit.
+    let eta = sources.deletingLastPathComponent().appending(path: "MultiLockOnSystemKit/CaptureQueuePipelineEngine.swift")
+    for file in files.compactMap({ $0 as? URL }) + [eta] where file.pathExtension == "swift" {
         // Test data and self-checks are not interface copy.
-        if ["SeedData.swift", "SelfTest.swift", "Benchmark.swift"].contains(file.lastPathComponent) { continue }
+        let name = file.lastPathComponent
+        if ["SeedData.swift", "SelfTest.swift", "Benchmark.swift", "Snapshot.swift"].contains(name)
+            || name.hasPrefix("Snapshot+") { continue }
         guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
         for match in text.matches(of: literal) {
             let label = fold(String(match.1).replacing(interpolation, with: "\u{1}"))
@@ -121,7 +125,9 @@ func hasLine(_ line: String, in label: String) -> Bool {
 
 /// The label `line` was cut from, or nil when it is complete or is not interface copy.
 func truncatedLabel(_ line: String) -> String? {
-    let text = fold(line)
+    // Vision can merge the progress bar's dot, percentage and ETA. Check the
+    // remaining label normally so a partial ETA still fails.
+    let text = fold(line).replacing(#/^(?:[•·]\s*)?\d{1,3}%\s+/#, with: "")
     // "Haas-" is whole when the label itself has that hyphen.
     let broken = text.hasSuffix("-") && !text.hasSuffix(" -") && !labels.contains { $0.contains(text) }
     guard text.hasSuffix("…") || broken else { return nil }

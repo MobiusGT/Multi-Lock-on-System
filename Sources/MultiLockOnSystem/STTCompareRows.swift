@@ -183,7 +183,7 @@ struct STTCompareRowList: View {
         switch model.sttCompareViewMode {
         case .detailed, .gallery:
             ReusedRowList(
-                lines: list.index.visible, spacing: STTCompareViewMode.detailed.rowSpacing, estimatedHeight: LayoutMetric.compareCardHeight, probe: "stt-cards",
+                lines: list.index.visible, spacing: STTCompareViewMode.detailed.rowSpacing, estimatedHeight: LayoutMetric.compareCardHeight, costs: .cards, probe: "stt-cards",
                 reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 EmptyView()
@@ -193,7 +193,7 @@ struct STTCompareRowList: View {
             .liftsRows(of: list.reorder, radius: Radius.md)
         case .compact:
             ReusedRowList(
-                lines: list.index.visible, spacing: STTCompareViewMode.compact.rowSpacing, estimatedHeight: LayoutMetric.compareRowHeight, probe: "stt-table",
+                lines: list.index.visible, spacing: STTCompareViewMode.compact.rowSpacing, estimatedHeight: LayoutMetric.compareRowHeight, costs: .table, probe: "stt-table",
                 reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 TableHeader()
@@ -203,7 +203,8 @@ struct STTCompareRowList: View {
             .liftsRows(of: list.reorder, radius: Radius.sm)
         case .classic:
             ReusedRowList(
-                lines: list.index.visible, spacing: STTCompareViewMode.classic.rowSpacing, estimatedHeight: LayoutMetric.classicRowHeight, topMargin: 0, probe: nil,
+                lines: list.index.visible, spacing: STTCompareViewMode.classic.rowSpacing, estimatedHeight: LayoutMetric.classicRowHeight, hasFixedHeight: true,
+                costs: .whole, topMargin: 0, probe: nil,
                 reveal: model.cueToReveal, didReveal: didReveal, shape: { [model, list] in RowShape(list.values(of: $0, model), hasSpeech: STTLayerVisibility(model).on($0, model) != .none) }
             ) {
                 ClassicHeader()
@@ -520,21 +521,12 @@ private struct TableRow: View {
         let times: CompareLine.Times
 
         var body: some View {
-            Group {
-                if let spoken = times.spoken {
-                    ViewThatFits(in: .horizontal) {
-                        ForEach(times.places, id: \.self) { Text(verbatim: $0).fixedSize() }
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: spoken))
+            if let spoken = times.spoken {
+                PaintedText(texts: times.places, font: .caption2, isSecondary: true, spoken: spoken)
                     .help(Text(verbatim: times.places[0]))
-                } else {
-                    // 18p: a text that may shrink says that it needs no room at all, and then the row draws it over the number.
-                    Text(verbatim: times.start).fixedSize()
-                }
+            } else {
+                PaintedText(texts: [times.start], font: .caption2, isSecondary: true)
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
     }
 
@@ -547,9 +539,7 @@ private struct TableRow: View {
         var body: some View {
             KeptStack(spacing: Space.xs) {
                 WrappingRow(spacing: Space.xs) {
-                    Text(verbatim: String(format: "#%03d", line.index))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
+                    PaintedText(texts: [String(format: "#%03d", line.index)], font: .caption)
                     SteadyPart(line.isBookmarked, actions) { isMarked, actions in
                         ReviewBookmarkButton(marked: isMarked) { actions.toggleBookmark() }
                     }
@@ -642,7 +632,7 @@ private struct TableRow: View {
                 }
             }
             RowPart(step: 7) { ReviewAndTags(line: line, actions: actions) }
-            RowPart(step: 7) {
+            RowPart(step: 8) {
                 KeptPart(line.isSign ? SignNote(line) : nil, actions) { note, actions in
                     SignCommentField(tag: SignTag(note.part, actions), line: note.uid)
                 }
@@ -677,40 +667,67 @@ private struct TableRow: View {
         }
     }
 
+    /// 20o: the texts are one picture, because SwiftUI measures and draws each of them on its own.
     private struct Transcripts: View {
         let line: CompareLine
         let layers: STTLayerVisibility
         let hasDivergence: Bool
         let actions: LineActions
 
+        /// The texts below each other, with the button beside the last one.
+        private nonisolated struct Columns: PlainLayout {
+            struct Cache { var width: CGFloat?, paragraphs = PaintedParagraphs(), places: [CGRect] = [] }
+
+            let paragraphs: PaintedParagraphs
+
+            func makeCache(subviews: Subviews) -> Cache { Cache() }
+            /// Kept, because a row is laid out again for each of its parts and Japanese takes long to measure.
+            func updateCache(_ cache: inout Cache, subviews: Subviews) {}
+
+            private func places(in width: CGFloat, _ cache: inout Cache) -> [CGRect] {
+                if cache.width != width || cache.paragraphs != paragraphs {
+                    cache = Cache(width: width, paragraphs: paragraphs, places: paragraphs.places(in: width))
+                }
+                return cache.places
+            }
+
+            func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+                let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: LayoutMetric.compareTranscriptsWidth, height: 0)).width
+                return CGSize(width: width, height: places(in: width, &cache).last?.maxY ?? 0)
+            }
+
+            func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+                subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+                guard subviews.count > 1, let last = places(in: bounds.width, &cache).last else { return }
+                subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.minY + last.minY), anchor: .topTrailing, proposal: .unspecified)
+            }
+        }
+
+        private var showsEnglish: Bool { layers.showEnglish && !line.english.isEmpty }
+
+        private var paragraphs: PaintedParagraphs {
+            var texts: [PaintedParagraphs.Text] = []
+            if layers.showOriginal && !line.original.isEmpty { texts.append(.init(text: line.original, font: .caption, color: .labelColor)) }
+            if layers.showRomanized && !line.romanized.isEmpty {
+                texts.append(.init(text: line.romanized, font: .caption2, color: .secondaryLabelColor))
+            }
+            if showsEnglish { texts.append(.init(text: line.english, font: .caption, color: NSColor(hasDivergence ? Surface.warning : Palette.accentText))) }
+            return PaintedParagraphs(texts: texts, spacing: 2, trailing: showsEnglish ? LayoutMetric.compareCopyWidth + Space.xs : 0)
+        }
+
         var body: some View {
-            VStack(alignment: .leading, spacing: 2) {
-                if layers.showOriginal && !line.original.isEmpty {
-                    Text(verbatim: line.original)
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                }
-                if layers.showRomanized && !line.romanized.isEmpty {
-                    Text(verbatim: line.romanized)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if layers.showEnglish && !line.english.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                        Text(verbatim: line.english)
-                            .font(.caption)
-                            .foregroundStyle(hasDivergence ? Surface.warning : Palette.accentText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        SteadyPart(true, actions) { _, actions in
-                            Button("Copy") { actions.copyTranscript("Copied English STT from Split Table") }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                                .help("Copy English STT translation into OCR editor")
-                        }
+            let paragraphs = paragraphs
+            Columns(paragraphs: paragraphs) {
+                PaintedParagraphsPicture(paragraphs: paragraphs)
+                if showsEnglish {
+                    SteadyPart(true, actions) { _, actions in
+                        Button("Copy") { actions.copyTranscript("Copied English STT from Split Table") }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .help("Copy English STT translation into OCR editor")
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -761,8 +778,6 @@ extension RowHandle {
         self.init(
             id: uid, label: "Move line \(cue.index)", reorder: list.reorder,
             spacing: model.sttCompareViewMode.rowSpacing,
-            height: model.sttCompareViewMode == .classic ? LayoutMetric.classicRowHeight : LayoutMetric.rowActionSize,
-            hasRowGrip: model.sttCompareViewMode == .classic,
             moving: { model.lineTargets(uid) },
             rows: { model.sttCompareRows(inEpisodeOf: uid) },
             select: { list.click(uid, $0, model) },

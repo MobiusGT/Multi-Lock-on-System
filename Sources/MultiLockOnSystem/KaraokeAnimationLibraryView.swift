@@ -199,22 +199,12 @@ private struct KaraokePresetCards: View {
         let shelf = model.subReviewTools.animations, gallery = shelf.gallery, shelves = gallery.shelves(of: shelf)
         let current = !isChosen ? nil : choice.animation.isEmpty ? KaraokeGallery.none.name : shelf.preset(for: choice, named: name)?.name
         VStack(alignment: .leading, spacing: Space.md) {
-            ForEach(shelves) { row in
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    title(row.title)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: LayoutMetric.karaokeCardWidth), spacing: Space.sm)], alignment: .leading, spacing: Space.sm) {
-                        ForEach(row.presets) { preset in
-                            KaraokePresetCard(
-                                preset: preset, palette: choice.palette, isChosen: preset.name == current, gallery: gallery, previews: shelf.previews, pins: shelf.pins
-                            ) { use(preset) } clear: { use(KaraokeGallery.none) } items: {
-                                KaraokePresetItems(preset: preset, shelf: shelf, undoManager: undoManager) {
-                                    use(preset)
-                                    gallery.page = .customize
-                                }
-                            }
-                        }
-                    }
+            if !shelves.isEmpty {
+                let palette = choice.palette
+                KaraokeTileGrid(.preset, shelves: shelves.map { ($0.title, $0.presets) }) { preset in
+                    face(of: preset, palette: palette, isChosen: preset.name == current, shelf: shelf)
                 }
+                .frame(maxWidth: .infinity)
             }
             if shelves.isEmpty { empty(gallery) }
             if let template, !gallery.isFiltering {
@@ -227,6 +217,42 @@ private struct KaraokePresetCards: View {
         .onChange(of: shelves.reduce(0) { $0 + $1.presets.count }, initial: true) { _, count in gallery.resultCount = count }
         .onChange(of: gallery.filter, initial: true) { shelf.pins.list() }
         .onAppear { if name.isEmpty, let current, !choice.animation.isEmpty { name = current } }
+    }
+
+    /// A preset with its picture. It moves while it is chosen or the pointer is over it, and rests while the cards scroll.
+    private func face(of preset: KaraokeAnimationPreset, palette: KaraokeColorPalette?, isChosen: Bool, shelf: KaraokeAnimationShelf) -> KaraokeTileFace {
+        let gallery = shelf.gallery, sample = KaraokePreviewSample(preset.sample, palette: preset.isOnlyForSongs ? nil : palette)
+        // 21c: a second click is the same as **None**. It keeps the fill and the colors.
+        let clears = !preset.isOnlyForSongs && !preset.animation.isEmpty
+        let known = preset.isOnlyForSongs ? nil : gallery.knownComplexity(of: preset)
+        let count: @MainActor () async -> KaraokeTileFace.Badge? = {
+            guard !preset.isOnlyForSongs, let complexity = await gallery.countedComplexity(of: preset) else { return nil }
+            return KaraokeTileFace.Badge(complexity)
+        }
+        return KaraokeTileFace(
+            title: preset.name, isOn: isChosen,
+            help: {
+                KaraokeChoiceHint.text(
+                    preset.isOnlyForSongs ? "\(preset.name). \(preset.contents). Use it under Vocalists in a Song Block"
+                        : preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)",
+                    isOn: isChosen, clears: clears
+                )
+            },
+            badge: known.map { KaraokeTileFace.Badge($0) }, findBadge: count,
+            symbol: preset.isOnlyForSongs ? ("music.mic", "For Song Blocks") : nil,
+            // **None** is always the first one of its shelf.
+            favorite: preset.animation.isEmpty ? nil : preset.name, movesWhenChosen: true, look: sample,
+            still: { [previews = shelf.previews] in try await previews.still(of: sample) },
+            frames: { [previews = shelf.previews] in try await previews.frames(of: sample) },
+            menu: { NSHostingMenu(rootView: KaraokePresetCardItems(preset: preset, pins: shelf.pins) {
+                // 19j: what else can be done with it.
+                KaraokePresetItems(preset: preset, shelf: shelf, undoManager: undoManager) {
+                    use(preset)
+                    gallery.page = .customize
+                }
+            }) },
+            press: { if isChosen, clears { use(KaraokeGallery.none) } else { use(preset) } }
+        )
     }
 
     private func title(_ text: String) -> some View {
@@ -271,73 +297,18 @@ private struct KaraokePresetCards: View {
     }
 }
 
-/// A preset with its picture. It moves while it is chosen or the pointer is over it, and rests while the cards scroll.
-private struct KaraokePresetCard<Items: View>: View {
+/// The context menu of a card.
+private struct KaraokePresetCardItems<Items: View>: View {
     let preset: KaraokeAnimationPreset
-    let palette: KaraokeColorPalette?
-    let isChosen: Bool
-    let gallery: KaraokeGallery
-    let previews: KaraokePreviewThumbnailCache
     let pins: KaraokePins
-    let use: () -> Void
-    /// 21c: the same as **None**. It keeps the fill and the colors.
-    let clear: () -> Void
-    /// 19j: what else can be done with it.
     @ViewBuilder let items: Items
-    @State private var isHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous), complexity = gallery.complexity(of: preset)
-        KaraokeChoiceButton(
-            title: preset.name, value: complexity.title, isOn: isChosen,
-            help: preset.isOnlyForSongs ? "\(preset.name). \(preset.contents). Use it under Vocalists in a Song Block"
-                : preset.animation.isEmpty ? "No movement. The syllables only fill with color" : "\(preset.name). \(preset.summary)",
-            clear: preset.isOnlyForSongs || preset.animation.isEmpty ? nil : clear, use: use
-        ) {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                KaraokeCardPicture(
-                    sample: KaraokePreviewSample(preset.sample, palette: preset.isOnlyForSongs ? nil : palette), previews: previews, isMoving: (isChosen || isHovered) && !gallery.isScrolling
-                )
-                HStack(spacing: Space.xs) {
-                    Text(preset.name)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if preset.isOnlyForSongs {
-                        Image(systemName: "music.mic")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("For Song Blocks")
-                    } else {
-                        KaraokeComplexityBadge(complexity: complexity)
-                    }
-                }
-            }
-            .padding(Space.xs)
-            .background(isChosen ? Palette.accentSoft : isHovered ? Surface.cardHover : Surface.card, in: shape)
-            .overlay { shape.strokeBorder(isChosen ? Palette.accent : Surface.hairline) }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            favoriteItem
-            if !preset.isPlain { items }
-        }
-        // The star is only there under a pointer.
-        .accessibilityActions { favoriteItem }
-        .overlay(alignment: .topTrailing) {
-            // **None** is always the first one of its shelf.
-            if !preset.animation.isEmpty { KaraokeFavoriteStar(name: preset.name, pins: pins, isShown: isHovered).padding(Space.sm) }
-        }
-        .onHover { isHovered = $0 }
-    }
-
-    @ViewBuilder
-    private var favoriteItem: some View {
         if !preset.animation.isEmpty {
             let isFavorite = pins.isFavorite(preset.name)
             Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.slash" : "star") { pins.toggleFavorite(preset.name) }
         }
+        if !preset.isPlain { items }
     }
 }
 
@@ -355,58 +326,6 @@ struct KaraokeComplexityBadge: View {
             .background(complexity.tone.fill, in: Capsule())
             .fixedSize()
             .help(help ?? complexity.help)
-    }
-}
-
-/// The pictures of a sample. Without `isMoving` there is one still picture and no timer.
-private struct KaraokeCardPicture: View {
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    let sample: KaraokePreviewSample
-    let previews: KaraokePreviewThumbnailCache
-    let isMoving: Bool
-    @State private var still: CGImage?
-    @State private var frames: [CGImage] = []
-    @State private var place = KaraokePreviewSample.restFrame
-
-    private struct Motion: Equatable {
-        let sample: KaraokePreviewSample
-        let isOn: Bool
-    }
-
-    var body: some View {
-        ZStack {
-            Surface.videoCanvas
-            if let image = frames.indices.contains(place) ? frames[place] : still {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .interpolation(.high)
-            }
-        }
-        .aspectRatio(CGSize(width: KaraokePreviewSample.tileWidth, height: KaraokePreviewSample.tileHeight), contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .task(id: sample) {
-            // A color that someone drags through its shades is drawn once it rests.
-            if still != nil { do { try await Task.sleep(for: .milliseconds(300)) } catch { return } }
-            guard let image = try? await previews.still(of: sample), !Task.isCancelled else { return }
-            still = image
-        }
-        .task(id: Motion(sample: sample, isOn: isMoving && !reducesMotion)) { await move() }
-    }
-
-    private func move() async {
-        guard isMoving, !reducesMotion else {
-            // It stops as it was drawn at first.
-            (frames, place) = ([], KaraokePreviewSample.restFrame)
-            return
-        }
-        // Not for a card that the pointer only passes.
-        do { try await Task.sleep(for: .milliseconds(frames.isEmpty ? 60 : 300)) } catch { return }
-        guard let strip = try? await previews.frames(of: sample), !Task.isCancelled else { return }
-        frames = strip
-        while !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(KaraokePreviewSample.frameMs)) } catch { return }
-            place = (place + 1) % strip.count
-        }
     }
 }
 

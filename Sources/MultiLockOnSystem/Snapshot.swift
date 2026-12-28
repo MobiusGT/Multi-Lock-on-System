@@ -9,7 +9,7 @@ import SwiftUI
 /// and companion *-layout.json files, then quits cleanly.
 /// `APP_SNAPSHOT_SIZE=880x560` resizes the main window first, to check pages at the minimum size.
 enum Snapshot {
-    // MenuBarExtra has a visible window too. Capture the Settings scene's actual host.
+    // The item in the menu bar has a visible window too. Capture the Settings scene's actual host.
     static private(set) weak var settingsWindow: NSWindow?
 
     struct SettingsWindowProbe: NSViewRepresentable {
@@ -226,6 +226,20 @@ enum Snapshot {
                     resize()
                     if only?.contains("stt-scroll") == true { await measureSTTScroll(model: model) }
                     if only?.contains("karaoke-scroll") == true { await measureKaraokeScroll(model: model) }
+                    if only?.contains("workspace-scroll") == true { await measureWorkspaceScroll(model: model) }
+                }
+                if only?.contains("karaoke-activity") == true {
+                    resize()
+                    model.karaokeSound.jump = .animations
+                    model.sidebar = .karaoke
+                    let run = model.activity("Karaoke Alignment", page: .karaoke)
+                    run.report("Timing syllables", fraction: 0.5, eta: 120)
+                    for page in KaraokeGallery.Page.allCases {
+                        model.subReviewTools.animations.gallery.page = page
+                        try? await Task.sleep(for: .seconds(1))
+                        capture(to: "\(dir)/karaoke-activity-\(page.rawValue)-\(mode).png")
+                    }
+                    run.finish()
                 }
                 if only?.contains("season-matrix") == true {
                     resize()
@@ -402,6 +416,8 @@ enum Snapshot {
         if isKey { window.makeKeyAndOrderFront(nil) }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
         let size = window.contentView?.bounds.size ?? .zero
+        // Something above the list can move it without any change of its rows.
+        for list in views(ReusedRowScrollView.self, in: window.contentView) { list.rows.updateProbe() }
         GridProbes.shared.write(
             to: path.replacingOccurrences(of: ".png", with: "-layout.json"),
             window: size,
@@ -783,9 +799,10 @@ enum Snapshot {
 
         // The first row goes below the second, with a picture on the way.
         let order = model.sttCompareRows, before = times(), undo = window.undoManager
-        if let start = handle(order[0]), let second = handle(order[1]) {
-            // Most of the way to the second row, so the lifted one covers more than half of it.
-            let end = start.midY - (start.midY - second.midY) * 0.7
+        if let start = handle(order[0]), let second = handle(order[1]), let third = handle(order[2]) {
+            // When the first row lifts, the second fills its place. Travel past
+            // half of that row, even when a warning makes the first row taller.
+            let end = start.midY - (second.midY - third.midY) * 0.7
             func post(_ type: NSEvent.EventType, _ part: CGFloat) async {
                 let event = NSEvent.mouseEvent(
                     with: type, location: NSPoint(x: start.midX, y: start.midY + (end - start.midY) * part), modifierFlags: [],
@@ -835,7 +852,8 @@ enum Snapshot {
     private static func pressSegment(_ help: String, in window: NSWindow) {
         let cells = views(NSSegmentedControl.self, in: window.contentView).compactMap(\.cell)
         let segments = cells.flatMap { $0.accessibilityChildren() ?? [] }.compactMap { $0 as? NSAccessibilityElement }
-        _ = segments.first { $0.accessibilityHelp() == help }?.accessibilityPerformPress()
+        // CueLineSteps appends the current line count to each button's help.
+        _ = segments.first { $0.accessibilityHelp()?.hasPrefix(help) == true }?.accessibilityPerformPress()
     }
 
     /// Waits up to 2 seconds and says whether it happened.

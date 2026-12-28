@@ -123,7 +123,10 @@ private struct LineChangeFollower: View {
                 // Reading every line again takes longer than a frame, so it waits for a pause in the typing.
                 guard var text = typed?.editedText else { return }
                 while let cue = typed {
-                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                    do {
+                        try await Task.sleep(for: .milliseconds(200))
+                        try await model.waitForPauseInTyping()
+                    } catch { return }
                     if cue.editedText == text { break }
                     text = cue.editedText
                 }
@@ -132,7 +135,10 @@ private struct LineChangeFollower: View {
             .task(id: HygieneKey(cues: cues, revision: revision)) {
                 // While someone types, a new warning waits for a pause. Anything else shows at once.
                 if list.focusedCueUID != nil || list.inline.cueUID != nil {
-                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                    do {
+                        try await Task.sleep(for: .milliseconds(400))
+                        try await model.waitForPauseInTyping()
+                    } catch { return }
                 }
                 list.widths.readStyles(of: Set(list.index.cuesByEpisode.keys), model: model)
                 await list.hygiene.refresh(cues)
@@ -563,13 +569,19 @@ private struct STTCompareWorkspace: View {
                 qcFixableCount = 0
                 return
             }
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                try await model.waitForPauseInTyping()
+            } catch { return }
             let inputs = activeJobCues.filter { $0.jobUID == jobUID }.map(SubtitleQCCueInput.init(record:))
             let count = await QCFixItCounter.count(inputs)
             if !Task.isCancelled { qcFixableCount = count }
         }
         .task(id: QCFixCountKey(jobUID: rewrapJobUID, revision: model.exportRevision)) {
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(400))
+                try await model.waitForPauseInTyping()
+            } catch { return }
             let jobUID = rewrapJobUID
             guard await index.findNearDuplicates(in: activeJobCues.filter { $0.jobUID == jobUID }) else { return }
             if index.nearDuplicates.isEmpty, chip == .nearDuplicate { chip = nil }

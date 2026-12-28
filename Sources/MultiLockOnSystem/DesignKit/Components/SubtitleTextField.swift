@@ -7,7 +7,8 @@ import SwiftUI
 /// The text of a subtitle, with misspelled words and wrong punctuation underlined.
 ///
 /// Every row of a long list has one, so a box that nobody types in is only a drawn label, and AppKit's one text editor per
-/// window moves into the box that has the focus. A right-click on something underlined opens its menu in both states. Anywhere
+/// window moves into the box that has the focus. 20o: the label is a picture from the background (`PaintedView`), because a new text
+/// in an `NSTextField` makes SwiftUI lay out the whole row a second time. A right-click on something underlined opens its menu in both states. Anywhere
 /// else on a box without the focus, the menu of the row opens.
 struct SubtitleTextField: NSViewRepresentable {
     /// Shown while the box is empty, and read by VoiceOver.
@@ -16,7 +17,8 @@ struct SubtitleTextField: NSViewRepresentable {
     var style = NSFont.TextStyle.body
     var isItalic = false
     var lines = 1...4
-    var squiggles: [SubtitleSquiggle] = []
+    /// 20o: nil while someone types and nobody looked for them yet. The box then leaves its underlines where they are.
+    var squiggles: [SubtitleSquiggle]? = []
     /// 19c: what the pointer gets while it rests on the box. Where the box cuts its text off, it gets all of the text.
     var help = ""
     /// The line that has the focus. The box takes it when this becomes `id`, and gives it back when this becomes another one.
@@ -39,7 +41,7 @@ struct SubtitleTextField: NSViewRepresentable {
         return CGSize(width: width, height: nsView.height(forWidth: width))
     }
 
-    static func font(_ style: NSFont.TextStyle, isItalic: Bool) -> NSFont {
+    nonisolated static func font(_ style: NSFont.TextStyle, isItalic: Bool) -> NSFont {
         let font = NSFont.preferredFont(forTextStyle: style)
         return isItalic ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font
     }
@@ -56,6 +58,9 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
     /// The end of the word that is being typed. It is not underlined before it is finished.
     private var typedEnd: Int?
     private var measured: (text: String, width: CGFloat, height: CGFloat)?
+    private let face = SubtitleFace()
+    /// Whether `face` shows the text and the box itself is empty.
+    private var isDrawn = false
 
     /// Measures text for every box. One is enough, because it only answers questions.
     private static let ruler: NSTextFieldCell = {
@@ -81,6 +86,12 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
         cell?.truncatesLastVisibleLine = true
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addSubview(face)
+    }
+
+    override class var cellClass: AnyClass? {
+        get { SubtitleFieldCell.self }
+        set {}
     }
 
     @available(*, unavailable)
@@ -94,10 +105,7 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
         let previous = self.content
         self.content = content
         if self.isEnabled != isEnabled { self.isEnabled = isEnabled }
-        if previous?.title != content.title {
-            placeholderString = content.title
-            setAccessibilityLabel(content.title)
-        }
+        if previous?.title != content.title { setAccessibilityLabel(content.title) }
         if previous?.style != content.style || previous?.isItalic != content.isItalic || previous?.lines != content.lines {
             font = SubtitleTextField.font(content.style, isItalic: content.isItalic)
             maximumNumberOfLines = content.lines.upperBound
@@ -107,6 +115,7 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
             cell?.wraps = !isRow
             cell?.isScrollable = isRow
             (measured, shown) = (nil, nil)
+            placeFace()
         }
         if previous?.help != content.help { setAccessibilityHelp(content.help) }
         delegate = content.onCommand == nil ? nil : self
@@ -122,9 +131,18 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
     private func showText() {
         guard let content else { return }
         guard let editor else {
-            if let shown, shown == (content.text, content.squiggles) { return }
-            shown = (content.text, content.squiggles)
-            attributedStringValue = Self.marked(content.text, font: font, with: content.squiggles)
+            face.isDimmed = !isEnabled
+            let marks = content.squiggles ?? []
+            if let shown, isDrawn, shown == (content.text, marks) { return }
+            shown = (content.text, marks)
+            face.text = Self.marked(content.text, font: font, with: marks)
+            if !isDrawn {
+                super.stringValue = ""
+                (isDrawn, face.isHidden) = (true, false)
+            }
+            // The box itself always is empty, and would show it above the text.
+            let hint = content.text.isEmpty ? content.title : nil
+            if placeholderString != hint { placeholderString = hint }
             return
         }
         // Japanese input is still being composed.
@@ -141,9 +159,32 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
         underline(in: editor)
     }
 
+    /// Puts the text into the box, where someone is about to type.
+    private func showForTyping() {
+        guard isDrawn, let content else { return }
+        super.attributedStringValue = Self.marked(content.text, font: font, with: content.squiggles ?? [])
+        placeholderString = content.title
+        (isDrawn, face.isHidden) = (false, true)
+    }
+
+    private func placeFace() {
+        guard let area = cell?.drawingRect(forBounds: bounds), face.frame != area else { return }
+        face.frame = area
+    }
+
+    override var stringValue: String {
+        get { isDrawn ? face.text.string : super.stringValue }
+        set { super.stringValue = newValue }
+    }
+
+    override var attributedStringValue: NSAttributedString {
+        get { isDrawn ? face.text : super.attributedStringValue }
+        set { super.attributedStringValue = newValue }
+    }
+
     private func underline(in editor: NSTextView) {
-        guard let content, let storage = editor.textStorage, storage.string == content.text else { return }
-        let marks = content.squiggles.filter {
+        guard let content, let squiggles = content.squiggles, let storage = editor.textStorage, storage.string == content.text else { return }
+        let marks = squiggles.filter {
             !($0.isSpelling && $0.range.upperBound == typedEnd && editor.selectedRange() == NSRange(location: $0.range.upperBound, length: 0))
         }
         if let shown, shown == (content.text, marks) { return }
@@ -153,36 +194,28 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
             storage.removeAttribute(key, range: NSRange(location: 0, length: storage.length))
             editor.typingAttributes[key] = nil
         }
-        for mark in marks where mark.range.upperBound <= storage.length { storage.addAttributes(Self.line(of: mark), range: mark.range) }
+        for mark in marks where mark.range.upperBound <= storage.length { storage.addAttributes(Self.marks.line(of: mark), range: mark.range) }
         storage.endEditing()
     }
+
+    private static let marks = SquiggleColors(
+        spelling: NSColor(Surface.danger), punctuation: NSColor(Surface.warning), ground: NSColor(Surface.warningFill)
+    )
 
     private static func marked(_ text: String, font: NSFont?, with marks: [SubtitleSquiggle]) -> NSAttributedString {
         let result = NSMutableAttributedString(string: text, attributes: [
             .font: font ?? .preferredFont(forTextStyle: .body), .foregroundColor: NSColor.controlTextColor,
         ])
-        for mark in marks where mark.range.upperBound <= result.length { result.addAttributes(line(of: mark), range: mark.range) }
+        for mark in marks where mark.range.upperBound <= result.length { result.addAttributes(Self.marks.line(of: mark), range: mark.range) }
         return result
-    }
-
-    /// Red dots under a word, as everywhere on the Mac. Punctuation has an amber line on an amber ground, because a space and a
-    /// comma alone leave too little to underline.
-    private static func line(of mark: SubtitleSquiggle) -> [NSAttributedString.Key: Any] {
-        guard !mark.isSpelling else {
-            return [.underlineStyle: NSUnderlineStyle.thick.union(.patternDot).rawValue, .underlineColor: NSColor(Surface.danger)]
-        }
-        return [
-            .underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: NSColor(Surface.warning),
-            .backgroundColor: NSColor(Surface.warningFill),
-        ]
     }
 
     /// As tall as the text, within the lines the box may have.
     func height(forWidth width: CGFloat) -> CGFloat {
-        let text = editor.map(\.string) ?? content?.text ?? ""
-        if let measured, measured.text == text, measured.width == width { return measured.height }
         let lines = content?.lines ?? 1...4, font = font ?? .preferredFont(forTextStyle: .body)
         if lines.upperBound == 1 { return Self.room(for: 1, font: font) }
+        let text = editor.map(\.string) ?? content?.text ?? ""
+        if let measured, measured.text == text, measured.width == width { return measured.height }
         let height = min(
             max(Self.height(of: text, font: font, width: width), Self.room(for: lines.lowerBound, font: font)),
             Self.room(for: lines.upperBound, font: font)
@@ -212,7 +245,10 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
 
     /// One area for the whole box. What it says is made only when the pointer rests on it, so a list that scrolls measures nothing.
     override func setFrameSize(_ newSize: NSSize) {
+        let isSame = newSize == frame.size
         super.setFrameSize(newSize)
+        guard !isSame else { return }
+        placeFace()
         removeAllToolTips()
         addToolTip(bounds, owner: self, userData: nil)
     }
@@ -238,7 +274,11 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
     }
 
     override func becomeFirstResponder() -> Bool {
-        guard super.becomeFirstResponder() else { return false }
+        showForTyping()
+        guard super.becomeFirstResponder() else {
+            showText()
+            return false
+        }
         if let editor {
             // Only this box says what is wrong. The checker of macOS knows no glossary.
             editor.isContinuousSpellCheckingEnabled = false
@@ -299,7 +339,8 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
         content.text = editor.string
         // A locked line takes no text.
         if content.text != editor.string { showText() }
-        invalidateIntrinsicContentSize()
+        // One line stays one line, and SwiftUI would lay out the row for every letter.
+        if content.lines.upperBound > 1 { invalidateIntrinsicContentSize() }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -329,7 +370,7 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
 
     /// The same menu on top of the usual one of a text box.
     func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at index: Int) -> NSMenu? {
-        guard let mark = content?.squiggles.first(where: { $0.range.contains(index) || $0.range.upperBound == index }),
+        guard let mark = content?.squiggles?.first(where: { $0.range.contains(index) || $0.range.upperBound == index }),
               let own = content?.menu?(mark) else { return menu }
         menu.insertItem(.separator(), at: 0)
         for item in own.items.reversed() {
@@ -340,8 +381,7 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
     }
 
     func squiggle(at point: CGPoint) -> SubtitleSquiggle? {
-        guard let content, !content.squiggles.isEmpty else { return nil }
-        return content.squiggles.first { mark in frames(of: mark).contains { $0.insetBy(dx: -2, dy: -2).contains(point) } }
+        content?.squiggles?.first { mark in frames(of: mark).contains { $0.insetBy(dx: -2, dy: -2).contains(point) } }
     }
 
     /// Where something underlined is drawn, one frame per visual line.
@@ -359,6 +399,86 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
             withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
         ) { frame, _ in frames.append(frame.offsetBy(dx: area.minX, dy: area.minY)) }
         return frames
+    }
+}
+
+/// Tells VoiceOver the text of a box that only shows a picture of it.
+private final class SubtitleFieldCell: NSTextFieldCell {
+    /// The text editors of the windows, one for each as usual.
+    private static let editors = NSMapTable<NSWindow, NSTextView>.weakToStrongObjects()
+
+    /// 20o: TextKit 2 gives a line new views and measures all of it for every letter, which takes twice as long as one line of text
+    /// needs in TextKit 1.
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        guard let window = controlView.window else { return nil }
+        if let known = Self.editors.object(forKey: window) { return known }
+        let editor = NSTextView(usingTextLayoutManager: false)
+        editor.isFieldEditor = true
+        Self.editors.setObject(editor, forKey: window)
+        return editor
+    }
+
+    private var text: NSAttributedString? { (controlView as? SubtitleField)?.attributedStringValue }
+
+    override func accessibilityValue() -> Any? { text?.string ?? super.accessibilityValue() }
+    override func accessibilityNumberOfCharacters() -> Int { text?.length ?? super.accessibilityNumberOfCharacters() }
+    override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: accessibilityNumberOfCharacters()) }
+
+    override func accessibilityString(for range: NSRange) -> String? { accessibilityAttributedString(for: range)?.string }
+
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let text else { return super.accessibilityAttributedString(for: range) }
+        return range.lowerBound >= 0 && range.upperBound <= text.length ? text.attributedSubstring(from: range) : nil
+    }
+}
+
+/// The text of a box that nobody types in.
+private final class SubtitleFace: PaintedView {
+    var text = NSAttributedString() {
+        didSet { needsDisplay = true }
+    }
+    var isDimmed = false {
+        didSet { if isDimmed != oldValue { needsDisplay = true } }
+    }
+
+    private nonisolated struct Picture: PaintedPicture, @unchecked Sendable {
+        /// Never changes after it was made.
+        let text: NSAttributedString
+        let size: CGSize
+
+        func paint() {
+            text.draw(with: CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 0), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+    }
+
+    override func picture() -> (any PaintedPicture)? {
+        guard text.length > 0 else { return nil }
+        let fixed = NSMutableAttributedString(attributedString: text), whole = NSRange(location: 0, length: text.length)
+        // A color of the system is another one in each appearance, and the background knows none.
+        for key in [NSAttributedString.Key.foregroundColor, .underlineColor, .backgroundColor] {
+            text.enumerateAttribute(key, in: whole) { color, range, _ in
+                guard let color = color as? NSColor else { return }
+                let shown = isDimmed && key == .foregroundColor ? NSColor.disabledControlTextColor : color
+                fixed.addAttribute(key, value: NSColor(cgColor: shown.cgColor) ?? shown, range: range)
+            }
+        }
+        return Picture(text: fixed, size: bounds.size)
+    }
+
+    override func isAccessibilityElement() -> Bool { false }
+}
+
+/// How something wrong is underlined, in a text box and in the list of Classic.
+nonisolated struct SquiggleColors {
+    let spelling, punctuation, ground: NSColor
+
+    /// Red dots under a word, as everywhere on the Mac. Punctuation has an amber line on an amber ground, because a space and a
+    /// comma alone leave too little to underline.
+    func line(of mark: SubtitleSquiggle) -> [NSAttributedString.Key: Any] {
+        guard !mark.isSpelling else {
+            return [.underlineStyle: NSUnderlineStyle.thick.union(.patternDot).rawValue, .underlineColor: spelling]
+        }
+        return [.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: punctuation, .backgroundColor: ground]
     }
 }
 

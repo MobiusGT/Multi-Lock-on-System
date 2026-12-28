@@ -740,7 +740,7 @@ Acceptance:
 Status: done
 
 ### S-052 Menu Bar progress monitor, Smart Drag-and-Drop & default `jpn` audio selection
-As the user, I can monitor active extraction and batch progress from a lightweight leaf-isolated macOS `MenuBarExtra` (`MenuBarMonitorView.swift` / `MenuBarMonitorLabel`), drop mixed video/subtitle/bitmap/folder payloads anywhere on the window via `SmartDropRouter` to open the matching workspace (`Capture & Queue`, `Bitmap Subs`, `Sub Compare`, or `Timing Fixer`), and rely on automatic `jpn`/`ja` primary audio track selection across multi-audio files.
+As the user, I can monitor active extraction and batch progress from a lightweight macOS menu bar item (`MenuBarMonitorItem` in `MenuBarMonitorView.swift`), drop mixed video/subtitle/bitmap/folder payloads anywhere on the window via `SmartDropRouter` to open the matching workspace (`Capture & Queue`, `Bitmap Subs`, `Sub Compare`, or `Timing Fixer`), and rely on automatic `jpn`/`ja` primary audio track selection across multi-audio files.
 Screens: capture-queue, bitmap-subs, sub-compare, timing-fixer
 Depends: S-049, S-058
 Acceptance:
@@ -2290,6 +2290,18 @@ Before the `20o` release gate, I can run the Swift suites against scratch stores
 - Karaoke tests exercise all 619 curated presets, independent guides, live trails, two-line handoffs, explicit high-cost Pop-Off effects and the current Customizer galleries. Render checks still compare pixels and the export fixtures are unchanged.
 - The app keeps automatic restoration off for scratch launches. Tests can explicitly restore a temporary comparison, use isolated preferences and read their own audio fixtures. The worker reports download progress independently on each retry.
 - Glossary suggestions reuse normalized letters, compute OCR costs with three rows and rank only spellings inside the existing cutoff. On an M1 Pro, the median of five Release runs fell from 5,005.190042 ms to 147.650541 ms. Each run built a fresh resolver for 120 synthetic glossary entries and checked 90 distinct one-letter misreads. All 90 ordered suggestion lists matched byte for byte.
+
+Status: done
+
+### S-185 120 Hz lists, galleries and typing, and layout checker fixes
+
+I can scroll, flick and type in every workspace of the current `1.2.0` app without the main thread holding up a 120 Hz frame.
+
+- Karaoke Library and Customize show tiles of native layers and keep only the visible ones. A native status item with a popover replaces the `MenuBarExtra` that drew itself again with every progress report.
+- Sub Compare reuses its rows, and the approval controls of a line never lie over its suggestions. Classic rows, resting text boxes, times and the transcripts of the Table are pictures drawn in the background. They follow the accent color and the appearance at once, and VoiceOver reads their text.
+- Typing in Classic uses TextKit 1, looks for mistakes at a pause and leaves the other rows alone.
+- `stt-scroll` stops within the length of the list, `workspace-scroll` covers all nine workspaces with Activity Bar updates, and the layout checker tells complete progress messages from cut ones.
+- The final measurement of every list at 120 Hz, the release builds and the packages are still open and belong to the `20o` release gate, after `21u`.
 
 Status: done
 

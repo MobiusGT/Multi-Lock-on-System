@@ -3,53 +3,127 @@ import MultiLockOnSystemKit
 import SwiftData
 import SwiftUI
 
-/// Leaf-isolated menu bar status item label (`S-052`).
-/// Observes only active run state and percentage so progress ticks stay out of the main window tree.
-struct MenuBarMonitorLabel: View {
-    let model: AppModel
+/// The icon in the menu bar with the progress of a capture (`S-052`), and the popover below it.
+///
+/// 20o: this is not a `MenuBarExtra`. macOS draws the icon again for every menu bar, and changes its appearance while it does. SwiftUI
+/// answers each of these changes with a new image, which makes macOS draw the icon again. Once that began it never ended, and took a
+/// quarter of the main thread for as long as the app was open. An `NSStatusItem` changes only when there is something new to show.
+final class MenuBarMonitorItem: NSObject, NSPopoverDelegate {
+    static let shared = MenuBarMonitorItem()
 
-    var body: some View {
-        let active = model.isExtracting || model.isBatchRunning
-        let percent = Int((min(1.0, max(0.0, (model.activityCenter.menuExtraction?.fraction ?? 0))) * 100.0).rounded())
+    /// What the menu bar shows.
+    struct Label: Equatable {
+        var symbol = "scope"
+        /// Empty while nothing runs.
+        var title = ""
+        var value = "Idle"
 
-        HStack(spacing: Space.xs) {
-            Image(systemName: statusSymbol(active: active))
-                .accessibilityLabel(AppConstants.displayName)
-            if active {
-                Text(model.isRateLimitWaiting ? "Paused" : "\(percent)%")
-                    .font(.caption.monospacedDigit())
-            }
+        init(isActive: Bool, isPaused: Bool, fraction: Double) {
+            guard isActive || isPaused else { return }
+            let percent = Int((min(1, max(0, fraction)) * 100).rounded())
+            symbol = isPaused ? "pause.circle.fill" : "waveform.badge.magnifyingglass"
+            guard isActive else { return }
+            title = isPaused ? "Paused" : "\(percent)%"
+            value = "\(percent) percent complete"
         }
-        .accessibilityValue(active ? "\(percent) percent complete" : "Idle")
+
+        /// The progress matters only while a capture runs, so nothing else that reports some wakes the menu bar.
+        @MainActor
+        init(_ model: AppModel) {
+            let isActive = model.isExtracting || model.isBatchRunning
+            self.init(isActive: isActive, isPaused: model.isRateLimitWaiting, fraction: isActive ? model.activityCenter.menuExtraction?.fraction ?? 0 : 0)
+        }
     }
 
-    private func statusSymbol(active: Bool) -> String {
-        if model.isRateLimitWaiting {
-            return "pause.circle.fill"
+    private var model: AppModel?
+    private var openMainWindow: (() -> Void)?
+    private var item: NSStatusItem?
+    private var popover: NSPopover?
+    private var label: Label?
+
+    /// `openMainWindow` is for a main window that is closed while the pop-out monitor is still open.
+    func start(_ model: AppModel, openMainWindow: @escaping () -> Void) {
+        self.openMainWindow = openMainWindow
+        guard item == nil else { return }
+        self.model = model
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.item = item
+        item.button?.target = self
+        item.button?.action = #selector(toggle)
+        item.button?.sendAction(on: [.leftMouseDown])
+        item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
+        item.button?.setAccessibilityLabel(AppConstants.displayName)
+        follow()
+    }
+
+    private func follow() {
+        guard let model, let button = item?.button else { return }
+        let next = withObservationTracking { Label(model) } onChange: { [weak self] in
+            // The change itself comes after this.
+            Task { @MainActor in self?.follow() }
         }
-        if active {
-            return "waveform.badge.magnifyingglass"
+        guard next != label else { return }
+        if next.symbol != label?.symbol {
+            let image = NSImage(systemSymbolName: next.symbol, accessibilityDescription: nil)
+            image?.isTemplate = true
+            button.image = image
         }
-        return "scope"
+        if next.title != label?.title { button.title = next.title }
+        button.setAccessibilityValue(next.value)
+        label = next
+    }
+
+    @objc private func toggle() {
+        if let popover { return popover.close() }
+        guard let model, let button = item?.button else { return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        let mode = UserDefaults.standard.string(forKey: AppAppearanceMode.storageKey).flatMap(AppAppearanceMode.init) ?? .system
+        popover.appearance = mode.colorScheme.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
+        let host = NSHostingController(rootView: MenuBarMonitorView(model: model) { [weak self] in self?.showMainWindow() }
+            .modelContainer(model.container).themed())
+        host.sizingOptions = .preferredContentSize
+        popover.contentViewController = host
+        self.popover = popover
+        button.highlight(true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    /// Nothing of the popover stays to follow the progress.
+    func popoverDidClose(_ notification: Notification) {
+        item?.button?.highlight(false)
+        popover = nil
+    }
+
+    private func showMainWindow() {
+        popover?.close()
+        openMainWindow?()
+        NSApp.activate()
+        for window in NSApp.windows where window.canBecomeMain { window.makeKeyAndOrderFront(nil) }
     }
 }
 
-/// Lightweight `MenuBarExtra` popover monitoring active extraction and batch queue progress (`S-052`).
+/// Lightweight menu bar popover monitoring active extraction and batch queue progress (`S-052`).
 /// Progress ticks are strictly isolated inside `MenuBarProgressLeaf` and never steal app focus.
 /// `init(preview:)` renders the same content from fixed values for the DesignKit gallery, without reading `AppModel`.
 struct MenuBarMonitorView: View {
     private let model: AppModel?
     private let preview: MenuBarMonitorPreview?
-    @Environment(\.openWindow) private var openWindow
+    private let showMainWindow: () -> Void
 
-    init(model: AppModel) {
+    init(model: AppModel, showMainWindow: @escaping () -> Void) {
         self.model = model
         self.preview = nil
+        self.showMainWindow = showMainWindow
     }
 
     init(preview: MenuBarMonitorPreview) {
         self.model = nil
         self.preview = preview
+        self.showMainWindow = {}
     }
 
     var body: some View {
@@ -59,13 +133,7 @@ struct MenuBarMonitorView: View {
                 Divider()
                 MenuBarProgressLeaf(model: model)
                 Divider()
-                MenuBarActionsLeaf(model: model) {
-                    openWindow(id: "main")
-                    NSApp.activate()
-                    for window in NSApp.windows where window.canBecomeMain {
-                        window.makeKeyAndOrderFront(nil)
-                    }
-                }
+                MenuBarActionsLeaf(model: model, onShowMainWindow: showMainWindow)
             } else if let preview {
                 MenuBarHeaderContent(totalJobs: preview.totalJobs, pendingJobs: preview.pendingJobs, run: preview.run)
                 Divider()

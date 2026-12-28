@@ -14,7 +14,6 @@ struct SubComparePage: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var chip: ReviewChip?
     @State private var counts: [ReviewChip: Int] = [:]
@@ -22,7 +21,7 @@ struct SubComparePage: View {
     @State private var positions: [UUID: Int] = [:]
     @State private var consistencyIssues: [MasterConsistencyIssue] = []
     @State private var showingSuggested = false
-    @FocusState private var focusedRowID: UUID?
+    @State private var list = SubCompareList()
     @State private var isDropTargeted: Bool = false
     @State private var editingTrackSlot: Int? = nil
     @State private var showConsistencyPopover: Bool = false
@@ -61,6 +60,8 @@ struct SubComparePage: View {
             for tag in tags { totals[tag, default: 0] += 1 }
             return chip.map { tags.contains($0) } ?? true
         }
+        if list.repeated != repeated { list.repeated = repeated }
+        list.show(visibleRows)
         counts = totals
         positions = Dictionary(visibleRows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         if model.subCompareSelectedRowID.flatMap({ positions[$0] }) == nil && model.subCompareSelectedRowID != visibleRows.first?.id {
@@ -148,13 +149,16 @@ struct SubComparePage: View {
             .onChange(of: chip) { refreshRows() }
             .onChange(of: model.subCompareSelectedRowID) { _, id in
                 if let id, positions[id] == nil, chip != nil { chip = nil }
+                if let id { list.reveal = CueReveal(uid: id) }
                 if let row = selectedRow {
                     model.syncPopOutVideoPlayer(toMs: row.masterStartMs, activeCueText: row.masterText)
                 }
             }
-            .onChange(of: focusedRowID) { _, id in
+            .onChange(of: list.focusedRowID) { _, id in
                 if let id { model.subCompareSelectedRowID = id }
             }
+            .onChange(of: isNarrow, initial: true) { list.isNarrow = isNarrow }
+            .onChange(of: showAIAssist, initial: true) { list.showsAIAssist = showAIAssist }
             .task(id: model.exportRevision) {
                 consistencyIssues = []
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
@@ -198,7 +202,7 @@ struct SubComparePage: View {
             } else if visibleRows.isEmpty {
                 filteredEmptyState
             } else {
-                comparisonRowsList
+                SubCompareRowList(list: list)
             }
         }
         // Zero minimums make this frame report the space the window offers, not what its rows ask for.
@@ -1247,55 +1251,6 @@ struct SubComparePage: View {
         .padding(.vertical, playerSectionPadding)
     }
 
-    // MARK: - Comparison Rows List
-
-    private var comparisonRowsList: some View {
-        let picked = model.lineSelection.ids
-        let combineIssue = model.subCompareCombineIssue
-        let repeated = Set(nearDuplicates.flatMap(\.ids))
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.md) {
-                    ForEach(visibleRows) { row in
-                        SubCompareRowCard(
-                            row: row,
-                            focusedRowID: $focusedRowID,
-                            signReason: model.reviewSourceInfo(for: row).sign,
-                            tracks: model.subCompareTracks,
-                            verdict: model.subCompareVerdicts[row.id],
-                            showAIAssist: showAIAssist,
-                            isSelected: model.subCompareSelectedRowID == row.id || picked.contains(row.id),
-                            isNearDuplicate: repeated.contains(row.id),
-                            combineCount: picked.contains(row.id) ? picked.count : 1,
-                            combineIssue: picked.contains(row.id) ? combineIssue : nil,
-                            isNarrow: isNarrow,
-                            showOriginalCC: model.subCompareShowOriginalCC,
-                            showRomaji: model.subCompareShowRomaji,
-                            showAITranslation: model.subCompareShowAITranslation,
-                            suggestions: model.subComparePolishSuggestions[row.id] ?? [],
-                            isPolishing: model.subComparePolishingRowID == row.id,
-                            undoManager: undoManager,
-                            onSelect: { model.clickSubCompareRow(row.id, in: visibleRows.map(\.id)) },
-                            onRequestSplit: { targetRow in
-                                model.openSplit(targetRow)
-                            }
-                        )
-                        .id(row.id)
-                    }
-                }
-                .gridProbe("sub-compare-rows", area: "page")
-                .padding(.horizontal, Space.margin)
-                .padding(.vertical, Space.md)
-            }
-            .onChange(of: model.subCompareSelectedRowID, initial: false) { _, newID in
-                guard let newID else { return }
-                withAnimation(KitMotion.smooth.animation(reduceMotion: reduceMotion)) {
-                    proxy.scrollTo(newID, anchor: .center)
-                }
-            }
-        }
-    }
-
     // MARK: - Empty States & Banners
 
     private var emptyWorkspaceState: some View {
@@ -1472,7 +1427,7 @@ struct SubComparePage: View {
         case .track(let digit):
             guard row.cells[digit - 1] != nil else { return false }
             model.selectTrackForSubCompareRow(rowID: row.id, slot: digit - 1, undoManager: undoManager)
-        case .edit: focusedRowID = row.id
+        case .edit: list.focusedRowID = row.id
         case .verify, .toggleAB, .side, .arrow, .frame, .frameEdge, .clearSelection: return false
         }
         return true
@@ -1980,11 +1935,11 @@ private struct SubCompareTimes: View {
     }
 }
 
-private struct SubCompareRowCard: View {
+struct SubCompareRowCard: View {
     @Environment(AppModel.self) private var model
 
     let row: SubCompareRow
-    let focusedRowID: FocusState<UUID?>.Binding
+    let focus: FocusState<Bool>.Binding
     let signReason: String?
     let tracks: [SubCompareTrack]
     let verdict: WorkerConflictVerdict?
@@ -2029,13 +1984,14 @@ private struct SubCompareRowCard: View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
 
         VStack(alignment: .leading, spacing: Space.sm) {
-            rowHeaderBar
+            // 20o: a card that goes on to another row takes one part in each frame.
+            RowPart(step: 2) { rowHeaderBar }
 
             if hasVisibleReference {
-                referenceSubBar
+                RowPart(step: 4) { referenceSubBar }
             }
 
-            candidateTracksStrip
+            RowPart(step: 5) { candidateTracksStrip }
                 .gridProbe("candidates-\(row.rowIndex)", area: "compare-\(row.rowIndex)")
 
             masterEditorStrip
@@ -2048,6 +2004,7 @@ private struct SubCompareRowCard: View {
         .kitConfidenceOutline(confidence)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .onChange(of: row.id) { showTimingPopover = false }
     }
 
     // MARK: - Row Header
@@ -2112,6 +2069,8 @@ private struct SubCompareRowCard: View {
                 cueIndex: row.rowIndex,
                 customUndoManager: undoManager
             )
+            // An open note belongs to its row.
+            .id(row.id)
             RenderedWidthOverflowPill(report: model.renderedWidthReport(for: row))
             if let signReason { ReviewSignTag(reason: signReason) }
 
@@ -2371,109 +2330,121 @@ private struct SubCompareRowCard: View {
 
     private var masterEditorStrip: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            AdaptiveRow(wraps: isNarrow) {
-                Text("Master")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Palette.accentText)
+            RowPart(step: 7) { masterButtons }
+            RowPart(step: 8) { masterField }
+            RowPart(step: 9) { masterReview }
+        }
+    }
 
-                Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(signReason == nil && masterCPS > 25 ? Surface.warning : .secondary)
+    private var masterButtons: some View {
+        AdaptiveRow(wraps: isNarrow) {
+            Text("Master")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Palette.accentText)
 
-                if !row.aiPolishNote.isEmpty {
-                    Text("· \(row.aiPolishNote)")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+            Text("\(masterCharCount) chars · \(String(format: "%.1f", masterCPS)) CPS")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(signReason == nil && masterCPS > 25 ? Surface.warning : .secondary)
 
-                if !isNarrow { Spacer(minLength: Space.sm) }
+            if !row.aiPolishNote.isEmpty {
+                Text("· \(row.aiPolishNote)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            if !isNarrow { Spacer(minLength: Space.sm) }
+
+            Button {
+                model.toggleSubCompareMasterItalic(rowID: row.id, undoManager: undoManager)
+            } label: {
+                Image(systemName: "italic")
+                    .font(.caption2)
+            }
+            .buttonStyle(.bordered)
+            .tint(row.masterIsItalic ? Palette.accent : nil)
+            .controlSize(.mini)
+            .help("Toggle italics on this Master Track line")
+
+            Button {
+                model.toggleSubCompareMasterTopZone(rowID: row.id, undoManager: undoManager)
+            } label: {
+                Text("\\an8")
+                    .font(.caption2.monospaced())
+            }
+            .buttonStyle(.bordered)
+            .tint(row.masterIsTopZone ? Palette.accent : nil)
+            .controlSize(.mini)
+            .help("Toggle top-screen alignment (\\an8) on this Master Track line")
+
+            CombineLinesButton(selectedCount: combineCount, issue: combineIssue, keepsFirst: false) {
+                model.combineSubCompareLines(at: row.id, undoManager: undoManager)
+            }
+            .buttonStyle(.bordered)
+
+            let isDrawing = model.isSubCompareRowVectorDrawing(row)
+            Button {
+                model.openDialoguePolisher(forSubCompareRowID: row.id)
+            } label: {
+                Label("Polish Line", systemImage: "sparkles")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isDrawing || model.isSubCompareBusy)
+            .help(
+                isDrawing
+                    ? "Disabled for \\p[1-9] vector drawing cues"
+                    : "Open Single-Line AI Dialogue Polisher with 3–5 line context, Japanese ground truth, and character voice memory (⇧⌘P)"
+            )
+
+            if showAIAssist {
+                AdaptiveOptionPicker(
+                    "Tone",
+                    options: SubComparePolishToneHint.allCases,
+                    selection: Bindable(model).subComparePolishToneHint,
+                    help: "Tone hint sent when asking AI to polish a line"
+                ) { $0.title }
+                .labelsHidden()
+                .frame(width: 132)
 
                 Button {
-                    model.toggleSubCompareMasterItalic(rowID: row.id, undoManager: undoManager)
+                    model.subCompareSelectedRowID = row.id
+                    model.askAIToPolishSubCompareRow(rowID: row.id)
                 } label: {
-                    Image(systemName: "italic")
-                        .font(.caption2)
-                }
-                .buttonStyle(.bordered)
-                .tint(row.masterIsItalic ? Palette.accent : nil)
-                .controlSize(.mini)
-                .help("Toggle italics on this Master Track line")
-
-                Button {
-                    model.toggleSubCompareMasterTopZone(rowID: row.id, undoManager: undoManager)
-                } label: {
-                    Text("\\an8")
-                        .font(.caption2.monospaced())
-                }
-                .buttonStyle(.bordered)
-                .tint(row.masterIsTopZone ? Palette.accent : nil)
-                .controlSize(.mini)
-                .help("Toggle top-screen alignment (\\an8) on this Master Track line")
-
-                CombineLinesButton(selectedCount: combineCount, issue: combineIssue, keepsFirst: false) {
-                    model.combineSubCompareLines(at: row.id, undoManager: undoManager)
-                }
-                .buttonStyle(.bordered)
-
-                let isDrawing = model.isSubCompareRowVectorDrawing(row)
-                Button {
-                    model.openDialoguePolisher(forSubCompareRowID: row.id)
-                } label: {
-                    Label("Polish Line", systemImage: "sparkles")
-                        .font(.caption.weight(.medium))
+                    Label(
+                        isPolishing ? "Polishing…" : "Ask AI to Polish",
+                        systemImage: "sparkles"
+                    )
+                    .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(isDrawing || model.isSubCompareBusy)
-                .help(
-                    isDrawing
-                        ? "Disabled for \\p[1-9] vector drawing cues"
-                        : "Open Single-Line AI Dialogue Polisher with 3–5 line context, Japanese ground truth, and character voice memory (⇧⌘P)"
-                )
-
-                if showAIAssist {
-                    AdaptiveOptionPicker(
-                        "Tone",
-                        options: SubComparePolishToneHint.allCases,
-                        selection: Bindable(model).subComparePolishToneHint,
-                        help: "Tone hint sent when asking AI to polish a line"
-                    ) { $0.title }
-                    .labelsHidden()
-                    .frame(width: 132)
-
-                    Button {
-                        model.subCompareSelectedRowID = row.id
-                        model.askAIToPolishSubCompareRow(rowID: row.id)
-                    } label: {
-                        Label(
-                            isPolishing ? "Polishing…" : "Ask AI to Polish",
-                            systemImage: "sparkles"
-                        )
-                        .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isPolishing || model.isSubCompareBusy)
-                    .help("Generate 2–3 natural English subtitle rewrites in English + Romanization only (⇧⌘P)")
-                }
+                .disabled(isPolishing || model.isSubCompareBusy)
+                .help("Generate 2–3 natural English subtitle rewrites in English + Romanization only (⇧⌘P)")
             }
+        }
+    }
 
-            TextField(
-                "Final Master subtitle line…",
-                text: Binding(
-                    get: { row.masterText },
-                    set: { model.updateSubCompareMasterText(rowID: row.id, text: $0, undoManager: undoManager) }
-                ),
-                axis: .vertical
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(.body)
-            .lineLimit(1...4)
-            .focused(focusedRowID, equals: row.id)
-            .help("Edit the final Master subtitle text directly — updates live preview in embedded PsychoFrame")
+    private var masterField: some View {
+        TextField(
+            "Final Master subtitle line…",
+            text: Binding(
+                get: { row.masterText },
+                set: { model.updateSubCompareMasterText(rowID: row.id, text: $0, undoManager: undoManager) }
+            ),
+            axis: .vertical
+        )
+        .textFieldStyle(.roundedBorder)
+        .font(.body)
+        .lineLimit(1...4)
+        .focused(focus)
+        .help("Edit the final Master subtitle text directly — updates live preview in embedded PsychoFrame")
+    }
 
+    private var masterReview: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
             KitCueReviewControls(
                 confidence: confidence,
                 confidenceHelp: verdict?.rationale,

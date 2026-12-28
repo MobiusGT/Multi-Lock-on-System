@@ -267,8 +267,6 @@ struct RowHandle: View {
     /// The gap between two rows of the list.
     let spacing: CGFloat
     var height = LayoutMetric.rowActionSize
-    /// 18m: the row has a `RowGrip` over all of it, so this is only the symbol.
-    var hasRowGrip = false
     /// The rows that move together: the selection when this row is part of it.
     let moving: @MainActor () -> Set<UUID>
     /// The rows this one can go between, in the order on screen.
@@ -286,7 +284,7 @@ struct RowHandle: View {
             .font(.callout.weight(.medium))
             .foregroundStyle(.secondary)
             .frame(width: Space.xxl, height: height)
-            .overlay { if !hasRowGrip { RowGrip(handle: self) } }
+            .overlay { RowGrip(handle: self) }
             .help(Self.help)
             .accessibilityElement()
             .accessibilityLabel(label)

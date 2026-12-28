@@ -15,7 +15,10 @@ struct NameConflictFinder: ViewModifier {
     func body(content: Content) -> some View {
         content.task(id: Key(jobUID: jobUID, revision: model.exportRevision, count: lines, names: presets.map(Names.init))) {
             // Typing starts this again, so it waits for a pause.
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                try await model.waitForPauseInTyping()
+            } catch { return }
             conflicts = jobUID.map { model.nameConflicts(in: $0) } ?? []
         }
     }

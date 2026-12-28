@@ -129,13 +129,22 @@ extension AppModel {
         cue.userModifiedText = true
         cueSaveTask?.cancel()
         cueSaveTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                try await self?.waitForPauseInTyping()
+            } catch { return }
             self?.flushPendingCueEdits(keepsOneStep: true)
         }
     }
 
+    /// 20o: for work that takes longer than a frame. It must not start between two letters in a row of **Classic**.
+    func waitForPauseInTyping() async throws {
+        while storeTyping != nil { try await Task.sleep(for: .milliseconds(60)) }
+    }
+
     private func registerCueEditUndo(_ edit: PendingCueEdit, snapshot: CueEditSnapshot, undoManager: UndoManager?) {
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
+            model.storeTyping?()
             guard let cue = model.fetchCue(uid: edit.uid), cue.jobUID == edit.jobUID else { return }
             let job = model.fetchJob(uid: edit.jobUID)
             guard edit.revisionID == nil || job != nil else { return }
@@ -165,6 +174,7 @@ extension AppModel {
     /// row of Classic open, so what is typed next belongs to it too.
     @discardableResult
     func flushPendingCueEdits(keepsOneStep: Bool = false) -> Bool {
+        storeTyping?()
         cueSaveTask?.cancel()
         cueSaveTask = nil
         guard let edit = pendingCueEdit else { return true }
