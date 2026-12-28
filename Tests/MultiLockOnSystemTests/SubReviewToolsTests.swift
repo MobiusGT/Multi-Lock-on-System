@@ -54,18 +54,26 @@ final class Bench {
     func worker(_ kind: String = "result", before: String = "") throws -> WorkerLaunchConfiguration {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let script = """
-        read -r line
-        printf '%s\\n' "$line" >> requests
+        import json, sys, time
+        req = json.load(sys.stdin)
+        with open("requests", "a") as log:
+            print(json.dumps(req), file=log)
         \(before)
-        id=$(printf '%s' "$line" | sed -E 's/.*"requestID":"([^"]*)".*/\\1/')
-        s=$(printf '%s' "$line" | sed -E 's/.*"startMs":([0-9]+).*/\\1/')
-        if [ \(kind) = unknown ]; then
-          printf '{"protocolVersion":1,"requestID":"unknown","command":"test_engine","kind":"error","errorCode":"unknown_command","message":"No"}\\n'
-          exit 0
-        fi
-        printf '{"protocolVersion":1,"requestID":"%s","command":"align_karaoke_syllables","kind":"result","karaokeSyllablesResult":{"model":"m","syllables":[{"text":"a","startCs":%d,"endCs":%d,"confidence":0.9},{"text":"b","startCs":%d,"endCs":%d,"confidence":0.8}]}}\\n' "$id" $((s/10+5)) $((s/10+35)) $((s/10+40)) $((s/10+90))
+        def emit(kind, **result):
+            print(json.dumps(dict(protocolVersion=1, requestID=req["requestID"], command=req["command"],
+                                  kind=kind, karaokeSyllablesResult=dict(model="m", **result))), flush=True)
+        if "\(kind)" == "unknown":
+            sys.exit(0)
+        p = req["alignKaraokeSyllables"]
+        for row in p.get("lines", [p]):
+            s = row["startMs"] // 10
+            spans = [dict(text="a", startCs=s+5, endCs=s+35, confidence=0.9),
+                     dict(text="b", startCs=s+40, endCs=s+90, confidence=0.8)]
+            emit("progress" if "lines" in p else "result", id=row.get("id"), syllables=spans)
+        if "lines" in p:
+            emit("result", syllables=[])
         """
-        return WorkerLaunchConfiguration(executablePath: "/bin/sh", arguments: ["-c", script], workingDirectory: folder)
+        return WorkerLaunchConfiguration(executablePath: "/usr/bin/python3", arguments: ["-c", script], workingDirectory: folder)
     }
 
     func requests() -> [WorkerAlignKaraokeSyllablesPayload] {
@@ -176,15 +184,15 @@ struct SubReviewToolsTests {
         #expect(bench.tools.activity == .timingSyllables(line: 1, of: 2))
         await bench.tools.finish()
         #expect(bench.tools.failure == nil && bench.tools.activity == nil)
-        #expect(bench.requests().map(\.startMs) == [1_000, 5_000] && bench.requests().allSatisfy { $0.audioPath == model.stageCache.stage15AudioURL(for: bench.job.uid).path })
+        #expect(bench.requests().count == 1 && bench.requests().first?.lines?.map(\.startMs) == [1_000, 5_000] && bench.requests().allSatisfy { $0.audioPath == model.stageCache.stage15AudioURL(for: bench.job.uid).path })
         #expect(bench.requests()[0].syllables == ["ki", "mi"])
         for cue in [bench.cues[0], bench.cues[2]] {
             let karaoke = try #require(cue.karaoke)
-            #expect(karaoke.leadCs == 5 && karaoke.syllables.map(\.durationCs) == [35, 50] && karaoke.tagStyle == .ko && karaoke.fits(cue.editedText))
+            #expect(karaoke.leadCs == 5 && karaoke.syllables.map(\.durationCs) == [35, 60] && karaoke.tagStyle == .ko && karaoke.fits(cue.editedText))
         }
         #expect(bench.cues[1].karaokeRaw.isEmpty && bench.tools.note?.text == "2 lines timed · 1 locked line skipped")
         let script = ASSExporter.render([ExportableSubtitleCue(record: bench.cues[0])])
-        #expect(script.contains(#",,{\k5}{\ko35}ki {\ko50}mi"#))
+        #expect(script.contains(#",,{\k5}{\ko35}ki {\ko60}mi"#))
         #expect(bench.undo.undoActionName == "Auto-Time Syllables")
         bench.undo.undo()
         #expect(bench.cues.allSatisfy { $0.karaokeRaw.isEmpty } && !bench.undo.canUndo)
@@ -228,7 +236,8 @@ struct SubReviewToolsTests {
         let dry = try #require(bench.requests().last)
         #expect(dry.vocalIsolationModel == KaraokeVocalIsolationModel.kimVocal2.repository && dry.dereverbModel == KaraokeDereverbModel.bsRoformer.rawValue)
         #expect(dry.compareRawAndDry == true && dry.splitMorae == false && dry.model == KaraokeAlignerModel.qwen3.rawValue)
-        #expect(dry.vocalCacheDir == model.stageCache.stage15VocalIsolatedDirectory(for: bench.job.uid, create: false).path)
+        #expect(dry.vocalCacheDir != nil && dry.vocalCacheDir != model.stageCache.stage15VocalIsolatedDirectory(for: bench.job.uid, create: false).path)
+        #expect(dry.startMs == KaraokeSongSound.marginMs && !FileManager.default.fileExists(atPath: dry.audioPath))
         let glow = try #require(bench.tools.animations.preset(named: "Neon Glow Pulse")).animation
         #expect(try #require(bench.cues[2].karaoke).style.animation == glow && glow != KaraokeAnimation.none)
         #expect(try #require(bench.cues[0].karaoke).style.animation == KaraokeAnimation.none, "A line that was timed before keeps its look")
@@ -258,7 +267,7 @@ struct SubReviewToolsTests {
         #expect(bench.tools.note?.text == "1 line timed · 2 lines left alone")
 
         bench.undo.removeAllActions()
-        model.autoTimeSyllables(of: [bench.cues[0].uid], launchOverride: try bench.worker(before: "sleep 30"), undoManager: bench.undo)
+        model.autoTimeSyllables(of: [bench.cues[0].uid], launchOverride: try bench.worker(before: "time.sleep(30)"), undoManager: bench.undo)
         #expect(bench.tools.activity != nil)
         bench.tools.stop()
         #expect(bench.tools.activity == nil && bench.tools.failure == nil && !bench.undo.canUndo && bench.cues[0].karaokeRaw.isEmpty)

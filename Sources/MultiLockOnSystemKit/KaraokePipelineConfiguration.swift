@@ -30,7 +30,7 @@ public enum KaraokeVocalIsolationModel: String, CaseIterable, Codable, Identifia
     /// What it is good for.
     public var detail: String {
         switch self {
-        case .rawMix: "The aligner hears the whole song. MMS 300M Karaoke was trained on raw mixes, so start with this one."
+        case .rawMix: "The aligner hears the whole song. MMS 300M Karaoke was most accurate this way in our tests, so start with this one."
         case .kimVocal2: "All voices together, without the instruments. MIT license."
         case .leadAndBacking: "The lead voice apart from the backing vocals."
         case .leadAndBackingBecruily: "The lead voice apart from the backing vocals, with another training set."
@@ -100,6 +100,14 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     /// MMS 300M Karaoke only knows Japanese, so a song in another language always goes to Qwen3.
     public func aligner(for text: String, language: String?) -> KaraokeAlignerModel {
         aligner == .qwen3 ? .qwen3 : .recommended(for: text, language: language)
+    }
+
+    /// An explicit language can rule Japanese out. Japanese still needs evidence in the lyrics.
+    public func aligner(forSong lines: [String], language: String?) -> KaraokeAlignerModel {
+        guard aligner != .qwen3, KaraokeAlignerModel.permitsJapanese(language) else {
+            return .qwen3
+        }
+        return lines.contains { KaraokeAlignerModel.recommended(for: $0) == .mmsKaraokeJapanese } ? .mmsKaraokeJapanese : .qwen3
     }
 
     /// The file of a finished voice in the `vocal_isolated` folder of an episode. Each combination of models has its own, so another
@@ -415,5 +423,37 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
             return "Missing Karaoke Pipeline requirement(s): \(names). \(alt.title) is installed on this Mac — switch to it or download the missing aligner in Settings → Dependencies → Karaoke Models."
         }
         return "Missing Karaoke Pipeline requirement(s): \(names). \(firstImpact) Download or install them in Settings → Dependencies → Karaoke Models."
+    }
+}
+
+/// Post-processing for accepted alignments only. Quality checks always see the original spans.
+public enum KaraokeSyllableTiming {
+    public static let maximumHoldGapMs = 400
+
+    public static func holdingLastNote(
+        _ durations: [Int], leadCs: Int, lastEndSeconds: Double, startMs: Int, endMs: Int, hasCue: Bool
+    ) -> [Int] {
+        let gap = Double(endMs) - (lastEndSeconds * 1_000).rounded()
+        guard hasCue, gap > 0, gap <= Double(maximumHoldGapMs), let last = durations.indices.last,
+              durations[last] > 0 else { return durations }
+        let room = KaraokeEngine.centiseconds(endMs) - KaraokeEngine.centiseconds(startMs)
+        let extra = room - leadCs - durations.reduce(0, +)
+        guard extra > 0 else { return durations }
+        var held = durations
+        held[last] += extra
+        return held
+    }
+
+    /// Merge overlapping lines and short gaps before adding the sound margin to each cut.
+    public static func cuts(for lines: [ClosedRange<Int>]) -> [ClosedRange<Int>] {
+        var cuts: [ClosedRange<Int>] = []
+        for line in lines.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = cuts.last, line.lowerBound - last.upperBound <= 10_000 {
+                cuts[cuts.count - 1] = last.lowerBound...max(last.upperBound, line.upperBound)
+            } else {
+                cuts.append(line)
+            }
+        }
+        return cuts
     }
 }

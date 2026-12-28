@@ -169,11 +169,11 @@ final class SubReviewTools {
         }
     }
 
-    /// Nothing that was found so far reaches a line.
+    /// Auto-Time commits the results received before Stop as the worker exits.
     func stop() {
         task?.cancel()
         stopProcess?()
-        (activity, task, stopProcess) = (nil, nil, nil)
+        (activity, stopProcess) = (nil, nil)
         subtitleImport.cancel()
         showSongs.cancel()
     }

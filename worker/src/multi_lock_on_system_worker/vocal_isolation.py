@@ -600,18 +600,28 @@ def _resample_channels(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.
         return np.ascontiguousarray(np.stack(channels, axis=0), dtype=np.float32)
 
 
-def read_wav_stereo_f32(
-    wav_path: Path,
-    *,
-    target_sample_rate: int = MLX_STEREO_SAMPLE_RATE,
-    start_ms: int | None = None,
-    end_ms: int | None = None,
-    allowed_roots: Sequence[Path] | None = None,
-) -> tuple[np.ndarray, int]:
-    """Reads a validated PCM WAV (or time slice) as `(2, N)` float32 at `target_sample_rate`.
+@dataclass
+class PreparedPCM:
+    samples: np.ndarray
+    rate: int
+    first_frame: int
+    total_ms: int
 
-    Returns `(stereo_audio, total_source_duration_ms)`.
-    """
+    def stereo(self, target_sample_rate: int, start_ms: int | None = None, end_ms: int | None = None) -> np.ndarray:
+        # Keep the original resampler phase and edge conditions by cutting at the native rate.
+        def index(ms: int) -> int:
+            return max(0, round((ms / 1000.0) * self.rate) - self.first_frame)
+
+        decoded = self.samples[index(start_ms) if start_ms is not None else 0:index(end_ms) if end_ms is not None else None]
+        right = min(1, decoded.shape[1] - 1)
+        stereo = np.stack([decoded[:, 0], decoded[:, right]], axis=0)
+        return _resample_channels(stereo, self.rate, target_sample_rate)
+
+
+def prepare_pcm(
+    wav_path: Path, *, start_ms: int | None = None, end_ms: int | None = None,
+    allowed_roots: Sequence[Path] | None = None,
+) -> PreparedPCM:
     validated = validate_wav_input_path(wav_path, allowed_roots=allowed_roots)
     try:
         with confined_file(validated, allowed_roots, MAX_WAV_BYTES) as file, wave.open(file, "rb") as wf:
@@ -635,7 +645,7 @@ def read_wav_stereo_f32(
             )
             count = last - first
             if count <= 0:
-                return np.zeros((2, 0), dtype=np.float32), total_ms
+                return PreparedPCM(np.empty((0, n_channels), dtype=np.float32), rate, first, total_ms)
             if count * n_channels * sampwidth > MAX_WAV_BYTES:
                 raise VocalIsolationError("WAV slice exceeds the audio byte budget.")
             wf.setpos(first)
@@ -648,12 +658,23 @@ def read_wav_stereo_f32(
     except (OSError, ValueError, OverflowError, EOFError, wave.Error) as exc:
         raise VocalIsolationError("Unsafe or corrupt audio.") from exc
 
-    if decoded.shape[1] == 1:
-        stereo = np.stack([decoded[:, 0], decoded[:, 0]], axis=0)
-    else:
-        stereo = np.stack([decoded[:, 0], decoded[:, 1]], axis=0)
-    resampled = _resample_channels(stereo, rate, target_sample_rate)
-    return resampled, total_ms
+    return PreparedPCM(decoded, rate, first, total_ms)
+
+
+def read_wav_stereo_f32(
+    wav_path: Path,
+    *,
+    target_sample_rate: int = MLX_STEREO_SAMPLE_RATE,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    allowed_roots: Sequence[Path] | None = None,
+) -> tuple[np.ndarray, int]:
+    """Reads a validated PCM WAV (or time slice) as `(2, N)` float32 at `target_sample_rate`.
+
+    Returns `(stereo_audio, total_source_duration_ms)`.
+    """
+    pcm = prepare_pcm(wav_path, start_ms=start_ms, end_ms=end_ms, allowed_roots=allowed_roots)
+    return pcm.stereo(target_sample_rate), pcm.total_ms
 
 
 def write_wav_stereo_pcm16(

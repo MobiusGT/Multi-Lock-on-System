@@ -36,22 +36,29 @@ nonisolated struct KaraokeSongSound: Sendable {
     /// A separator needs a moment of music before the first word.
     static let marginMs = 1_000
 
-    /// Nil when the sound can't be cut. Then every line is read on its own, as before.
+    /// A failed cut must never fall back to separating the entire episode.
     @concurrent
     static func make(of window: ClosedRange<Int>, from source: AudioPCMSource) async -> KaraokeSongSound? {
         let wav = source.prefersCachedWAV ? source.cachedWavURL : nil
-        guard let file = wav ?? source.videoURL, FileManager.default.fileExists(atPath: file.path), let ffmpeg = source.ffmpegPath, !ffmpeg.isEmpty else { return nil }
+        guard let file = wav ?? source.videoURL, FileManager.default.fileExists(atPath: file.path) else { return nil }
         let start = max(0, window.lowerBound - marginMs), end = window.upperBound + marginMs
-        let data = await BackgroundIO.run {
-            AudioClipPlayerService.extractSnippetWithFFmpeg(ffmpegPath: ffmpeg, videoPath: file.path, audioTrackIndex: wav == nil ? source.audioTrackIndex : 0, startMs: start, endMs: end)
-        }
-        guard let data, !Task.isCancelled else { return nil }
         let folder = FileManager.default.temporaryDirectory.appending(path: "mls-song-\(UUID().uuidString)", directoryHint: .isDirectory)
         let song = KaraokeSongSound(
             sound: SyllableSound(url: folder.appending(path: "song.wav"), offsetMs: start, isTemporary: false), vocals: folder.appending(path: "vocals", directoryHint: .isDirectory)
         )
         do {
             try FileManager.default.createDirectory(at: song.vocals, withIntermediateDirectories: true)
+            if let wav, try AudioTrackExtractor.slicePCM16Wave(from: wav, startMs: start, endMs: end, to: song.sound.url) != nil {
+                return song
+            }
+            guard let ffmpeg = source.ffmpegPath, !ffmpeg.isEmpty,
+                  let data = AudioClipPlayerService.extractSnippetWithFFmpeg(
+                      ffmpegPath: ffmpeg, videoPath: file.path, audioTrackIndex: wav == nil ? source.audioTrackIndex : 0,
+                      startMs: start, endMs: end
+                  ), !Task.isCancelled else {
+                song.remove()
+                return nil
+            }
             try data.write(to: song.sound.url, options: .atomic)
             return song
         } catch {

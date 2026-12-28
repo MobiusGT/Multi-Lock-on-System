@@ -54,6 +54,7 @@ extension KaraokeTimingSource {
         case .asrSegment: "ASR Segment"
         case .estimated: "Estimated (Unaligned)"
         case .aligned: "Aligned"
+        case .manual: "Manual"
         }
     }
 }
@@ -387,7 +388,8 @@ extension AppModel {
     func alignAndSynthesizeKaraoke(
         launchOverride: WorkerLaunchConfiguration? = nil,
         syllableLaunchOverride: WorkerLaunchConfiguration? = nil,
-        enforceReadiness: Bool? = nil
+        enforceReadiness: Bool? = nil,
+        undoManager: UndoManager? = nil
     ) {
         guard !karaokeIsAligning else { return }
         // 20n-QA2 / 20n-QA5: lyrics that came from the episode carry live cue bounds via resilient matching.
@@ -421,6 +423,8 @@ extension AppModel {
         let shouldCheckReadiness = enforceReadiness ?? (launchOverride == nil && syllableLaunchOverride == nil)
 
         let jobUID = karaokeJobUID
+        let previous = karaokeDocument
+        let epoch = karaokeUndoEpoch
         let cache = stageCache
         let transcript = jobUID.flatMap { fetchJob(uid: $0) }.map {
             (inputs: stageCacheInputs(for: $0), cues: transcriptCueSpans(for: $0.uid), isMarkedStale: $0.staleStages.contains(.stage15AudioSTT))
@@ -490,6 +494,7 @@ extension AppModel {
                 }
                 if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
                 var notes: [String] = []
+                var interruption: String?
                 if leftOutOutdated, !isFromEpisode {
                     notes.append("The Stage 1.5 transcript is outdated, so its old lines were left out. Re-run Speech to Text in Sub Review for better line timing.")
                 } else if anchors.isEmpty && !isFromEpisode {
@@ -506,42 +511,56 @@ extension AppModel {
                 }
                 let hasAudio = audioSource.map { $0.cachedWavURL != nil || ($0.videoURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false) } ?? false
                 if hasAudio, let audioSource, shouldRunForcedAlignment {
-                    let readiness = self.karaokePipelineReadiness(requiresFFmpeg: audioSource.cachedWavURL == nil)
+                    let language = self.songLanguage(jobUID)
+                    var pipeline = self.karaokePipeline
+                    pipeline.aligner = pipeline.aligner(forSong: document.lines.map(\.text), language: language)
+                    let readiness = self.karaokePipelineReadiness(requiresFFmpeg: audioSource.cachedWavURL == nil, pipeline: pipeline)
                     if !shouldCheckReadiness || readiness.canAlign {
-                        let effectivePipeline = shouldCheckReadiness
-                            ? readiness.effectivePipeline(from: self.karaokePipeline)
-                            : self.karaokePipeline
-                        if shouldCheckReadiness, let fallbackWarning = readiness.rawMixFallbackWarning {
-                            notes.append(fallbackWarning)
+                        if shouldCheckReadiness {
+                            pipeline = readiness.effectivePipeline(from: pipeline)
+                            if let warning = readiness.rawMixFallbackWarning { notes.append(warning) }
                         }
-                        let outcome = try await self.alignSyllablesForSynthesis(
-                            lines: document.lines,
-                            language: "ja",
-                            episode: jobUID,
-                            source: audioSource,
-                            pipeline: effectivePipeline,
-                            launch: syllableLaunch,
-                            box: box,
-                            activity: run
-                        ) { done, total in
-                            run.report("Timing syllables (\(done) / \(total))…", fraction: 0.5 + 0.5 * Double(done - 1) / Double(total))
+                        let requests = document.lines.compactMap { line -> SyllableRequest? in
+                            let row = cueRows[line.sourceIndex]
+                            guard !line.syllables.isEmpty, line.endMs > line.startMs, !self.timingLocked(row) else { return nil }
+                            return .songLine(line, row: row)
                         }
-                        guard !Task.isCancelled, self.karaokeProcessBox === box else { return }
-                        for idx in document.lines.indices {
-                            let lineID = document.lines[idx].index
-                            let isLinked = cueRows[document.lines[idx].sourceIndex] != nil
-                            if let timing = outcome.timings[lineID] {
-                                Self.applySyllableTiming(timing, to: &document.lines[idx], preserveBounds: isLinked)
-                            } else if let reason = outcome.rejected[lineID] {
-                                document.lines[idx].leadCs = nil
-                                document.lines[idx].syllables = KaraokeEngine.evenlySpacedSyllables(for: document.lines[idx])
-                                document.lines[idx].timingSource = .estimated
-                                notes.append(Self.weakAlignmentWarning(line: document.lines[idx], reason: reason))
+                        let outcome = try await Self.alignSyllables(
+                            requests, language: language, source: audioSource, pipeline: pipeline,
+                            vocals: pipeline.isolatesVocals ? jobUID.map { cache.stage15VocalIsolatedDirectory(for: $0, create: false) } : nil,
+                            subRoformerModelDir: pipeline.vocalIsolation == .fourStems
+                                ? self.modelCache.localModelDirectoryURL(forRepoID: SubRoformerModelBundle.repositoryID) : nil,
+                            launch: syllableLaunch, box: box, activity: run, synthesis: true
+                        )
+                        guard self.karaokeProcessBox === box, self.karaokeUndoEpoch == epoch,
+                              self.karaokeJobUID == jobUID, self.karaokeDocument == previous else { return }
+                        if let failure = outcome.failure {
+                            run.finish(error: failure)
+                            self.karaokeErrorMessage = failure
+                        }
+                        if let message = outcome.interruption {
+                            interruption = message
+                            notes.append(message)
+                            if outcome.found.isEmpty {
+                                self.karaokeStatusMessage = message
+                                return
                             }
                         }
-                        for warning in outcome.warnings where !notes.contains(warning) {
-                            notes.append(warning)
+                        let liveRows = self.linkedKaraokeLyrics().rows
+                        for idx in document.lines.indices {
+                            let line = document.lines[idx], row = cueRows[line.sourceIndex]
+                            let old = previous?.lines.first { $0.sourceIndex == line.sourceIndex && $0.text == line.text }
+                            if self.timingLocked(row) || liveRows[line.sourceIndex] != row {
+                                if let old { document.lines[idx] = old }
+                            } else if let timing = outcome.found[.line(line.index)] {
+                                Self.applySyllableTiming(timing, to: &document.lines[idx], preserveBounds: row != nil)
+                            } else if let reason = outcome.rejected[.line(line.index)] {
+                                notes.append(Self.rejectedTiming(&document.lines[idx], previous: old, reason: reason))
+                            } else if let old {
+                                document.lines[idx] = old
+                            }
                         }
+                        notes.append(contentsOf: outcome.warnings)
                     } else if let blocking = readiness.blockingErrorDescription {
                         notes.append(blocking)
                     }
@@ -549,7 +568,8 @@ extension AppModel {
                     notes.append("No audio file is attached, so syllable timings are estimated uniformly. Attach video/audio and click Auto-Time Syllables for true per-syllable timing.")
                 }
 
-                self.applyKaraokeDocument(document, mediaPath: mediaPath, notes: notes)
+                self.applyKaraokeDocument(document, mediaPath: mediaPath, notes: notes, undoManager: undoManager)
+                if let interruption { self.karaokeStatusMessage = interruption }
             } catch is CancellationError {
                 guard self.karaokeProcessBox === box else { return }
                 self.karaokeStatusMessage = "Karaoke alignment stopped."
@@ -572,8 +592,8 @@ extension AppModel {
 
     /// Installs a synthesized document, merging app notes with worker warnings (no-ASR fallback,
     /// degraded kana tier). Setting `karaokeDocument` re-renders the live preview.
-    func applyKaraokeDocument(_ document: KaraokeDocument, mediaPath: String?, notes: [String] = []) {
-        karaokeUndoEpoch &+= 1
+    func applyKaraokeDocument(_ document: KaraokeDocument, mediaPath: String?, notes: [String] = [], undoManager: UndoManager? = nil) {
+        if undoManager == nil { karaokeUndoEpoch &+= 1 }
         var warnings = notes
         if document.romanizationBackend == "kana" {
             warnings.append("Readings came from the kana table only, so kanji without ruby may be missing from the Romaji. Install the romanize worker extra or add ruby like 漢字(かな).")
@@ -581,10 +601,10 @@ extension AppModel {
         for warning in document.warnings where !warnings.contains(warning) {
             warnings.append(warning)
         }
-        karaokeWarnings = warnings
-        karaokeDocumentMediaPath = mediaPath
-        karaokeSelectedLineIndex = document.lines.first?.index
-        karaokeDocument = document
+        installKaraoke(
+            KaraokeResult(document: document, mediaPath: mediaPath, warnings: warnings, selectedLine: document.lines.first?.index),
+            undoManager: undoManager, action: "Align & Synthesize"
+        )
         let alignedCount = document.lines.count { $0.timingSource == .aligned }
         let anchors = document.asrAnchoredLineCount
         if alignedCount > 0 {
@@ -608,7 +628,7 @@ extension AppModel {
     }
 
     /// Keeps the epoch, so undoing a clear also keeps the earlier line edits undoable.
-    private func installKaraoke(_ result: KaraokeResult, undoManager: UndoManager?) {
+    private func installKaraoke(_ result: KaraokeResult, undoManager: UndoManager?, action: String = "Clear Karaoke") {
         let previous = KaraokeResult(
             document: karaokeDocument, mediaPath: karaokeDocumentMediaPath, warnings: karaokeWarnings,
             selectedLine: karaokeSelectedLineIndex
@@ -620,11 +640,14 @@ extension AppModel {
         karaokeStatusMessage = nil
 
         let epoch = karaokeUndoEpoch
+        let needsGroup = undoManager.map { !$0.groupsByEvent && $0.groupingLevel == 0 } ?? false
+        if needsGroup { undoManager?.beginUndoGrouping() }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             guard model.karaokeUndoEpoch == epoch else { return }
-            model.installKaraoke(previous, undoManager: undoManager)
+            model.installKaraoke(previous, undoManager: undoManager, action: action)
         }
-        undoManager?.setActionName("Clear Karaoke")
+        undoManager?.setActionName(action)
+        if needsGroup { undoManager?.endUndoGrouping() }
     }
 
     func clearKaraokeDocument() {
@@ -748,6 +771,7 @@ extension AppModel {
             let neighbor = timed[neighborPosition]
             let pool = fitted[syllable] + fitted[neighbor]
             let updated = min(max(1, durationCs), max(1, pool - 1))
+            if updated != fitted[syllable], line.timingSource != .aligned { line.timingSource = .manual }
             line.syllables[syllable].durationCs = updated
             line.syllables[neighbor].durationCs = pool - updated
         }
@@ -768,6 +792,7 @@ extension AppModel {
         guard let line = karaokeLine(withIndex: index), Self.syllableTrack(of: line).karaoke == old, karaoke.syllables.count == old.syllables.count
         else { return }
         mutateKaraokeLine(index, actionName: "Adjust Karaoke Syllable", undoManager: undoManager) { line in
+            if karaoke != old, line.timingSource != .aligned { line.timingSource = .manual }
             line.leadCs = karaoke.leadCs > 0 ? karaoke.leadCs : nil
             for k in line.syllables.indices { line.syllables[k].durationCs = 0 }
             for (k, syllable) in zip(line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }, karaoke.syllables) {

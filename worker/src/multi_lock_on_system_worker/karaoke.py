@@ -9,11 +9,11 @@ centisecond `\\k` / `\\kf` durations. Lyric lines are only selected and timed, n
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import nullcontext
 import difflib
 import math
 from pathlib import Path
 import re
-import shutil
 import tempfile
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
@@ -31,6 +31,8 @@ from multi_lock_on_system_worker.memory import (
 from multi_lock_on_system_worker.safety import read_json, redact, without_repository_code
 from multi_lock_on_system_worker.vocal_isolation import (
     VocalIsolationError,
+    PreparedPCM,
+    prepare_pcm,
     prepare_karaoke_dry_stem,
     read_wav_stereo_f32,
     resolve_local_audio_model_dir,
@@ -764,7 +766,7 @@ def syllable_to_mms_tokens(
 
 
 def _read_audio_16k_mono_slice(
-    wav_path: Path,
+    wav_path: Path | PreparedPCM,
     *,
     start_ms: int,
     end_ms: int,
@@ -777,13 +779,16 @@ def _read_audio_16k_mono_slice(
     """
     slice_start_ms = max(0, int(start_ms) - max(0, int(pad_ms)))
     slice_end_ms = max(slice_start_ms + 100, int(end_ms) + max(0, int(pad_ms)))
-    stereo, _ = read_wav_stereo_f32(
-        wav_path,
-        target_sample_rate=MMS_SAMPLE_RATE,
-        start_ms=slice_start_ms,
-        end_ms=slice_end_ms,
-        allowed_roots=allowed_roots,
-    )
+    if isinstance(wav_path, PreparedPCM):
+        stereo = wav_path.stereo(MMS_SAMPLE_RATE, slice_start_ms, slice_end_ms)
+    else:
+        stereo, _ = read_wav_stereo_f32(
+            wav_path,
+            target_sample_rate=MMS_SAMPLE_RATE,
+            start_ms=slice_start_ms,
+            end_ms=slice_end_ms,
+            allowed_roots=allowed_roots,
+        )
     if stereo.shape[1] == 0:
         raise KaraokeError("Audio slice is empty for the requested line timing.")
     mono = np.ascontiguousarray(0.5 * (stereo[0] + stereo[1]), dtype=np.float32)
@@ -1367,16 +1372,20 @@ def _classify_aligner_family(model_spec: str) -> str:
     return "mms"
 
 
-def run_align_karaoke_syllables(
-    payload: dict[str, Any],
-    *,
-    separator_loader: Callable[[str, Path], Any] | None = None,
-    aligner_loader: Callable[[str, str], Any] | None = None,
-    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
-    on_progress: Callable[[float, int, int, str], None] | None = None,
-    on_memory: Callable[[MemoryReleaseReport], None] | None = None,
-) -> dict[str, Any]:
-    """Executes `align_karaoke_syllables` with strict single-model unified-memory residency (Phases A/B/C)."""
+@dataclass
+class _SongSound:
+    raw: PreparedPCM | None
+    dry: PreparedPCM | None
+    saved_stem: Path | None
+    warnings: list[str]
+
+
+def _prepare_song(
+    payload: dict[str, Any], lines: list[dict[str, Any]], temp_dir: str | None,
+    separator_loader: Callable[[str, Path], Any] | None, reclaim_fn: Callable[[], None],
+    on_progress: Callable[[float, int, int, str], None] | None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None,
+) -> _SongSound:
     raw_audio = str(payload.get("audioPath") or "").strip()
     if not raw_audio:
         raise KaraokeError("align_karaoke_syllables requires audioPath.")
@@ -1384,24 +1393,6 @@ def run_align_karaoke_syllables(
         audio_path = validate_wav_input_path(Path(raw_audio))
     except VocalIsolationError as exc:
         raise KaraokeError(str(exc)) from exc
-
-    start_ms = _int(payload.get("startMs"))
-    end_ms = _int(payload.get("endMs"))
-    if end_ms <= start_ms:
-        raise KaraokeError("align_karaoke_syllables requires endMs > startMs.")
-
-    text = str(payload.get("text") or "")
-    split_morae = True if payload.get("splitMorae") is None else bool(payload.get("splitMorae"))
-    raw_syllables = payload.get("syllables")
-    if isinstance(raw_syllables, list) and raw_syllables:
-        syllables = [str(s) for s in raw_syllables]
-    else:
-        syllables = split_japanese_morae_for_alignment(text, split_morae=split_morae)
-    if not syllables:
-        raise KaraokeError("align_karaoke_syllables requires at least one syllable or lyric text.")
-
-    model_spec = str(payload.get("model") or MMS_KARAOKE_JA_REPO).strip() or MMS_KARAOKE_JA_REPO
-    aligner_family = _classify_aligner_family(model_spec)
 
     vocal_model = str(payload.get("vocalIsolationModel") or "").strip()
     if vocal_model.lower() == "off":
@@ -1412,153 +1403,160 @@ def run_align_karaoke_syllables(
 
     warnings: list[str] = []
     dry_stem_path: Path | None = None
-    temp_cache_dir: Path | None = None
-
-    try:
-        # Phases A & B: Optional vocal isolation (+ optional de-reverb) strictly BEFORE loading Phase C aligner.
-        if vocal_model:
-            target_cache = vocal_cache_dir
-            if target_cache is None:
-                temp_cache_dir = Path(tempfile.mkdtemp(prefix="mlos-karaoke-dry-"))
-                target_cache = str(temp_cache_dir)
-            try:
-                dry_res = prepare_karaoke_dry_stem(
-                    audio_path,
-                    vocal_isolation_model=vocal_model,
-                    dereverb_model=dereverb_model or None,
-                    vocal_cache_dir=target_cache,
-                    model_loader=separator_loader,
-                    reclaim_fn=reclaim_fn,
-                    on_memory=on_memory,
-                    on_progress=(
-                        (lambda frac, cur, tot, msg: on_progress(0.55 * frac, cur, tot, msg))
-                        if on_progress is not None
-                        else None
-                    ),
-                )
-            except VocalIsolationError as exc:
-                msg = str(exc)
-                # 20n-QA5 (S-161): Missing vocal separator or de-reverb model degrades to raw mix with a clear warning.
-                if "is not on this Mac" in msg or "SubRoformer.wav was not found" in msg:
-                    missing_models = [m for m in (vocal_model, dereverb_model) if m and m in msg]
-                    named = ", ".join(missing_models) if missing_models else (dereverb_model or vocal_model)
-                    warnings.append(f"{named} is not installed on this Mac; syllables were aligned on the raw mix instead.")
-                    dry_stem_path = None
-                    compare_raw_and_dry = False
-                else:
-                    raise KaraokeError(msg) from exc
-            else:
-                dry_stem_path = dry_res.output_wav_path
-                warnings.extend(dry_res.warnings)
-
-        # Phase C: Load SINGLE forced aligner (never loaded twice for compareRawAndDry).
-        if on_progress is not None:
-            on_progress(0.60, 0, 2, f"Loading {aligner_family.upper()} forced aligner…")
-
-        aligner: Any = None
-        vocab: dict[str, int] = dict(MMS_VOCAB)
-        blank_id = MMS_BLANK_TOKEN_ID
-
-        line_start_s = start_ms / 1000.0
-        line_end_s = end_ms / 1000.0
-
+    if vocal_model:
+        target_cache = vocal_cache_dir or temp_dir
         try:
-            if aligner_loader is not None:
-                loaded = aligner_loader(aligner_family, model_spec)
-                if aligner_family == "mms" and isinstance(loaded, tuple) and len(loaded) == 3:
-                    aligner, vocab, blank_id = loaded
-                else:
-                    aligner = loaded
-            elif aligner_family == "qwen3":
-                aligner = load_qwen3_aligner_model(model_spec)
+            dry_res = prepare_karaoke_dry_stem(
+                audio_path,
+                vocal_isolation_model=vocal_model,
+                dereverb_model=dereverb_model or None,
+                vocal_cache_dir=target_cache,
+                model_loader=separator_loader,
+                reclaim_fn=reclaim_fn,
+                on_memory=on_memory,
+                on_progress=(
+                    (lambda frac, cur, tot, msg: on_progress(0.55 * frac, cur, tot, msg))
+                    if on_progress is not None
+                    else None
+                ),
+            )
+        except VocalIsolationError as exc:
+            msg = str(exc)
+            # 20n-QA5 (S-161): Missing vocal separator or de-reverb model degrades to raw mix with a clear warning.
+            if "is not on this Mac" in msg or "SubRoformer.wav was not found" in msg:
+                missing_models = [m for m in (vocal_model, dereverb_model) if m and m in msg]
+                named = ", ".join(missing_models) if missing_models else (dereverb_model or vocal_model)
+                warnings.append(f"{named} is not installed on this Mac; syllables were aligned on the raw mix instead.")
+                dry_stem_path = None
+                compare_raw_and_dry = False
             else:
-                aligner, vocab, blank_id = load_mms_aligner_model(model_spec)
+                raise KaraokeError(msg) from exc
+        else:
+            dry_stem_path = dry_res.output_wav_path
+            warnings.extend(dry_res.warnings)
 
-            def _align_one(source_wav: Path) -> tuple[list[dict[str, Any]], list[str]]:
-                mono_16k, slice_start_s = _read_audio_16k_mono_slice(
-                    source_wav,
-                    start_ms=start_ms,
-                    end_ms=end_ms,
-                    pad_ms=ALIGN_SLICE_PAD_MS,
-                )
-                if aligner_family == "qwen3":
-                    return align_slice_with_qwen3(
-                        aligner,
-                        mono_16k,
-                        syllables,
-                        slice_start_seconds=slice_start_s,
-                        line_start_seconds=line_start_s,
-                        line_end_seconds=line_end_s,
-                        language=str(payload.get("language") or "") or None,
-                        reclaim_fn=reclaim_fn,
-                    )
-                return align_slice_with_mms(
-                    aligner,
-                    mono_16k,
-                    syllables,
-                    vocab=vocab,
-                    blank_id=blank_id,
-                    split_morae=split_morae,
-                    slice_start_seconds=slice_start_s,
-                    line_start_seconds=line_start_s,
-                    line_end_seconds=line_end_s,
-                    reclaim_fn=reclaim_fn,
-                )
+    start = max(0, min(_int(row.get("startMs")) for row in lines) - ALIGN_SLICE_PAD_MS)
+    end = max(_int(row.get("endMs")) for row in lines) + ALIGN_SLICE_PAD_MS
 
-            raw_conf: float | None = None
-            dry_conf: float | None = None
+    def prepare(path: Path) -> PreparedPCM:
+        return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end))
 
-            if dry_stem_path is None:
-                if on_progress is not None:
-                    on_progress(0.75, 1, 2, "Aligning syllables on raw mix…")
-                chosen_spans, pass_warnings = _align_one(audio_path)
-                raw_conf, _ = _mean_syllable_confidence(chosen_spans)
-                selected_source = "raw"
-                warnings.extend(pass_warnings)
-            elif not compare_raw_and_dry:
-                if on_progress is not None:
-                    on_progress(0.75, 1, 2, "Aligning syllables on isolated vocal stem…")
-                chosen_spans, pass_warnings = _align_one(dry_stem_path)
-                dry_conf, _ = _mean_syllable_confidence(chosen_spans)
-                selected_source = "dry"
-                warnings.extend(pass_warnings)
-            else:
-                if on_progress is not None:
-                    on_progress(0.70, 1, 3, "Aligning raw mix for raw-vs-dry comparison…")
-                raw_spans, raw_warnings = _align_one(audio_path)
-                raw_conf, raw_ok = _mean_syllable_confidence(raw_spans)
-                reclaim_fn()
+    return _SongSound(
+        prepare(audio_path) if dry_stem_path is None or compare_raw_and_dry else None,
+        prepare(dry_stem_path) if dry_stem_path else None,
+        dry_stem_path if vocal_cache_dir else None, warnings,
+    )
 
-                if on_progress is not None:
-                    on_progress(0.85, 2, 3, "Aligning isolated dry vocal stem for comparison…")
-                dry_spans, dry_warnings = _align_one(dry_stem_path)
-                dry_conf, dry_ok = _mean_syllable_confidence(dry_spans)
 
-                if raw_ok != dry_ok:
-                    pick_dry = dry_ok
-                elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:
-                    # Near-tie: MMS-300M favors raw mix (training domain); Qwen3 favors dry vocals.
-                    pick_dry = aligner_family == "qwen3"
-                else:
-                    pick_dry = dry_conf > raw_conf
+def _align_line(
+    payload: dict[str, Any], sound: _SongSound, model_spec: str, loaded: Any,
+    reclaim_fn: Callable[[], None], on_progress: Callable[[float, int, int, str], None] | None,
+) -> dict[str, Any]:
+    aligner_family = _classify_aligner_family(model_spec)
+    if aligner_family == "mms" and isinstance(loaded, tuple) and len(loaded) == 3:
+        aligner, vocab, blank_id = loaded
+    else:
+        aligner, vocab, blank_id = loaded, dict(MMS_VOCAB), MMS_BLANK_TOKEN_ID
+    raw, dry = sound.raw, sound.dry
+    compare_raw_and_dry = raw is not None and dry is not None
+    warnings = sound.warnings.copy()
+    start_ms = _int(payload.get("startMs"))
+    end_ms = _int(payload.get("endMs"))
+    if end_ms <= start_ms:
+        raise KaraokeError("align_karaoke_syllables requires endMs > startMs.")
 
-                if pick_dry:
-                    chosen_spans = dry_spans
-                    selected_source = "dry"
-                    warnings.extend(dry_warnings)
-                else:
-                    chosen_spans = raw_spans
-                    selected_source = "raw"
-                    warnings.extend(raw_warnings)
-        finally:
-            del aligner
-            report = release_accelerator_memory("karaoke_forced_align")
-            if on_memory is not None:
-                on_memory(report)
-    finally:
-        if temp_cache_dir is not None:
-            shutil.rmtree(temp_cache_dir, ignore_errors=True)
+    text = str(payload.get("text") or "")
+    split_morae = True if payload.get("splitMorae") is None else bool(payload.get("splitMorae"))
+    raw_syllables = payload.get("syllables")
+    if raw_syllables is not None and (not isinstance(raw_syllables, list) or
+                                      not all(isinstance(s, str) for s in raw_syllables)):
+        raise KaraokeError("Expected a list of syllables.")
+    if isinstance(raw_syllables, list) and raw_syllables:
+        syllables = [str(s) for s in raw_syllables]
+    else:
+        syllables = split_japanese_morae_for_alignment(text, split_morae=split_morae)
+    if not syllables:
+        raise KaraokeError("align_karaoke_syllables requires at least one syllable or lyric text.")
 
+    line_start_s = start_ms / 1000.0
+    line_end_s = end_ms / 1000.0
+
+    def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str]]:
+        mono_16k, slice_start_s = _read_audio_16k_mono_slice(
+            source_wav,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            pad_ms=ALIGN_SLICE_PAD_MS,
+        )
+        if aligner_family == "qwen3":
+            return align_slice_with_qwen3(
+                aligner,
+                mono_16k,
+                syllables,
+                slice_start_seconds=slice_start_s,
+                line_start_seconds=line_start_s,
+                line_end_seconds=line_end_s,
+                language=str(payload.get("language") or "") or None,
+                reclaim_fn=reclaim_fn,
+            )
+        return align_slice_with_mms(
+            aligner,
+            mono_16k,
+            syllables,
+            vocab=vocab,
+            blank_id=blank_id,
+            split_morae=split_morae,
+            slice_start_seconds=slice_start_s,
+            line_start_seconds=line_start_s,
+            line_end_seconds=line_end_s,
+            reclaim_fn=reclaim_fn,
+        )
+
+    raw_conf: float | None = None
+    dry_conf: float | None = None
+
+    if dry is None:
+        if on_progress is not None:
+            on_progress(0.75, 1, 2, "Aligning syllables on raw mix…")
+        chosen_spans, pass_warnings = _align_one(raw)
+        raw_conf, _ = _mean_syllable_confidence(chosen_spans)
+        selected_source = "raw"
+        warnings.extend(pass_warnings)
+    elif not compare_raw_and_dry:
+        if on_progress is not None:
+            on_progress(0.75, 1, 2, "Aligning syllables on isolated vocal stem…")
+        chosen_spans, pass_warnings = _align_one(dry)
+        dry_conf, _ = _mean_syllable_confidence(chosen_spans)
+        selected_source = "dry"
+        warnings.extend(pass_warnings)
+    else:
+        if on_progress is not None:
+            on_progress(0.70, 1, 3, "Aligning raw mix for raw-vs-dry comparison…")
+        raw_spans, raw_warnings = _align_one(raw)
+        raw_conf, raw_ok = _mean_syllable_confidence(raw_spans)
+        reclaim_fn()
+
+        if on_progress is not None:
+            on_progress(0.85, 2, 3, "Aligning isolated dry vocal stem for comparison…")
+        dry_spans, dry_warnings = _align_one(dry)
+        dry_conf, dry_ok = _mean_syllable_confidence(dry_spans)
+
+        if raw_ok != dry_ok:
+            pick_dry = dry_ok
+        elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:
+            # Near-tie: MMS-300M favors raw mix; Qwen3 favors dry vocals.
+            pick_dry = aligner_family == "qwen3"
+        else:
+            pick_dry = dry_conf > raw_conf
+
+        if pick_dry:
+            chosen_spans = dry_spans
+            selected_source = "dry"
+            warnings.extend(dry_warnings)
+        else:
+            chosen_spans = raw_spans
+            selected_source = "raw"
+            warnings.extend(raw_warnings)
     if on_progress is not None:
         on_progress(1.0, 2, 2, f"Aligned {len(chosen_spans)} karaoke syllables ({selected_source}).")
 
@@ -1572,6 +1570,108 @@ def run_align_karaoke_syllables(
         result["rawConfidence"] = round(raw_conf, 4)
     if dry_conf is not None:
         result["dryConfidence"] = round(dry_conf, 4)
-    if dry_stem_path is not None and vocal_cache_dir is not None:
-        result["dryStemPath"] = str(dry_stem_path)
+    if sound.saved_stem is not None:
+        result["dryStemPath"] = str(sound.saved_stem)
     return result
+
+
+def run_align_karaoke_syllables(
+    payload: dict[str, Any],
+    *,
+    separator_loader: Callable[[str, Path], Any] | None = None,
+    aligner_loader: Callable[[str, str], Any] | None = None,
+    reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+    on_progress: Callable[[float, int, int, str], None] | None = None,
+    on_line: Callable[[dict[str, Any], int, int], None] | None = None,
+    on_memory: Callable[[MemoryReleaseReport], None] | None = None,
+) -> dict[str, Any]:
+    """Prepare each cut once, then stream independent lines in model order."""
+    batch = payload.get("lines") is not None
+    rows = payload["lines"] if batch else [payload]
+    if not rows:
+        raise KaraokeError("Expected at least one line.")
+    progress = None if batch else on_progress
+    done = 0
+    collected: list[dict[str, Any]] = []
+
+    def publish(row: dict[str, Any], result: dict[str, Any]) -> None:
+        nonlocal done
+        done += 1
+        reply = dict(result, id=row["id"])
+        if on_line:
+            on_line(reply, done, len(rows))
+        else:
+            collected.append(reply)
+
+    cuts: dict[str, list[dict]] = {}
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        path = row.get("audioPath") or payload.get("audioPath")
+        if batch and (not isinstance(path, str)
+                      or any(isinstance(row.get(key), bool) or not isinstance(row.get(key), (float, int))
+                             for key in ("startMs", "endMs"))
+                      or _int(row["endMs"]) <= _int(row["startMs"])):
+            publish(row, dict(model="", syllables=[], error="Expected audio and a line end after its start."))
+            continue
+        spec = str(row.get("model") or payload.get("model") or MMS_KARAOKE_JA_REPO).strip()
+        cuts.setdefault(path, []).append(row)
+        groups.setdefault(spec or MMS_KARAOKE_JA_REPO, []).append(row)
+
+    sounds: dict[str, _SongSound] = {}
+    errors: dict[str, str] = {}
+
+    for path, lines in cuts.items():
+        options = dict(payload, audioPath=path)
+        if "vocalCacheDir" in lines[0]:
+            options["vocalCacheDir"] = lines[0]["vocalCacheDir"]
+        try:
+            needs_temp = options.get("vocalIsolationModel") and not options.get("vocalCacheDir")
+            with (tempfile.TemporaryDirectory(prefix="mlos-karaoke-dry-") if needs_temp else nullcontext()) as temp:
+                sounds[path] = _prepare_song(options, lines, temp, separator_loader, reclaim_fn, progress, on_memory)
+        except Exception as exc:
+            if not batch:
+                raise
+            errors[path] = redact(exc)
+
+    for spec, lines in groups.items():
+        family = _classify_aligner_family(spec)
+        if progress:
+            progress(0.60, 0, 2, f"Loading {family.upper()} forced aligner…")
+        loaded = None
+        try:
+            try:
+                if aligner_loader:
+                    loaded = aligner_loader(family, spec)
+                elif family == "qwen3":
+                    loaded = load_qwen3_aligner_model(spec)
+                else:
+                    loaded = load_mms_aligner_model(spec)
+            except Exception as exc:
+                if not batch:
+                    raise
+                for row in lines:
+                    publish(row, dict(model=spec, syllables=[], error=redact(exc)))
+                continue
+            for row in lines:
+                path = row.get("audioPath") or payload.get("audioPath")
+                try:
+                    if path in errors:
+                        raise KaraokeError(errors[path])
+                    options = dict(row, language=payload.get("language"), splitMorae=payload.get("splitMorae"))
+                    result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress)
+                except Exception as exc:
+                    if not batch:
+                        raise
+                    result = dict(model=spec, syllables=[], error=redact(exc))
+                if not batch:
+                    return result
+                publish(row, result)
+        finally:
+            del loaded
+            report = release_accelerator_memory("karaoke_forced_align")
+            if on_memory:
+                on_memory(report)
+    summary = dict(model=payload.get("model") or MMS_KARAOKE_JA_REPO, syllables=[])
+    if collected:
+        summary["lines"] = collected
+    return summary

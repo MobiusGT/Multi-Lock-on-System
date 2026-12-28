@@ -34,6 +34,8 @@ public enum KaraokeTimingSource: String, CaseIterable, Codable, Sendable {
     case provided, asrWords, asrSegment, estimated
     /// 19d: every syllable was found in the sound by a forced aligner.
     case aligned
+    /// A take or a manual edit of the syllables.
+    case manual
 }
 
 /// One timed karaoke unit: a mora (or a `っ` geminate pair) with its ASCII Modified Hepburn Romaji.

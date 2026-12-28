@@ -33,7 +33,7 @@ struct KaraokePipelineCard: View {
                 Text("Karaoke Pipeline")
                 InfoPopoverButton(
                     title: "Karaoke Pipeline",
-                    message: "How Auto-Time Syllables listens to a song. It is apart from the stages above, so a pipeline preset never changes it.\n\nStart with the raw mix: MMS 300M Karaoke was trained on whole songs. If a line is timed badly, take the voice out first, and take off its echo if there is a lot of it. Every step runs on this Mac."
+                    message: "How Auto-Time Syllables listens to a song. It is apart from the stages above, so a pipeline preset never changes it.\n\n\(KaraokeVocalIsolationModel.rawMix.detail) If a line is timed badly, take the voice out first, and take off its echo if there is a lot of it. Every step runs on this Mac."
                 )
                 Spacer()
                 if readiness.isReady {
@@ -183,9 +183,14 @@ struct KaraokePipelineCard: View {
             ) { $0.title }
             stepBadge(readiness.aligner, target: KaraokeModelStep.forcedAlignment.sectionID)
         }
-        note(pipeline.aligner == .mmsKaraokeJapanese
-            ? "For Japanese songs, with the raw mix first. Songs in other languages go to Qwen3 ForcedAligner."
-            : "For songs in many languages, in their own scripts.")
+        if pipeline.aligner == .qwen3 {
+            note("Made for speech. MMS 300M Karaoke is much more accurate for singing in Japanese.")
+            Button("Switch to MMS 300M Karaoke") {
+                model.switchKaraokeAligner(to: .mmsKaraokeJapanese, undoManager: undoManager)
+            }
+        } else {
+            note("For Japanese songs, with the raw mix first. Songs in other languages go to Qwen3 ForcedAligner.")
+        }
 
         Toggle("Compare Raw Mix and Dry Vocals", isOn: Binding(
             get: { pipeline.activelyComparesRawAndDry }, set: { isOn in update("Compare Raw Mix and Dry Vocals") { $0.comparesRawAndDry = isOn } }

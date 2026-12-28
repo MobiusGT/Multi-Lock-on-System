@@ -374,13 +374,13 @@ struct LiveQA5Tests {
         let line0 = KaraokeLine(
             index: 0, startMs: 10_000, endMs: 12_000, text: "kaze ga fuku", romaji: "kaze ga fuku",
             syllables: [
-                KaraokeSyllable(text: "ka", romaji: "ka", durationCs: 10),
-                KaraokeSyllable(text: "ze", romaji: "ze", durationCs: 10),
-                KaraokeSyllable(text: "ga", romaji: "ga", durationCs: 10, spaceBefore: true),
-                KaraokeSyllable(text: "fu", romaji: "fu", durationCs: 160, spaceBefore: true),
-                KaraokeSyllable(text: "ku", romaji: "ku", durationCs: 10),
+                KaraokeSyllable(text: "ka", romaji: "ka", durationCs: 20),
+                KaraokeSyllable(text: "ze", romaji: "ze", durationCs: 20),
+                KaraokeSyllable(text: "ga", romaji: "ga", durationCs: 20, spaceBefore: true),
+                KaraokeSyllable(text: "fu", romaji: "fu", durationCs: 20, spaceBefore: true),
+                KaraokeSyllable(text: "ku", romaji: "ku", durationCs: 20),
             ],
-            timingSource: .provided
+            timingSource: .estimated
         )
         let line1 = KaraokeLine(
             index: 1, startMs: 13_000, endMs: 15_000, text: "sora ni to", romaji: "sora ni to",
@@ -401,27 +401,29 @@ struct LiveQA5Tests {
         for raw in sys.stdin:
             req = json.loads(raw)
             if req.get("command") == "align_karaoke_syllables":
-                p = req["alignKaraokeSyllables"]
-                if p["startMs"] < 12500:
-                    spans = [
-                        {"index": 0, "text": "ka", "startSeconds": 10.10, "endSeconds": 10.30, "confidence": 0.10},
-                        {"index": 1, "text": "ze", "startSeconds": 10.30, "endSeconds": 10.50, "confidence": 0.08},
-                        {"index": 2, "text": "ga", "startSeconds": 10.50, "endSeconds": 10.70, "confidence": 0.12},
-                        {"index": 3, "text": "fu", "startSeconds": 10.70, "endSeconds": 10.90, "confidence": 0.09},
-                        {"index": 4, "text": "ku", "startSeconds": 10.90, "endSeconds": 11.10, "confidence": 0.11},
-                    ]
-                else:
-                    spans = [
-                        {"index": 0, "text": "so", "startSeconds": 13.20, "endSeconds": 13.35, "confidence": 0.94},
-                        {"index": 1, "text": "ra", "startSeconds": 13.35, "endSeconds": 13.55, "confidence": 0.93},
-                        {"index": 2, "text": "ni", "startSeconds": 13.55, "endSeconds": 14.50, "confidence": 0.96},
-                        {"index": 3, "text": "to", "startSeconds": 14.50, "endSeconds": 14.70, "confidence": 0.92},
-                    ]
-                print(json.dumps({
-                    "protocolVersion": 1, "requestID": req["requestID"], "kind": "result",
-                    "command": "align_karaoke_syllables",
-                    "karaokeSyllablesResult": {"model": "mock-mms", "syllables": spans, "warnings": [], "selectedSource": "raw"}
-                }), flush=True)
+                for p in req["alignKaraokeSyllables"]["lines"]:
+                    if p["startMs"] < 12500:
+                        spans = [
+                            {"index": 0, "text": "ka", "startSeconds": 10.10, "endSeconds": 10.30, "confidence": 0.10},
+                            {"index": 1, "text": "ze", "startSeconds": 10.30, "endSeconds": 10.50, "confidence": 0.08},
+                            {"index": 2, "text": "ga", "startSeconds": 10.50, "endSeconds": 10.70, "confidence": 0.12},
+                            {"index": 3, "text": "fu", "startSeconds": 10.70, "endSeconds": 10.90, "confidence": 0.09},
+                            {"index": 4, "text": "ku", "startSeconds": 10.90, "endSeconds": 11.10, "confidence": 0.11},
+                        ]
+                    else:
+                        spans = [
+                            {"index": 0, "text": "so", "startSeconds": 13.20, "endSeconds": 13.35, "confidence": 0.94},
+                            {"index": 1, "text": "ra", "startSeconds": 13.35, "endSeconds": 13.55, "confidence": 0.93},
+                            {"index": 2, "text": "ni", "startSeconds": 13.55, "endSeconds": 14.50, "confidence": 0.96},
+                            {"index": 3, "text": "to", "startSeconds": 14.50, "endSeconds": 14.70, "confidence": 0.92},
+                        ]
+                    print(json.dumps({
+                        "protocolVersion": 1, "requestID": req["requestID"], "kind": "progress",
+                        "command": "align_karaoke_syllables",
+                        "karaokeSyllablesResult": {"id": p["id"], "model": "mock-mms", "syllables": spans, "warnings": [], "selectedSource": "raw"}
+                    }), flush=True)
+                print(json.dumps({"protocolVersion": 1, "requestID": req["requestID"], "kind": "result",
+                                  "command": req["command"], "karaokeSyllablesResult": {"model": "mock-mms", "syllables": []}}), flush=True)
         """.write(to: scriptURL, atomically: true, encoding: .utf8)
         let launch = WorkerLaunchConfiguration(executablePath: "/usr/bin/python3", arguments: [scriptURL.path], workingDirectory: studio.folder)
 
@@ -437,10 +439,10 @@ struct LiveQA5Tests {
         #expect(lines[0].syllables.map(\.durationCs) == [40, 40, 40, 40, 40])
         #expect(model.karaokeWarnings.contains { $0.contains("Line 1") && $0.contains("kaze ga fuku") })
 
-        // Line 1 accepted: keeps cue bounds [13_000, 15_000], leadCs = 20, variable durations [15, 20, 95, 20], Aligned.
+        // Line 1 accepted: keeps cue bounds [13_000, 15_000], leadCs = 20, variable durations [15, 20, 95, 50], Aligned.
         #expect(lines[1].startMs == 13_000 && lines[1].endMs == 15_000 && lines[1].leadCs == 20)
         #expect(lines[1].timingSource == .aligned)
-        #expect(lines[1].syllables.map(\.durationCs) == [15, 20, 95, 20])
+        #expect(lines[1].syllables.map(\.durationCs) == [15, 20, 95, 50])
     }
 
     // MARK: - 5. Fit Line to Vocals Button Rendered in KaraokePage UI

@@ -162,13 +162,24 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             raise ProtocolError("invalid_karaoke_syllables", "Expected an alignKaraokeSyllables payload object.")
         if not isinstance(payload.get("audioPath"), str) or not payload["audioPath"].strip():
             raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires non-empty audioPath.")
-        start_ms = payload.get("startMs")
-        end_ms = payload.get("endMs")
-        if (isinstance(start_ms, bool) or not isinstance(start_ms, (int, float))
-                or isinstance(end_ms, bool) or not isinstance(end_ms, (int, float)) or end_ms <= start_ms):
-            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires numeric endMs > startMs.")
-        if payload.get("syllables") is not None and not _string_list(payload.get("syllables")):
-            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables.syllables must be a list of strings.")
+        lines = payload.get("lines")
+        if lines is not None:
+            if not isinstance(lines, list) or not lines:
+                raise ProtocolError("invalid_karaoke_syllables", "Expected a non-empty list of lines.")
+            ids = set()
+            for line in lines:
+                if (not isinstance(line, dict) or not isinstance(line.get("id"), str)
+                        or not line["id"] or line["id"] in ids):
+                    raise ProtocolError("invalid_karaoke_syllables", "Each line needs a unique string ID.")
+                ids.add(line["id"])
+        else:
+            start_ms = payload.get("startMs")
+            end_ms = payload.get("endMs")
+            if (isinstance(start_ms, bool) or not isinstance(start_ms, (int, float))
+                    or isinstance(end_ms, bool) or not isinstance(end_ms, (int, float)) or end_ms <= start_ms):
+                raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires numeric endMs > startMs.")
+            if payload.get("syllables") is not None and not _string_list(payload.get("syllables")):
+                raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables.syllables must be a list of strings.")
         for bool_key in ("splitMorae", "compareRawAndDry"):
             if payload.get(bool_key) is not None and not isinstance(payload[bool_key], bool):
                 raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{bool_key} must be a boolean.")

@@ -973,7 +973,7 @@ private struct KaraokeControlsBar: View {
             } else {
                 Button {
                     finishEditing()
-                    model.alignAndSynthesizeKaraoke()
+                    model.alignAndSynthesizeKaraoke(undoManager: undoManager)
                 } label: {
                     Label("Align & Synthesize", systemImage: "music.note.list")
                 }

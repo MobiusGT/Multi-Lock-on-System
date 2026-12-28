@@ -209,7 +209,7 @@ struct LiveQA4Tests {
         #expect(alignedLine.timingSource == .aligned)
         // 20n-QA5 (S-161): Linked lines preserve their cue's exact bounds and carry leading silence in `leadCs`.
         #expect(alignedLine.startMs == 10_000 && alignedLine.endMs == 12_000 && alignedLine.effectiveLeadCs == 20)
-        #expect(alignedLine.syllables.map(\.durationCs) == [12, 14, 118, 16])
+        #expect(alignedLine.syllables.map(\.durationCs) == [12, 14, 118, 36])
 
         // 3. Applying a curated preset/animation preserves exact non-uniform durations untouched
         let preset = try #require(KaraokeAnimationPreset.curated.first { $0.animation.hasGuide })
@@ -218,14 +218,14 @@ struct LiveQA4Tests {
         nextChoice.use(preset)
         model.karaokeAnimationChoice = nextChoice
         studio.step { model.keepKaraokeAnimation(from: beforeChoice, undoManager: undo) }
-        #expect(model.karaokeDocument?.lines.first?.syllables.map(\.durationCs) == [12, 14, 118, 16])
+        #expect(model.karaokeDocument?.lines.first?.syllables.map(\.durationCs) == [12, 14, 118, 36])
 
         // 4. Write Timings to Cues transfers exact non-uniform timings back into Sub Review cue (1 ⌘Z step)
         var result = CueToolResult()
         studio.step { result = model.writeKaraokeTimingsToCues(undoManager: undo) }
         #expect(result.changed == 1)
         #expect(cue.karaoke?.leadCs == 20)
-        #expect(cue.karaoke?.syllables.map(\.durationCs) == [12, 14, 118, 16])
+        #expect(cue.karaoke?.syllables.map(\.durationCs) == [12, 14, 118, 36])
     }
 
     private func writeSilentWav(at url: URL, durationSeconds: Int) throws {

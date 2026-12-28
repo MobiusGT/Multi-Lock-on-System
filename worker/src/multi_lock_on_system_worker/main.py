@@ -960,6 +960,10 @@ def _handle_align_karaoke_syllables(
     try:
         result = run_align_karaoke_syllables(
             payload,
+            on_line=lambda line, done, total: emit(
+                "progress", fraction=done / total, current=done, total=total,
+                message=f"Line {done} of {total}", karaoke_syllables_result=line,
+            ),
             on_progress=lambda fraction, current, total, message: emit(
                 "progress", fraction=fraction, current=current, total=total, message=message
             ),
@@ -974,7 +978,8 @@ def _handle_align_karaoke_syllables(
 
     return emit(
         "result",
-        message=f"Aligned {len(result.get('syllables') or [])} karaoke syllables.",
+        message=(f"Finished {len(payload['lines'])} karaoke lines." if payload.get("lines")
+                 else f"Aligned {len(result.get('syllables') or [])} karaoke syllables."),
         karaoke_syllables_result=result,
     )
 

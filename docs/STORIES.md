@@ -2242,6 +2242,14 @@ I can run the [local benchmark](karaoke-bench.md) to compare six alignment setup
 
 Status: done
 
+### S-180 Fast and safe syllable timing with one model load per song (`21p`)
+
+I can time a song in Karaoke, Sub Review or Align & Synthesize with one aligner load. I see progress for each line and can undo the finished lines together, even after Stop or a worker failure. Rejected lines keep earlier timing that still fits. A final sung syllable within 400 ms of a real cue end lasts to that end.
+
+MMS handles mixed Japanese songs line by line on the raw mix by default. Explicit Qwen3 and vocal isolation choices stay in effect. Isolation uses a finished episode voice or cuts the selected songs at gaps over ten seconds.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

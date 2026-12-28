@@ -281,6 +281,7 @@ extension AppModel {
     func setKaraokeTake(_ take: KaraokeLineTake, from old: KaraokeLineTake, line index: Int, name: String, undoManager: UndoManager?) -> Bool {
         guard var line = karaokeLine(withIndex: index), take != old, Self.karaokeTake(of: line) == old, take.karaoke.syllables.count == old.karaoke.syllables.count else { return false }
         (line.startMs, line.endMs) = (take.startMs, take.endMs)
+        line.timingSource = .manual
         line.leadCs = take.karaoke.leadCs > 0 ? take.karaoke.leadCs : nil
         for place in line.syllables.indices { line.syllables[place].durationCs = 0 }
         for (place, syllable) in zip(line.syllables.indices.filter { line.syllables[$0].moraCount > 0 }, take.karaoke.syllables) {

@@ -1429,3 +1429,66 @@ def test_real_qwen3_forced_aligner_bf16_line_when_installed(tmp_path: Path) -> N
     positive_spans = sum(1 for s, e in zip(starts, ends) if e > s)
     assert positive_spans >= max(1, len(syllables) // 2)
     assert all(0.0 <= float(s["confidence"]) <= 1.0 for s in spans)
+
+
+def test_song_batch_matches_singles_and_streams_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import weakref
+
+    wav = _make_stereo_wav(tmp_path / "song.wav", duration_s=6.0, sample_rate=44_100)
+    rows = [
+        dict(id="a", text="kumo", syllables=["ku", "mo"], startMs=107, endMs=1_491),
+        dict(id="b", text="light", syllables=["light"], startMs=1_500, endMs=2_100, model=QWEN3_FORCED_ALIGNER_REPO),
+        dict(id="c", text="kiri", syllables=["ki", "ri"], startMs=2_177, endMs=3_001),
+        dict(id="d", text="mori", syllables=["mo", "ri"], startMs=3_117, endMs=5_987),
+    ]
+    loads, models, prepared = [], [], []
+    original = karaoke.prepare_pcm
+
+    def prepare(path, **kwargs):
+        prepared.append(path)
+        return original(path, **kwargs)
+
+    class Model:
+        pass
+
+    def load(name):
+        assert all(ref() is None for ref in models)
+        model = Model()
+        loads.append(name)
+        models.append(weakref.ref(model))
+        return model
+
+    def align(model, audio, syllables, **kwargs):
+        assert models[-1]() is model
+        if syllables == ["ki", "ri"]:
+            raise KaraokeError("No match")
+        row = next(r for r in rows if r["syllables"] == syllables)
+        expected, origin = karaoke._read_audio_16k_mono_slice(wav, start_ms=row["startMs"], end_ms=row["endMs"])
+        np.testing.assert_array_equal(audio, expected)
+        assert kwargs["slice_start_seconds"] == origin
+        start = kwargs["line_start_seconds"]
+        return [dict(index=i, text=s, startSeconds=start + i * 0.1, endSeconds=start + (i + 1) * 0.1,
+                     confidence=0.9) for i, s in enumerate(syllables)], []
+
+    monkeypatch.setattr(karaoke, "prepare_pcm", prepare)
+    monkeypatch.setattr(karaoke, "align_slice_with_mms", align)
+    monkeypatch.setattr(karaoke, "align_slice_with_qwen3", align)
+    monkeypatch.setattr(karaoke, "load_mms_aligner_model", lambda spec: (load(spec), dict(MMS_VOCAB), MMS_BLANK_TOKEN_ID))
+    monkeypatch.setattr(karaoke, "load_qwen3_aligner_model", load)
+    base = dict(audioPath=str(wav), model=MMS_KARAOKE_JA_REPO)
+    request = dict(protocolVersion=1, requestID="song", command="align_karaoke_syllables",
+                   alignKaraokeSyllables=dict(base, lines=rows))
+    stream = io.StringIO()
+    handle_request(parse_request_line(json.dumps(request)), out_stream=stream)
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert events[-1]["kind"] == "result"
+    replies = [e["karaokeSyllablesResult"] for e in events if e["kind"] == "progress"]
+    assert [r["id"] for r in replies] == ["a", "c", "d", "b"]
+    assert "No match" in replies[1]["error"]
+    assert loads == [MMS_KARAOKE_JA_REPO, QWEN3_FORCED_ALIGNER_REPO]
+    assert prepared == [wav]
+    assert all(ref() is None for ref in models)
+    for row in rows:
+        if row["id"] != "c":
+            single = run_align_karaoke_syllables({**base, **row})
+            assert dict(single, id=row["id"]) in replies

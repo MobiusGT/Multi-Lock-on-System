@@ -384,8 +384,8 @@ struct LiveQA2KaraokeTests {
         model.autoTimeKaraokeLines(launchOverride: try bench.worker(), undoManager: bench.undo)
         await bench.tools.finish()
         let requests = bench.requests()
-        #expect(requests.count == 2 && Set(requests.map(\.audioPath)).count == 1 && requests.first?.audioPath != wav.path, "\(bench.tools.failure?.detail ?? "")")
-        #expect(requests.map(\.startMs) == [1_000, 5_000] && requests.allSatisfy { !FileManager.default.fileExists(atPath: $0.audioPath) })
+        #expect(requests.count == 1 && Set(requests.first?.lines?.compactMap(\.audioPath) ?? []).count == 1 && requests.first?.audioPath != wav.path, "\(bench.tools.failure?.detail ?? "")")
+        #expect(requests.first?.lines?.map(\.startMs) == [1_000, 5_000] && requests.allSatisfy { !FileManager.default.fileExists(atPath: $0.audioPath) })
         #expect(model.karaokeDocument?.lines.map(\.startMs) == [20_050, 24_050])
     }
 }

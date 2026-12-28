@@ -47,14 +47,38 @@ public enum KaraokeAlignerModel: String, CaseIterable, Codable, Identifiable, Se
 
     /// - Parameter language: Of the song, as in `ja` or `jpn`. Nil or `"auto"` goes by the text alone.
     public static func recommended(for text: String, language: String? = nil) -> Self {
-        let rawLang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let isAutoOrEmpty = rawLang.isEmpty || rawLang == "auto" || rawLang == "und"
-        let code = isAutoOrEmpty ? "" : AudioTrackExtractor.whisperLanguageCode(for: rawLang).lowercased()
-        if !code.isEmpty, code != "ja" { return .qwen3 }
+        guard permitsJapanese(language) else { return .qwen3 }
         let isJapaneseScript = text.unicodeScalars.contains {
             (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value)
         }
-        return isJapaneseScript || code == "ja" || KaraokeCueImport.isRomaji(text) ? .mmsKaraokeJapanese : .qwen3
+        return isJapaneseScript || KaraokeCueImport.isRomaji(text) ? .mmsKaraokeJapanese : .qwen3
+    }
+
+    static func permitsJapanese(_ language: String?) -> Bool {
+        let rawLang = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let isAutoOrEmpty = rawLang.isEmpty || rawLang == "auto" || rawLang == "und"
+        let code = isAutoOrEmpty ? "" : AudioTrackExtractor.whisperLanguageCode(for: rawLang).lowercased()
+        return code.isEmpty || code == "ja"
+    }
+}
+
+/// Times are local to the cut. A different cut or model can share the same worker.
+public struct WorkerKaraokeAlignmentLine: Codable, Equatable, Sendable {
+    public var id: String
+    public var startMs: Int
+    public var endMs: Int
+    public var text: String
+    public var syllables: [String]
+    public var audioPath: String?
+    public var vocalCacheDir: String?
+    public var model: String?
+
+    public init(id: String, startMs: Int, endMs: Int, text: String, syllables: [String]) {
+        self.id = id
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.syllables = syllables.map(WorkerAlignKaraokeSyllablesPayload.sung)
     }
 }
 
@@ -89,7 +113,10 @@ public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
         self.language = language
     }
 
-    private static func sung(_ syllable: String) -> String {
+    /// When present, these replace the single line. Each progress event carries one result by ID.
+    public var lines: [WorkerKaraokeAlignmentLine]?
+
+    fileprivate static func sung(_ syllable: String) -> String {
         syllable.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'’"))))
     }
 }
@@ -151,6 +178,9 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     public var rawConfidence: Double?
     public var dryConfidence: Double?
     public var dryStemPath: String?
+    /// A batch streams one of these per line before the terminal result.
+    public var id: String?
+    public var error: String?
 
     public init(
         model: String,
