@@ -218,10 +218,10 @@ struct LocalLLMSupportTests {
     func fingerprintsInvalidateLocalOCR() {
         // Stage 1 and Stage 1.5 caches stay valid, whichever model reads the text.
         #expect(fingerprints(.mlxVLM, "x").stage1 == "3b4526c371cda31fe5029beed3857d190179e359f5fa30ae8e5f1df0feb31cd4")
-        #expect(fingerprints(.mlxVLM, "x").stage15 == "bc34e6d6d24f1509ac319de34546a58a59fdf6e9922cf4661d7b2abccce48d95")
-        // Hashes recorded before 16d. Cloud and unaffected LAN caches must keep them.
-        #expect(fingerprints(.geminiAPI, "gemini-4-hydrogen").stage2 == "9fa76a646263313d41645d8eea751adb74a7e42624460ffb3c0acc103d8a82c0")
-        #expect(fingerprints(.remoteLAN, "qwen3.8:27b").stage2 == "968aae711d2f6dd15e6e3833a93300afd95bd397adbfac49109a843391bb41f2")
+        #expect(fingerprints(.mlxVLM, "x").stage15 == "6e62a07d46d75768c3713009f6901767f0d4d70e5e4a48fb1c189e086e57ec77")
+        // Stage 1.5 v3 feeds Stage 2, including cloud and LAN OCR.
+        #expect(fingerprints(.geminiAPI, "gemini-4-hydrogen").stage2 == "245e2a08a00b927ffec48ed4cc9d6c082613e5e15b4459e4e015e6a53c0a92de")
+        #expect(fingerprints(.remoteLAN, "qwen3.8:27b").stage2 == "88fea44b65790942e2ec7287d04cad9dcbe5791a9cbbf84d2bb859d952853453")
         // Text that local OCR read before 16d and in 16d, which may be garbled.
         #expect(![
             "83895c9433a5db2720d0afbb767ebb205ba4f58f986d4f6ecc8ec91b64f4ab33",
@@ -231,10 +231,10 @@ struct LocalLLMSupportTests {
             "b4eba7cf6e08e8fef4eb2b37e949d42f699759e5ce2dae9fffbeda1d6ebcfadd",
             "ccac39d9c52114176e89f568ee2da126f1c94864558bd7b493beef34e47ca9b5",
         ].contains(fingerprints(.remoteLAN, "gemma4:31b").stage2))
-        // Hashes recorded before 18a. Gemma 4 and Qwen 3.8 still read text the same way.
-        #expect(fingerprints(.mlxVLM, "mlx-community/gemma-4-31b-it-4bit").stage2 == "25c973b093e7d77e35b23e0f58a30d11e492d5dc86ca50aa14efd191fd60b508")
-        #expect(fingerprints(.mlxVLM, "mlx-community/Qwen3.8-27B-4bit").stage2 == "0ec9c1b03d59888aba0be526e5bcfb8a2f7bd2066751af929c8e59d608e7a9a7")
-        #expect(fingerprints(.remoteLAN, "gemma4:31b").stage2 == "b36f4f4953c9d85e8c3878649f29d6f454f91a3390d3b74ec24d32a7fc33c752")
+        // Pin current OCR fingerprints, including the upstream Stage 1.5 change.
+        #expect(fingerprints(.mlxVLM, "mlx-community/gemma-4-31b-it-4bit").stage2 == "ac8075d6b883497ba13a7886cc356d0ed177aca69d79ef73a6a36360fbbe47f5")
+        #expect(fingerprints(.mlxVLM, "mlx-community/Qwen3.8-27B-4bit").stage2 == "e44c81a8c8287d3dc0b79809c165669904c3bbce06d7780e13df8bef4a960ae9")
+        #expect(fingerprints(.remoteLAN, "gemma4:31b").stage2 == "5800cdc0140f6e74655d6d9ef9f83ab8bfdea34559bc572e8a1b2aea06f66e90")
         // PaddleOCR-VL and Qwen 4 could not read text in the app before 18a.
         #expect(fingerprints(.mlxVLM, "mlx-community/PaddleOCR-VL-1.8-8bit").stage2 != "9f63fdb4f369bca1a3f9a687c06b33b0e81334083097cf18412794478757dd6c")
         #expect(fingerprints(.mlxVLM, "mlx-community/Qwen4-35B-A3B-oQ3e-mtp").stage2 != "5a072625153ff3873b096470ea35f04fabe7e79521e5a45b10677b301303fd29")
@@ -243,13 +243,13 @@ struct LocalLLMSupportTests {
     @Test("Translations and QA notes that a local model wrote without thinking are made again, and no others")
     func fingerprintsInvalidateLocalText() {
         let qwen = "mlx-community/Qwen3.8-27B-4bit"
-        // Every hash was recorded before 18a.
+        // The v3 speech fingerprint feeds both translation and QA. Keep rejecting pre-18a local output.
         let cloud = fingerprints()
-        #expect(cloud.stage25 == "ee3dcc9b7a3e4670d61c2a27c9a62e90411c2228efe3556b2e00158e58de83e7")
-        #expect(cloud.stage35 == "07642d2e585143b29f8ced81a9bf7b5a03db8f6793944fb39cdb72b49ceebded")
+        #expect(cloud.stage25 == "b6dabfda38e61c2892cfc1f9eb0623f26a049f698995c56bcf81025503bb33a7")
+        #expect(cloud.stage35 == "30be0d7cf86697db9e1a5a0024a0b1b1b19f050aeaa9dde8b6869ee18db234c1")
         let server = fingerprints(translator: .remoteLAN, qa: .remoteLAN, textModel: "qwen3.8:27b")
-        #expect(server.stage25 == "9487b2d963df40a2b8583430109cb81f9d6152a6ba572bdc0acca1e4ae73f63a")
-        #expect(server.stage35 == "f90c688420862e0c304305f2334fd037d789f03f2325b7793e3c8e2ac0b729ab")
+        #expect(server.stage25 == "04a4080d9ccfe117608a47927a3a6ae9a823dd59d611fb81022ed37d8e877c21")
+        #expect(server.stage35 == "f743eef89dabb14c87b0e40b0a701247fa4cf8a6d636fe56c1d07de885b5051e")
 
         let local = fingerprints(translator: .localLLM, qa: .localLLM, textModel: qwen)
         #expect(local.stage25 != "b7e5e67ea3caa97a063d4748e85f21a326cc6cc49d511b2751f84832326f55dc")
@@ -257,7 +257,7 @@ struct LocalLLMSupportTests {
         #expect((local.stage1, local.stage15, local.stage2) == (cloud.stage1, cloud.stage15, cloud.stage2))
         // A local QA model alone leaves the translation it checks in place.
         let localQA = fingerprints(qa: .localLLM, textModel: qwen)
-        #expect(localQA.stage25 == "a42e58d9df18bce8d2739d87f53942039b0a2dc3a411a126f6cfb135c751e55a")
+        #expect(localQA.stage25 == "794a3d83bb50ddb378cc233609560f0a168efc239e3164e4f3a2e619313d5c20")
         #expect(localQA.stage35 != "8d4aaafcefb36cc743c6aa7c1e10af6a7c395f8818d2a21983ba768e42b4142f")
     }
 }

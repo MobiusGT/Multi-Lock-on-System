@@ -181,7 +181,8 @@ struct Milestone20nRenderTests {
         for isVertical in [false, true] {
             let hands = Self.shapes(Self.trail(.clockTicks), isVertical: isVertical).filter { $0.text.contains("\\frz-180") }, hand = try #require(hands.first)
             let pivot = try #require(hand.text.firstMatch(of: /\\org\(([\d.]+),([\d.]+)\)/)), x = try #require(Double(pivot.output.1)), y = try #require(Double(pivot.output.2))
-            let times = [0.02, 0.35, 0.65].map { Double(hand.startCs) / 100 + $0 * Double(hand.endCs - hand.startCs) / 100 }, boxes = try await Self.pictures(Self.script([hand]), at: times).map(\.box)
+            // The trail clip reveals the hand progressively behind the guide (21h).
+            let times = [0.20, 0.45, 0.70].map { Double(hand.startCs) / 100 + $0 * Double(hand.endCs - hand.startCs) / 100 }, boxes = try await Self.pictures(Self.script([hand]), at: times).map(\.box)
             // One end of it stays in the middle, and the other one goes from the right over the bottom to the left.
             for box in boxes { #expect(!box.isNull && box.insetBy(dx: -3, dy: -3).contains(CGPoint(x: x, y: y)), "\(isVertical): \(box) \(x), \(y)") }
             #expect(boxes[0].midX > x + 2 && boxes[1].midY > y + 2 && boxes[2].midX < x, "\(isVertical): \(boxes) around \(x), \(y)")
@@ -224,12 +225,17 @@ struct Milestone20nRenderTests {
         let preset = try #require(KaraokeAnimationPreset.curated.first { $0.name == name })
         #expect(preset.animation.guideMotion?.trackKind == track)
         for isVertical in [false, true] {
-            // The trail of the preset, in one color and without its blur, so each hole is empty.
-            let events = Self.shapes(preset.animation, isVertical: isVertical).filter { Self.contours($0).count > keeping && $0.text.contains("\\fad(") }, time = 1.05
-            let trail = events.filter { Double($0.startCs) <= time * 100 && Double($0.endCs) > time * 100 && Self.contours($0).count == (track == .railsIntoTheStars ? 6 : 2) }.map { event in
-                KaraokeAnimatedEvent(startCs: event.startCs, endCs: event.endCs, layer: event.layer, text: event.text.replacing(/\\blur[\d.]+/, with: "").replacing(/\\1a&H[0-9A-F]+&/, with: "\\1a&H00&"))
+            // 21h draws one segment at a time. Compare every visible band and knob or pair of rails and cross-tie.
+            let time = 1.05
+            let trail = Self.shapes(preset.animation, isVertical: isVertical).filter {
+                Double($0.startCs) <= time * 100 && Double($0.endCs) > time * 100 && Self.contours($0).count == keeping + 1 && $0.text.contains("\\fad(")
+            }.map { event in
+                var solid = event
+                solid.text = event.text.replacing(/\\blur[\d.]+/, with: "").replacing(/\\1a&H[0-9A-F]+&/, with: "\\1a&H00&").replacing(/\\fad\(\d+,\d+\)/, with: "")
+                return solid
             }
-            let first = try #require(trail.first), scripts = [[first], Self.apart(first), [Self.holed(first, keeping: keeping)]].map(Self.script)
+            try #require(!trail.isEmpty)
+            let scripts = [trail, trail.flatMap(Self.apart), trail.map { Self.holed($0, keeping: keeping) }].map(Self.script)
             var ink: [Int] = []
             for script in scripts { ink.append(try await Self.pictures(script, at: [time])[0].ink) }
             #expect(ink[0] > 100 && ink[0] * 100 >= ink[1] * 97, "\(name) \(isVertical): \(ink)")

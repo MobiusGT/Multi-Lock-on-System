@@ -83,7 +83,12 @@ struct KaraokeAnimationRenderTests {
         var karaoke = try #require(CueKaraoke(evenly: text, durationMs: 2_000, tagStyle: fill, style: style.animated(animation)))
         karaoke.leadCs = 50
         let cue = ExportableSubtitleCue(index: 1, startMs: 1_000, endMs: 4_000, zone: zone, text: text, isItalic: isItalic, karaoke: karaoke)
-        return ASSExporter.render([cue], options: SubtitleExportOptions(videoWidth: 1_280, videoHeight: 720))
+        // A handoff only draws when the next line on this row also opts in.
+        var cues = [cue]
+        if let transition = animation.lineTransition, transition.handoffMode != .none {
+            cues.append(ExportableSubtitleCue(index: 2, startMs: 4_000, endMs: 7_000, zone: zone, text: text, isItalic: isItalic, karaoke: karaoke))
+        }
+        return ASSExporter.render(cues, options: SubtitleExportOptions(videoWidth: 1_280, videoHeight: 720))
     }
 
     @Test("Syllables that are drawn alone are where the whole line has them", arguments: [
@@ -118,6 +123,9 @@ struct KaraokeAnimationRenderTests {
         guard !preset.animation.splitsSyllables else { return }
         // Shapes and the glow of a fill go on while the line stands still, so this is about its entrance and exit only.
         var line = preset.animation
+        line.hasGuide = false
+        line.scene = nil
+        for effect in line.sungFX { line[sung: effect.kind] = nil }
         (line.particles, line.fillEffect, line.gradient, line.backdrop, line.popOff) = (nil, nil, nil, nil, nil)
         // 19n: a seesaw, the camera and a wake move all of the line while it is sung.
         for kind in KaraokeSignatureFXKind.allCases { line[signature: kind] = nil }

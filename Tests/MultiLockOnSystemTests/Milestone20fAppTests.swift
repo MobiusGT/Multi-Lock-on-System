@@ -132,16 +132,17 @@ struct Milestone20fAppTests {
         #expect(studio.cues.map(\.karaokeRaw) == bench.before && !studio.undo.canUndo)
     }
 
-    @Test("Grouped handoff menu exposes all 3 groups and updates cleanly in Customizer", .timeLimit(.minutes(1)))
+    @Test("The handoff gallery exposes all groups and updates cleanly in Customizer", .timeLimit(.minutes(1)))
     func customizerHandoffEditor() async throws {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
         try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Line Entry, Exit & Handoff · None") { page.describes("Between Two Lines") }
-        model.karaokeAnimationChoice.animation.lineTransition = .init(handoff: .purifyingArrow)
-        try await page.wait("Handoff active") { page.describes("Line Entry, Exit & Handoff Longest Gap") && page.describes("A rose-pink energy arrow fires across the gap and lights up the next line with petals.") }
+        try await page.press("Handoffs & Pairs") { !page.buttons("Purifying Arrow").isEmpty }
+        #expect(KaraokeLineHandoffMode.Group.allCases.allSatisfy { page.describes($0.rawValue) })
+        try await page.press("Purifying Arrow") { model.karaokeAnimationChoice.animation.lineTransition?.handoffMode == .purifyingArrow }
+        try await page.press("Current Settings") { page.describes("Line Entry, Exit & Handoff Longest Gap") && page.describes("A rose-pink energy arrow fires across the gap and lights up the next line with petals.") }
         #expect(KaraokeEffectBrowser.Part.transition.used(in: model.karaokeAnimationChoice) == ["Purifying Arrow"])
     }
 }

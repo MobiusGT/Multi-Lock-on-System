@@ -77,7 +77,7 @@ struct KaraokePresetSharingTests {
         #expect(try await names() == ["Mine"] && shelf.isSaved("Mine") && shelf.freeName("Mine") == "Mine Copy")
         studio.step { _ = shelf.duplicate(shelf.saved[0], undoManager: undo) }
         var changed = shelf.saved[1]
-        (changed.name, changed.extras) = ("Neon", KaraokePresetExtras(pack: "City", author: "Mika", tags: ["bright"]))
+        (changed.name, changed.extras) = ("Neon", KaraokePresetExtras(pack: "City", author: "Mika", tags: ["luminouscity"]))
         studio.step { shelf.put(changed, for: "Mine Copy", undoManager: undo) }
         #expect(try await names() == ["Mine", "Neon"] && shelf.packs == ["City"] && undo.undoActionName == "Save Preset")
         // The effects change, and the pack and the notes stay.
@@ -85,7 +85,7 @@ struct KaraokePresetSharingTests {
         #expect(shelf.savedPreset(named: "Neon")?.extras?.pack == "City" && shelf.savedPreset(named: "Neon")?.animation.beats[.hop] != nil)
         shelf.gallery.filter = .custom
         #expect(shelf.gallery.shelves(of: shelf).map(\.title) == ["Custom", "Pack · City"])
-        (shelf.gallery.filter, shelf.gallery.search) = (.all, "bright")
+        (shelf.gallery.filter, shelf.gallery.search) = (.all, "luminouscity")
         #expect(shelf.gallery.shelves(of: shelf).flatMap(\.presets).map(\.name) == ["Neon"], "Tags are found too")
         studio.step { shelf.delete(named: "Mine", undoManager: undo) }
         #expect(try await names() == ["Neon"] && undo.undoActionName == "Delete Preset")

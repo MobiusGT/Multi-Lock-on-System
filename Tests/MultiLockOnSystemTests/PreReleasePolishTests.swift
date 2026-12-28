@@ -135,6 +135,9 @@ struct PreReleasePolishTests {
     func offlineFlaggedReview() async throws {
         let page = try Page(lines: 1, mode: .detailed, video: URL(filePath: "/Volumes/Away/Sample Show - 02.mkv"))
         defer { page.close() }
+        let drawsSamples = AppModel.drawsSampleFrames
+        defer { AppModel.drawsSampleFrames = drawsSamples }
+        AppModel.drawsSampleFrames = false
         #expect(await page.model.loadFullFrame(for: page.cues[0]) == nil)
         let frame = await page.model.missingFrame(for: page.cues[0])
         #expect(frame.summary == "Media Offline. Source video unavailable. Sample Show - 02.mkv" && frame.folder == "/Volumes/Away")

@@ -86,6 +86,13 @@ def test_nothing_but_events_is_drawn(capfd: pytest.CaptureFixture[str]) -> None:
     assert captured.err == "a library line that must stay off stdout\n"
 
 
+def test_repeated_download_starts_at_its_own_cached_bytes() -> None:
+    assert _run([_file(MB)])[-1]["fraction"] == 1.0
+    retry = _run([_file(MB, cached=True), _file(3 * MB)])
+    assert retry[1]["fraction"] == 0.25
+    assert retry[-1]["fraction"] == 1.0
+
+
 def test_events_are_throttled() -> None:
     # 5,000 chunk updates inside one interval leave only the lookup, the plan and the final event.
     events = _run([_file(5 * MB)], min_interval=3600, chunk=1000)

@@ -221,14 +221,15 @@ struct KaraokeTimingSessionTests {
     }
 }
 
-@Suite("19k The sound of a song in the app", .serialized, .enabled("With a store of their own, tests have a made-up sound") { await !Store.isOverridden })
+@Suite("19k The sound of a song in the app", .serialized)
 @MainActor
 struct KaraokeSoundAppTests {
     private static let animation = KaraokeAnimation(beats: [.pop: KaraokeEffectAmount()], audioReactive: .init())
 
-    private func studio() throws -> Studio {
+    private func studio(withAudio: Bool = true) throws -> Studio {
         let studio = try Studio()
-        try MadeSound.add(to: studio.job.uid, studio.model)
+        studio.model.karaokeSound.usesSampleAudio = false
+        if withAudio { try MadeSound.add(to: studio.job.uid, studio.model) }
         return studio
     }
 
@@ -273,7 +274,7 @@ struct KaraokeSoundAppTests {
     }
 
     @Test("Without any sound the lines still get the animation, and follow the example curve") func silent() async throws {
-        let studio = try Studio(), model = studio.model
+        let studio = try studio(withAudio: false), model = studio.model
         defer { studio.close() }
         studio.undo.beginUndoGrouping()
         model.setKaraokeAnimation(Self.animation, fill: nil, of: [studio.cues[0].uid], undoManager: studio.undo)
@@ -378,16 +379,17 @@ struct KaraokeTimingStripTests {
         await model.teardownAllPlaybackControllers()
     }
 
-    @Test("Follow the Sound is a section of its own, and each of its choices is one undo step", .timeLimit(.minutes(1))) func editor() async throws {
+    @Test("Follow the Sound opens from Sound & Variation, and each of its choices is one undo step", .timeLimit(.minutes(1))) func editor() async throws {
         let page = try Page(lines: 1, mode: .compact), model = page.model, gallery = model.subReviewTools.animations.gallery
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_000))
         try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.page = .customize
         model.karaokeAnimationChoice.animation = KaraokeAnimation(beats: [.pop: KaraokeEffectAmount()])
-        try await page.press("Follow the Sound · Off") { !page.buttons("Effects Follow the Voice or the Beat", role: .checkBox).isEmpty }
-        let toggle = page.buttons("Effects Follow the Voice or the Beat", role: .checkBox)[0]
-        _ = toggle.perform(NSSelectorFromString("accessibilityPerformPress"))
+        try await page.press("Sound & Variation") { !page.buttons("Voice Loudness").isEmpty }
+        #expect(model.karaokeRenderConfig.animation.audioReactive == nil)
+        try await page.press("Voice Loudness") { model.karaokeRenderConfig.animation.audioReactive == .init() }
+        try await page.press("Current Settings") { !page.buttons("Effects Follow the Voice or the Beat", role: .checkBox).isEmpty }
         try await page.wait("It is on, with its sliders") {
             model.karaokeRenderConfig.animation.audioReactive == .init() && ["Follow the Sound Sensitivity", "Follow the Sound Floor", "Follow the Sound Ceiling"].allSatisfy(page.describes)
         }

@@ -225,10 +225,11 @@ struct KaraokeSignatureAppTests {
         for kind in KaraokeSignatureFXKind.allCases { #expect(kind.optionTitle.isEmpty == kind.options.isEmpty && (kind.toggle == nil) == (kind.usualToggle == nil), "\(kind)") }
 
         let browser = KaraokeEffectBrowser()
+        // Seesaw Toss is a handoff, and Falling Dominoes is a guide trail.
         browser.search = "seesaw"
-        #expect(browser.parts == [.signature] && browser.groups(of: .signature) == [.signature(.depth)] && browser.isOpen(.group(.signature(.depth))))
+        #expect(browser.parts == [.transition, .signature] && browser.groups(of: .signature) == [.signature(.depth)] && browser.isOpen(.group(.signature(.depth))))
         browser.search = "domino"
-        #expect(browser.parts == [.transition, .signature])
+        #expect(browser.parts == [.transition, .fill, .signature])
         browser.search = "counter-pan"
         #expect(browser.parts == [.paired])
         let format = KaraokeSliderRow.Format.amount(.degrees, step: 5)

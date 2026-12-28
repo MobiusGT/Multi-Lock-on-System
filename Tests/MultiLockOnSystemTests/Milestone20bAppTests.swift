@@ -163,7 +163,7 @@ struct Milestone20bCustomizerTests {
     private static let heavy = KaraokeAnimation(
         entrances: [.carouselArc3D: strong, .fade: strong], exits: [.freezeShatter: strong], beats: [.waveRipple: strong, .glitchSlice: strong, .motionEchoRibbon: strong],
         fillEffect: .calligraphyBrushReveal, particles: .init(path: .sineRibbon, density: 1), gradient: .init(.rainbow, target: .both, isUltra: true),
-        popReturn: .init(.perCharacterWavePop, strong), glowOutline: .init(.neonPulseHollow, strong), popOff: .init(physics: .gravityArcDrop, amount: strong), backdrop: .init(variant: .hollowExpandingRipple)
+        popReturn: .init(.perCharacterWavePop, strong), glowOutline: .init(.neonPulseHollow, strong), popOff: .init(structure: .twoLayerLeaveBehind, physics: .gravityArcDrop, amount: strong), backdrop: .init(variant: .hollowExpandingRipple)
     )
     private static let title = "Heavy styling may stutter in video players"
 

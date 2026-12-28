@@ -238,35 +238,58 @@ public struct GlossaryRomanizationResolver: Equatable, Sendable {
     }
 
     static func distance(_ word: String, to spellings: [[Character]]) -> Double {
-        let letters = Array(word.lowercased().folding(options: .diacriticInsensitive, locale: nil))
+        distance(Array(word.lowercased().folding(options: .diacriticInsensitive, locale: nil)), to: spellings)
+    }
+
+    static func distance(_ letters: [Character], to spellings: [[Character]]) -> Double {
         return spellings.lazy.filter { abs($0.count - letters.count) <= 3 }.map { confusionDistance(letters, $0) }.min() ?? .infinity
     }
 
-    private static let lookAlikes: [Set<Character>] = [
-        ["c", "o", "e", "0"], ["l", "i", "1"], ["h", "b"], ["h", "n"],
-    ]
-    /// Two letters that look like one.
-    private static let ligatures: [String: Character] = ["rn": "m", "cl": "d", "vv": "w"]
     static let similar = 0.3
+
+    /// Each bit represents a group of letters OCR confuses. An h belongs to two groups.
+    private static func confusionGroup(_ letter: Character) -> UInt8 {
+        switch letter {
+        case "c", "o", "e", "0": 1
+        case "l", "i", "1": 2
+        case "b": 4
+        case "n": 8
+        case "h": 4 | 8
+        default: 0
+        }
+    }
+
+    /// Two letters that look like one. Avoid constructing a string in each cell of the matrix.
+    private static func ligature(_ first: Character, _ second: Character) -> Character? {
+        switch (first, second) {
+        case ("r", "n"): "m"
+        case ("c", "l"): "d"
+        case ("v", "v"): "w"
+        default: nil
+        }
+    }
 
     /// Edit distance in which letters that OCR mixes up cost little.
     static func confusionDistance(_ lhs: [Character], _ rhs: [Character]) -> Double {
-        func cost(_ a: Character, _ b: Character) -> Double {
-            a == b ? 0 : lookAlikes.contains { $0.contains(a) && $0.contains(b) } ? similar : 1
-        }
-        func isLigature(_ two: ArraySlice<Character>, _ one: Character) -> Bool { ligatures[String(two)] == one }
-        var rows = [(0...rhs.count).map(Double.init)]
-        for row in stride(from: 1, through: lhs.count, by: 1) {
-            var current = [Double(row)]
-            for column in stride(from: 1, through: rhs.count, by: 1) {
-                var best = min(rows[row - 1][column] + 1, current[column - 1] + 1, rows[row - 1][column - 1] + cost(lhs[row - 1], rhs[column - 1]))
-                if row > 1, isLigature(lhs[(row - 2)..<row], rhs[column - 1]) { best = min(best, rows[row - 2][column - 1] + similar) }
-                if column > 1, isLigature(rhs[(column - 2)..<column], lhs[row - 1]) { best = min(best, rows[row - 1][column - 2] + similar) }
-                current.append(best)
+        let groups = rhs.map(confusionGroup)
+        let pairs = rhs.indices.map { $0 > 0 ? ligature(rhs[$0 - 1], rhs[$0]) : nil }
+        var previous = (0...rhs.count).map(Double.init)
+        var older = previous, current = previous
+        for i in lhs.indices {
+            let letter = lhs[i], group = confusionGroup(letter)
+            let pair = i > 0 ? ligature(lhs[i - 1], letter) : nil
+            current[0] = Double(i + 1)
+            for j in rhs.indices {
+                let cost: Double = letter == rhs[j] ? 0 : group & groups[j] != 0 ? similar : 1
+                var best = min(previous[j + 1] + 1, current[j] + 1, previous[j] + cost)
+                if pair == rhs[j] { best = min(best, older[j] + similar) }
+                if pairs[j] == letter { best = min(best, previous[j - 1] + similar) }
+                current[j + 1] = best
             }
-            rows.append(current)
+            swap(&older, &previous)
+            swap(&previous, &current)
         }
-        return rows[lhs.count][rhs.count]
+        return previous[rhs.count]
     }
 
     // MARK: Shared

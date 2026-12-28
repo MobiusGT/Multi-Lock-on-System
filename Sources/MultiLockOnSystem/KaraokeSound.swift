@@ -43,6 +43,8 @@ final class KaraokeSoundShelf {
     /// The songs of an episode, in times of its video.
     fileprivate(set) var songs: [UUID: [KaraokeSoundEnvelope]] = [:]
 
+    /// Hosted previews use sample audio. Tests with a WAV fixture opt into reading it on their own shelf.
+    @ObservationIgnored var usesSampleAudio = Store.isOverridden
     @ObservationIgnored let analyzer = KaraokeAudioAnalyzer()
     @ObservationIgnored let windows = AudioWaveformWindowCache(capacity: 12)
     /// Which files `songs` was read from.
@@ -102,7 +104,7 @@ extension AppModel {
 
     /// The voice alone for its loudness and its notes, also while the strips show the whole sound. Nil without any sound.
     func karaokeSoundSources(of episode: UUID) async -> KaraokeSoundSources? {
-        guard !Store.isOverridden else { return .synthetic }
+        guard !karaokeSound.usesSampleAudio else { return .synthetic }
         let isLoose = episode == KaraokeSongShelf.looseEpisode, mix = isLoose ? karaokePCMSource : await episodeSound(of: episode)
         guard mix.prefersCachedWAV || mix.videoURL != nil && mix.ffmpegPath != nil else { return nil }
         // The stems are made from the first track.

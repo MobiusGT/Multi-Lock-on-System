@@ -308,10 +308,20 @@ struct KaraokeChoreographyUITests {
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
         try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         gallery.page = .customize
-        try await page.press("Whole Line · None") { !page.buttons("Move the Whole Line", role: .checkBox).isEmpty }
+        func sidePicker() -> NSSegmentedControl? {
+            page.views(NSSegmentedControl.self, in: page.window.contentView).first { control in
+                (0..<control.segmentCount).map { control.label(forSegment: $0) } == ["Entrance", "Exit", "Whole Line"]
+            }
+        }
+        try await page.press("Entrance & Exit") { sidePicker() != nil }
+        let picker = try #require(sidePicker())
+        picker.selectedSegment = 2
+        try #require(picker.sendAction(picker.action, to: picker.target))
+        try await page.wait("Whole Line choices") { !page.buttons("Off").isEmpty }
         #expect(!page.describes("Whole Line Lead-In"))
-        try check(page, "Move the Whole Line")
-        try await page.wait("Its controls") { choreography() == KaraokeLineChoreography() && page.describes("Whole Line Lead-In") && page.describes("Entrance Duration") && !page.describes("Exit Duration") }
+        try await page.press("Soft Fade") { choreography() == KaraokeLineChoreography(entrance: .usual(.fade, isExit: false)) }
+        try await page.press("Current Settings") { !page.buttons("Move the Whole Line", role: .checkBox).isEmpty }
+        try await page.wait("Its controls") { choreography() == KaraokeLineChoreography(entrance: .usual(.fade, isExit: false)) && page.describes("Whole Line Lead-In") && page.describes("Entrance Duration") && !page.describes("Exit Duration") }
         #expect(page.window.undoManager?.undoActionName == "Karaoke Animation")
         try check(page, "Leave the Same Way")
         try await page.wait("A way out of its own") { choreography()?.isLinked == false && choreography()?.exit?.effect == .fade && page.describes("Exit Duration") }
@@ -322,10 +332,11 @@ struct KaraokeChoreographyUITests {
         try await page.wait("What it needs") { page.describes("Entrance Delay") && page.describes("Entrance Intensity") && !page.buttons("Leave Toward the Same Side", role: .checkBox).isEmpty }
         for _ in 0..<3 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "whole-line")
-        try await page.press("Whole Line") { !page.buttons("Whole Line · Slide → Soft Fade, Two Rows").isEmpty }
+        #expect(KaraokeAnimationEffects.Slot.choreography.used(in: model.karaokeAnimationChoice.animation) == ["Slide → Soft Fade", "Two Rows"])
+        try await page.press("Entrance & Exit") { sidePicker() != nil && !page.describes("Whole Line Lead-In") }
 
         gallery.effects.search = "sakura"
-        try await page.wait("Only the petals") { page.describes("Particles, Backdrops & Scenes") && !page.buttons("Sakura Petal").isEmpty && page.buttons("Entrance · None").isEmpty }
+        try await page.wait("Only the petals") { page.describes("Particles, Backdrops & Scenes") && !page.buttons("Sakura Petal").isEmpty && page.buttons("Entrance & Exit").isEmpty }
         try await page.press("Sakura Petal") { model.karaokeRenderConfig.animation.particles?.shape == .sakuraPetal }
         for _ in 0..<3 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "effect-search")

@@ -75,9 +75,14 @@ public struct SpellingVocabulary: Equatable, Sendable {
     /// The names that the word is probably meant to be, the closest one first. `Ychko` finds `Yohko`, and also `Youko`, because
     /// that is the same name in another romanization.
     public func suggestions(for word: String, limit: Int = 3) -> [SpellingSuggestion] {
+        suggestions(for: word, limit: limit, including: { _ in true })
+    }
+
+    func suggestions(for word: String, limit: Int, including: (String) -> Bool) -> [SpellingSuggestion] {
         let wanted = Array(Self.folded(word))
         guard wanted.count > 2 else { return [] }
         let found = names.enumerated().compactMap { place, name -> (rank: [Int], name: Name)? in
+            guard including(name.text) else { return nil }
             let letters = Array(Self.folded(name.text))
             // One mistake in a short word, two in most, three in a long one.
             let allowed = switch max(letters.count, wanted.count) {

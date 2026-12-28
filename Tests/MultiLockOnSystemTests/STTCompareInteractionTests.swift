@@ -290,6 +290,9 @@ struct STTCompareInteractionTests {
 
     @Test("Without its video, the full frame says so, and its line can still be edited, tagged and stepped through")
     func offlineFullFrame() async throws {
+        let drawsSamples = AppModel.drawsSampleFrames
+        defer { AppModel.drawsSampleFrames = drawsSamples }
+        AppModel.drawsSampleFrames = false
         let page = try Page(lines: 3, mode: .detailed, video: URL(filePath: "/Volumes/Away/Sample Show - 01.mkv"))
         defer { page.close() }
         _ = try await page.list()
@@ -671,7 +674,7 @@ final class Page {
             return ["accessibilityLabel", "accessibilityValue", "accessibilityValueDescription"].contains { node.ask($0) as? String == text }
                 || (node.ask("accessibilityChildren") as? [NSObject] ?? []).contains(where: isThere)
         }
-        return window.contentView.map(isThere) ?? false
+        return [window, window.shownSheet].compactMap { $0?.contentView }.contains(where: isThere)
     }
 
     /// Presses the first button with this name once it is there, and waits for what it does. Not for **Previous Line** and

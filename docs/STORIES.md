@@ -2283,6 +2283,16 @@ I can attach an optional foreign-language subtitle file (`.ass`, `.ssa`, `.srt`,
 
 Status: done
 
+### S-184 Pre-gate test reconciliation and Release glossary performance (`21t`)
+
+Before the `20o` release gate, I can run the Swift suites against scratch stores and run the worker suite without changing my installed models or packages.
+
+- Karaoke tests exercise all 619 curated presets, independent guides, live trails, two-line handoffs, explicit high-cost Pop-Off effects and the current Customizer galleries. Render checks still compare pixels and the export fixtures are unchanged.
+- The app keeps automatic restoration off for scratch launches. Tests can explicitly restore a temporary comparison, use isolated preferences and read their own audio fixtures. The worker reports download progress independently on each retry.
+- Glossary suggestions reuse normalized letters, compute OCR costs with three rows and rank only spellings inside the existing cutoff. On an M1 Pro, the median of five Release runs fell from 5,005.190042 ms to 147.650541 ms. Each run built a fresh resolver for 120 synthetic glossary entries and checked 90 distinct one-letter misreads. All 90 ordered suggestion lists matched byte for byte.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

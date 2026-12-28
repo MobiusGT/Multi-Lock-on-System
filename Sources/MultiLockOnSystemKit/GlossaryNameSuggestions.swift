@@ -69,9 +69,10 @@ extension GlossaryRomanizationResolver {
         let lower = word.lowercased()
         guard limit > 0, word.count >= 3, !Self.commonWords.contains(lower), !isKnownWord(lower), !isKeptApart(word) else { return nil }
         let isRomaji = Self.isRomaji(word), sound = Self.sound(word)
+        let letters = Array(lower.folding(options: .diacriticInsensitive, locale: nil))
         let distances = Dictionary(names.map { name in
             let isSame = isRomaji && name.sound == sound && Self.isRomaji(name.text)
-            return (name.text.lowercased(), isSame ? 0 : Self.distance(word, to: name.spellings))
+            return (name.text.lowercased(), isSame ? 0 : Self.distance(letters, to: name.spellings))
         }, uniquingKeysWith: min)
         // A short name is close to many others, so only another spelling of it counts, or one look-alike in a word that nobody can read.
         let allowed: Double = switch word.count {
@@ -86,7 +87,13 @@ extension GlossaryRomanizationResolver {
         // Another spelling of a name is that name. Otherwise one more mistake is allowed than in the best one.
         let limitOfOthers = best == 0 ? 0 : word.count <= 4 ? best : best + 1.001
         func distance(_ suggestion: SpellingSuggestion) -> Double { distances[suggestion.text.lowercased()] ?? .infinity }
-        var close = vocabulary.suggestions(for: word, limit: .max)
+        // Rerank only plausible spellings. A zero sound distance need not be a zero OCR distance,
+        // so let the vocabulary compute that tie-breaker for alternate romanizations.
+        let uppercase = word == word.uppercased()
+        var close = vocabulary.suggestions(for: word, limit: .max) { name in
+            let key = uppercase ? name.uppercased().lowercased() : name.lowercased()
+            return (distances[key] ?? .infinity) <= limitOfOthers
+        }
         // A long name can sound the same and still have many other letters.
         for name in names where distances[name.text.lowercased()] == best && !close.contains(where: { $0.text.lowercased() == name.text.lowercased() }) {
             close += vocabulary.suggestions(for: word == word.uppercased() ? name.text.uppercased() : name.text, limit: 1)

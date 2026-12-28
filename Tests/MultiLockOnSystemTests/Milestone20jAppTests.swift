@@ -194,16 +194,17 @@ struct Milestone20jAppTests {
         try await page.press("Clear All") { cleared == 1 }
     }
 
-    @Test("The Customizer has the row, its groups, and the settings of what is on", .timeLimit(.minutes(1))) func row() async throws {
+    @Test("The Customizer has the Sung FX gallery, its groups, and the settings of what is on", .timeLimit(.minutes(1))) func row() async throws {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 2_300))
         try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Sung Effects · None") { model.subReviewTools.animations.gallery.effects.isOpen(.part(.sung)) }
-        #expect(!page.buttons("Browse Sung FX…").isEmpty && page.buttons("Clear All").isEmpty)
-        model.karaokeAnimationChoice.animation[sung: .roseCorners] = KaraokeSungFX(.roseCorners)
-        try await page.wait("Clear All") { !page.buttons("Clear All").isEmpty && page.describes("Rose Corners") }
+        try await page.press("Sung FX") { !page.buttons("Rose Corners").isEmpty }
+        #expect(page.describes(Kind.roseCorners.family.title) && page.buttons("Clear All").isEmpty)
+        try await page.press("Rose Corners") { model.karaokeAnimationChoice.animation[sung: .roseCorners] != nil }
+        try await page.press("Current Settings") { page.describes("Rose Corners") }
+        try await page.press("Sung FX") { !page.buttons("Clear All").isEmpty }
         for _ in 0..<3 { try await page.settle() }
         KaraokeLibraryUITests.shoot(page.window.contentView, "sung-fx")
         try await page.press("Clear All") { model.karaokeAnimationChoice.animation.sungFX.isEmpty }

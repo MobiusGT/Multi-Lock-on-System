@@ -2964,7 +2964,6 @@ extension AppModel {
     }
 
     func restoreLastSubCompareSessionIfNeeded() {
-        guard !Store.isOverridden else { return }
         loadSubCompareSession(id: nil)
     }
 

@@ -426,13 +426,19 @@ struct Milestone21cSignSpeechTests {
     func lists(_ mode: STTCompareViewMode) async throws {
         let page = try page(mode), tools = page.model.subReviewTools
         defer { page.close() }
+        // This comparison needs all nine rows mounted together. longList covers recycling in a short viewport.
+        let size = CGSize(width: 900, height: 3_600)
+        page.window.setContentSize(size)
+        page.show(STTComparePage(), size: size)
         let list = try await page.list(), before = rows(list, page), all = page.cues.map { [$0.sttOriginal, $0.sttRomanized, $0.sttEnglish] }
-        #expect(tools.showsSpeechOnSigns && before.count == 9 && areTight(before))
+        try #require(before.map(\.line) == Array(0..<9))
+        #expect(tools.showsSpeechOnSigns && areTight(before))
         #expect((1...9).allSatisfy { speech($0, page) == [true, true, true] })
         tools.showsSpeechOnSigns = false
         try await page.wait("The signs are quiet") { speech(2, page) == [false, false, false] && speech(5, page) == [false, false, false] }
         try await page.wait("The rows close up") { areTight(rows(list, page)) }
         let after = rows(list, page)
+        try #require(after.map(\.line) == before.map(\.line))
         #expect([1, 3, 4, 6, 7, 9].allSatisfy { speech($0, page) == [true, true, true] })
         #expect([1, 4, 7].allSatisfy { after[$0].frame.height < before[$0].frame.height } && [0, 2, 3].allSatisfy { after[$0].frame.height == before[$0].frame.height })
         #expect(page.cues.map { [$0.sttOriginal, $0.sttRomanized, $0.sttEnglish] } == all && page.window.undoManager?.canUndo != true)

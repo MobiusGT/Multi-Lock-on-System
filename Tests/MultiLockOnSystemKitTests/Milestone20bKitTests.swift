@@ -13,7 +13,7 @@ struct Milestone20bBudgetTests {
     static let heavy = KaraokeAnimation(
         entrances: [.carouselArc3D: strong, .fade: strong], exits: [.freezeShatter: strong], beats: [.waveRipple: strong, .glitchSlice: strong, .motionEchoRibbon: strong],
         fillEffect: .calligraphyBrushReveal, particles: .init(path: .sineRibbon, density: 1), gradient: .init(.rainbow, target: .both, isUltra: true),
-        popReturn: .init(.perCharacterWavePop, strong), glowOutline: .init(.neonPulseHollow, strong), popOff: .init(physics: .gravityArcDrop, amount: strong), backdrop: .init(variant: .hollowExpandingRipple)
+        popReturn: .init(.perCharacterWavePop, strong), glowOutline: .init(.neonPulseHollow, strong), popOff: .init(structure: .twoLayerLeaveBehind, physics: .gravityArcDrop, amount: strong), backdrop: .init(variant: .hollowExpandingRipple)
     )
 
     static func line(_ animation: KaraokeAnimation, syllables count: Int, fill: KaraokeTagStyle = .kf, style: KaraokeStyle = KaraokeStyle(fontSize: 24)) -> [ScriptEvent] {

@@ -376,7 +376,7 @@ struct ContentView: View {
             model.didRunLaunchTasks = true
             SeedData.insertIfRequested(into: model)
             model.restoreInterruptedBatchStateIfNeeded()
-            model.restoreLastSubCompareSessionIfNeeded()
+            if !Store.isOverridden { model.restoreLastSubCompareSessionIfNeeded() }
             model.refreshAllJobMediaStatuses()
             model.evaluateOnboardingOnLaunch()
             model.workerSync.syncSourcesOnLaunch()

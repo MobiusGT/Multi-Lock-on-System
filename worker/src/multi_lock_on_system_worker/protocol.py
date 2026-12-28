@@ -366,7 +366,9 @@ def emit_event(
     key = (request_id, command)
     if kind in ("result", "error"):
         _stage_progress.pop(key, None)
-    elif fraction is not None:
+    # DownloadReporter tracks monotonic bytes per transfer. Its repository ID is reused
+    # on retries and it emits no terminal result/error to clear the stage cache.
+    elif fraction is not None and command != "download_model":
         fraction = max(_stage_progress.get(key, 0.0), min(1.0, fraction))
         _stage_progress[key] = fraction
     if kind == "progress" and message:

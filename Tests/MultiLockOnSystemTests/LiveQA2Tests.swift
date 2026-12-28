@@ -381,6 +381,8 @@ struct LiveQA2KaraokeTests {
         model.subReviewTools.pipeline.update("") { $0.vocalIsolation = .kimVocal2 }
         model.karaokeJobUID = bench.job.uid
         model.applyKaraokeDocument(Self.document([(20_000, "kimi", ["ki", "mi"]), (24_000, "sora", ["so", "ra"])]), mediaPath: nil)
+        // Unlinked lyrics use the selected whole-song range, including its padding.
+        (model.karaokeSongStartMs, model.karaokeSongEndMs) = (20_000, 26_000)
         model.autoTimeKaraokeLines(launchOverride: try bench.worker(), undoManager: bench.undo)
         await bench.tools.finish()
         let requests = bench.requests()

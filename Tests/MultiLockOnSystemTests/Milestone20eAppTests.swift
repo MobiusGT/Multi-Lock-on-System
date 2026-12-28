@@ -124,16 +124,16 @@ struct Milestone20eAppTests {
         #expect(studio.cues[1].karaokeRaw == bench.before[1])
     }
 
-    @Test("The Customizer has a row for the scene, with accents only where there are some", .timeLimit(.minutes(1))) func row() async throws {
+    @Test("The Customizer has a gallery for scenes, with accents only where there are some", .timeLimit(.minutes(1))) func row() async throws {
         let page = try Page(lines: 1, mode: .compact), model = page.model
         defer { page.close() }
         page.show(KaraokePage().background(Color(nsColor: .windowBackgroundColor)), size: CGSize(width: 880, height: 1_900))
         try await page.selectKaraoke(.style) { !page.buttons("Magical Girl").isEmpty }
         model.subReviewTools.animations.gallery.page = .customize
-        try await page.press("Line Scene · None") { model.subReviewTools.animations.gallery.effects.isOpen(.part(.scene)) }
+        try await page.press("Line Scene") { !page.buttons(KaraokeLineSceneKind.amberBarrierGrid.title).isEmpty }
         #expect(!page.describes("Line Scene Density") && page.buttons("Foreground Accents", role: .checkBox).isEmpty)
-        model.karaokeAnimationChoice.animation.setScene(.amberBarrierGrid)
-        try await page.wait("Its sliders") { page.describes("Line Scene Intensity") && page.describes("Line Scene Density") }
+        try await page.press(KaraokeLineSceneKind.amberBarrierGrid.title) { model.karaokeAnimationChoice.animation.scene?.kind == .amberBarrierGrid }
+        try await page.press("Current Settings") { page.describes("Line Scene Intensity") && page.describes("Line Scene Density") }
         #expect(page.buttons("Foreground Accents", role: .checkBox).isEmpty)
         model.karaokeAnimationChoice.animation.setScene(.citySkylineDusk)
         try await page.wait("Its accents") { !page.buttons("Foreground Accents", role: .checkBox).isEmpty }

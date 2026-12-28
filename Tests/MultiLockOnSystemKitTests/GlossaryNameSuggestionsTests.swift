@@ -97,6 +97,16 @@ struct GlossaryNameSuggestionsTests {
         #expect(GlossarySpellcheckSupport.replacingAll("Ak1ra", in: "Ak1ra's lamp", with: "Akira") == "Akira's lamp")
     }
 
+    @Test("OCR costs preserve overlapping groups and ligatures in both directions")
+    func ocrCosts() {
+        for (a, b) in [("h", "b"), ("h", "n"), ("0", "e"), ("1", "i"), ("arn", "am"), ("cl", "d"), ("vv", "w")] {
+            #expect(GlossaryRomanizationResolver.confusionDistance(Array(a), Array(b)) == 0.3)
+            #expect(GlossaryRomanizationResolver.confusionDistance(Array(b), Array(a)) == 0.3)
+        }
+        #expect(GlossaryRomanizationResolver.confusionDistance(["n"], ["b"]) == 1)
+        #expect(GlossaryRomanizationResolver.confusionDistance([], ["a"]) == 1)
+    }
+
     // MARK: Flags
 
     private struct Words: OCRWordChecker {
