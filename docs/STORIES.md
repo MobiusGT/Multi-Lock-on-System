@@ -2236,6 +2236,12 @@ I can automatically recognize saved openings and endings by audio after extracti
 
 Status: done
 
+### S-179 Benchmark karaoke alignment against ten real songs (`21o`)
+
+I can run the [local benchmark](karaoke-bench.md) to compare six alignment setups against the original syllable splits, check sync on vocals, and measure timing errors, rejection quality, false accepts and sensitivity to shifted cues. The corpus stays outside the repository. App, Kit and worker behavior is unchanged.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
