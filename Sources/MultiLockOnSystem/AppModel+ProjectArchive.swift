@@ -444,6 +444,7 @@ extension ArchivedExtractionJob {
             localLyrics: job.localLyricsJSON == nil ? nil : job.localLyrics,
             mossSpeakerMappings: job.mossSpeakerMappings.isEmpty ? nil : job.mossSpeakerMappings,
             importedSubtitleDocument: job.importedSubtitleDocument,
+            selectedSubtitleLanguage: job.selectedSubtitleLanguage,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -501,6 +502,7 @@ extension ArchivedExtractionJob {
         job.localLyrics = localLyrics ?? [:]
         job.mossSpeakerMappings = mossSpeakerMappings ?? []
         job.importedSubtitleDocument = importedSubtitleDocument
+        job.selectedSubtitleLanguage = selectedSubtitleLanguage
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }
@@ -684,6 +686,7 @@ extension ArchivedShowPreset {
             seasonSongMarks: songs.isEmpty ? nil : songs,
             showNoise: noise.isEmpty ? nil : noise,
             series: series.isEmpty ? nil : series,
+            subtitleOCRLanguage: preset.subtitleOCRLanguage,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: preset.createdAt)
         )
     }
@@ -712,6 +715,7 @@ extension ArchivedShowPreset {
         preset.seasonSongMarks = seasonSongMarks ?? .empty
         preset.showNoise = showNoise ?? .empty
         preset.series = series ?? .empty
+        preset.subtitleOCRLanguage = subtitleOCRLanguage
         preset.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }

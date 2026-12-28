@@ -442,6 +442,27 @@ private struct PresetDetailEditor: View {
                     }
 
                     GridRow {
+                        Text("Subtitle OCR Language")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+
+                        AdaptiveOptionPicker(
+                            "Subtitle OCR Language",
+                            options: SubtitleOCRLanguage.allCases,
+                            selection: Binding(
+                                get: { preset.subtitleOCRLanguage ?? .auto },
+                                set: { lang in
+                                    model.updatePresetSubtitleOCRLanguage(lang, for: preset.uid, undoManager: undoManager)
+                                }
+                            ),
+                            help: "Language and script Apple Vision expects for burned-in subtitles and untagged bitmap tracks. Auto uses English / Latin so Japanese audio does not bias English subtitles."
+                        ) { lang in
+                            lang.title
+                        }
+                        .labelsHidden()
+                    }
+
+                    GridRow {
                         Text("Zones & Masks")
                             .font(.callout)
                             .foregroundStyle(.secondary)

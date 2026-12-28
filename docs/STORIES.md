@@ -2260,6 +2260,18 @@ I see line-level **Overlap** and **Suspect** flags (never noisy per-syllable tin
 
 Status: done
 
+### S-182 Stage 1 Apple Vision OCR accuracy upgrades and zero-recall-risk speedups (`21r`)
+
+I get cleaner, faster Stage 1 Apple Vision OCR across hardsubs, bitmap tracks, signs, and dual-zone videos without losing cue recall or invalidating cached Stage 1 results when I edit my Show Glossary.
+
+- **Confirmed Glossary `customWords` (Zero Cache Churn)**: Both `Stage1Runner` and `Stage1BitmapRunner` pass confirmed Show Glossary entries and confirmed Character Sheet names (excluding unconfirmed `S-163` guesses / OCR memory) into `VNRecognizeTextRequest.customWords` (deduplicated, trimmed, capped). `StageCacheManager` keeps glossary contents strictly out of Stage 1 fingerprints so glossary edits during Sub Review never mark Stage 1 stale.
+- **Decoupled Subtitle OCR Language & Bitmap/Sign Alignment**: `ShowPreset` adds an optional, `nil`-defaulting **Subtitle OCR Language** (`Auto`, `English / Latin`, `Japanese`, `Bilingual (EN + JA)`, `Chinese (Simplified)`, `Chinese (Traditional)`, `Korean`, `European / Latin`) so spoken `jpn` audio no longer biases English hardsubs. Only an explicit non-`Auto` value enters the Stage 1 cache fingerprint. `Stage1BitmapRunner` passes the selected PGS/VobSub track's language (falling back to the preset OCR language) instead of hardcoding `en-US`, and `Stage1SignScan` aligns Vision language hints with `stage1TypesetScriptFilter`.
+- **Row-Overlap Grouping, Padding, Matte/Upscale, Adaptive Min Height & Revision 3**: Relative vertical-overlap row grouping (`overlapY > 0.5 * min(h1, h2)`) joins same-row fragments with `" "` and distinct rows with `"\n"`. Hardsub crops receive 24 px edge-replicated padding with exact normalized box remapping back into unpadded coordinates; transparent bitmap PNGs are composited onto a contrasting matte, padded 24 px, and upscaled 2× when shorter than 200 px; `minimumTextHeight` scales adaptively (~11 px glyph height) across short and tall crops; and `VNRecognizeTextRequestRevision3` is pinned while keeping `VisionTextRecovery` CPU fallback intact.
+- **`topCandidates(3)` Reranking, Conditional Contrast 2nd Pass & Full-Buffer Diff**: Uncertain reads (`confidence < 0.85` or doubtful words) rerank `topCandidates(3)` toward confirmed glossary matches and lower `SubtitleNoiseFilter.misreadWordCount`. In `refineAndCompositeCue`, only empty, `< 0.70`-confidence, or doubtful temporal-median reads run one conditional second Vision pass on a gentle stroke-contrast-enhanced image (continuous stretch + unsharp mask + `SubtitleStrokeTemplate` neutral-gray attenuation, never binary thresholding) without overwriting the saved clean crop. `areFramesNearlyIdentical` uses vectorized `Accelerate` (`vDSP`) full-buffer diffing so small punctuation changes cannot slip between stride samples.
+- **Zero-Recall-Risk Speedups**: `Stage1BitmapRunner` runs 4-way bounded parallel OCR (`Stage1Runner.accurateReads`) preserving deterministic cue order and `ActivityCenter` progress/cancellation; `Stage1TimingPass.alignTiming` passes merged cue-bracket `ranges:`; dual-zone videos (`hasTopZone == true`) decode once per pass for both scan and timing; and `extractBatchedCueCrops` batches cue crop extraction (12 cues per FFmpeg call with single `-ss` before each `-i`).
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

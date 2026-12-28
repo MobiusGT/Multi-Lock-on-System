@@ -143,6 +143,9 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
     /// 18e openings, endings and saved song lines, without the files. Deliberately excluded from `presetHash` and every Stage 1–3.5
     /// cache fingerprint.
     public var series: ShowSeries?
+    /// 21r (S-182): Explicit Stage 1 Subtitle OCR Language/Script setting, decoupled from spoken `sourceLanguage`.
+    /// Optional with `nil` default (`nil` = `.auto` = `["en-US"]`) so existing snapshots and caches stay valid.
+    public var subtitleOCRLanguage: SubtitleOCRLanguage?
 
     public init(
         sourceLanguage: String,
@@ -164,7 +167,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         ocrCorrectionMemory: OCRCorrectionMemory? = nil,
         seasonSongMarks: SeasonSongMarks? = nil,
         showNoise: ShowNoiseRules? = nil,
-        series: ShowSeries? = nil
+        series: ShowSeries? = nil,
+        subtitleOCRLanguage: SubtitleOCRLanguage? = nil
     ) {
         self.sourceLanguage = sourceLanguage
         self.bottomZone = bottomZone
@@ -187,6 +191,7 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
         self.showNoise = (showNoise?.isEmpty == true) ? nil : showNoise
         self.series = series?.shared
+        self.subtitleOCRLanguage = (subtitleOCRLanguage == .auto) ? nil : subtitleOCRLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -218,6 +223,8 @@ public struct ShowPresetSnapshot: Equatable, Codable, Sendable {
         let decodedNoise = try c.decodeIfPresent(ShowNoiseRules.self, forKey: .showNoise)
         showNoise = (decodedNoise?.isEmpty == true) ? nil : decodedNoise
         series = try c.decodeIfPresent(ShowSeries.self, forKey: .series)?.shared
+        let decodedOCRLang = try c.decodeIfPresent(SubtitleOCRLanguage.self, forKey: .subtitleOCRLanguage)
+        subtitleOCRLanguage = (decodedOCRLang == .auto) ? nil : decodedOCRLang
     }
 }
 
@@ -301,6 +308,9 @@ public enum ShowPresetFingerprint: Sendable {
                 .joined(separator: "\n")
             lines.append("honorifics=\(sha256Hex(rules))")
         }
+        if let ocrLang = snapshot.subtitleOCRLanguage, ocrLang != .auto {
+            lines.append("ocrLang=\(ocrLang.rawValue)")
+        }
         let payload = lines.joined(separator: "\n")
 
         return sha256Hex(payload)
@@ -315,6 +325,11 @@ public enum ShowPresetFingerprint: Sendable {
     /// Stages invalidated when Include Zones or Exclusion Masks change.
     public static func stagesInvalidatedByZoneChange() -> [PipelineStage] {
         [.stage1CueDetection, .stage2VisionOCR, .stage25Enrichment, .stage35TranslationQA]
+    }
+
+    /// 21r (S-182): Stages invalidated when the explicit Stage 1 Subtitle OCR Language changes.
+    public static func stagesInvalidatedBySubtitleOCRLanguageChange() -> [PipelineStage] {
+        [.stage1CueDetection, .stage2VisionOCR, .stage35TranslationQA]
     }
 
     /// Stages invalidated when Target Style Samples change.

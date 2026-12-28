@@ -518,7 +518,9 @@ public struct StageCacheManager: Sendable {
 
         let e = inputs.engines
 
-        let fp1 = sha256Hex([
+        // 21r: Include ONLY the explicit Subtitle OCR Language setting (when non-nil / non-auto) in Stage 1's
+        // fingerprint; NEVER include Show Glossary or Character Sheet customWords so glossary edits never churn Stage 1.
+        var fp1Parts = [
             "v1",
             "src=\(inputs.sourcePath)",
             "dim=\(inputs.videoWidth)x\(inputs.videoHeight)",
@@ -534,7 +536,11 @@ public struct StageCacheManager: Sendable {
             "tsFPS=\(String(format: "%.2f", locale: locale, e.stage1TypesetSweepFPS))",
             "tsFilter=\(e.stage1TypesetScriptFilter.rawValue)",
             "skipOPED=\(inputs.preset.skipOPEDChaptersInOCR ? 1 : 0)",
-        ].joined(separator: "\n"))
+        ]
+        if let ocrLang = inputs.preset.subtitleOCRLanguage, ocrLang != .auto {
+            fp1Parts.append("ocrLang=\(ocrLang.rawValue)")
+        }
+        let fp1 = sha256Hex(fp1Parts.joined(separator: "\n"))
 
         let hints = e.stage15Engine == .appleSpeechAnalyzer
             ? [e.speechLocale(sourceLanguage: inputs.preset.sourceLanguage, audioLanguageTag: inputs.audioLanguageTag)]

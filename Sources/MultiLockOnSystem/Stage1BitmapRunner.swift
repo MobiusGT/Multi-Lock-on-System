@@ -8,7 +8,7 @@ import Vision
 /// and DVD VOB+IFO / `VIDEO_TS` Stage 1 ingestion. Completely bypasses FFmpeg video frame scanning
 /// and the timing pass, preserving built-in millisecond timestamps and normalized `(x, y, w, h)`
 /// screen bounds, then runs native Apple Vision (`VNRecognizeTextRequest`) as Engine A.
-struct Stage1BitmapRunRequest: Sendable {
+nonisolated struct Stage1BitmapRunRequest: Sendable {
     let jobUID: UUID
     let sourceKind: InputSourceKind
     let sourcePath: String
@@ -17,6 +17,10 @@ struct Stage1BitmapRunRequest: Sendable {
     let subtitleStreamID: Int
     let subtitleTrackIndex: Int
     let subtitleCodec: String
+    let subtitleTrackLanguage: String?
+    let subtitleTrackLabel: String?
+    let presetOCRLanguage: SubtitleOCRLanguage?
+    let customWords: [String]
     let titleNumber: Int
     let forcedOnly: Bool
     let ffmpegPath: String?
@@ -33,6 +37,10 @@ struct Stage1BitmapRunRequest: Sendable {
         subtitleStreamID: Int = 0x20,
         subtitleTrackIndex: Int = 0,
         subtitleCodec: String = "",
+        subtitleTrackLanguage: String? = nil,
+        subtitleTrackLabel: String? = nil,
+        presetOCRLanguage: SubtitleOCRLanguage? = nil,
+        customWords: [String] = [],
         titleNumber: Int = 1,
         forcedOnly: Bool = false,
         ffmpegPath: String? = nil,
@@ -48,12 +56,24 @@ struct Stage1BitmapRunRequest: Sendable {
         self.subtitleStreamID = subtitleStreamID
         self.subtitleTrackIndex = subtitleTrackIndex
         self.subtitleCodec = subtitleCodec
+        self.subtitleTrackLanguage = subtitleTrackLanguage
+        self.subtitleTrackLabel = subtitleTrackLabel
+        self.presetOCRLanguage = presetOCRLanguage
+        self.customWords = customWords
         self.titleNumber = titleNumber
         self.forcedOnly = forcedOnly
         self.ffmpegPath = ffmpegPath
         self.launchConfiguration = launchConfiguration
         self.cacheRootDirectory = cacheRootDirectory
         self.stage1Fingerprint = stage1Fingerprint
+    }
+
+    nonisolated var resolvedVisionLanguages: [String] {
+        Stage1VisionSupport.bitmapVisionLanguages(
+            trackLanguage: subtitleTrackLanguage,
+            trackLabel: subtitleTrackLabel,
+            presetOCRLanguage: presetOCRLanguage
+        )
     }
 }
 
@@ -183,64 +203,20 @@ enum Stage1BitmapRunner {
             throw Stage1BitmapRunnerError.missingDecodeResult
         }
 
-        // Run native Apple Vision (`VNRecognizeTextRequest`) on every rendered bitmap PNG as Engine A.
+        // Run native Apple Vision (`VNRecognizeTextRequest`, 4-way bounded concurrency) on every rendered bitmap PNG as Engine A.
         let total = decoded.cues.count
-        var stage1Cues: [CachedStage1Cue] = []
-        stage1Cues.reserveCapacity(total)
+        let recognitionLanguages = request.resolvedVisionLanguages
+        let (stage1Cues, wasCancelled) = try await recognizeDecodedBitmapCues(
+            decoded.cues,
+            cropsDir: cropsDir,
+            languages: recognitionLanguages,
+            customWords: request.customWords,
+            checkpoint: checkpoint,
+            onProgress: onProgress
+        )
 
-        let saved = checkpoint?.state.withLock { $0.refined } ?? [:]
-        var lastCompletion: Double?
-        for (offset, item) in decoded.cues.enumerated() {
-            if let cue = saved[item.index], cue.startMs == item.startMs, cue.endMs == item.endMs,
-               cue.cropFilename == item.cropFilename {
-                stage1Cues.append(cue)
-                continue
-            }
-            if Task.isCancelled {
-                let rows = Dictionary(stage1Cues.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
-                checkpoint?.state.withLock { $0.refined = rows }
-                return Stage1RunOutcome(cues: [], scannedFrames: offset, usedCache: false, wasCancelled: true)
-            }
-
-            guard let crop = CropPathResolver.resolve(cropsDir: cropsDir, filename: item.cropFilename) else { continue }
-            let ocr = try autoreleasepool {
-                try recognizeBitmapPNG(at: crop)
-            }
-            let zone: ZoneKind = item.zone == "top" ? .top : .bottom
-            stage1Cues.append(
-                CachedStage1Cue(
-                    id: UUID(),
-                    index: item.index,
-                    startMs: item.startMs,
-                    endMs: item.endMs,
-                    zone: zone,
-                    rawText: ocr.text,
-                    cropFilename: item.cropFilename,
-                    effectiveCropRect: item.typesetBounds,
-                    wasAutoExpanded: false,
-                    clippedEdges: [],
-                    isTextClipped: false,
-                    isMissingLineProbe: false,
-                    isTypesetSweepProbe: false,
-                    isTypeset: item.isTypeset,
-                    isForced: item.isForced,
-                    typesetBounds: item.typesetBounds,
-                    confidence: ocr.confidence
-                )
-            )
-
-            let now = ProcessInfo.processInfo.systemUptime
-            let seconds = lastCompletion.map { now - $0 } ?? 0
-            lastCompletion = now
-            onProgress(
-                Stage1ProgressUpdate(
-                    scannedFrames: offset + 1,
-                    totalFrames: max(1, total),
-                    fraction: 0.50 + 0.48 * (Double(offset + 1) / Double(max(1, total))),
-                    message: "Apple Vision OCR (Engine A) \(offset + 1) / \(total)…",
-                    completion: CueCompletion(modelID: "appleVision", completed: offset + 1, total: total, seconds: seconds)
-                )
-            )
+        if wasCancelled {
+            return Stage1RunOutcome(cues: [], scannedFrames: stage1Cues.count, usedCache: false, wasCancelled: true)
         }
 
         try cacheManager.saveStage1Cues(
@@ -264,6 +240,136 @@ enum Stage1BitmapRunner {
             usedCache: false,
             wasCancelled: false
         )
+    }
+
+    /// 21r: 4-way bounded parallel Apple Vision OCR over decoded bitmap cues via `Stage1Runner.accurateReads`,
+    /// preserving exact deterministic cue order, `VisionCheckpoint` pause/resume, cancellation, and progress.
+    nonisolated static func recognizeDecodedBitmapCues(
+        _ items: [WorkerBitmapCueOutput],
+        cropsDir: URL,
+        languages: [String],
+        customWords: [String],
+        checkpoint: VisionCheckpoint? = nil,
+        recognize: @escaping @Sendable (URL, [String], [String]) throws -> (text: String, confidence: Double) = { url, langs, words in
+            try recognizeBitmapPNG(at: url, languages: langs, customWords: words)
+        },
+        onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
+    ) async throws -> (cues: [CachedStage1Cue], wasCancelled: Bool) {
+        let total = items.count
+        guard total > 0 else { return ([], false) }
+
+        let saved = checkpoint?.state.withLock { $0.refined } ?? [:]
+        var ordered = [CachedStage1Cue?](repeating: nil, count: total)
+        var pendingOffsets: [Int] = []
+        pendingOffsets.reserveCapacity(total)
+
+        for (offset, item) in items.enumerated() {
+            if let cue = saved[item.index],
+               cue.startMs == item.startMs,
+               cue.endMs == item.endMs,
+               cue.cropFilename == item.cropFilename
+            {
+                ordered[offset] = cue
+            } else {
+                pendingOffsets.append(offset)
+            }
+        }
+
+        let visionFailure = Stage1VisionFailure()
+        var completedCount = total - pendingOffsets.count
+        var lastCompletion: Double?
+        let maxConcurrent = min(4, max(1, pendingOffsets.count))
+
+        if !pendingOffsets.isEmpty {
+            await withTaskGroup(of: (Int, CachedStage1Cue?).self) { group in
+                var nextPos = 0
+
+                func enqueue(_ offset: Int) {
+                    let item = items[offset]
+                    group.addTask {
+                        guard !Task.isCancelled, !visionFailure.hasFailed else { return (offset, nil) }
+                        guard let crop = CropPathResolver.resolve(cropsDir: cropsDir, filename: item.cropFilename) else {
+                            return (offset, nil)
+                        }
+                        guard let ocr = await visionFailure.capture(Stage1Runner.accurateReads, {
+                            try autoreleasepool {
+                                try recognize(crop, languages, customWords)
+                            }
+                        }) else {
+                            return (offset, nil)
+                        }
+                        let zone: ZoneKind = item.zone == "top" ? .top : .bottom
+                        let cue = CachedStage1Cue(
+                            id: UUID(),
+                            index: item.index,
+                            startMs: item.startMs,
+                            endMs: item.endMs,
+                            zone: zone,
+                            rawText: ocr.text,
+                            cropFilename: item.cropFilename,
+                            effectiveCropRect: item.typesetBounds,
+                            wasAutoExpanded: false,
+                            clippedEdges: [],
+                            isTextClipped: false,
+                            isMissingLineProbe: false,
+                            isTypesetSweepProbe: false,
+                            isTypeset: item.isTypeset,
+                            isForced: item.isForced,
+                            typesetBounds: item.typesetBounds,
+                            confidence: ocr.confidence
+                        )
+                        return (offset, cue)
+                    }
+                }
+
+                while nextPos < maxConcurrent {
+                    enqueue(pendingOffsets[nextPos])
+                    nextPos += 1
+                }
+
+                while let (offset, cue) = await group.next() {
+                    if let cue {
+                        ordered[offset] = cue
+                    }
+                    completedCount += 1
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let seconds = lastCompletion.map { now - $0 } ?? 0
+                    lastCompletion = now
+                    onProgress(
+                        Stage1ProgressUpdate(
+                            scannedFrames: completedCount,
+                            totalFrames: max(1, total),
+                            fraction: 0.50 + 0.48 * (Double(completedCount) / Double(max(1, total))),
+                            message: "Apple Vision OCR (Engine A) \(completedCount) / \(total)…",
+                            completion: CueCompletion(
+                                modelID: "appleVision",
+                                completed: completedCount,
+                                total: total,
+                                seconds: seconds
+                            )
+                        )
+                    )
+
+                    if Task.isCancelled || visionFailure.hasFailed {
+                        group.cancelAll()
+                        break
+                    }
+                    if nextPos < pendingOffsets.count {
+                        enqueue(pendingOffsets[nextPos])
+                        nextPos += 1
+                    }
+                }
+            }
+        }
+
+        let finished = ordered.compactMap(\.self)
+        if Task.isCancelled {
+            let rows = Dictionary(finished.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+            checkpoint?.state.withLock { $0.refined = rows }
+            return (finished, true)
+        }
+        try visionFailure.check()
+        return (finished, false)
     }
 
     /// Demuxes an embedded MKV/M2TS PGS or VobSub stream off the main actor via `ffmpeg -c:s copy`.
@@ -305,36 +411,63 @@ enum Stage1BitmapRunner {
         }
     }
 
-    /// Runs `VNRecognizeTextRequest` (accurate, English/Latin) on a rendered bitmap PNG.
-    nonisolated static func recognizeBitmapPNG(at url: URL) throws -> (text: String, confidence: Double) {
+    /// Runs `VNRecognizeTextRequest` (Revision 3, accurate, contrasting matte + border padding + 2× upscale
+    /// for small crops, track-aware recognition languages, confirmed `customWords`, `topCandidates(3)` reranking,
+    /// and relative vertical-overlap row grouping) on a rendered bitmap PNG.
+    nonisolated static func recognizeBitmapPNG(
+        at url: URL,
+        languages: [String] = ["en-US"],
+        customWords: [String] = []
+    ) throws -> (text: String, confidence: Double) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else {
             return ("", 0.0)
         }
+        return try recognizeBitmapImage(cgImage, languages: languages, customWords: customWords)
+    }
 
-        let observations = try Stage1Runner.textObservations(in: cgImage) { request in
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.recognitionLanguages = ["en-US"]
-        }.sorted { lhs, rhs in
-            if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.08 {
-                return lhs.boundingBox.midY > rhs.boundingBox.midY
+    /// Runs upgraded bitmap Apple Vision OCR directly on an in-memory `CGImage`.
+    nonisolated static func recognizeBitmapImage(
+        _ cgImage: CGImage,
+        languages: [String] = ["en-US"],
+        customWords: [String] = []
+    ) throws -> (text: String, confidence: Double) {
+        try autoreleasepool {
+            let prepared = Stage1VisionSupport.prepareBitmapForVision(cgImage)
+            let resolvedLanguages = languages.isEmpty ? ["en-US"] : languages
+            let minTextHeight = Stage1VisionSupport.adaptiveMinimumTextHeight(
+                originalCropHeight: cgImage.height,
+                paddedVisionHeight: prepared.image.height,
+                scale: prepared.transform.scale
+            )
+
+            let observations = try Stage1Runner.textObservations(in: prepared.image) { request in
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = resolvedLanguages
+                request.customWords = customWords
+                request.minimumTextHeight = minTextHeight
             }
-            return lhs.boundingBox.minX < rhs.boundingBox.minX
-        }
-        var lines: [String] = []
-        var confSum = 0.0
-        for obs in observations {
-            if let top = obs.topCandidates(1).first {
-                let text = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    lines.append(text)
-                    confSum += Double(top.confidence)
+            guard !observations.isEmpty else { return ("", 0.0) }
+
+            let found: [RecognizedSubtitleLine] = observations.compactMap { obs in
+                let candidates = obs.topCandidates(3).map {
+                    VisionTextCandidate(text: $0.string, confidence: Double($0.confidence))
                 }
+                guard let best = Stage1VisionSupport.selectBestCandidate(from: candidates, confirmedTerms: customWords) else {
+                    return nil
+                }
+                return RecognizedSubtitleLine(
+                    text: best.text,
+                    confidence: best.confidence,
+                    box: prepared.transform.unpad(visionBoundingBox: obs.boundingBox)
+                )
             }
+            let mergedRows = Stage1VisionSupport.mergeGroupedRows(found)
+            guard !mergedRows.isEmpty else { return ("", 0.0) }
+            let avgConf = mergedRows.reduce(0.0) { $0 + $1.confidence } / Double(mergedRows.count)
+            return (mergedRows.map(\.text).joined(separator: "\n"), avgConf)
         }
-        guard !lines.isEmpty else { return ("", 0.0) }
-        return (lines.joined(separator: "\n"), confSum / Double(lines.count))
     }
 }

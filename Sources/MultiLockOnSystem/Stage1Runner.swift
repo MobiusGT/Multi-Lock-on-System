@@ -160,7 +160,7 @@ enum Stage1RunnerError: Error, LocalizedError, Sendable {
 }
 
 /// Single-frame OCR output returned by Apple Vision off the main actor.
-struct VisionOCRResult: Sendable {
+nonisolated struct VisionOCRResult: Sendable {
     let text: String
     let confidence: Double
     let textBoxes: [NormalizedTextBox]
@@ -212,9 +212,11 @@ enum Stage1Runner {
             : [(.bottom, request.preset.bottomZone)]
 
         let masks = request.preset.exclusionMasks.map(\.rect)
+        let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
+        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
         let scanFPS = min(max(0.5, request.engines.stage1ScanFPS), 30.0)
         let estimatedPerZone = max(1, Int((max(0.25, request.durationSeconds) * scanFPS).rounded(.up)))
-        let totalEstimatedFrames = estimatedPerZone * zones.count
+        let totalEstimatedFrames = request.preset.hasTopZone ? estimatedPerZone : (estimatedPerZone * zones.count)
 
         let saved = checkpoint?.state.withLock { $0 } ?? VisionCheckpoint.Snapshot()
         var allClustered = saved.clustered
@@ -253,76 +255,152 @@ enum Stage1Runner {
             )
         }
 
-        for (zoneIndex, (zoneKind, zoneRect)) in zones.enumerated() where saved.clustered.isEmpty {
-            if Task.isCancelled {
-                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
-            }
-
-            let zoneOffset = zoneIndex * estimatedPerZone
-            // Reading frames takes most of the time. The timing pass only decodes.
-            let zoneShare = 0.65 / Double(zones.count)
-            let zoneStart = zoneShare * Double(zoneIndex), timingStart = zoneStart + zoneShare * 0.8
-            let (samples, usedVT, noiseCount) = try await scanZone(
-                request: request,
-                zoneKind: zoneKind,
-                zoneRect: zoneRect,
-                exclusionMasks: masks,
-                scanFPS: scanFPS,
-                zoneOffset: zoneOffset,
-                totalEstimatedFrames: totalEstimatedFrames,
-                fractions: zoneStart...timingStart,
-                preferVideoToolbox: useVideoToolboxForRun,
-                processBox: processBox,
-                beginAccurate: beginAccurate,
-                onProgress: onProgress
-            )
-            useVideoToolboxForRun = usedVT
-            totalScanned += samples.count
-            filteredNoise += noiseCount
-
-            if Task.isCancelled {
-                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
-            }
-
+        if saved.clustered.isEmpty {
             let stepMs = max(1, Int((1000.0 / scanFPS).rounded()))
-            let clustered = CueClusterer.cluster(
-                samples: samples,
-                similarityThreshold: request.engines.stage1SimilarityThreshold,
-                maxMergeGapMs: max(stepMs * 2, request.preset.timingRules.mergeGapThresholdMs),
-                stepIntervalMs: stepMs,
-                minDurationMs: 0,
-                splitsOnAnyChange: !isFrameDelta
-            )
-            let scannedSoFar = totalScanned
-            var timed = try alignTiming(
-                of: clustered,
-                request: request,
-                zoneRect: zoneRect,
-                exclusionMasks: masks,
-                preferVideoToolbox: usedVT,
-                processBox: processBox,
-                visionFailure: visionFailure
-            ) { fraction, timedCues in
-                onProgress(Stage1ProgressUpdate(
-                    scannedFrames: scannedSoFar, totalFrames: totalEstimatedFrames,
-                    fraction: timingStart + zoneShare * 0.2 * fraction,
-                    message: "Refining boundaries… \(timedCues.formatted()) / \(clustered.count.formatted()) cues"
-                ))
+            let maxMergeGapMs = max(stepMs * 2, request.preset.timingRules.mergeGapThresholdMs)
+
+            if request.preset.hasTopZone {
+                // 21r: Single-decode dual-zone (Bottom + Top) scan & timing passes.
+                let dual = try await scanDualZones(
+                    request: request,
+                    bottomZone: request.preset.bottomZone,
+                    topZone: request.preset.topZone,
+                    exclusionMasks: masks,
+                    scanFPS: scanFPS,
+                    totalEstimatedFrames: totalEstimatedFrames,
+                    fractions: 0.0...0.52,
+                    ocrLanguages: ocrLanguages,
+                    customWords: customWords,
+                    preferVideoToolbox: useVideoToolboxForRun,
+                    processBox: processBox,
+                    beginAccurate: beginAccurate,
+                    onProgress: onProgress
+                )
+                useVideoToolboxForRun = dual.usedVideoToolbox
+                totalScanned += dual.bottomSamples.count
+                filteredNoise += dual.noiseCount
+
+                if Task.isCancelled {
+                    return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+                }
+
+                let bottomClustered = CueClusterer.cluster(
+                    samples: dual.bottomSamples,
+                    similarityThreshold: request.engines.stage1SimilarityThreshold,
+                    maxMergeGapMs: maxMergeGapMs,
+                    stepIntervalMs: stepMs,
+                    minDurationMs: 0,
+                    splitsOnAnyChange: !isFrameDelta
+                )
+                let topClustered = CueClusterer.cluster(
+                    samples: dual.topSamples,
+                    similarityThreshold: request.engines.stage1SimilarityThreshold,
+                    maxMergeGapMs: maxMergeGapMs,
+                    stepIntervalMs: stepMs,
+                    minDurationMs: 0,
+                    splitsOnAnyChange: !isFrameDelta
+                )
+                let totalClusteredCount = bottomClustered.count + topClustered.count
+                let scannedSoFar = totalScanned
+                let alignedDual = try alignTimingDualZone(
+                    bottomCues: bottomClustered,
+                    topCues: topClustered,
+                    request: request,
+                    bottomZone: request.preset.bottomZone,
+                    topZone: request.preset.topZone,
+                    exclusionMasks: masks,
+                    preferVideoToolbox: dual.usedVideoToolbox,
+                    processBox: processBox,
+                    visionFailure: visionFailure
+                ) { fraction, timedCues in
+                    onProgress(Stage1ProgressUpdate(
+                        scannedFrames: scannedSoFar, totalFrames: totalEstimatedFrames,
+                        fraction: 0.52 + 0.13 * fraction,
+                        message: "Refining boundaries… \(timedCues.formatted()) / \(totalClusteredCount.formatted()) cues"
+                    ))
+                }
+                if Task.isCancelled {
+                    return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+                }
+                for rawZoneTimed in [alignedDual.bottom, alignedDual.top] {
+                    var timed = rawZoneTimed
+                    if !isFrameDelta {
+                        let found = timed.count
+                        timed.removeAll { SubtitleNoiseFilter.isNoise($0.representativeText) }
+                        var dropped = found - timed.count
+                        timed = CueCoalescingEngine.combined(timed)
+                        let combined = timed.count
+                        timed.removeAll { SubtitleNoiseFilter.isPhantom($0) }
+                        dropped += combined - timed.count
+                        filteredNoise += dropped
+                    }
+                    allClustered.append(contentsOf: timed)
+                }
+            } else {
+                let (zoneKind, zoneRect) = zones[0]
+                let (samples, usedVT, noiseCount) = try await scanZone(
+                    request: request,
+                    zoneKind: zoneKind,
+                    zoneRect: zoneRect,
+                    exclusionMasks: masks,
+                    scanFPS: scanFPS,
+                    zoneOffset: 0,
+                    totalEstimatedFrames: totalEstimatedFrames,
+                    fractions: 0.0...0.52,
+                    ocrLanguages: ocrLanguages,
+                    customWords: customWords,
+                    preferVideoToolbox: useVideoToolboxForRun,
+                    processBox: processBox,
+                    beginAccurate: beginAccurate,
+                    onProgress: onProgress
+                )
+                useVideoToolboxForRun = usedVT
+                totalScanned += samples.count
+                filteredNoise += noiseCount
+
+                if Task.isCancelled {
+                    return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+                }
+
+                let clustered = CueClusterer.cluster(
+                    samples: samples,
+                    similarityThreshold: request.engines.stage1SimilarityThreshold,
+                    maxMergeGapMs: maxMergeGapMs,
+                    stepIntervalMs: stepMs,
+                    minDurationMs: 0,
+                    splitsOnAnyChange: !isFrameDelta
+                )
+                let scannedSoFar = totalScanned
+                var timed = try alignTiming(
+                    of: clustered,
+                    request: request,
+                    zoneRect: zoneRect,
+                    exclusionMasks: masks,
+                    preferVideoToolbox: usedVT,
+                    processBox: processBox,
+                    visionFailure: visionFailure
+                ) { fraction, timedCues in
+                    onProgress(Stage1ProgressUpdate(
+                        scannedFrames: scannedSoFar, totalFrames: totalEstimatedFrames,
+                        fraction: 0.52 + 0.13 * fraction,
+                        message: "Refining boundaries… \(timedCues.formatted()) / \(clustered.count.formatted()) cues"
+                    ))
+                }
+                if Task.isCancelled {
+                    return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
+                }
+                if !isFrameDelta {
+                    let found = timed.count
+                    timed.removeAll { SubtitleNoiseFilter.isNoise($0.representativeText) }
+                    var dropped = found - timed.count
+                    timed = CueCoalescingEngine.combined(timed)
+                    let combined = timed.count
+                    timed.removeAll { SubtitleNoiseFilter.isPhantom($0) }
+                    dropped += combined - timed.count
+                    filteredNoise += dropped
+                }
+                allClustered.append(contentsOf: timed)
             }
-            if Task.isCancelled {
-                return Stage1RunOutcome(cues: [], scannedFrames: totalScanned, usedCache: false, wasCancelled: true)
-            }
-            if !isFrameDelta {
-                let found = timed.count
-                timed.removeAll { SubtitleNoiseFilter.isNoise($0.representativeText) }
-                var dropped = found - timed.count
-                timed = CueCoalescingEngine.combined(timed)
-                let combined = timed.count
-                timed.removeAll { SubtitleNoiseFilter.isPhantom($0) }
-                dropped += combined - timed.count
-                filteredNoise += dropped
-            }
-            allClustered.append(contentsOf: timed)
         }
 
         let scanDuration = ContinuousClock.now - scanStart
@@ -347,8 +425,8 @@ enum Stage1Runner {
 
         let scanned = totalScanned
 
-        // Bounded 4-way concurrent temporal-median compositing and reading so 24-minute episodes
-        // saturate Apple Silicon decode + Vision cores while keeping memory strictly bounded.
+        // 21r: Batched FFmpeg crop extraction (12 cues per FFmpeg call with single `-ss` before `-i`)
+        // combined with bounded 4-way concurrent Apple Vision reading and conditional contrast 2nd pass.
         if cueCount > 0 {
             let maxConcurrentCues = refinementWorkers(request)
             var previousCompletion: Double?
@@ -359,65 +437,47 @@ enum Stage1Runner {
             var indexedResults = saved.refined.map { ($0.key, $0.value) }
             indexedResults.reserveCapacity(cueCount)
 
-            await withTaskGroup(of: (Int, CachedStage1Cue)?.self) { group in
-                var nextIdx = 0
-                let initialBatch = min(maxConcurrentCues, pending.count)
-                for _ in 0..<initialBatch {
-                    let idx = pending[nextIdx]
-                    nextIdx += 1
-                    let cue = clusteredSnapshot[idx]
-                    let baseZone = (cue.zone == .top && request.preset.hasTopZone)
-                        ? request.preset.topZone
-                        : request.preset.bottomZone
-                    group.addTask {
-                        guard !Task.isCancelled else { return nil }
-                        let refined = await refineAndCompositeCue(
-                            cue: cue,
-                            cueIndex: idx + 1,
-                            beginAccurate: beginAccurate,
-                            baseZone: baseZone,
-                            exclusionMasks: masks,
-                            maxVideoMs: maxVideoMs,
-                            useVideoToolbox: useVT,
-                            request: request,
-                            cacheManager: cacheManager,
-                            processBox: processBox,
-                            visionFailure: visionFailure
-                        )
-                        return (idx, refined)
-                    }
+            // Partition pending cues by zone so every cue in a batch shares identical crop geometry.
+            var zoneBatches: [(zoneRect: CropNormRect, indices: [Int])] = []
+            for zoneKind in [ZoneKind.bottom, ZoneKind.top] {
+                let zoneIndices = pending.filter { idx in
+                    let effectiveZone: ZoneKind = (clusteredSnapshot[idx].zone == .top && request.preset.hasTopZone) ? .top : .bottom
+                    return effectiveZone == zoneKind
                 }
+                guard !zoneIndices.isEmpty else { continue }
+                let zoneRect = (zoneKind == .top && request.preset.hasTopZone)
+                    ? request.preset.topZone
+                    : request.preset.bottomZone
+                for start in stride(from: 0, to: zoneIndices.count, by: cropExtractionBatchSize) {
+                    let slice = Array(zoneIndices[start..<min(start + cropExtractionBatchSize, zoneIndices.count)])
+                    zoneBatches.append((zoneRect, slice))
+                }
+            }
 
-                while let item = await group.next() {
-                    if let item {
-                        indexedResults.append(item)
-                        let done = indexedResults.count
-                        let now = ProcessInfo.processInfo.systemUptime
-                        let elapsed = previousCompletion.map { now - $0 } ?? 0
-                        previousCompletion = now
-                        let refineFraction = 0.65 + (0.25 * (Double(done) / Double(max(1, cueCount))))
-                        onProgress(
-                            Stage1ProgressUpdate(
-                                scannedFrames: totalScanned,
-                                totalFrames: max(1, totalScanned),
-                                fraction: refineFraction,
-                                message: "Reading cue \(done.formatted()) / \(cueCount.formatted())…",
-                                completion: CueCompletion(modelID: request.engines.stage1Engine.rawValue,
-                                                          completed: done, total: cueCount, seconds: elapsed)
-                            )
-                        )
-                    }
-                    if Task.isCancelled || visionFailure.hasFailed {
-                        group.cancelAll()
-                        break
-                    }
-                    if nextIdx < pending.count {
-                        let idx = pending[nextIdx]
+            for batch in zoneBatches {
+                if Task.isCancelled || visionFailure.hasFailed { break }
+                let batchItems = batch.indices.map { (index: $0, cue: clusteredSnapshot[$0]) }
+                let precompositedMap = extractBatchedCueCrops(
+                    items: batchItems,
+                    zoneRect: batch.zoneRect,
+                    exclusionMasks: masks,
+                    maxVideoMs: maxVideoMs,
+                    preferVideoToolbox: useVT,
+                    request: request,
+                    tempParentDir: cropsDir,
+                    processBox: processBox
+                )
+                if Task.isCancelled { break }
+
+                await withTaskGroup(of: (Int, CachedStage1Cue)?.self) { group in
+                    var nextIdx = 0
+                    let initialBatch = min(maxConcurrentCues, batch.indices.count)
+                    for _ in 0..<initialBatch {
+                        let idx = batch.indices[nextIdx]
                         nextIdx += 1
                         let cue = clusteredSnapshot[idx]
-                        let baseZone = (cue.zone == .top && request.preset.hasTopZone)
-                            ? request.preset.topZone
-                            : request.preset.bottomZone
+                        let precomposited = precompositedMap[idx]
+                        let baseZone = batch.zoneRect
                         group.addTask {
                             guard !Task.isCancelled else { return nil }
                             let refined = await refineAndCompositeCue(
@@ -428,12 +488,67 @@ enum Stage1Runner {
                                 exclusionMasks: masks,
                                 maxVideoMs: maxVideoMs,
                                 useVideoToolbox: useVT,
+                                ocrLanguages: ocrLanguages,
+                                customWords: customWords,
+                                precomposited: precomposited,
                                 request: request,
                                 cacheManager: cacheManager,
                                 processBox: processBox,
                                 visionFailure: visionFailure
                             )
                             return (idx, refined)
+                        }
+                    }
+
+                    while let item = await group.next() {
+                        if let item {
+                            indexedResults.append(item)
+                            let done = indexedResults.count
+                            let now = ProcessInfo.processInfo.systemUptime
+                            let elapsed = previousCompletion.map { now - $0 } ?? 0
+                            previousCompletion = now
+                            let refineFraction = 0.65 + (0.25 * (Double(done) / Double(max(1, cueCount))))
+                            onProgress(
+                                Stage1ProgressUpdate(
+                                    scannedFrames: totalScanned,
+                                    totalFrames: max(1, totalScanned),
+                                    fraction: refineFraction,
+                                    message: "Reading cue \(done.formatted()) / \(cueCount.formatted())…",
+                                    completion: CueCompletion(modelID: request.engines.stage1Engine.rawValue,
+                                                              completed: done, total: cueCount, seconds: elapsed)
+                                )
+                            )
+                        }
+                        if Task.isCancelled || visionFailure.hasFailed {
+                            group.cancelAll()
+                            break
+                        }
+                        if nextIdx < batch.indices.count {
+                            let idx = batch.indices[nextIdx]
+                            nextIdx += 1
+                            let cue = clusteredSnapshot[idx]
+                            let precomposited = precompositedMap[idx]
+                            let baseZone = batch.zoneRect
+                            group.addTask {
+                                guard !Task.isCancelled else { return nil }
+                                let refined = await refineAndCompositeCue(
+                                    cue: cue,
+                                    cueIndex: idx + 1,
+                                    beginAccurate: beginAccurate,
+                                    baseZone: baseZone,
+                                    exclusionMasks: masks,
+                                    maxVideoMs: maxVideoMs,
+                                    useVideoToolbox: useVT,
+                                    ocrLanguages: ocrLanguages,
+                                    customWords: customWords,
+                                    precomposited: precomposited,
+                                    request: request,
+                                    cacheManager: cacheManager,
+                                    processBox: processBox,
+                                    visionFailure: visionFailure
+                                )
+                                return (idx, refined)
+                            }
                         }
                     }
                 }
@@ -577,6 +692,9 @@ enum Stage1Runner {
         exclusionMasks: [CropNormRect],
         maxVideoMs: Int,
         useVideoToolbox: Bool,
+        ocrLanguages: [String],
+        customWords: [String],
+        precomposited: BatchedCueCrop? = nil,
         request: Stage1RunRequest,
         cacheManager: StageCacheManager,
         processBox: ActiveProcessBox,
@@ -587,7 +705,7 @@ enum Stage1Runner {
         let finalStartMs = min(cue.startMs, max(0, maxVideoMs - minFrameMs))
         let finalEndMs = max(finalStartMs + minFrameMs, min(maxVideoMs, cue.endMs))
 
-        // 1. Extract 3–5 middle frames in a single ffmpeg call and composite full-color RGB temporal median.
+        // 1. Use pre-extracted batched frames when available, falling back to single-cue compositeCrop if missing.
         let middleTimestamps = TemporalMedianCompositor.sampleTimestampsMs(
             startMs: cue.completeTextMs?.lowerBound ?? finalStartMs,
             endMs: cue.completeTextMs?.upperBound ?? finalEndMs,
@@ -602,7 +720,7 @@ enum Stage1Runner {
         var activeClippedEdges = cue.clippedEdges
         var isUnconfirmed = false
 
-        var composited = compositeCrop(
+        var composited = precomposited?.crop ?? compositeCrop(
             timestampsMs: middleTimestamps,
             zoneRect: effectiveRect,
             exclusionMasks: exclusionMasks,
@@ -613,10 +731,44 @@ enum Stage1Runner {
 
         if let initialCrop = composited, !isFrameDelta, !Task.isCancelled {
             beginAccurate()
-            let reading = await visionFailure.capture(accurateReads) {
-                try recognizeText(in: initialCrop.image, sourceLanguage: request.preset.sourceLanguage)
+            let initialReading = await visionFailure.capture(accurateReads) {
+                try recognizeText(in: initialCrop.image, recognitionLanguages: ocrLanguages, customWords: customWords)
             }
-            if let ocr = reading {
+            var ocr = initialReading
+            // 21r: Conditional stroke-contrast 2nd pass ONLY when the clean temporal-median crop returns
+            // empty text, confidence < 0.70, or doubtful words. Never overwrites the clean saved PNG.
+            if let primary = initialReading,
+               !Task.isCancelled,
+               Stage1VisionSupport.shouldRunContrastSecondPass(
+                   text: primary.text,
+                   confidence: primary.confidence,
+                   isNoise: primary.isNoise,
+                   confirmedTerms: customWords
+               ),
+               let enhancedImage = Stage1VisionSupport.strokeContrastEnhancedImage(
+                   rgba: initialCrop.rgbaData,
+                   width: initialCrop.width,
+                   height: initialCrop.height,
+                   textBoxes: primary.textBoxes.isEmpty ? cue.readings.flatMap(\.textBoxes) : primary.textBoxes,
+                   sourceFramesRGBA: precomposited?.sourceFramesRGBA ?? []
+               ),
+               let enhanced = await visionFailure.capture(accurateReads, {
+                   try recognizeText(in: enhancedImage, recognitionLanguages: ocrLanguages, customWords: customWords)
+               }),
+               Stage1VisionSupport.shouldPreferEnhancedReading(
+                   primaryText: primary.text,
+                   primaryConfidence: primary.confidence,
+                   primaryIsNoise: primary.isNoise,
+                   enhancedText: enhanced.text,
+                   enhancedConfidence: enhanced.confidence,
+                   enhancedIsNoise: enhanced.isNoise,
+                   confirmedTerms: customWords
+               )
+            {
+                ocr = enhanced
+            }
+
+            if let ocr {
                 let report = EdgeClipDetector.detectClippedEdges(
                     textBoxes: ocr.textBoxes,
                     activeZone: effectiveRect,
@@ -669,7 +821,7 @@ enum Stage1Runner {
 
                 if !isFrameDelta && !Task.isCancelled {
                     let reading = await visionFailure.capture(accurateReads) {
-                        try recognizeText(in: expandedCrop.image, sourceLanguage: request.preset.sourceLanguage)
+                        try recognizeText(in: expandedCrop.image, recognitionLanguages: ocrLanguages, customWords: customWords)
                     }
                     guard let ocr = reading else { break }
                     let nextReport = EdgeClipDetector.detectClippedEdges(
@@ -1219,6 +1371,8 @@ enum Stage1Runner {
         zoneOffset: Int,
         totalEstimatedFrames: Int,
         fractions: ClosedRange<Double>,
+        ocrLanguages: [String],
+        customWords: [String],
         preferVideoToolbox: Bool,
         processBox: ActiveProcessBox,
         beginAccurate: @escaping @Sendable () -> Void,
@@ -1235,6 +1389,8 @@ enum Stage1Runner {
                     zoneOffset: zoneOffset,
                     totalEstimatedFrames: totalEstimatedFrames,
                     fractions: fractions,
+                    ocrLanguages: ocrLanguages,
+                    customWords: customWords,
                     useVideoToolbox: true,
                     processBox: processBox,
                     beginAccurate: beginAccurate,
@@ -1254,6 +1410,8 @@ enum Stage1Runner {
             zoneOffset: zoneOffset,
             totalEstimatedFrames: totalEstimatedFrames,
             fractions: fractions,
+            ocrLanguages: ocrLanguages,
+            customWords: customWords,
             useVideoToolbox: false,
             processBox: processBox,
             beginAccurate: beginAccurate,
@@ -1271,6 +1429,8 @@ enum Stage1Runner {
         zoneOffset: Int,
         totalEstimatedFrames: Int,
         fractions: ClosedRange<Double>,
+        ocrLanguages: [String],
+        customWords: [String],
         useVideoToolbox: Bool,
         processBox: ActiveProcessBox,
         beginAccurate: @escaping @Sendable () -> Void,
@@ -1378,7 +1538,6 @@ enum Stage1Runner {
             } else {
                 // Parallel bounded Apple Vision OCR across up to 4 frames inside strict autoreleasepools.
                 beginAccurate()
-                let sourceLang = request.preset.sourceLanguage
                 let clipMargin = request.engines.stage1EdgeClipMargin
 
                 let ordered = await concurrentFrames(batchSnapshot.count) { i -> (sample: Stage1FrameSample, isNoise: Bool)? in
@@ -1391,7 +1550,7 @@ enum Stage1Runner {
                             height: dims.height
                         ) else { return nil }
                         let dHash = PerceptualHash.computeDHash(from: cgImage)
-                        let ocr = try recognizeText(in: cgImage, sourceLanguage: sourceLang)
+                        let ocr = try recognizeText(in: cgImage, recognitionLanguages: ocrLanguages, customWords: customWords)
                         let clipReport = EdgeClipDetector.detectClippedEdges(
                             textBoxes: ocr.textBoxes,
                             activeZone: zoneRect,
@@ -1522,41 +1681,16 @@ enum Stage1Runner {
         return (samples, noiseCount)
     }
 
-    /// Finds held frames, which need no second reading. It checks enough pixels to notice one changed letter.
+    /// 21r: Full-buffer vectorized Accelerate frame diff so tiny punctuation cues (`"..."`, `"I"`)
+    /// can never fall between stride samples.
     nonisolated static func areFramesNearlyIdentical(_ lhs: Data, _ rhs: Data) -> Bool {
-        guard lhs.count == rhs.count, lhs.count >= 4 else { return false }
-        let totalPixels = lhs.count / 4
-        let pixelStep = max(1, totalPixels / 8_192)
-        return lhs.withUnsafeBytes { aRaw in
-            rhs.withUnsafeBytes { bRaw in
-                guard let pa = aRaw.bindMemory(to: UInt8.self).baseAddress,
-                      let pb = bRaw.bindMemory(to: UInt8.self).baseAddress
-                else { return false }
-                var sumDelta = 0
-                var sampled = 0
-                var px = 0
-                while px < totalPixels {
-                    let o = px * 4
-                    let dr = abs(Int(pa[o]) - Int(pb[o]))
-                    let dg = abs(Int(pa[o + 1]) - Int(pb[o + 1]))
-                    let db = abs(Int(pa[o + 2]) - Int(pb[o + 2]))
-                    if dr > 10 || dg > 10 || db > 10 {
-                        return false
-                    }
-                    sumDelta += dr + dg + db
-                    sampled += 1
-                    px += pixelStep
-                }
-                guard sampled > 0 else { return false }
-                return (Double(sumDelta) / Double(sampled * 3)) < 1.2
-            }
-        }
+        Stage1VisionSupport.areFramesNearlyIdentical(lhs, rhs)
     }
 
     // MARK: - Apple Vision OCR
 
-    /// Runs a text request with CPU recovery. An empty result means Vision read the image and found no
-    /// text. A failure throws.
+    /// Runs a Revision 3 text request with E5RT CPU recovery. An empty result means Vision read the
+    /// image and found no text. A failure throws.
     nonisolated static func textObservations(
         in image: CGImage,
         isCancelled: () -> Bool = { Task.isCancelled },
@@ -1566,6 +1700,7 @@ enum Stage1Runner {
         guard image.width > 2, image.height > 2 else { return [] }
         return try VisionTextRecovery.recognize(isCancelled: isCancelled) { compute in
             let request = VNRecognizeTextRequest()
+            request.revision = VNRecognizeTextRequestRevision3
             configure(request)
             try VisionTextRecovery.apply(compute, to: request)
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
@@ -1590,47 +1725,82 @@ enum Stage1Runner {
         }
     }
 
-    /// Reads the subtitle text in a Crop Zone image. Accurate readings leave out marks that are not subtitles.
+    /// Reads the subtitle text in a Crop Zone image using decoupled default OCR languages (`["en-US"]`).
     nonisolated static func recognizeText(
         in image: CGImage,
-        sourceLanguage: String,
+        sourceLanguage: String = "eng",
+        level: VNRequestTextRecognitionLevel = .accurate,
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> VisionOCRResult {
+        _ = sourceLanguage
+        return try recognizeText(
+            in: image,
+            recognitionLanguages: Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: nil),
+            customWords: [],
+            level: level,
+            isCancelled: isCancelled
+        )
+    }
+
+    /// Reads the subtitle text in a Crop Zone image with border padding + unpadded box remapping,
+    /// adaptive `minimumTextHeight`, Revision 3 pinning, confirmed `customWords`, `topCandidates(3)`
+    /// reranking, and relative vertical-overlap row grouping.
+    nonisolated static func recognizeText(
+        in image: CGImage,
+        recognitionLanguages: [String],
+        customWords: [String] = [],
         level: VNRequestTextRecognitionLevel = .accurate,
         isCancelled: () -> Bool = { Task.isCancelled }
     ) throws -> VisionOCRResult {
         try autoreleasepool {
-            let observations = try textObservations(in: enlarged(image), isCancelled: isCancelled) { request in
+            let prepared = Stage1VisionSupport.prepareHardsubForVision(image)
+            let minTextHeight = Stage1VisionSupport.adaptiveMinimumTextHeight(
+                originalCropHeight: image.height,
+                paddedVisionHeight: prepared.image.height,
+                scale: prepared.transform.scale
+            )
+            let resolvedLanguages = (level == .fast)
+                ? ["en-US"]
+                : (recognitionLanguages.isEmpty ? ["en-US"] : recognitionLanguages)
+
+            let observations = try textObservations(in: prepared.image, isCancelled: isCancelled) { request in
                 request.recognitionLevel = level
                 request.usesLanguageCorrection = (level == .accurate)
-                request.minimumTextHeight = 0.04
-                request.recognitionLanguages = (level == .fast)
-                    ? ["en-US"]
-                    : visionLanguageHints(for: sourceLanguage)
+                request.minimumTextHeight = minTextHeight
+                request.recognitionLanguages = resolvedLanguages
+                request.customWords = (level == .accurate) ? customWords : []
             }
             guard !observations.isEmpty else {
                 return VisionOCRResult(text: "", confidence: 0, textBoxes: [])
             }
 
-            // Order lines top-to-bottom (Vision origin is bottom-left, so higher Y comes first).
-            let sorted = observations.sorted { lhs, rhs in
-                let yDiff = abs(lhs.boundingBox.midY - rhs.boundingBox.midY)
-                if yDiff > 0.08 {
-                    return lhs.boundingBox.midY > rhs.boundingBox.midY
+            let rawFound = observations.compactMap { observation -> RecognizedSubtitleLine? in
+                let candidates = observation.topCandidates(3).map {
+                    VisionTextCandidate(text: $0.string, confidence: Double($0.confidence))
                 }
-                return lhs.boundingBox.minX < rhs.boundingBox.minX
-            }
-
-            let found = sorted.compactMap { observation -> RecognizedSubtitleLine? in
-                guard let top = observation.topCandidates(1).first else { return nil }
-                let text = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return nil }
+                guard let best = Stage1VisionSupport.selectBestCandidate(from: candidates, confirmedTerms: customWords) else {
+                    return nil
+                }
                 return RecognizedSubtitleLine(
-                    text: text, confidence: Double(top.confidence),
-                    box: NormalizedTextBox.fromVisionBoundingBox(observation.boundingBox)
+                    text: best.text,
+                    confidence: best.confidence,
+                    box: prepared.transform.unpad(visionBoundingBox: observation.boundingBox)
                 )
             }
-            let lines = level == .accurate ? SubtitleNoiseFilter.subtitleLines(in: found) : found
+            guard !rawFound.isEmpty else {
+                return VisionOCRResult(text: "", confidence: 0, textBoxes: [])
+            }
+
+            // Drop low-confidence stray junk specks before row merging so they never attach onto clean lines,
+            // while preserving punctuation/dash fragments (`—`, `-`, `...`, quotes) and normal text.
+            let hasConfidentReal = rawFound.contains { $0.confidence >= 0.5 && !SubtitleNoiseFilter.isNoise($0.text) }
+            let mergeInput = hasConfidentReal
+                ? rawFound.filter { !($0.confidence < 0.40 && SubtitleNoiseFilter.isJunkLine($0.text)) }
+                : rawFound
+            let mergedRows = Stage1VisionSupport.mergeGroupedRows(mergeInput)
+            let lines = level == .accurate ? SubtitleNoiseFilter.subtitleLines(in: mergedRows) : mergedRows
             guard !lines.isEmpty else {
-                return VisionOCRResult(text: "", confidence: 0, textBoxes: [], isNoise: !found.isEmpty)
+                return VisionOCRResult(text: "", confidence: 0, textBoxes: [], isNoise: !rawFound.isEmpty)
             }
             return VisionOCRResult(
                 text: SubtitleNoiseFilter.sanitized(lines.map(\.text).joined(separator: "\n")),
@@ -1640,33 +1810,63 @@ enum Stage1Runner {
         }
     }
 
-    /// Vision misses short words and mixes up letters in small SD crops. Twice the size reads far better.
-    private nonisolated static func enlarged(_ image: CGImage) -> CGImage {
-        guard image.height < 180, image.width <= 2_048, let context = CGContext(
-            data: nil, width: image.width * 2, height: image.height * 2, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return image }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
-        return context.makeImage() ?? image
-    }
-
-    nonisolated static func visionLanguageHints(for sourceLanguage: String) -> [String] {
-        // Fansubs are commonly English even over non-English audio, so keep en-US first alongside
-        // the show's source language when recognizing burned-in subtitle glyphs.
-        switch ISO639Language.canonical(sourceLanguage) {
-        case "jpn": ["en-US", "ja-JP"]
-        case "zho": ["en-US", "zh-Hans", "zh-Hant"]
-        case "kor": ["en-US", "ko-KR"]
-        case "spa": ["en-US", "es-ES"]
-        case "fra": ["en-US", "fr-FR"]
-        case "deu": ["en-US", "de-DE"]
-        default: ["en-US"]
+    /// Runs primary Vision recognition on a composited crop and, ONLY when empty / confidence < 0.70 /
+    /// doubtful words, runs one conditional stroke-contrast-enhanced second Vision pass and keeps the cleaner read.
+    nonisolated static func recognizeCompositedCropWithConditionalContrast(
+        crop: CompositedCropResult,
+        fallbackTextBoxes: [NormalizedTextBox] = [],
+        sourceFramesRGBA: [Data] = [],
+        recognitionLanguages: [String],
+        customWords: [String] = [],
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> (result: VisionOCRResult, didRunSecondPass: Bool) {
+        let primary = try recognizeText(
+            in: crop.image,
+            recognitionLanguages: recognitionLanguages,
+            customWords: customWords,
+            isCancelled: isCancelled
+        )
+        guard !isCancelled(),
+              Stage1VisionSupport.shouldRunContrastSecondPass(
+                  text: primary.text,
+                  confidence: primary.confidence,
+                  isNoise: primary.isNoise,
+                  confirmedTerms: customWords
+              ),
+              let enhancedImage = Stage1VisionSupport.strokeContrastEnhancedImage(
+                  rgba: crop.rgbaData,
+                  width: crop.width,
+                  height: crop.height,
+                  textBoxes: primary.textBoxes.isEmpty ? fallbackTextBoxes : primary.textBoxes,
+                  sourceFramesRGBA: sourceFramesRGBA
+              )
+        else {
+            return (primary, false)
         }
+
+        let enhanced = try recognizeText(
+            in: enhancedImage,
+            recognitionLanguages: recognitionLanguages,
+            customWords: customWords,
+            isCancelled: isCancelled
+        )
+        let keepEnhanced = Stage1VisionSupport.shouldPreferEnhancedReading(
+            primaryText: primary.text,
+            primaryConfidence: primary.confidence,
+            primaryIsNoise: primary.isNoise,
+            enhancedText: enhanced.text,
+            enhancedConfidence: enhanced.confidence,
+            enhancedIsNoise: enhanced.isNoise,
+            confirmedTerms: customWords
+        )
+        return (keepEnhanced ? enhanced : primary, true)
     }
 
-    private nonisolated static func hasSubtitleLumaPresence(rgba: Data) -> Bool {
+    nonisolated static func visionLanguageHints(for preset: ShowPresetSnapshot) -> [String] {
+        Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: preset.subtitleOCRLanguage)
+    }
+
+    nonisolated static func hasSubtitleLumaPresence(rgba: Data) -> Bool {
         var brightPixels = 0
         let totalPixels = rgba.count / 4
         guard totalPixels > 0 else { return false }

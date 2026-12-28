@@ -180,7 +180,7 @@ public enum SubtitleNoiseFilter: Sendable {
 
     /// Drops one letter that grain added before or after a finished line: `"Hey. i"`, `"l Hey."`. It could also start
     /// the next sentence, so use this only to compare readings of one line.
-    static func withoutStrayLetter(_ text: String) -> String {
+    public static func withoutStrayLetter(_ text: String) -> String {
         let words = text.split(whereSeparator: \.isWhitespace)
         guard words.count > 1, let first = words.first, let last = words.last else { return text }
         func isLetter(_ word: Substring) -> Bool { word.count == 1 && word.first?.isASCII == true && word.first?.isLetter == true }
@@ -193,7 +193,7 @@ public enum SubtitleNoiseFilter: Sendable {
 
     /// Words that look misread: no vowel (`"ls"`), or a digit or a capital inside a word (`"r00m"`, `"StDfE"`).
     /// Names such as "McCoy" count too, so use it only to compare readings of one line.
-    static func misreadWordCount(_ text: String) -> Int {
+    public static func misreadWordCount(_ text: String) -> Int {
         text.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }.count { part in
             let word = String(part)
             if word.contains(/[a-z][0-9]+[a-z]/) || word.contains(/[a-z][A-Z]/) { return true }
@@ -212,7 +212,7 @@ public enum SubtitleNoiseFilter: Sendable {
         text.unicodeScalars.contains(where: isCJK) && !text.contains { $0.isASCII && $0.isLetter }
     }
 
-    static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
+    public static func isCJK(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x3005...0x3007, 0x3041...0x30FA, 0x30FC...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF,
              0xF900...0xFAFF, 0xFF66...0xFF9D, 0x20000...0x3FFFF: true

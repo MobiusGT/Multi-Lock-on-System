@@ -21,7 +21,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Zone | A normalized rectangular crop area where subtitles appear (`Bottom` or `Top`) | ROI, box, bounding area, crop rect |
 | Exclusion Mask | A red hatched region blacked out before OCR so clocks, logos, or watermarks are ignored | ignore box, mask rect, blackout |
 | Style Sample | A captured reference frame of target fansub styling used by Stage 2 to reject source hardsubs or signs | style ref, template shot, swatch |
-| Show Preset | A reusable configuration bundle: source language, zones, exclusion masks, style samples, glossary, and timing rules | profile, template, config preset |
+| Show Preset | A reusable configuration bundle: source language, subtitle OCR language, zones, exclusion masks, style samples, glossary, and timing rules | profile, template, config preset |
+| Subtitle OCR Language | Optional script and language hint on a Show Preset for Stage 1 Apple Vision OCR on burned-in subtitles and untagged bitmap tracks. Defaults to **Auto** (`English / Latin`) so spoken Japanese audio does not bias English subtitles | OCR locale, script override |
 | All changes saved / Unsaved changes | Whether every edit of the open Show Preset is stored on this Mac. A field with a new value is unsaved until Return, a click elsewhere or **Save Preset** | Synced, Dirty, Draft |
 | Show Glossary | A per-show list of canonical character names, places, and terms used by OCR, translation, and cleanup | dictionary, wordlist, names list |
 | Audio Track | One audio stream inside a video file (language, codec, channels) selected for speech-to-text | audio stream, channel, track ID |

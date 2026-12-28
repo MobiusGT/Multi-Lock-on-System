@@ -256,6 +256,8 @@ extension AppModel {
         job.dvdTitleNumber = choice.title.titleNumber
         job.dvdSubtitleStreamID = choice.subtitleStream.streamID
         job.dvdSubtitleTrackLabel = choice.subtitleStream.label
+        let streamLang = choice.subtitleStream.language.trimmingCharacters(in: .whitespacesAndNewlines)
+        job.selectedSubtitleLanguage = streamLang.isEmpty ? nil : streamLang
         job.selectedAudioTrackIndex = choice.audioTrackIndex
         if !choice.audioTrackLabel.isEmpty {
             job.selectedAudioTrackLabel = choice.audioTrackLabel
@@ -309,6 +311,7 @@ extension AppModel {
             job.inputSourceKind = .mkvEmbeddedBitmap
             job.selectedSubtitleTrackIndex = chosen.subtitleIndex
             job.selectedSubtitleCodec = chosen.codecName
+            job.selectedSubtitleLanguage = chosen.languageCode
             job.dvdSubtitleTrackLabel = chosen.displayLabel
             enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage1CueDetection, jobUID: jobUID) }
             try? container.mainContext.save()
@@ -335,12 +338,14 @@ extension AppModel {
         guard let job = fetchJob(uid: jobUID) else { return }
         let prevIndex = job.selectedSubtitleTrackIndex
         let prevCodec = job.selectedSubtitleCodec
+        let prevLanguage = job.selectedSubtitleLanguage
         let prevLabel = job.dvdSubtitleTrackLabel
         guard prevIndex != subtitleIndex else { return }
 
         job.selectedSubtitleTrackIndex = subtitleIndex
         if let track = job.bitmapSubtitleTracks.first(where: { $0.subtitleIndex == subtitleIndex }) {
             job.selectedSubtitleCodec = track.codecName
+            job.selectedSubtitleLanguage = track.languageCode
             job.dvdSubtitleTrackLabel = track.displayLabel
         }
         enqueueCacheWrite { cache in _ = try? cache.invalidateFrom(.stage1CueDetection, jobUID: jobUID) }
@@ -351,6 +356,7 @@ extension AppModel {
             guard let target = model.fetchJob(uid: jobUID) else { return }
             target.selectedSubtitleTrackIndex = prevIndex
             target.selectedSubtitleCodec = prevCodec
+            target.selectedSubtitleLanguage = prevLanguage
             target.dvdSubtitleTrackLabel = prevLabel
             try? model.container.mainContext.save()
             model.cacheRevision &+= 1
@@ -376,6 +382,7 @@ extension AppModel {
                 job.inputSourceKind = .mkvEmbeddedBitmap
                 job.selectedSubtitleTrackIndex = chosen.subtitleIndex
                 job.selectedSubtitleCodec = chosen.codecName
+                job.selectedSubtitleLanguage = chosen.languageCode
                 job.dvdSubtitleTrackLabel = chosen.displayLabel
                 bitmapCount += 1
             } else if job.inputSourceKind.isBitmapSubtitle {

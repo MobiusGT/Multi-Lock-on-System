@@ -235,6 +235,416 @@ public enum FFmpegStage1Pipeline: Sendable {
     private static let sharedSRGBColorSpace: CGColorSpace =
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
+    // MARK: - 21r Cue-Bracket Ranges, Dual-Zone Single Decode & Batched Crop Extraction
+
+    /// Layout of two zones vertically stacked into one FFmpeg stream (`Bottom` on rows `0..<bottomHeight`,
+    /// `Top` on rows `bottomHeight..<(bottomHeight + topHeight)`, right-padded to `stackWidth` when widths differ).
+    public struct DualZoneStackLayout: Equatable, Sendable {
+        public let bottomWidth: Int
+        public let bottomHeight: Int
+        public let topWidth: Int
+        public let topHeight: Int
+
+        public var stackWidth: Int { max(bottomWidth, topWidth) }
+        public var stackHeight: Int { bottomHeight + topHeight }
+        public var rgbaBytesPerFrame: Int { stackWidth * stackHeight * 4 }
+        public var lumaBytesPerFrame: Int { stackWidth * stackHeight }
+
+        public init(bottomWidth: Int, bottomHeight: Int, topWidth: Int, topHeight: Int) {
+            self.bottomWidth = max(2, bottomWidth)
+            self.bottomHeight = max(2, bottomHeight)
+            self.topWidth = max(2, topWidth)
+            self.topHeight = max(2, topHeight)
+        }
+
+        /// Splits one stacked raw `rgba` frame into exact Bottom and Top RGBA buffers matching individual crops.
+        public func sliceRGBA(_ stacked: Data) -> (bottom: Data, top: Data) {
+            let sw = stackWidth
+            let bottomRowBytes = bottomWidth * 4
+            let topRowBytes = topWidth * 4
+            let stackRowBytes = sw * 4
+            guard stacked.count >= stackRowBytes * stackHeight else {
+                return (Data(), Data())
+            }
+
+            let bottomData: Data
+            if bottomWidth == sw {
+                let end = stacked.startIndex + bottomHeight * stackRowBytes
+                bottomData = Data(stacked[stacked.startIndex..<end])
+            } else {
+                var out = Data(count: bottomHeight * bottomRowBytes)
+                stacked.withUnsafeBytes { srcRaw in
+                    out.withUnsafeMutableBytes { dstRaw in
+                        guard let src = srcRaw.baseAddress, let dst = dstRaw.baseAddress else { return }
+                        for row in 0..<bottomHeight {
+                            memcpy(dst.advanced(by: row * bottomRowBytes), src.advanced(by: row * stackRowBytes), bottomRowBytes)
+                        }
+                    }
+                }
+                bottomData = out
+            }
+
+            let topStartOffset = bottomHeight * stackRowBytes
+            let topData: Data
+            if topWidth == sw {
+                let start = stacked.startIndex + topStartOffset
+                let end = start + topHeight * stackRowBytes
+                topData = Data(stacked[start..<end])
+            } else {
+                var out = Data(count: topHeight * topRowBytes)
+                stacked.withUnsafeBytes { srcRaw in
+                    out.withUnsafeMutableBytes { dstRaw in
+                        guard let src = srcRaw.baseAddress, let dst = dstRaw.baseAddress else { return }
+                        for row in 0..<topHeight {
+                            memcpy(
+                                dst.advanced(by: row * topRowBytes),
+                                src.advanced(by: topStartOffset + row * stackRowBytes),
+                                topRowBytes
+                            )
+                        }
+                    }
+                }
+                topData = out
+            }
+
+            return (bottomData, topData)
+        }
+
+        /// Splits one stacked raw 8-bit `gray` luma frame into exact Bottom and Top luma arrays.
+        public func sliceLuma(_ stacked: [UInt8]) -> (bottom: [UInt8], top: [UInt8]) {
+            let sw = stackWidth
+            guard stacked.count >= sw * stackHeight else { return ([], []) }
+
+            let bottom: [UInt8]
+            if bottomWidth == sw {
+                bottom = Array(stacked[0..<(bottomHeight * sw)])
+            } else {
+                var out = [UInt8](repeating: 0, count: bottomHeight * bottomWidth)
+                stacked.withUnsafeBufferPointer { src in
+                    out.withUnsafeMutableBufferPointer { dst in
+                        guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                        for row in 0..<bottomHeight {
+                            memcpy(dBase.advanced(by: row * bottomWidth), sBase.advanced(by: row * sw), bottomWidth)
+                        }
+                    }
+                }
+                bottom = out
+            }
+
+            let topOffset = bottomHeight * sw
+            let top: [UInt8]
+            if topWidth == sw {
+                top = Array(stacked[topOffset..<(topOffset + topHeight * sw)])
+            } else {
+                var out = [UInt8](repeating: 0, count: topHeight * topWidth)
+                stacked.withUnsafeBufferPointer { src in
+                    out.withUnsafeMutableBufferPointer { dst in
+                        guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                        for row in 0..<topHeight {
+                            memcpy(dBase.advanced(by: row * topWidth), sBase.advanced(by: topOffset + row * sw), topWidth)
+                        }
+                    }
+                }
+                top = out
+            }
+
+            return (bottom, top)
+        }
+    }
+
+    /// Computes merged ascending millisecond bracket ranges covering every cue's `SubtitleTimingRefiner`
+    /// search window (`±3.5 s` padding covering `reachMs`, fade lookahead, and shot-cut tolerance) so
+    /// `Stage1TimingPass` only streams luma frames around real cues instead of the entire episode.
+    public static func cueTimingBracketRanges(
+        for cues: [ClusteredCue],
+        leadPadMs: Int = 3_500,
+        trailPadMs: Int = 3_500,
+        mergeGapMs: Int = 500,
+        maxDurationMs: Int? = nil
+    ) -> [ClosedRange<Int>] {
+        guard !cues.isEmpty else { return [] }
+        let safeLead = max(0, leadPadMs)
+        let safeTrail = max(0, trailPadMs)
+        let raw: [ClosedRange<Int>] = cues.map { cue in
+            let firstSample = cue.sampleTimestampsMs.min() ?? cue.startMs
+            let lastSample = cue.sampleTimestampsMs.max() ?? cue.endMs
+            let low = max(0, min(cue.startBracketLowMs, min(cue.startMs, firstSample)) - safeLead)
+            let rawHigh = max(cue.endBracketHighMs, max(cue.endMs, lastSample)) + safeTrail
+            let high = maxDurationMs.map { max(low + 1, min(rawHigh, $0)) } ?? max(low + 1, rawHigh)
+            return low...high
+        }
+        return mergeTimeRanges(raw, mergeGapMs: mergeGapMs)
+    }
+
+    /// Sorts and merges overlapping or closely adjacent closed millisecond ranges.
+    public static func mergeTimeRanges(
+        _ ranges: [ClosedRange<Int>],
+        mergeGapMs: Int = 500
+    ) -> [ClosedRange<Int>] {
+        guard !ranges.isEmpty else { return [] }
+        let gap = max(0, mergeGapMs)
+        return ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: [ClosedRange<Int>]()) { merged, next in
+            if let last = merged.last, next.lowerBound <= last.upperBound + gap {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, next.upperBound)
+            } else {
+                merged.append(next)
+            }
+        }
+    }
+
+    /// Builds single-decode `ffmpeg` arguments that crop BOTH Bottom and Top zones (after shared full-frame
+    /// `drawbox` Exclusion Masks) and emit them stacked into one raw `rgba` stream over `pipe:1`.
+    public static func dualZoneStreamArguments(
+        videoPath: String,
+        bottomZone: NormalizedRect,
+        topZone: NormalizedRect,
+        exclusionMasks: [NormalizedRect],
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String = "1:1",
+        sampleFPS: Double = 4.0,
+        useVideoToolbox: Bool = true
+    ) -> (arguments: [String], layout: DualZoneStackLayout) {
+        let clampedFPS = min(max(0.5, sampleFPS.isFinite ? sampleFPS : 4.0), 30.0)
+        let fpsString = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), clampedFPS)
+        let bDims = outputDimensions(
+            for: bottomZone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio
+        )
+        let tDims = outputDimensions(
+            for: topZone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio
+        )
+        let layout = DualZoneStackLayout(
+            bottomWidth: bDims.width, bottomHeight: bDims.height, topWidth: tDims.width, topHeight: tDims.height
+        )
+
+        var sharedPrefix: [String] = [onScreenFrames(at: fpsString)]
+        for mask in exclusionMasks {
+            sharedPrefix.append(CropFilterBuilder.drawboxFilter(for: mask, codedWidth: codedWidth, codedHeight: codedHeight))
+        }
+        sharedPrefix.append("split=2[mls_b][mls_t]")
+
+        let sarNorm: [String] = {
+            if let sar = FFprobeParser.parseRatio(sampleAspectRatio), abs(sar - 1.0) > 0.01 {
+                return ["scale=trunc(iw*sar/2)*2:ih", "setsar=1"]
+            }
+            return []
+        }()
+
+        var bottomBranch = [CropFilterBuilder.cropFilter(for: bottomZone, codedWidth: codedWidth, codedHeight: codedHeight)] + sarNorm
+        if bDims.width < layout.stackWidth {
+            bottomBranch.append("pad=\(layout.stackWidth):ih:0:0:black")
+        }
+        var topBranch = [CropFilterBuilder.cropFilter(for: topZone, codedWidth: codedWidth, codedHeight: codedHeight)] + sarNorm
+        if tDims.width < layout.stackWidth {
+            topBranch.append("pad=\(layout.stackWidth):ih:0:0:black")
+        }
+
+        let filterComplex = [
+            "[0:v]\(sharedPrefix.joined(separator: ","))",
+            "[mls_b]\(bottomBranch.joined(separator: ","))[b]",
+            "[mls_t]\(topBranch.joined(separator: ","))[t]",
+            "[b][t]vstack=inputs=2[vout]",
+        ].joined(separator: ";")
+
+        var args: [String] = ["-hide_banner", "-loglevel", "error"]
+        if useVideoToolbox {
+            args.append(contentsOf: ["-hwaccel", "videotoolbox"])
+        }
+        args.append(contentsOf: [
+            "-nostdin", "-protocol_whitelist", "file,pipe",
+            "-i", videoPath,
+            "-an", "-sn", "-dn",
+            "-filter_complex", filterComplex,
+            "-map", "[vout]",
+            "-f", "rawvideo",
+            "-pix_fmt", "rgba",
+            "pipe:1",
+        ])
+        return (args, layout)
+    }
+
+    /// Builds single-decode `ffmpeg` arguments that decode the episode once for BOTH Bottom and Top timing
+    /// passes over merged cue-bracket `ranges`, emitting stacked 8-bit `gray` luma over `pipe:1` and full-frame
+    /// scene-score metadata over `pipe:2`.
+    public static func dualZoneLumaStreamArguments(
+        videoPath: String,
+        bottomZone: NormalizedRect,
+        topZone: NormalizedRect,
+        exclusionMasks: [NormalizedRect],
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String = "1:1",
+        frameRate: Double,
+        ranges: [ClosedRange<Int>] = [],
+        useVideoToolbox: Bool = true
+    ) -> (arguments: [String], layout: DualZoneStackLayout) {
+        let bSize = lumaDimensions(
+            for: bottomZone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio
+        )
+        let tSize = lumaDimensions(
+            for: topZone, codedWidth: codedWidth, codedHeight: codedHeight, sampleAspectRatio: sampleAspectRatio
+        )
+        let layout = DualZoneStackLayout(
+            bottomWidth: bSize.width, bottomHeight: bSize.height, topWidth: tSize.width, topHeight: tSize.height
+        )
+
+        func seconds(_ ms: Int) -> String {
+            String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), Double(ms) / 1_000)
+        }
+        var conditions = ["gte(scene,0)"]
+        if !ranges.isEmpty {
+            conditions.append(anyOf(ranges.map { "between(t,\(seconds($0.lowerBound)),\(seconds($0.upperBound)))" }))
+        }
+        if frameRate > timingFPS(for: frameRate) + 0.5 {
+            conditions.append("(isnan(prev_selected_t)+gte(t-prev_selected_t,0.0155))")
+        }
+
+        var sharedPrefix: [String] = []
+        if let lastRange = ranges.last {
+            sharedPrefix.append("trim=end=\(seconds(lastRange.upperBound + 1))")
+        }
+        sharedPrefix.append("select='\(conditions.joined(separator: "*"))'")
+        sharedPrefix.append("settb=1/1000000")
+        sharedPrefix.append("metadata=mode=print:key=lavfi.scene_score:file=pipe\\\\:2:direct=1")
+        for mask in exclusionMasks {
+            sharedPrefix.append(CropFilterBuilder.drawboxFilter(for: mask, codedWidth: codedWidth, codedHeight: codedHeight))
+        }
+        sharedPrefix.append("split=2[mls_b][mls_t]")
+
+        let sarNorm: [String] = {
+            if let sar = FFprobeParser.parseRatio(sampleAspectRatio), abs(sar - 1.0) > 0.01 {
+                return ["scale=trunc(iw*sar/2)*2:ih", "setsar=1"]
+            }
+            return []
+        }()
+
+        var bottomBranch = [CropFilterBuilder.cropFilter(for: bottomZone, codedWidth: codedWidth, codedHeight: codedHeight)]
+            + sarNorm
+            + ["scale=\(bSize.width):\(bSize.height):flags=area"]
+        if bSize.width < layout.stackWidth {
+            bottomBranch.append("pad=\(layout.stackWidth):ih:0:0:black")
+        }
+
+        var topBranch = [CropFilterBuilder.cropFilter(for: topZone, codedWidth: codedWidth, codedHeight: codedHeight)]
+            + sarNorm
+            + ["scale=\(tSize.width):\(tSize.height):flags=area"]
+        if tSize.width < layout.stackWidth {
+            topBranch.append("pad=\(layout.stackWidth):ih:0:0:black")
+        }
+
+        let filterComplex = [
+            "[0:v]\(sharedPrefix.joined(separator: ","))",
+            "[mls_b]\(bottomBranch.joined(separator: ","))[b]",
+            "[mls_t]\(topBranch.joined(separator: ","))[t]",
+            "[b][t]vstack=inputs=2,format=gray[vout]",
+        ].joined(separator: ";")
+
+        let args = ["-hide_banner", "-loglevel", "quiet"]
+            + (useVideoToolbox ? ["-hwaccel", "videotoolbox"] : [])
+            + [
+                "-nostdin", "-protocol_whitelist", "file,pipe", "-i", videoPath, "-an", "-sn", "-dn",
+                "-filter_complex", filterComplex,
+                "-map", "[vout]",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+            ]
+        return (args, layout)
+    }
+
+    /// One cue extraction job inside a batched `compositeCrop` FFmpeg invocation.
+    public struct BatchedCropExtractionSpec: Equatable, Sendable {
+        public let cueIndex: Int
+        public let startSeconds: Double
+        public let durationSeconds: Double
+        public let sampleFPS: Double?
+        public let maxFrames: Int
+        public let outputPath: String
+
+        public init(
+            cueIndex: Int,
+            startSeconds: Double,
+            durationSeconds: Double,
+            sampleFPS: Double?,
+            maxFrames: Int,
+            outputPath: String
+        ) {
+            self.cueIndex = cueIndex
+            self.startSeconds = max(0, startSeconds)
+            self.durationSeconds = max(0.05, durationSeconds)
+            self.sampleFPS = sampleFPS
+            self.maxFrames = max(1, maxFrames)
+            self.outputPath = outputPath
+        }
+    }
+
+    /// Builds a single `ffmpeg` command that extracts 1–5 masked, cropped raw `rgba` frames for a batch of
+    /// cues sharing one `zone`, using single `-ss` before each `-i` and writing each cue's frames to its
+    /// own raw output file so per-cue frame counts can never drift or shift neighboring cues.
+    public static func batchedCroppedFrameArguments(
+        videoPath: String,
+        specs: [BatchedCropExtractionSpec],
+        zone: NormalizedRect,
+        exclusionMasks: [NormalizedRect],
+        codedWidth: Int,
+        codedHeight: Int,
+        sampleAspectRatio: String = "1:1",
+        useVideoToolbox: Bool = true
+    ) -> [String] {
+        guard !specs.isEmpty else { return [] }
+        let locale = Locale(identifier: "en_US_POSIX")
+        let cropChain = CropFilterBuilder.filterGraph(
+            zone: zone,
+            exclusionMasks: exclusionMasks,
+            codedWidth: codedWidth,
+            codedHeight: codedHeight,
+            sampleAspectRatio: sampleAspectRatio
+        )
+
+        var args: [String] = [
+            "-hide_banner",
+            "-loglevel", "error",
+            "-nostdin",
+            "-protocol_whitelist", "file,pipe",
+            "-progress", "pipe:1",
+        ]
+
+        var filterParts: [String] = []
+        filterParts.reserveCapacity(specs.count)
+
+        for (i, spec) in specs.enumerated() {
+            if useVideoToolbox {
+                args.append(contentsOf: ["-hwaccel", "videotoolbox"])
+            }
+            args.append(contentsOf: [
+                "-ss", FFmpegFrameCommand.formattedSeekSeconds(spec.startSeconds),
+                "-i", videoPath,
+            ])
+
+            if let fps = spec.sampleFPS, fps > 0, spec.maxFrames > 1 {
+                let fpsStr = String(format: "%.4f", locale: locale, min(max(0.25, fps), 60.0))
+                filterParts.append("[\(i):v]\(onScreenFrames(at: fpsStr)),\(cropChain)[c\(i)]")
+            } else {
+                filterParts.append("[\(i):v]\(cropChain)[c\(i)]")
+            }
+        }
+
+        args.append(contentsOf: ["-filter_complex", filterParts.joined(separator: ";")])
+
+        for (i, spec) in specs.enumerated() {
+            args.append(contentsOf: ["-map", "[c\(i)]", "-an", "-sn", "-dn"])
+            if spec.maxFrames > 1 {
+                args.append(contentsOf: ["-t", String(format: "%.3f", locale: locale, spec.durationSeconds)])
+            }
+            args.append(contentsOf: [
+                "-frames:v", "\(spec.maxFrames)",
+                "-f", "rawvideo",
+                "-pix_fmt", "rgba",
+                "-y", spec.outputPath,
+            ])
+        }
+
+        return args
+    }
+
     /// Constructs a full-color sRGB `CGImage` directly from a tightly packed `rgba` buffer
     /// (`width * height * 4` bytes).
     public static func makeCGImage(fromRGBA data: Data, width: Int, height: Int) -> CGImage? {

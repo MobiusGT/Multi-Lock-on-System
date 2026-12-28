@@ -149,6 +149,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var mossSpeakerMappings: [MOSSSpeakerMappingEntry]?
     /// 21l (S-176): optional imported subtitle document metadata for lossless round-trip export (nil for older archives).
     public var importedSubtitleDocument: ImportedSubtitleDocument?
+    /// 21r (S-182): optional selected bitmap subtitle track language code (nil for older archives).
+    public var selectedSubtitleLanguage: String?
     public var createdAtMs: Int64
 
     public init(
@@ -203,6 +205,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         localLyrics: [String: ThemeLyrics]? = nil,
         mossSpeakerMappings: [MOSSSpeakerMappingEntry]? = nil,
         importedSubtitleDocument: ImportedSubtitleDocument? = nil,
+        selectedSubtitleLanguage: String? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -256,6 +259,7 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.localLyrics = localLyrics
         self.mossSpeakerMappings = mossSpeakerMappings
         self.importedSubtitleDocument = importedSubtitleDocument
+        self.selectedSubtitleLanguage = selectedSubtitleLanguage
         self.createdAtMs = createdAtMs
     }
 }
@@ -490,6 +494,8 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
     public var seasonSongMarks: SeasonSongMarks?
     public var showNoise: ShowNoiseRules?
     public var series: ShowSeries?
+    /// 21r (S-182): optional explicit Stage 1 Subtitle OCR Language (nil for older archives / Auto).
+    public var subtitleOCRLanguage: SubtitleOCRLanguage?
     public var createdAtMs: Int64
 
     public init(
@@ -516,6 +522,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         seasonSongMarks: SeasonSongMarks? = nil,
         showNoise: ShowNoiseRules? = nil,
         series: ShowSeries? = nil,
+        subtitleOCRLanguage: SubtitleOCRLanguage? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -541,6 +548,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         self.seasonSongMarks = seasonSongMarks
         self.showNoise = showNoise
         self.series = series
+        self.subtitleOCRLanguage = (subtitleOCRLanguage == .auto) ? nil : subtitleOCRLanguage
         self.createdAtMs = createdAtMs
     }
 }

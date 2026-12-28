@@ -9,6 +9,7 @@ import MultiLockOnSystemKit
 /// AVI files with sparse keyframes. Counting frames at the nominal rate is off wherever the real rate varies.
 extension Stage1Runner {
     /// Gives every cue its exact first and last frame and joins cues that turn out to show one subtitle.
+    /// Uses merged cue-bracket `ranges:` so FFmpeg only emits luma frames around real cues instead of the full episode.
     nonisolated static func alignTiming(
         of cues: [ClusteredCue],
         request: Stage1RunRequest,
@@ -31,6 +32,50 @@ extension Stage1Runner {
         throw Stage1RunnerError.timingPassFailed
     }
 
+    /// 21r: Single-decode dual-zone timing pass for Bottom + Top zones over merged cue-bracket `ranges:`.
+    /// When only one zone has cues, delegates directly to single-zone `alignTiming`.
+    nonisolated static func alignTimingDualZone(
+        bottomCues: [ClusteredCue],
+        topCues: [ClusteredCue],
+        request: Stage1RunRequest,
+        bottomZone: MultiLockOnSystemKit.NormalizedRect,
+        topZone: MultiLockOnSystemKit.NormalizedRect,
+        exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
+        preferVideoToolbox: Bool,
+        processBox: ActiveProcessBox,
+        visionFailure: Stage1VisionFailure,
+        progress: @escaping (_ fraction: Double, _ timedCues: Int) -> Void
+    ) throws -> (bottom: [ClusteredCue], top: [ClusteredCue]) {
+        if topCues.isEmpty {
+            let aligned = try alignTiming(
+                of: bottomCues, request: request, zoneRect: bottomZone, exclusionMasks: exclusionMasks,
+                preferVideoToolbox: preferVideoToolbox, processBox: processBox, visionFailure: visionFailure,
+                progress: progress
+            )
+            return (aligned, [])
+        }
+        if bottomCues.isEmpty {
+            let aligned = try alignTiming(
+                of: topCues, request: request, zoneRect: topZone, exclusionMasks: exclusionMasks,
+                preferVideoToolbox: preferVideoToolbox, processBox: processBox, visionFailure: visionFailure,
+                progress: progress
+            )
+            return ([], aligned)
+        }
+
+        for useVideoToolbox in preferVideoToolbox ? [true, false] : [false] {
+            guard !Task.isCancelled else { return (bottomCues, topCues) }
+            if let aligned = try followDualZone(
+                bottomCues: bottomCues, topCues: topCues, request: request,
+                bottomZone: bottomZone, topZone: topZone, exclusionMasks: exclusionMasks,
+                useVideoToolbox: useVideoToolbox, processBox: processBox, visionFailure: visionFailure,
+                progress: progress
+            ) { return aligned }
+        }
+        if Task.isCancelled { return (bottomCues, topCues) }
+        throw Stage1RunnerError.timingPassFailed
+    }
+
     /// Returns nil when ffmpeg delivered no frames.
     private nonisolated static func follow(
         _ cues: [ClusteredCue],
@@ -47,13 +92,18 @@ extension Stage1Runner {
             for: zoneRect, codedWidth: request.codedWidth, codedHeight: request.codedHeight,
             sampleAspectRatio: request.sampleAspectRatio
         )
-        let durationMs = max(1, request.durationSeconds * 1_000)
+        let maxVideoMs = max(1, Int((request.durationSeconds * 1_000).rounded(.up)) + 1_000)
+        let selected = FFmpegStage1Pipeline.cueTimingBracketRanges(for: cues, maxDurationMs: maxVideoMs)
+        let selectedMs = max(1, selected.reduce(0) { $0 + $1.count })
+        let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
+        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
         var reachedMs = 0, hasFrames = false, timedCues = 0
         var lastReport = ContinuousClock.now
         func report() {
             guard ContinuousClock.now - lastReport >= .milliseconds(80) else { return }
             lastReport = .now
-            progress(min(1, Double(reachedMs) / durationMs), timedCues)
+            let covered = selected.reduce(0) { $0 + max(0, min(reachedMs, $1.upperBound) - $1.lowerBound) }
+            progress(min(1, Double(covered) / Double(selectedMs)), timedCues)
         }
         // Many cues can wait for the same frame, so the refiner reports after each cue and reading, not only between frames.
         var refiner = SubtitleTimingRefiner(
@@ -61,11 +111,11 @@ extension Stage1Runner {
             onResolve: { timedCues = $0; report() }
         ) { cue, frame in
             defer { report() }
-            return shows(cue, in: frame, request: request, visionFailure: visionFailure)
+            return shows(cue, in: frame, request: request, languages: ocrLanguages, customWords: customWords, visionFailure: visionFailure)
         }
         progress(0, 0)
         try streamLuma(
-            zoneRect, size: size, request: request, exclusionMasks: exclusionMasks,
+            zoneRect, size: size, ranges: selected, request: request, exclusionMasks: exclusionMasks,
             useVideoToolbox: useVideoToolbox, processBox: processBox
         ) { frame in
             hasFrames = true
@@ -77,6 +127,100 @@ extension Stage1Runner {
         try visionFailure.check()
         guard hasFrames else { return nil }
         return Task.isCancelled ? cues : refiner.finish()
+    }
+
+    /// Single-decode dual-zone timing pass over merged Bottom + Top cue-bracket ranges.
+    private nonisolated static func followDualZone(
+        bottomCues: [ClusteredCue],
+        topCues: [ClusteredCue],
+        request: Stage1RunRequest,
+        bottomZone: MultiLockOnSystemKit.NormalizedRect,
+        topZone: MultiLockOnSystemKit.NormalizedRect,
+        exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
+        useVideoToolbox: Bool,
+        processBox: ActiveProcessBox,
+        visionFailure: Stage1VisionFailure,
+        progress: @escaping (_ fraction: Double, _ timedCues: Int) -> Void
+    ) throws -> (bottom: [ClusteredCue], top: [ClusteredCue])? {
+        let fps = FFmpegStage1Pipeline.timingFPS(for: request.frameRate)
+        let maxVideoMs = max(1, Int((request.durationSeconds * 1_000).rounded(.up)) + 1_000)
+        let bottomRanges = FFmpegStage1Pipeline.cueTimingBracketRanges(for: bottomCues, maxDurationMs: maxVideoMs)
+        let topRanges = FFmpegStage1Pipeline.cueTimingBracketRanges(for: topCues, maxDurationMs: maxVideoMs)
+        let selected = FFmpegStage1Pipeline.mergeTimeRanges(bottomRanges + topRanges, mergeGapMs: 500)
+        let selectedMs = max(1, selected.reduce(0) { $0 + $1.count })
+        let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
+        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
+
+        let (args, layout) = FFmpegStage1Pipeline.dualZoneLumaStreamArguments(
+            videoPath: request.videoPath,
+            bottomZone: bottomZone,
+            topZone: topZone,
+            exclusionMasks: exclusionMasks,
+            codedWidth: request.codedWidth,
+            codedHeight: request.codedHeight,
+            sampleAspectRatio: request.sampleAspectRatio,
+            frameRate: request.frameRate,
+            ranges: selected,
+            useVideoToolbox: useVideoToolbox
+        )
+
+        var reachedMs = 0, hasFrames = false
+        var timedBottom = 0, timedTop = 0
+        var lastReport = ContinuousClock.now
+        func report() {
+            guard ContinuousClock.now - lastReport >= .milliseconds(80) else { return }
+            lastReport = .now
+            let covered = selected.reduce(0) { $0 + max(0, min(reachedMs, $1.upperBound) - $1.lowerBound) }
+            progress(min(1, Double(covered) / Double(selectedMs)), timedBottom + timedTop)
+        }
+
+        var bottomRefiner = SubtitleTimingRefiner(
+            cues: bottomCues, fps: fps, similarityThreshold: request.engines.stage1SimilarityThreshold,
+            onResolve: { timedBottom = $0; report() }
+        ) { cue, frame in
+            defer { report() }
+            return shows(cue, in: frame, request: request, languages: ocrLanguages, customWords: customWords, visionFailure: visionFailure)
+        }
+        var topRefiner = SubtitleTimingRefiner(
+            cues: topCues, fps: fps, similarityThreshold: request.engines.stage1SimilarityThreshold,
+            onResolve: { timedTop = $0; report() }
+        ) { cue, frame in
+            defer { report() }
+            return shows(cue, in: frame, request: request, languages: ocrLanguages, customWords: customWords, visionFailure: visionFailure)
+        }
+
+        progress(0, 0)
+        try streamLumaPipeline(
+            arguments: args,
+            byteCount: layout.lumaBytesPerFrame,
+            width: layout.stackWidth,
+            height: layout.stackHeight,
+            ranges: selected,
+            request: request,
+            processBox: processBox
+        ) { stackedFrame in
+            hasFrames = true
+            reachedMs = stackedFrame.timestampMs
+            let slices = layout.sliceLuma(stackedFrame.luma)
+            if !bottomRefiner.isComplete {
+                bottomRefiner.consume(SubtitleLumaFrame(
+                    timestampMs: stackedFrame.timestampMs, endMs: stackedFrame.endMs, startsShot: stackedFrame.startsShot,
+                    width: layout.bottomWidth, height: layout.bottomHeight, luma: slices.bottom
+                ))
+            }
+            if !topRefiner.isComplete {
+                topRefiner.consume(SubtitleLumaFrame(
+                    timestampMs: stackedFrame.timestampMs, endMs: stackedFrame.endMs, startsShot: stackedFrame.startsShot,
+                    width: layout.topWidth, height: layout.topHeight, luma: slices.top
+                ))
+            }
+            report()
+            return (!bottomRefiner.isComplete || !topRefiner.isComplete) && !visionFailure.hasFailed
+        }
+        try visionFailure.check()
+        guard hasFrames else { return nil }
+        if Task.isCancelled { return (bottomCues, topCues) }
+        return (bottomRefiner.finish(), topRefiner.finish())
     }
 
     /// Gives every sign its exact first and last frame. The video is decoded once for all of them, and ffmpeg sends
@@ -94,15 +238,15 @@ extension Stage1Runner {
             for: fullFrame, codedWidth: request.codedWidth, codedHeight: request.codedHeight,
             sampleAspectRatio: request.sampleAspectRatio
         )
+        let signLanguages = Stage1VisionSupport.signScanVisionLanguages(
+            scriptFilter: request.engines.stage1TypesetScriptFilter,
+            presetOCRLanguage: request.preset.subtitleOCRLanguage,
+            sourceLanguage: request.preset.sourceLanguage
+        )
+        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
         // The refiner looks this far beyond the samples that showed the text.
         let windows = signs.map { max(0, $0.startMs - 3_100)...max(0, $0.endMs + 3_100) }
-        let selected = windows.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: [ClosedRange<Int>]()) { merged, next in
-            if let last = merged.last, next.lowerBound <= last.upperBound + 100 {
-                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, next.upperBound)
-            } else {
-                merged.append(next)
-            }
-        }
+        let selected = FFmpegStage1Pipeline.mergeTimeRanges(windows, mergeGapMs: 100)
         let selectedMs = selected.reduce(0) { $0 + $1.count }
 
         for useVideoToolbox in preferVideoToolbox ? [true, false] : [false] where !Task.isCancelled {
@@ -111,7 +255,7 @@ extension Stage1Runner {
                     cues: [sign.clusteredCue(stepMs: stepMs)], fps: fps, onResolve: { _ in Stage1Pulse.current?.beat() }
                 ) { cue, frame in
                     defer { Stage1Pulse.current?.beat() }
-                    return shows(cue, in: frame, request: request, visionFailure: visionFailure)
+                    return shows(cue, in: frame, request: request, languages: signLanguages, customWords: customWords, visionFailure: visionFailure)
                 }
             }
             var hasFrames = false
@@ -150,14 +294,26 @@ extension Stage1Runner {
         ranges: [ClosedRange<Int>] = [], request: Stage1RunRequest, exclusionMasks: [MultiLockOnSystemKit.NormalizedRect],
         useVideoToolbox: Bool, processBox: ActiveProcessBox, consume: (SubtitleLumaFrame) -> Bool
     ) throws {
-        let process = Process(), pipe = Pipe(), infoPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
-        process.arguments = FFmpegStage1Pipeline.lumaStreamArguments(
+        let args = FFmpegStage1Pipeline.lumaStreamArguments(
             videoPath: request.videoPath, zone: zone, exclusionMasks: exclusionMasks,
             codedWidth: request.codedWidth, codedHeight: request.codedHeight,
             sampleAspectRatio: request.sampleAspectRatio, frameRate: request.frameRate, ranges: ranges,
             useVideoToolbox: useVideoToolbox
         )
+        try streamLumaPipeline(
+            arguments: args, byteCount: size.width * size.height, width: size.width, height: size.height,
+            ranges: ranges, request: request, processBox: processBox, consume: consume
+        )
+    }
+
+    private nonisolated static func streamLumaPipeline(
+        arguments: [String], byteCount: Int, width: Int, height: Int,
+        ranges: [ClosedRange<Int>], request: Stage1RunRequest, processBox: ActiveProcessBox,
+        consume: (SubtitleLumaFrame) -> Bool
+    ) throws {
+        let process = Process(), pipe = Pipe(), infoPipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: request.ffmpegPath)
+        process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = infoPipe
@@ -177,10 +333,10 @@ extension Stage1Runner {
             guard let frame = held else { return true }
             return consume(SubtitleLumaFrame(
                 timestampMs: frame.timestampMs, endMs: end, startsShot: frame.startsShot,
-                width: size.width, height: size.height, luma: frame.luma
+                width: width, height: height, luma: frame.luma
             ))
         }
-        while !Task.isCancelled, let luma = nextFrame(size.width * size.height, from: reader.fileDescriptor) {
+        while !Task.isCancelled, let luma = nextFrame(byteCount, from: reader.fileDescriptor) {
             // ffmpeg writes the note about a frame before its pixels, so this does not wait for long.
             guard let info = notes.next() else { break }
             // Times must rise. A frame without a usable one follows the last at the nominal rate.
@@ -212,7 +368,8 @@ extension Stage1Runner {
 
     /// Looks for a cue whose strokes cannot be followed, such as moving text.
     private nonisolated static func shows(
-        _ cue: ClusteredCue, in frame: SubtitleLumaFrame, request: Stage1RunRequest, visionFailure: Stage1VisionFailure
+        _ cue: ClusteredCue, in frame: SubtitleLumaFrame, request: Stage1RunRequest,
+        languages: [String], customWords: [String], visionFailure: Stage1VisionFailure
     ) -> Bool {
         if request.engines.stage1Engine == .frameDelta {
             return frame.luma.count { $0 > 180 } * 1_000 >= frame.luma.count * 12
@@ -225,7 +382,7 @@ extension Stage1Runner {
                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
                   ),
                   let reading = visionFailure.capture({
-                      try recognizeText(in: image, sourceLanguage: request.preset.sourceLanguage)
+                      try recognizeText(in: image, recognitionLanguages: languages, customWords: customWords)
                   }) else { return false }
             let threshold = max(0.55, request.engines.stage1SimilarityThreshold - 0.2)
             return CueClusterer.textSimilarity(reading.text, cue.representativeText) >= threshold

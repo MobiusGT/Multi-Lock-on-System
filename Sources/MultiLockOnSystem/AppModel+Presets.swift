@@ -41,6 +41,28 @@ extension AppModel {
         undoManager?.setActionName("Change Source Language")
     }
 
+    /// 21r (S-182): Updates the explicit Stage 1 Subtitle OCR Language/Script setting on a Show Preset
+    /// independently of spoken `sourceLanguage`. Invalidates Stage 1 caches via fingerprint change only.
+    func updatePresetSubtitleOCRLanguage(
+        _ newLanguage: SubtitleOCRLanguage?,
+        for presetUID: UUID,
+        undoManager: UndoManager? = nil
+    ) {
+        guard let preset = fetchPresets().first(where: { $0.uid == presetUID }) else { return }
+        let normalized: SubtitleOCRLanguage? = (newLanguage == .auto) ? nil : newLanguage
+        let previous = preset.subtitleOCRLanguage
+        guard previous != normalized else { return }
+        preset.subtitleOCRLanguage = normalized
+        try? container.mainContext.save()
+        cacheRevision &+= 1
+
+        undoManager?.registerUndo(withTarget: self) { [weak self, weak undoManager] _ in
+            guard let model = self else { return }
+            model.updatePresetSubtitleOCRLanguage(previous, for: presetUID, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Change Subtitle OCR Language")
+    }
+
     func addPreset(name: String = ShowPreset.defaultName, undoManager: UndoManager? = nil) {
         let preset = ShowPreset(name: name, sourceLanguage: "jpn")
         container.mainContext.insert(preset)
@@ -74,6 +96,7 @@ extension AppModel {
         preset.characterSheet = .empty
         let snapshotName = preset.name
         let snapshotLang = preset.sourceLanguage
+        let snapshotOCRLang = preset.subtitleOCRLanguage
         let snapshotTop = preset.hasTopZone
         let snapshotBottomZone = preset.bottomZone
         let snapshotTopZone = preset.topZone
@@ -98,6 +121,7 @@ extension AppModel {
                 uid: uid,
                 name: snapshotName,
                 sourceLanguage: snapshotLang,
+                subtitleOCRLanguage: snapshotOCRLang,
                 hasTopZone: snapshotTop,
                 bottomZone: snapshotBottomZone,
                 topZone: snapshotTopZone,
@@ -162,6 +186,7 @@ extension AppModel {
             uid: copyUID,
             name: "\(source.name) Copy",
             sourceLanguage: source.sourceLanguage,
+            subtitleOCRLanguage: source.subtitleOCRLanguage,
             hasTopZone: source.hasTopZone,
             bottomZone: source.bottomZone,
             topZone: source.topZone,
@@ -1208,6 +1233,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
     var showNoise: ShowNoiseRules? = nil
     /// 18e openings, endings and saved song lines, without the files. Omitted from JSON when nil/empty.
     var series: ShowSeries? = nil
+    /// 21r (S-182): Explicit Stage 1 Subtitle OCR Language. Omitted from JSON when nil/auto.
+    var subtitleOCRLanguage: SubtitleOCRLanguage? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, name, sourceLanguage, hasTopZone, bottomZone, topZone, exclusionMasks
@@ -1215,6 +1242,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         case ignoredSignStyles, openingStyles, endingStyles, characterVoiceNotes, customHonorifics
         case assStyleProfile, characterSheet, staffCredits, exportFilenameTemplate
         case translationMemory, ocrCorrectionMemory, seasonSongMarks, showNoise, series
+        case subtitleOCRLanguage
     }
 
     init(
@@ -1243,7 +1271,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         ocrCorrectionMemory: OCRCorrectionMemory? = nil,
         seasonSongMarks: SeasonSongMarks? = nil,
         showNoise: ShowNoiseRules? = nil,
-        series: ShowSeries? = nil
+        series: ShowSeries? = nil,
+        subtitleOCRLanguage: SubtitleOCRLanguage? = nil
     ) {
         self.version = version
         self.name = name
@@ -1272,6 +1301,7 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         self.seasonSongMarks = (seasonSongMarks?.isEmpty == true) ? nil : seasonSongMarks
         self.showNoise = (showNoise?.isEmpty == true) ? nil : showNoise
         self.series = series?.shared
+        self.subtitleOCRLanguage = (subtitleOCRLanguage == .auto) ? nil : subtitleOCRLanguage
     }
 
     init(from decoder: Decoder) throws {
@@ -1309,6 +1339,8 @@ nonisolated struct ShowPresetBundle: Codable, Sendable {
         let decodedNoise = try c.decodeIfPresent(ShowNoiseRules.self, forKey: .showNoise)
         showNoise = (decodedNoise?.isEmpty == true) ? nil : decodedNoise
         series = try c.decodeIfPresent(ShowSeries.self, forKey: .series)?.shared
+        let decodedOCRLang = try c.decodeIfPresent(SubtitleOCRLanguage.self, forKey: .subtitleOCRLanguage)
+        subtitleOCRLanguage = (decodedOCRLang == .auto) ? nil : decodedOCRLang
     }
 
     nonisolated enum BundleError: LocalizedError {
@@ -1545,7 +1577,8 @@ extension ShowPreset {
             ocrCorrectionMemory: ocrCorrectionMemory.isEmpty ? nil : ocrCorrectionMemory,
             seasonSongMarks: seasonSongMarks.isEmpty ? nil : seasonSongMarks,
             showNoise: showNoise,
-            series: series
+            series: series,
+            subtitleOCRLanguage: subtitleOCRLanguage
         )
     }
 }
@@ -1556,7 +1589,8 @@ extension AppModel {
         try Task.checkCancellation()
         let name = freePresetName(bundle.name.trimmingCharacters(in: .whitespacesAndNewlines))
         let preset = ShowPreset(
-            name: name, sourceLanguage: bundle.sourceLanguage, hasTopZone: bundle.hasTopZone,
+            name: name, sourceLanguage: bundle.sourceLanguage, subtitleOCRLanguage: bundle.subtitleOCRLanguage,
+            hasTopZone: bundle.hasTopZone,
             bottomZone: bundle.bottomZone, topZone: bundle.topZone, exclusionMasks: bundle.exclusionMasks,
             timingRules: bundle.timingRules, assStyleOptions: bundle.assStyle, glossaryEntries: bundle.glossaryEntries
         )

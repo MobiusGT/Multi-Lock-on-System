@@ -50,6 +50,8 @@ final class ExtractionJob {
     var selectedSubtitleTrackIndex: Int = 0
     /// Codec name of the selected embedded subtitle stream (e.g. `hdmv_pgs_subtitle` or `dvd_subtitle`).
     var selectedSubtitleCodec: String = ""
+    /// 21r (S-182): Optional language code of the selected bitmap subtitle stream (nil default for migration).
+    var selectedSubtitleLanguage: String? = nil
     /// Filter bitmap subtitle decoding to only forced cues (`PGS 0x40` / `DVD FSTA_DSP`).
     var forcedSubtitlesOnly: Bool = false
     var presetUID: UUID? = nil
@@ -359,6 +361,22 @@ final class ExtractionJob {
         probedSubtitleTracks.filter(\.isTextSoftsub)
     }
 
+    /// 21r (S-182): Best-effort language tag for the selected bitmap subtitle track (MKV/M2TS track tag,
+    /// stored DVD/VobSub stream language, or inferred from the track label).
+    var resolvedBitmapSubtitleLanguage: String? {
+        if let embedded = bitmapSubtitleTracks.first(where: { $0.subtitleIndex == selectedSubtitleTrackIndex })?.languageCode,
+           !embedded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return embedded
+        }
+        if let stored = selectedSubtitleLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !stored.isEmpty
+        {
+            return stored
+        }
+        return Stage1VisionSupport.inferLanguageTag(fromTrackLabel: dvdSubtitleTrackLabel)
+    }
+
     var probedMediaInfo: ProbedMediaInfo {
         ProbedMediaInfo(
             videoCodec: videoCodec,
@@ -395,6 +413,7 @@ final class ExtractionJob {
             if let match = bitmapSubs.first(where: { $0.subtitleIndex == bestSubIdx }) ?? bitmapSubs.first {
                 selectedSubtitleTrackIndex = match.subtitleIndex
                 selectedSubtitleCodec = match.codecName
+                selectedSubtitleLanguage = match.languageCode
                 if dvdSubtitleTrackLabel.isEmpty {
                     dvdSubtitleTrackLabel = match.displayLabel
                 }
@@ -788,6 +807,9 @@ final class ShowPreset {
     var uid: UUID = UUID()
     var name: String = ""
     var sourceLanguage: String = "jpn"
+    /// 21r (S-182): Explicit Stage 1 Subtitle OCR Language/Script setting, decoupled from spoken `sourceLanguage`.
+    /// Optional with a `nil` default (`nil` = Auto / English-Latin) so existing SwiftData stores migrate cleanly.
+    var subtitleOCRLanguageRaw: String? = nil
     var hasTopZone: Bool = false
     var bottomZoneJSON: String = ""
     var topZoneJSON: String = ""
@@ -952,6 +974,24 @@ final class ShowPreset {
 
     var glossaryTerms: [String] {
         glossaryTermsRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// 21r (S-182): Explicit Stage 1 Subtitle OCR Language (`nil` = Auto / English-Latin).
+    var subtitleOCRLanguage: SubtitleOCRLanguage? {
+        get {
+            guard let raw = subtitleOCRLanguageRaw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty
+            else { return nil }
+            let parsed = SubtitleOCRLanguage(rawValue: raw)
+            return parsed == .auto ? nil : parsed
+        }
+        set {
+            if let newValue, newValue != .auto {
+                subtitleOCRLanguageRaw = newValue.rawValue
+            } else {
+                subtitleOCRLanguageRaw = nil
+            }
+        }
     }
 
     var honorificsPolicy: HonorificsPolicy {
@@ -1257,7 +1297,8 @@ final class ShowPreset {
             ocrCorrectionMemory: ocr.isEmpty ? nil : ocr,
             seasonSongMarks: songs.isEmpty ? nil : songs,
             showNoise: showNoise,
-            series: series
+            series: series,
+            subtitleOCRLanguage: subtitleOCRLanguage
         )
     }
 
@@ -1273,6 +1314,7 @@ final class ShowPreset {
         uid: UUID = UUID(),
         name: String,
         sourceLanguage: String = "jpn",
+        subtitleOCRLanguage: SubtitleOCRLanguage? = nil,
         hasTopZone: Bool = false,
         bottomZone: NormalizedRect = .defaultBottomZone,
         topZone: NormalizedRect = .defaultTopZone,
@@ -1288,6 +1330,7 @@ final class ShowPreset {
         self.uid = uid
         self.name = name
         self.sourceLanguage = sourceLanguage
+        self.subtitleOCRLanguageRaw = (subtitleOCRLanguage == .auto) ? nil : subtitleOCRLanguage?.rawValue
         self.hasTopZone = hasTopZone
         if let data = try? JSONEncoder().encode(bottomZone.clamped()),
            let json = String(data: data, encoding: .utf8)

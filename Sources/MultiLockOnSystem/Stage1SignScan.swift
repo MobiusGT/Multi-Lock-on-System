@@ -23,9 +23,16 @@ extension Stage1Runner {
     ) async throws -> (cues: [CachedStage1Cue], noiseCount: Int) {
         let fps = min(max(0.5, request.engines.stage1TypesetSweepFPS), 4)
         let stepMs = Int((1_000 / fps).rounded())
+        let signLanguages = Stage1VisionSupport.signScanVisionLanguages(
+            scriptFilter: request.engines.stage1TypesetScriptFilter,
+            presetOCRLanguage: request.preset.subtitleOCRLanguage,
+            sourceLanguage: request.preset.sourceLanguage
+        )
+        let customWords = Stage1VisionSupport.buildCustomWords(from: request.preset)
         progress(0, "Scanning for signs…")
         let tracked = await trackSigns(
-            request: request, exclusionMasks: exclusionMasks, fps: fps, stepMs: stepMs, beginAccurate: beginAccurate,
+            request: request, exclusionMasks: exclusionMasks, fps: fps, stepMs: stepMs,
+            languages: signLanguages, customWords: customWords, beginAccurate: beginAccurate,
             useVideoToolbox: preferVideoToolbox, processBox: processBox, visionFailure: visionFailure
         ) { progress(0.6 * $0, "Scanning for signs… \(Int($0 * 100))%") }
         try visionFailure.check()
@@ -46,7 +53,8 @@ extension Stage1Runner {
                     guard !Task.isCancelled else { return (position, nil) }
                     return (position, await readSign(
                         signs[position], index: startingCueIndex + position, request: request, exclusionMasks: exclusionMasks,
-                        maxVideoMs: maxVideoMs, preferVideoToolbox: preferVideoToolbox, cacheManager: cacheManager,
+                        maxVideoMs: maxVideoMs, languages: signLanguages, customWords: customWords,
+                        preferVideoToolbox: preferVideoToolbox, cacheManager: cacheManager,
                         processBox: processBox, visionFailure: visionFailure
                     ))
                 }
@@ -75,7 +83,8 @@ extension Stage1Runner {
     /// Reads the sign in a clean image of its own box. Returns nil when that image shows no sign after all.
     private nonisolated static func readSign(
         _ sign: DynamicSign, index: Int, request: Stage1RunRequest, exclusionMasks: [CropNormRect],
-        maxVideoMs: Int, preferVideoToolbox: Bool, cacheManager: StageCacheManager, processBox: ActiveProcessBox,
+        maxVideoMs: Int, languages: [String], customWords: [String], preferVideoToolbox: Bool,
+        cacheManager: StageCacheManager, processBox: ActiveProcessBox,
         visionFailure: Stage1VisionFailure
     ) async -> CachedStage1Cue? {
         let start = min(sign.startMs, max(0, maxVideoMs - 1)), end = max(start + 1, min(sign.endMs, maxVideoMs))
@@ -87,7 +96,7 @@ extension Stage1Runner {
         ) {
             let filter = request.engines.stage1TypesetScriptFilter
             guard let reading = await visionFailure.capture(accurateReads, {
-                try recognizeText(in: crop.image, sourceLanguage: request.preset.sourceLanguage)
+                try recognizeText(in: crop.image, recognitionLanguages: languages, customWords: customWords)
             }) else { return nil }
             // The clean image shows whether letters were part of the artwork.
             guard !SubtitleNoiseFilter.isNoise(reading.text), TypesetSweepFilter.passesScriptFilter(reading.text, filter: filter),
@@ -112,6 +121,8 @@ extension Stage1Runner {
         exclusionMasks: [CropNormRect],
         fps: Double,
         stepMs: Int,
+        languages: [String],
+        customWords: [String],
         beginAccurate: @escaping @Sendable () -> Void,
         useVideoToolbox: Bool,
         processBox: ActiveProcessBox,
@@ -124,7 +135,7 @@ extension Stage1Runner {
         )
         let bytesPerFrame = size.width * size.height * 4
         guard !Task.isCancelled else { return [] }
-        let filter = request.engines.stage1TypesetScriptFilter, language = request.preset.sourceLanguage
+        let filter = request.engines.stage1TypesetScriptFilter
         var tracker = DynamicSignTracker(
             stepMs: stepMs, zones: [request.preset.bottomZone] + (request.preset.hasTopZone ? [request.preset.topZone] : []),
             exclusionMasks: exclusionMasks, scriptFilter: filter, aspectRatio: Double(size.width) / Double(size.height)
@@ -173,7 +184,10 @@ extension Stage1Runner {
             let results = await concurrentFrames(frames.count) { index -> [TypesetBoxObservation]? in
                 guard !isHeld[index], !visionFailure.hasFailed else { return nil }
                 return await visionFailure.capture(accurateReads) {
-                    try textBoxes(in: frames[index].data, size: size, timestampMs: frames[index].timestampMs, language: language)
+                    try textBoxes(
+                        in: frames[index].data, size: size, timestampMs: frames[index].timestampMs,
+                        languages: languages, customWords: customWords
+                    )
                 }
             }
             for index in frames.indices {
@@ -185,7 +199,8 @@ extension Stage1Runner {
         guard !Task.isCancelled, !visionFailure.hasFailed else { return [] }
         if frameIndex == 0, useVideoToolbox {
             return await trackSigns(
-                request: request, exclusionMasks: exclusionMasks, fps: fps, stepMs: stepMs, beginAccurate: beginAccurate,
+                request: request, exclusionMasks: exclusionMasks, fps: fps, stepMs: stepMs,
+                languages: languages, customWords: customWords, beginAccurate: beginAccurate,
                 useVideoToolbox: false, processBox: processBox, visionFailure: visionFailure, progress: progress
             )
         }
@@ -193,22 +208,31 @@ extension Stage1Runner {
     }
 
     private nonisolated static func textBoxes(
-        in rgba: Data, size: (width: Int, height: Int), timestampMs: Int, language: String
+        in rgba: Data, size: (width: Int, height: Int), timestampMs: Int, languages: [String], customWords: [String]
     ) throws -> [TypesetBoxObservation] {
         try autoreleasepool {
             guard let image = FFmpegStage1Pipeline.makeCGImage(fromRGBA: rgba, width: size.width, height: size.height) else { return [] }
+            let minTextHeight = Stage1VisionSupport.adaptiveMinimumTextHeight(
+                originalCropHeight: size.height, paddedVisionHeight: size.height, scale: 1, targetGlyphPx: 12.0
+            )
             return try textObservations(in: image) { request in
                 // The fast level misses outlined text over a moving picture and reads Latin letters into Japanese.
                 request.recognitionLevel = .accurate
                 request.usesLanguageCorrection = true
-                request.minimumTextHeight = 0.025
-                request.recognitionLanguages = visionLanguageHints(for: language)
+                request.minimumTextHeight = minTextHeight
+                request.recognitionLanguages = languages
+                request.customWords = customWords
             }.compactMap { observation in
-                guard let top = observation.topCandidates(1).first else { return nil }
+                let candidates = observation.topCandidates(3).map {
+                    VisionTextCandidate(text: $0.string, confidence: Double($0.confidence))
+                }
+                guard let best = Stage1VisionSupport.selectBestCandidate(from: candidates, confirmedTerms: customWords) else {
+                    return nil
+                }
                 let box = NormalizedTextBox.fromVisionBoundingBox(observation.boundingBox)
                 return TypesetBoxObservation(
-                    timestampMs: timestampMs, text: top.string.trimmingCharacters(in: .whitespacesAndNewlines),
-                    confidence: Double(top.confidence), boundingBox: CropNormRect(x: box.x, y: box.y, width: box.width, height: box.height)
+                    timestampMs: timestampMs, text: best.text,
+                    confidence: best.confidence, boundingBox: CropNormRect(x: box.x, y: box.y, width: box.width, height: box.height)
                 )
             }
         }

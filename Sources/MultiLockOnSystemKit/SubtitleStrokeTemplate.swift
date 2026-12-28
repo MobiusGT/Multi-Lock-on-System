@@ -285,4 +285,106 @@ public struct SubtitleStrokeTemplate: Sendable {
             return mean(cell.bright) - mean(cell.dark)
         }
     }
+
+    /// Soft per-pixel stroke weight map (`0...255`, where `255` marks steady subtitle strokes/outlines and `0` marks
+    /// non-stroke background) for conditional non-destructive contrast enhancement in Stage 1.
+    /// Returns `nil` when frames are too small or contain no discernible stroke contrast.
+    public static func strokeMask(
+        in frames: [SubtitleLumaFrame],
+        textBoxes: [NormalizedTextBox] = []
+    ) -> [UInt8]? {
+        guard let first = frames.first, first.width > 8, first.height > 8 else { return nil }
+        let width = first.width
+        let height = first.height
+        let count = width * height
+        let usable = frames.filter { $0.width == width && $0.height == height && $0.luma.count == count }
+        guard !usable.isEmpty else { return nil }
+
+        let regions: [NormalizedTextBox]
+        if textBoxes.isEmpty {
+            regions = [NormalizedTextBox(x: 0, y: 0, width: 1, height: 1)]
+        } else {
+            let grouped = textRows(in: [textBoxes])
+            regions = grouped.isEmpty ? [NormalizedTextBox(x: 0, y: 0, width: 1, height: 1)] : grouped
+        }
+
+        var mask = [UInt8](repeating: 0, count: count)
+        var anySignal = false
+
+        for box in regions {
+            let textHeight = textBoxes.isEmpty
+                ? max(14.0, Double(height) * 0.28)
+                : max(10.0, box.height * Double(height))
+            let padX = textBoxes.isEmpty ? 0.0 : 0.35 * textHeight
+            let padY = textBoxes.isEmpty ? 0.0 : 0.25 * textHeight
+            let left = max(0, Int((box.x * Double(width) - padX).rounded(.down)))
+            let right = min(width, Int((box.maxX * Double(width) + padX).rounded(.up)))
+            let top = max(0, Int((box.y * Double(height) - padY).rounded(.down)))
+            let bottom = min(height, Int((box.maxY * Double(height) + padY).rounded(.up)))
+            let columns = right - left
+            let lines = bottom - top
+            guard columns >= 6, lines >= 6 else { continue }
+
+            let (low, high) = steadyRange(usable, left: left, top: top, columns: columns, lines: lines)
+            let radius = min(8, max(2, Int((0.11 * textHeight).rounded())))
+            let darkNearby = extreme(high, columns: columns, lines: lines, radius: radius, filter: vImageMin_Planar8)
+            let brightNearby = extreme(low, columns: columns, lines: lines, radius: radius, filter: vImageMax_Planar8)
+
+            let regionCount = columns * lines
+            var contrasts = [Int](repeating: 0, count: regionCount)
+            var peakContrast = 0
+            for idx in 0..<regionCount {
+                let c = max(Int(low[idx]) - Int(darkNearby[idx]), Int(brightNearby[idx]) - Int(high[idx]))
+                contrasts[idx] = c
+                if c > peakContrast { peakContrast = c }
+            }
+            guard peakContrast >= 12 else { continue }
+
+            let hi = max(24, min(72, (peakContrast * 85) / 100))
+            let lo = max(8, hi / 3)
+            let span = max(1, hi - lo)
+
+            for y in 0..<lines {
+                let rowStart = (top + y) * width + left
+                let srcRow = y * columns
+                for x in 0..<columns {
+                    let c = contrasts[srcRow + x]
+                    guard c > lo else { continue }
+                    let scaled = min(255, ((c - lo) * 255) / span)
+                    let dst = rowStart + x
+                    if scaled > Int(mask[dst]) {
+                        mask[dst] = UInt8(scaled)
+                        anySignal = true
+                    }
+                }
+            }
+        }
+
+        guard anySignal else { return nil }
+
+        // Softly dilate and smooth the stroke mask so glyph interiors and anti-aliased outlines stay intact.
+        let dilated = extreme(mask, columns: width, lines: height, radius: 2, filter: vImageMax_Planar8)
+        var srcBuf = dilated
+        var dstBuf = [UInt8](repeating: 0, count: count)
+        let blurError: vImage_Error = srcBuf.withUnsafeMutableBytes { srcRaw in
+            dstBuf.withUnsafeMutableBytes { dstRaw in
+                var src = vImage_Buffer(
+                    data: srcRaw.baseAddress,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: width
+                )
+                var dst = vImage_Buffer(
+                    data: dstRaw.baseAddress,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: width
+                )
+                return vImageBoxConvolve_Planar8(
+                    &src, &dst, nil, 0, 0, 5, 5, 0, vImage_Flags(kvImageEdgeExtend)
+                )
+            }
+        }
+        return blurError == kvImageNoError ? dstBuf : dilated
+    }
 }

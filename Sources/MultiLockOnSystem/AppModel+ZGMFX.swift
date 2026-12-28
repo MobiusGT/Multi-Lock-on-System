@@ -373,6 +373,7 @@ extension AppModel {
         if let existing = preset(uid: bundle.manifest.showID) ?? preset(uid: job.presetUID) {
             if fullRestore {
                 existing.sourceLanguage = snapshot.sourceLanguage
+                existing.subtitleOCRLanguage = snapshot.subtitleOCRLanguage
                 existing.bottomZone = snapshot.bottomZone
                 existing.hasTopZone = snapshot.hasTopZone
                 existing.topZone = snapshot.topZone
@@ -435,6 +436,7 @@ extension AppModel {
         }
         let created = ShowPreset(
             uid: bundle.manifest.showID ?? UUID(), name: freePresetName(incoming.name), sourceLanguage: snapshot.sourceLanguage,
+            subtitleOCRLanguage: snapshot.subtitleOCRLanguage,
             hasTopZone: snapshot.hasTopZone, bottomZone: snapshot.bottomZone, topZone: snapshot.topZone,
             exclusionMasks: snapshot.exclusionMasks, timingRules: snapshot.timingRules,
             glossaryEntries: snapshot.glossaryEntries
