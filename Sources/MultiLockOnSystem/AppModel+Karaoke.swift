@@ -103,7 +103,26 @@ nonisolated struct KaraokeMergeSnapshot: Equatable, Sendable {
     let mediaPath: String?
     let mediaTitle: String
 
+    var linkedCueIDs: Set<UUID> = []
+
     var lineCount: Int { document.lines.count }
+
+    func covers(_ cue: ExportableSubtitleCue) -> Bool {
+        if let id = cue.cueID, linkedCueIDs.contains(id) { return true }
+        return cue.song.isKaraoke && document.lines.contains {
+            $0.startMs < cue.endMs && cue.startMs < $0.endMs
+        }
+    }
+
+    @concurrent
+    func including(in options: SubtitleExportOptions, cues: [ExportableSubtitleCue]) async -> SubtitleExportOptions {
+        var result = options
+        let bundle = await package(for: options)
+        guard !bundle.events.isEmpty else { return result }
+        result.extraASSBundles.append(bundle)
+        result.commentedKaraokeCueUIDs.formUnion(cues.compactMap { covers($0) ? $0.cueID : nil })
+        return result
+    }
 
     func matches(mediaPath other: String) -> Bool {
         guard let mediaPath, !other.isEmpty else { return false }
@@ -156,6 +175,7 @@ extension AppModel {
     /// the selected job when the page opens with no media chosen.
     func prepareKaraokeWorkspace() {
         guard karaokeJobUID == nil, karaokeVideoURL == nil else {
+            synchronizeKaraokeCues()
             ensureKaraokeVideoLoaded()
             return
         }
@@ -265,6 +285,7 @@ extension AppModel {
         } else {
             clearKaraokeDocument()
         }
+        synchronizeKaraokeCues()
         refreshKaraokeRender()
     }
 
@@ -1092,7 +1113,8 @@ extension AppModel {
             document: document,
             config: karaokeRenderInputConfig(),
             mediaPath: karaokeDocumentMediaPath ?? karaokeVideoURL?.path,
-            mediaTitle: karaokeMediaTitle
+            mediaTitle: karaokeMediaTitle,
+            linkedCueIDs: Set(karaokeCueTargets.keys)
         )
     }
 

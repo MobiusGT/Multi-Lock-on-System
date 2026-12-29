@@ -691,9 +691,7 @@ nonisolated struct ExportContext: Sendable {
             }
         }
         if includeKaraoke, let karaoke {
-            request.options.extraASSBundles.append(
-                await karaoke.package(for: options)
-            )
+            request.options = await karaoke.including(in: request.options, cues: table.cues)
         }
         let result = try request.write(to: directory, format: format)
         let plan = request.makeExportPlan(
@@ -775,9 +773,7 @@ extension ExportContext {
         let ed = load(.ending, configured: ending != nil)
         report.templateStatus = "OP \(op) · ED \(ed)"
         if includeKaraoke, let karaoke {
-            draft.extraASSBundles.append(
-                await karaoke.package(for: options)
-            )
+            draft = await karaoke.including(in: draft, cues: prepared)
             report.templateStatus += " · Karaoke \(karaoke.lineCount) lines"
         }
         try Task.checkCancellation()

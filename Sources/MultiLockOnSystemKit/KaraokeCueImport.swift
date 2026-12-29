@@ -161,6 +161,8 @@ public struct KaraokeCueLink: Codable, Equatable, Sendable {
     public var endMs: Int
     public var lyric: String
     public var lane: KaraokeCueBlock.Lane
+    /// Last imported value, distinct from edits in the translation box. Absent in older sessions.
+    public var translation: String?
 
     public init(cues: [UUID], startMs: Int, endMs: Int, lyric: String, lane: KaraokeCueBlock.Lane) {
         self.cues = cues
@@ -172,10 +174,11 @@ public struct KaraokeCueLink: Codable, Equatable, Sendable {
 
     public init(row: KaraokeCueBlock.Row) {
         self.init(cues: row.cues, startMs: row.startMs, endMs: row.endMs, lyric: row.lyric, lane: row.lane)
+        translation = row.translation
     }
 
     public var row: KaraokeCueBlock.Row {
-        KaraokeCueBlock.Row(cues: cues, startMs: startMs, endMs: endMs, lyric: lyric, translation: "", lane: lane)
+        KaraokeCueBlock.Row(cues: cues, startMs: startMs, endMs: endMs, lyric: lyric, translation: translation ?? "", lane: lane)
     }
 }
 
@@ -271,6 +274,22 @@ public enum KaraokeCueImport {
                 lane: lane
             )
         }
+    }
+
+    /// Keep the original UUID group and lane even if an edit changes the song-wide script vote.
+    public static func refreshed(_ row: KaraokeCueBlock.Row, from live: [KaraokeCueLine], translations: [KaraokeCueLine]) -> KaraokeCueBlock.Row {
+        var result = row
+        result.cues = live.map(\.id)
+        guard let start = live.map(\.startMs).min(), let end = live.map(\.endMs).max(), end > start else { return result }
+        let group = Group(startMs: start, endMs: end, lines: live.map { ($0, script(of: plain($0.text))) })
+        let lanes = lyrics(of: group)
+        result.startMs = start
+        result.endMs = end
+        // A corrected Romaji line may contain enough English to stop passing the language heuristic.
+        result.lyric = lanes[row.lane] ?? lanes[.primary] ?? row.lyric
+        let paired = translations.filter { $0.tag.section == live.first?.tag.section && group.isWith($0) }
+        result.translation = translation(of: group, pairedTranslations: paired, besides: result.lyric, lane: row.lane)
+        return result
     }
 
     /// What a group has in each lane strictly from the OP/ED + Karaoke cues' own text (never Stage 1.5 STT).
@@ -585,6 +604,40 @@ public enum KaraokeCueImport {
 }
 
 extension KaraokeLine {
+    /// Retain compatible timing and all locked timing slots. A changed reading invalidates ruby and ASR evidence.
+    public mutating func replaceLyric(_ lyric: String, splitsMorae: Bool, timingLocked: Bool) {
+        guard text != lyric else { return }
+        let durations = syllables.filter { $0.moraCount > 0 }.map(\.durationCs)
+        var parts = KaraokeSyllabifier.split(lyric, splitsMorae: splitsMorae)
+        if parts.isEmpty { parts = [lyric] }
+        if timingLocked, !durations.isEmpty, durations.count != parts.count {
+            let units = parts
+            parts = durations.indices.map { i in
+                let start = i * units.count / durations.count
+                let end = (i + 1) * units.count / durations.count
+                return units[start..<end].joined()
+            }
+        }
+        (text, japanese, romaji) = (lyric, lyric, lyric)
+        rubySpans = []
+        anchorScore = nil
+        let fits = parts.count == durations.count
+        // The worker gives spaces their own unsung slot and marks the next Romaji word.
+        syllables = []
+        var newWord = false
+        for (i, part) in parts.enumerated() {
+            let word = part.trimmingCharacters(in: .whitespaces)
+            syllables.append(KaraokeSyllable(text: word, romaji: word, durationCs: fits ? durations[i] : 0, spaceBefore: newWord))
+            newWord = part.last?.isWhitespace == true
+            if newWord { syllables.append(KaraokeSyllable(text: " ", romaji: "", moraCount: 0)) }
+        }
+        if !fits {
+            leadCs = nil
+            timingSource = .estimated
+            syllables = KaraokeEngine.evenlySpacedSyllables(for: self)
+        }
+    }
+
     /// Splits Romaji words word by word into morae (`kimi` -> `ki`, `mi`) while keeping English words whole
     /// (`DOOR`, `KNOCK`, `On`, `JUMP`). The time of each split word is shared across its morae.
     public var splittingRomaji: KaraokeLine {

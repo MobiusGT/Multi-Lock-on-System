@@ -324,17 +324,11 @@ extension AppModel {
         enforceReadiness: Bool? = nil,
         undoManager: UndoManager? = nil
     ) {
-        guard subReviewTools.activity == nil, !karaokeIsAligning, let document = karaokeDocument else { return }
+        guard subReviewTools.activity == nil, !karaokeIsAligning else { return }
+        synchronizeKaraokeCues()
+        guard let document = karaokeDocument else { return }
         karaokeErrorMessage = nil
-        let (inputs, cueRows) = linkedKaraokeLyrics()
-        var linkedByLineIndex: [Int: KaraokeCueBlock.Row] = [:]
-        for line in document.lines {
-            if let row = cueRows[line.sourceIndex],
-               inputs.indices.contains(line.sourceIndex),
-               inputs[line.sourceIndex].text == line.text {
-                linkedByLineIndex[line.index] = row
-            }
-        }
+        let linkedByLineIndex = linkedKaraokeRows(for: document.lines)
         let lines = document.lines.filter { !$0.syllables.isEmpty && !timingLocked(linkedByLineIndex[$0.index]) }
         let language = songLanguage(karaokeJobUID)
         let resolvedAligner = karaokePipeline.aligner(forSong: lines.map(\.text), language: language)
@@ -422,20 +416,14 @@ extension AppModel {
         enforceReadiness: Bool? = nil,
         undoManager: UndoManager? = nil
     ) {
-        guard subReviewTools.activity == nil, !karaokeIsAligning, let document = karaokeDocument else { return }
+        guard subReviewTools.activity == nil, !karaokeIsAligning else { return }
+        synchronizeKaraokeCues()
+        guard let document = karaokeDocument else { return }
         let requestedLines = document.lines.filter { lineIndices.contains($0.index) && !$0.syllables.isEmpty }
         guard !requestedLines.isEmpty else { return }
         karaokeErrorMessage = nil
 
-        let (inputs, cueRows) = linkedKaraokeLyrics()
-        var linkedByLineIndex: [Int: KaraokeCueBlock.Row] = [:]
-        for line in requestedLines {
-            if let row = cueRows[line.sourceIndex],
-               inputs.indices.contains(line.sourceIndex),
-               inputs[line.sourceIndex].text == line.text {
-                linkedByLineIndex[line.index] = row
-            }
-        }
+        let linkedByLineIndex = linkedKaraokeRows(for: requestedLines)
         let openLines = requestedLines.filter { !timingLocked(linkedByLineIndex[$0.index]) }
         let lockedCount = requestedLines.count - openLines.count
         let requests = openLines

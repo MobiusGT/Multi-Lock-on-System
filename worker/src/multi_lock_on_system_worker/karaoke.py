@@ -596,6 +596,11 @@ QWEN3_MAX_WINDOW_SECONDS = 300.0
 # Tight 350 ms onset/release pad prevents neighboring anime OP/ED lines (often 200-500 ms away)
 # from bleeding into the current line's acoustic forced-alignment window.
 ALIGN_SLICE_PAD_MS = 350
+# Short lines can lose acoustic evidence at the edges as the 20 ms encoder grid shifts.
+# Match the Swift acceptance floor. A retry must also place every syllable inside the cue.
+MMS_SHORT_LINE_MS = 2_000
+MMS_RETRY_PAD_MS = 500
+MMS_CONFIDENCE_FLOOR = 0.25
 COMPARE_TIE_EPSILON = 0.02
 
 _HAS_JAPANESE_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]")
@@ -1471,8 +1476,9 @@ def _prepare_song(
         def prepare(path: Path) -> PreparedPCM:
             return prepare_pcm(path, start_ms=start_opt, end_ms=end_opt, allowed_roots=roots)
     else:
-        start = max(0, min(_int(row.get("startMs")) for row in lines) - ALIGN_SLICE_PAD_MS)
-        end = max(_int(row.get("endMs")) for row in lines) + ALIGN_SLICE_PAD_MS
+        # Prepare the extra context once, even for the first or last line of a batch.
+        start = max(0, min(_int(row.get("startMs")) for row in lines) - MMS_RETRY_PAD_MS)
+        end = max(_int(row.get("endMs")) for row in lines) + MMS_RETRY_PAD_MS
 
         def prepare(path: Path) -> PreparedPCM:
             return prepare_pcm(path, start_ms=start, end_ms=max(start + 100, end), allowed_roots=roots)
@@ -1763,12 +1769,12 @@ def _align_line(
     line_start_s = start_ms / 1000.0
     line_end_s = end_ms / 1000.0
 
-    def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str]]:
+    def _align_slice(source_wav: PreparedPCM, pad_ms: int) -> tuple[list[dict[str, Any]], list[str]]:
         mono_16k, slice_start_s = _read_audio_16k_mono_slice(
             source_wav,
             start_ms=start_ms,
             end_ms=end_ms,
-            pad_ms=ALIGN_SLICE_PAD_MS,
+            pad_ms=pad_ms,
         )
         if aligner_family == "qwen3":
             return align_slice_with_qwen3(
@@ -1793,6 +1799,24 @@ def _align_line(
             line_end_seconds=line_end_s,
             reclaim_fn=reclaim_fn,
         )
+
+    def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str]]:
+        primary = _align_slice(source_wav, ALIGN_SLICE_PAD_MS)
+        if aligner_family != "mms" or end_ms - start_ms >= MMS_SHORT_LINE_MS:
+            return primary
+        confidence, _ = _mean_syllable_confidence(primary[0])
+        if confidence >= MMS_CONFIDENCE_FLOOR:
+            return primary
+        # One more per-line pass on the same source, with a different frame origin.
+        # Never widen the cue or accept a path collapsed against either boundary.
+        try:
+            retry = _align_slice(source_wav, MMS_RETRY_PAD_MS)
+        except KaraokeError:
+            return primary
+        score, _ = _mean_syllable_confidence(retry[0])
+        if score >= MMS_CONFIDENCE_FLOOR and all(s["endSeconds"] > s["startSeconds"] for s in retry[0]):
+            return retry
+        return primary
 
     raw_conf: float | None = None
     dry_conf: float | None = None

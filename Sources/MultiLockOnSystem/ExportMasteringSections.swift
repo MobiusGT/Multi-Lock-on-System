@@ -173,9 +173,7 @@ extension ExportContext {
             }
         }
         if includeKaraoke, let karaoke {
-            request.options.extraASSBundles.append(
-                await karaoke.package(for: options)
-            )
+            request.options = await karaoke.including(in: request.options, cues: table.cues)
         }
 
         func record(_ error: any Error, step: String) throws {

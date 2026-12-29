@@ -30,6 +30,8 @@ public struct ASSReviewMetadata: Equatable, Sendable {
         public let endMs: Int
         public let style: String
         public let textHash: String
+        /// Absent for dialogue so existing review payloads retain their exact bytes.
+        public let isComment: Bool?
 
         init(_ event: KaraokeScriptEvent) {
             startMs = event.startMs
@@ -37,6 +39,7 @@ public struct ASSReviewMetadata: Equatable, Sendable {
             let name = event.style.utf8.count <= 256 ? safe(event.style) : ""
             style = name.isEmpty ? "#" + Self.hash(event.style) : name
             textHash = Self.hash(event.text)
+            isComment = event.isComment ? true : nil
         }
 
         private static func hash(_ text: String) -> String {
@@ -187,9 +190,11 @@ public struct ASSReviewMetadata: Equatable, Sendable {
         return "Comment: 0,0:00:00.00,0:00:00.00,Default,,0,0,0,mls:file,\(body)"
     }
 
-    static func comments(for cue: ExportableSubtitleCue, ordinal: Int, lines: ArraySlice<String>) -> [String] {
-        let events = lines.compactMap { line -> Event? in
-            guard line.hasPrefix("Dialogue:"), let event = KaraokeScriptEvent(line: line) else { return nil }
+    static func comments(for cue: ExportableSubtitleCue, ordinal: Int, lines: ArraySlice<String>, covered: Bool = false) -> [String] {
+        // Only the final source comment is the cue. CHECK, TIMING and Romaji notes precede it.
+        let source = covered ? lines.suffix(1) : lines
+        let events = source.compactMap { line -> Event? in
+            guard line.hasPrefix(covered ? "Comment:" : "Dialogue:"), let event = KaraokeScriptEvent(line: line) else { return nil }
             return Event(event)
         }
         guard let first = events.first, events.count <= KaraokeEventBudget.hardEventCeiling else { return [] }
@@ -356,7 +361,8 @@ extension ASSReviewMetadata {
         }
         guard file != nil || !cues.isEmpty || !transcripts.isEmpty else { return nil }
         guard let file, transcripts.keys.allSatisfy(ids.contains) else { throw ReadError.malformed }
-        let entries = cues.map { cue in
+        // Hidden sources cannot grant approvals to a similar visible dialogue on import.
+        let entries = cues.filter { !$0.events.contains { $0.isComment == true } }.map { cue in
             let text = transcripts[cue.cueID]
             return RawEntry(
                 cue: cue,
@@ -378,6 +384,7 @@ extension ASSReviewMetadata {
         var transcripts: [UUID: [String: String]] = [:]
         var positions: [Event: [Int]] = [:]
         var dialogueCount = 0
+        var sources: [Event: Int] = [:]
         var inEvents = false
         var remaining = script[...]
         while !remaining.isEmpty {
@@ -395,6 +402,10 @@ extension ASSReviewMetadata {
                 guard dialogueCount < 500_000 else { throw ReadError.oversized }
                 positions[Event(event), default: []].append(dialogueCount)
                 dialogueCount += 1
+                continue
+            }
+            if event.effect.isEmpty {
+                sources[Event(event), default: 0] += 1
                 continue
             }
             guard event.effect.hasPrefix("mls:") else { continue }
@@ -420,7 +431,12 @@ extension ASSReviewMetadata {
         guard file != nil || !cues.isEmpty || !transcripts.isEmpty else { return nil }
         guard let file, transcripts.keys.allSatisfy(ids.contains) else { throw ReadError.malformed }
         let records = try cues.map { cue in
-            let indices = try cue.events.map { key in
+            let indices = try cue.events.compactMap { key -> Int? in
+                if key.isComment == true {
+                    guard let count = sources[key], count > 0 else { throw ReadError.unmatchedEvents }
+                    sources[key] = count - 1
+                    return nil
+                }
                 guard let index = positions[key]?.popLast() else { throw ReadError.unmatchedEvents }
                 return index
             }

@@ -1492,3 +1492,32 @@ def test_song_batch_matches_singles_and_streams_failures(tmp_path: Path, monkeyp
         if row["id"] != "c":
             single = run_align_karaoke_syllables({**base, **row})
             assert dict(single, id=row["id"]) in replies
+
+
+@pytest.mark.parametrize("first,retry,expected", [
+    (0.1848, 0.3287, 0.3287),
+    (0.1848, 0.22, 0.1848),
+    (0.41, None, 0.41),
+])
+def test_short_mms_line_retries_only_weak_alignment_with_real_context(tmp_path, monkeypatch, first, retry, expected):
+    wav = _make_stereo_wav(tmp_path / "cue.wav", sample_rate=16_000)
+    calls = []
+
+    def align(model, audio, syllables, **kwargs):
+        pad = 350 if not calls else 500
+        calls.append(pad)
+        reference, origin = karaoke._read_audio_16k_mono_slice(wav, start_ms=1244, end_ms=2537, pad_ms=pad)
+        np.testing.assert_array_equal(audio, reference)
+        assert kwargs["slice_start_seconds"] == origin
+        assert kwargs["line_start_seconds"] == 1.244 and kwargs["line_end_seconds"] == 2.537
+        confidence = first if pad == 350 else retry
+        return [dict(text=s, index=i, startSeconds=1.3 + i * .4, endSeconds=1.6 + i * .4,
+                     confidence=confidence) for i, s in enumerate(syllables)], []
+
+    monkeypatch.setattr(karaoke, "align_slice_with_mms", align)
+    result = run_align_karaoke_syllables(
+        dict(audioPath=str(wav), model=MMS_KARAOKE_JA_REPO, startMs=1244, endMs=2537, syllables=["so", "ra"]),
+        aligner_loader=lambda *_: (object(), MMS_VOCAB, MMS_BLANK_TOKEN_ID),
+    )
+    assert result["rawConfidence"] == expected
+    assert calls == ([350] if retry is None else [350, 500])

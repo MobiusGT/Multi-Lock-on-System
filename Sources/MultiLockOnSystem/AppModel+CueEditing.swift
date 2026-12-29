@@ -184,6 +184,10 @@ extension AppModel {
             extractionErrorMessage = error.localizedDescription
             return false
         }
+        if edit.jobUID == karaokeJobUID, let block = karaokeCues.imported,
+           block.rows.contains(where: { $0.cues.contains(edit.uid) }) || fetchCue(uid: edit.uid)?.song.section != SongSection.none {
+            synchronizeKaraokeCues()
+        }
         if keepsOneStep, edit.isOneStep { return true }
         pendingCueEdit = nil
         if edit.revisionID != nil, let job = fetchJob(uid: edit.jobUID) {

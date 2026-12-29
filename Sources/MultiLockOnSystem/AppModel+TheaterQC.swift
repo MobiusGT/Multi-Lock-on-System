@@ -756,9 +756,7 @@ extension AppModel {
             ChapterHelper.loadTemplateBundle(fromPath: $0.templatePath, offsetMs: $0.chapter.startMs)
         }
         if let karaoke, karaoke.matches(mediaPath: prepared.mediaPath) {
-            options.extraASSBundles.append(
-                await karaoke.package(for: options)
-            )
+            options = await karaoke.including(in: options, cues: prepared.table.cues)
         }
         try Task.checkCancellation()
         let engine = HonorificsExportEngine(

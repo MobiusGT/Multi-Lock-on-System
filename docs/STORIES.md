@@ -2357,6 +2357,16 @@ I can share an episode without its folders, keep every line that only looks like
 
 Status: done
 
+### S-190 Keep Sub Review and Karaoke in sync (`20r`)
+
+I can correct an opening or ending in Sub Review, align it in Karaoke and see one styled performance in the preview and export.
+
+- MMS retries a weak line shorter than two seconds once with 500 ms of audio on each side. It keeps the cue bounds, requires at least 25% confidence and accepts the retry only when every syllable has a positive span.
+- A linked song follows edits to its source cues and paired translations. Other lyrics, timing locks and compatible syllable timings survive the edit and reopening the episode.
+- **Include Karaoke** preserves covered episode cues as ASS comments with their review data. Sub Review and Theater QC use the same coverage rules. Without the merged song, the episode keeps its original dialogue.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

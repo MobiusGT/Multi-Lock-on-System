@@ -207,6 +207,8 @@ public struct SubtitleExportOptions: Equatable, Sendable {
     /// 19d-3a songs with an effect of their own. `ASSExporter.render` writes them after the dialogue, in place of the lines that they
     /// show, and the script takes over their size. Empty adds nothing, so golden `.ass` fixtures stay byte-identical.
     public var importedKaraoke: [ImportedKaraokeBlock] = []
+    /// Episode sources displayed by an included styled song. Preserve their text without drawing it twice.
+    public var commentedKaraokeCueUIDs: Set<UUID> = []
     /// 19i: lines that are not written, but that a karaoke line with a choreography has to leave time for, or takes turns with. Only for
     /// the preview of one line; an export has all of them anyway.
     public var karaokeContext: [ExportableSubtitleCue] = []
@@ -236,11 +238,13 @@ public struct SubtitleExportOptions: Equatable, Sendable {
         isAIDraft: Bool = false,
         cleanup: SubtitleCleanupOptions = .init(),
         translatorNotes: [TranslatorNoteRecord] = [],
-        includeReviewMetadata: Bool = false
+        includeReviewMetadata: Bool = false,
+        commentedKaraokeCueUIDs: Set<UUID> = []
     ) {
         self.exportSRT = exportSRT
         self.exportASS = exportASS
         self.includeReviewMetadata = includeReviewMetadata
+        self.commentedKaraokeCueUIDs = commentedKaraokeCueUIDs
         self.exportVTT = exportVTT
         self.exportPGSSUP = exportPGSSUP
         self.exportReleaseNotes = exportReleaseNotes
@@ -703,6 +707,11 @@ public enum ASSExporter: Sendable {
 
         let safeTitle = sanitizeHeaderField(options.title.isEmpty ? "Untitled" : options.title)
         let songs = options.importedKaraoke
+        var commented = options.commentedKaraokeCueUIDs
+        // Song blocks already emit their matching sources. Catch UUIDs whose edited text no longer matches.
+        for song in songs where !song.shownEffects.isEmpty {
+            commented.formUnion(song.lines.compactMap(\.sourceCueID))
+        }
         let valid = filterAndSort(songs.isEmpty ? cues : ImportedKaraokeExport.uncovered(cues, by: songs))
 
         // 12-20b-1 Speaker-Aware Subtitle Styling:
@@ -885,9 +894,10 @@ public enum ASSExporter: Sendable {
             // All branches, including signs and animated lines, finish here. Layer shifts below
             // never affect the identity of an event.
             let first = lines.count
+            let covered = cue.cueID.map(commented.contains) == true
             defer {
                 if options.includeReviewMetadata {
-                    let comments = ASSReviewMetadata.comments(for: cue, ordinal: cueOffset, lines: lines[first...])
+                    let comments = ASSReviewMetadata.comments(for: cue, ordinal: cueOffset, lines: lines[first...], covered: covered)
                     lines += comments
                 }
             }
@@ -926,6 +936,14 @@ public enum ASSExporter: Sendable {
             let signComment = cue.isSign ? escapeASSText(cue.signComment.trimmingCharacters(in: .whitespacesAndNewlines)) : ""
             if !signComment.isEmpty {
                 lines.append("\(comment)\(actorName),0,0,0,[SIGN],\(signComment)")
+            }
+
+            if covered {
+                let source = cue.importedASS?.events.first
+                let name = source?.style ?? style
+                let actor = actorName.isEmpty ? source?.actor ?? "" : actorName
+                lines.append("Comment: 0,\(start),\(end),\(name),\(actor),0,0,0,,\(escapeASSText(cue.text))")
+                continue
             }
 
             // 21l (S-176): emit lossless original ASS event(s) for unedited or minimally edited imported lines.

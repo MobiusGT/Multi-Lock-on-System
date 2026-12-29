@@ -263,6 +263,7 @@ public struct BuiltSubtitleTrack: Identifiable, Equatable, Sendable {
         effectiveOptions.reviewTrack = .init(title: title, language: languageCode, isDefault: isDefault, isForced: isForced)
         if !kind.includesSongAndKaraokeBundles {
             effectiveOptions.extraASSBundles = []
+            effectiveOptions.commentedKaraokeCueUIDs = []
         }
         return ASSExporter.render(prepared, options: effectiveOptions)
     }

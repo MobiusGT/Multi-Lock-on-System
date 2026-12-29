@@ -141,6 +141,7 @@ struct LineSubtitles: View {
     /// What stays the same while the text of a line changes.
     private final class Look {
         var line: UUID?
+        var karaokeRevision: UInt64?
         /// Of the karaoke style. The engine looks for a font only when it is told to.
         var font: String?
         var options: SubtitleExportOptions?
@@ -157,6 +158,7 @@ struct LineSubtitles: View {
         /// 19d-3b: where the line is without the frames of the player, the songs of the episode, and a template that is tried out.
         let times: ClosedRange<Int>
         let songs: Int
+        let karaokeRevision: UInt64
         let template: KaraokeTemplateChoice?
     }
 
@@ -179,6 +181,7 @@ struct LineSubtitles: View {
         return Shown(
             line: cue.uid, jobUID: cue.jobUID, cue: model.lineSubtitleCue(of: cue),
             times: cue.startMs...max(cue.startMs, cue.endMs), songs: model.subReviewTools.songs.revision,
+            karaokeRevision: model.exportRevision,
             template: draft?.lines.contains(cue.uid) == true ? draft?.template : nil
         )
     }
@@ -192,8 +195,19 @@ struct LineSubtitles: View {
         }
         let isNew = look.line != shown.line, font = shown.cue.karaoke?.style.fontName
         // While someone types, the picture follows a moment later, in a frame of its own.
-        if isNew { await readLook(of: shown) } else { try? await Task.sleep(for: .milliseconds(50)) }
+        if !isNew { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !Task.isCancelled else { return }
+        if isNew || look.karaokeRevision != shown.karaokeRevision {
+            await readLook(of: shown)
+            guard !Task.isCancelled else { return }
+            look.karaokeRevision = shown.karaokeRevision
+        }
         guard !Task.isCancelled, var options = look.options else { return }
+        if let karaoke = look.karaoke, look.package != nil {
+            var source = shown.cue
+            (source.startMs, source.endMs) = (shown.times.lowerBound, shown.times.upperBound)
+            if karaoke.covers(source) { options.commentedKaraokeCueUIDs.insert(shown.line) }
+        }
         options.importedKaraoke = model.karaokeSongs(of: shown.jobUID)
         // 19i: a line without syllables can follow one that has a choreography.
         if shown.cue.karaoke?.animation.choreography != nil || shown.cue.karaoke == nil && !cue.song.isEmpty {
