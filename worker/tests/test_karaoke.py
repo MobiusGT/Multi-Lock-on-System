@@ -241,3 +241,10 @@ def test_provided_cue_bounds_are_never_shifted_even_when_adjacent_cues_overlap()
     assert [(line["startMs"], line["endMs"]) for line in lines] == [(10_000, 13_200), (13_100, 16_000)]
     assert [line["timingSource"] for line in lines] == ["provided", "provided"]
     _assert_exact_k_sums(result)
+
+
+def test_latin_lyrics_keep_joiners_and_punctuation_in_timed_lines() -> None:
+    lyrics = ["cho-dai", "OH MY GOD!!"]
+    result = run_align_karaoke({"lyrics": [{"text": t} for t in lyrics], "songStartMs": 0, "songEndMs": 6_000, "cutMode": "fullSize"})
+    assert [line["romaji"] for line in result["lines"]] == lyrics
+    _assert_exact_k_sums(result)

@@ -184,8 +184,10 @@ extension AppModel {
             extractionErrorMessage = error.localizedDescription
             return false
         }
-        if edit.jobUID == karaokeJobUID, let block = karaokeCues.imported,
-           block.rows.contains(where: { $0.cues.contains(edit.uid) }) || fetchCue(uid: edit.uid)?.song.section != SongSection.none {
+        if edit.jobUID == karaokeJobUID,
+           karaokeCues.imported?.rows.contains(where: { $0.cues.contains(edit.uid) }) == true ||
+           karaokeCues.trackList.tracks.contains(where: { $0.cueLinks?.contains(where: { $0.cues.contains(edit.uid) }) == true }) ||
+           fetchCue(uid: edit.uid)?.song.section != SongSection.none {
             synchronizeKaraokeCues()
         }
         if keepsOneStep, edit.isOneStep { return true }

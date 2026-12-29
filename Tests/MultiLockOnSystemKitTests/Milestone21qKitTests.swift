@@ -123,13 +123,13 @@ struct Milestone21qKitTests {
         let cleanDiag = KaraokeTimingReviewEngine.evaluateAlignment(result: clean, durations: [30, 30, 40], wordGroups: [[0, 1], [2]])
         #expect(!cleanDiag.isSuspect)
 
-        // 2. Low line confidence (mean 0.36 < 0.50) + collapsed syllable -> flags both.
+        // 2. Low line confidence (mean 0.28 < 0.30) + collapsed syllable -> flags both.
         let shaky = WorkerAlignKaraokeSyllablesResult(
             model: "mock",
             syllables: [
-                .init(index: 0, text: "so", startSeconds: 1.0, endSeconds: 1.4, confidence: 0.42),
+                .init(index: 0, text: "so", startSeconds: 1.0, endSeconds: 1.4, confidence: 0.29),
                 .init(index: 1, text: "ra", startSeconds: 1.4, endSeconds: 1.4, confidence: 0.28),
-                .init(index: 2, text: "ni", startSeconds: 1.4, endSeconds: 1.9, confidence: 0.38),
+                .init(index: 2, text: "ni", startSeconds: 1.4, endSeconds: 1.9, confidence: 0.27),
             ]
         )
         let shakyDiag = KaraokeTimingReviewEngine.evaluateAlignment(result: shaky, durations: [40, 0, 50], wordGroups: [[0, 1], [2]])

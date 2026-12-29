@@ -1205,16 +1205,16 @@ struct ExportSheetView: View {
 
     private func karaokeMergeRow(_ karaoke: KaraokeMergeSnapshot) -> some View {
         let matchesMedia = karaoke.matches(mediaPath: context?.mediaPath ?? "")
-        let layout = karaoke.config.layout.title
-        let tag = karaoke.config.tagStyle.title
+        let config = karaoke.tracks.first?.renderConfig ?? karaoke.config
+        let detail = karaoke.tracks.count > 1 ? "\(karaoke.tracks.count) songs" : "\(config.layout.title) · \(config.tagStyle.title)"
         return VStack(alignment: .leading, spacing: Space.xs) {
             HStack(spacing: Space.xs) {
-                Toggle("Include Karaoke (S-057) · \(karaoke.lineCount) lines · \(layout) · \(tag)", isOn: $includeKaraoke)
+                Toggle("Include Karaoke (S-057) · \(karaoke.lineCount) lines · \(detail)", isOn: $includeKaraoke)
                     .toggleStyle(.checkbox)
                     .help("Merge the karaoke styles and \\k events from the Karaoke workspace into the exported .ass at \(exportWidth)×\(exportHeight)")
                 InfoPopoverButton(
                     title: "Include Karaoke",
-                    message: "Adds the Karaoke-Romaji, Karaoke-Japanese, Karaoke-Ruby and Karaoke-Translation styles and every karaoke event to the exported .ass. Positions are rendered at this export's PlayRes, and LayoutResX and LayoutResY stay equal to PlayRes so vertical columns and \\pos scale the same in every player."
+                    message: "Adds all timed songs to the exported .ass. Each song keeps its own Romaji, Japanese, ruby and translation styles. Positions are rendered at this export's PlayRes, and LayoutResX and LayoutResY stay equal to PlayRes so vertical columns and \\pos scale the same in every player."
                 )
                 Spacer()
             }

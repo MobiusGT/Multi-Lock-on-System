@@ -8,6 +8,7 @@ import Observation
 @MainActor
 @Observable
 final class KaraokeCueShelf {
+    var trackList = KaraokeTrackList()
     fileprivate(set) var blocks: [KaraokeCueBlock] = []
     /// The song that the lyrics came from.
     fileprivate(set) var imported: KaraokeCueBlock?
@@ -16,15 +17,6 @@ final class KaraokeCueShelf {
     @ObservationIgnored fileprivate var episode: UUID?
 
     var chosen: KaraokeCueBlock? { blocks.first { $0.id == chosenID } ?? blocks.first }
-}
-
-/// Everything that an import changes, for one `⌘Z` step.
-private struct KaraokeLyricSheet: Equatable {
-    var lyrics: String
-    var translation: String
-    var startMs: Int
-    var endMs: Int
-    var imported: KaraokeCueBlock?
 }
 
 /// The sound of one song, cut out of the episode, and a folder for its voice. The voice is separated from the music of these
@@ -164,20 +156,51 @@ extension AppModel {
     /// Match against the previous sheet before replacing a single word. A correction can be entirely
     /// different from its old spelling. Blank stanza separators and independent local edits survive.
     func synchronizeKaraokeCues() {
-        guard let old = karaokeCues.imported, karaokeCues.episode == karaokeJobUID else { return }
+        let shelf = karaokeCues
+        guard shelf.episode == karaokeJobUID, karaokeJobUID != nil else { return }
+        var list = shelf.trackList
+        var updated = false
+        for i in list.tracks.indices where i != list.activeIndex {
+            guard let links = list.tracks[i].cueLinks, !links.isEmpty else { continue }
+            let old = KaraokeCueBlock(links: links)
+            let live = refreshedKaraokeCueBlock(old)
+            guard old != live else { continue }
+            synchronizeLyrics(&list.tracks[i], old: old, live: live, active: false)
+            list.tracks[i].cueLinks = live.cueLinks
+            updated = true
+        }
+        if updated {
+            shelf.trackList = list
+            invalidateExportContext()
+            refreshKaraokeRender()
+        }
+        defer { if updated { persistKaraokeState() } }
+        guard let old = shelf.imported else { return }
         let live = refreshedKaraokeCueBlock(old)
         guard old != live else { return }
-        karaokeCues.imported = live
+        shelf.imported = live
+        var track = karaokeTrackSnapshot().active
+        synchronizeLyrics(&track, old: old, live: live, active: true)
+        updated = true
+        let suspended = isKaraokePersistenceSuspended
+        isKaraokePersistenceSuspended = true
+        karaokeLyricsText = track.rawLyrics
+        karaokeTranslationText = track.rawTranslation
+        if track.document != karaokeDocument { karaokeDocument = track.document }
+        isKaraokePersistenceSuspended = suspended
+    }
+
+    private func synchronizeLyrics(_ track: inout KaraokeSongTrack, old: KaraokeCueBlock, live: KaraokeCueBlock, active: Bool) {
         let changed = Set(old.rows.indices.filter {
             old.rows[$0].lyric != live.rows[$0].lyric || old.rows[$0].translation != live.rows[$0].translation
         })
         guard !changed.isEmpty else { return }
-        let inputs = Self.karaokeLyricInputs(lyrics: karaokeLyricsText, translations: karaokeTranslationText)
+        let inputs = Self.karaokeLyricInputs(lyrics: track.rawLyrics, translations: track.rawTranslation)
         let matches = KaraokeCueImport.matchRowIndices(lyrics: inputs.map(\.text), rows: old.rows.map(\.lyric))
-        var lyrics = karaokeLyricsText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        var lyrics = track.rawLyrics.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         let indices = lyrics.indices.filter { !lyrics[$0].trimmingCharacters(in: .whitespaces).isEmpty }
         var translations = inputs.map { $0.translation.isEmpty ? KaraokeCueBlock.noTranslation : $0.translation }
-        var document = karaokeDocument
+        var document = track.document
         var lyricChanged = false, translationChanged = false
         for (source, index) in matches where changed.contains(index) {
             let before = old.rows[index], after = live.rows[index]
@@ -195,23 +218,19 @@ extension AppModel {
             }) else { continue }
             if newLyric {
                 document?.lines[place].replaceLyric(after.lyric, splitsMorae: karaokePipeline.splitsMorae, timingLocked: timingLocked(after))
-                if let line = document?.lines[place] {
+                if active, let line = document?.lines[place] {
                     karaokeTimingReview.clearSuspectFlag(forKaraokeLine: line.index)
                     karaokeWarnings.removeAll { $0.hasPrefix("Line \(line.index + 1) (“") }
                 }
             }
             if newTranslation { document?.lines[place].translation = after.translation }
         }
-        if karaokeIsAligning, lyricChanged || translationChanged { cancelKaraokeAlignment() }
-        let suspended = isKaraokePersistenceSuspended
-        isKaraokePersistenceSuspended = true
-        if lyricChanged { karaokeLyricsText = lyrics.joined(separator: "\n") }
+        if active, karaokeIsAligning, lyricChanged || translationChanged { cancelKaraokeAlignment() }
+        if lyricChanged { track.rawLyrics = lyrics.joined(separator: "\n") }
         if translationChanged {
-            karaokeTranslationText = translations.allSatisfy { $0 == KaraokeCueBlock.noTranslation } ? "" : translations.joined(separator: "\n")
+            track.rawTranslation = translations.allSatisfy { $0 == KaraokeCueBlock.noTranslation } ? "" : translations.joined(separator: "\n")
         }
-        if document != karaokeDocument { karaokeDocument = document }
-        isKaraokePersistenceSuspended = suspended
-        persistKaraokeState()
+        if document != track.document { track.document = document }
     }
 
     /// Finds the songs of the episode on the Karaoke page.
@@ -251,30 +270,37 @@ extension AppModel {
         resetKaraokeCues(for: episode)
         let live = refreshedKaraokeCueBlock(block)
         guard live.rows.contains(where: { !$0.cues.isEmpty }) else { return }
-        let sheet = KaraokeLyricSheet(lyrics: live.lyrics, translation: live.translations, startMs: live.startMs, endMs: live.endMs, imported: live)
-        install(sheet, undoManager: undoManager)
+        var list = karaokeTrackSnapshot()
+        let kind: KaraokeSongTrackKind = live.section == .ed ? .ending : live.section == .op ? .opening : .insert
+        let ids = Set(live.rows.flatMap(\.cues))
+        let available = list.tracks.filter { $0.kind == kind && $0.rawLyrics.isEmpty && $0.document == nil }
+        if let match = list.tracks.first(where: {
+            $0.kind == kind && !ids.isDisjoint(with: $0.cueLinks?.flatMap(\.cues) ?? [])
+        }) {
+            list.selection = match.id
+        } else if let empty = available.first(where: { $0.id == list.selection }) ?? available.first {
+            list.selection = empty.id
+        } else if list.isDefault && list.active.rawLyrics.isEmpty && list.active.document == nil {
+            list.active.kind = kind
+            list.active.label = "\(kind.abbreviation) 1"
+        } else {
+            list.add(kind)
+        }
+        var track = list.active
+        if track.rawLyrics != live.lyrics {
+            track.document = nil
+            track.beatGrid = nil
+        }
+        track.rawLyrics = live.lyrics
+        track.rawTranslation = live.translations
+        track.songStartMs = live.startMs
+        track.songEndMs = live.endMs
+        track.cueLinks = live.cueLinks
+        list.active = track
+        installKaraokeTracks(list, action: "Import Karaoke Cues", undoManager: undoManager)
+        karaokeCues.imported = live
         karaokeErrorMessage = nil
         karaokeStatusMessage = "Imported \(live.rows.count) \(live.rows.count == 1 ? "line" : "lines") of \(live.title) from \(live.lane.title). Click Align & Synthesize to time them."
-    }
-
-    private func install(_ sheet: KaraokeLyricSheet, undoManager: UndoManager?) {
-        let before = KaraokeLyricSheet(
-            lyrics: karaokeLyricsText, translation: karaokeTranslationText, startMs: karaokeSongStartMs, endMs: karaokeSongEndMs, imported: karaokeCues.imported
-        )
-        guard sheet != before else { return }
-        let wasSuspended = isKaraokePersistenceSuspended, episode = karaokeJobUID
-        isKaraokePersistenceSuspended = true
-        (karaokeLyricsText, karaokeTranslationText) = (sheet.lyrics, sheet.translation)
-        setKaraokeSongSpan(startMs: sheet.startMs, endMs: sheet.endMs)
-        isKaraokePersistenceSuspended = wasSuspended
-        karaokeCues.imported = sheet.imported
-        persistKaraokeState()
-        undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
-            // The lyrics of another episode are on the page.
-            guard model.karaokeJobUID == episode else { return }
-            model.install(before, undoManager: undoManager)
-        }
-        undoManager?.setActionName("Import Karaoke Cues")
     }
 
     /// The lyrics for the worker. Those that came from a line of the episode have its current live cue times.
@@ -311,6 +337,12 @@ extension AppModel {
     /// so a different sheet must agree on either the lyric or the cue interval.
     func linkedKaraokeRows(for lines: [KaraokeLine]) -> [Int: KaraokeCueBlock.Row] {
         let (inputs, rows) = linkedKaraokeLyrics(refresh: false)
+        return linkedKaraokeRows(for: lines, inputs: inputs, rows: rows)
+    }
+
+    func linkedKaraokeRows(
+        for lines: [KaraokeLine], inputs: [WorkerKaraokeLyricInput], rows: [Int: KaraokeCueBlock.Row]
+    ) -> [Int: KaraokeCueBlock.Row] {
         var result: [Int: KaraokeCueBlock.Row] = [:]
         for line in lines {
             guard let row = rows[line.sourceIndex],

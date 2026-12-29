@@ -34,7 +34,8 @@ enum LayoutMetric {
     /// 19g: a preset of the karaoke library, at least. Two fit beside the video of its sheet.
     static let karaokeCardWidth: CGFloat = 168
     /// Room for transport, the section picker and the first gallery rows below the stage picture.
-    static let karaokeStageReserve: CGFloat = 440
+    static let karaokeStageReserve: CGFloat = 240
+    static let karaokeCompactStageHeight: CGFloat = 600
     /// Leave the first row's labels and bottom border above the Activity Bar at 880 × 560.
     static let karaokeStripHeight: CGFloat = 92
     /// Bounded card lists in popovers and sheets.

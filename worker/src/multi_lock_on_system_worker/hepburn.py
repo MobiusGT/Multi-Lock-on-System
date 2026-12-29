@@ -723,13 +723,19 @@ def segment_syllables(text: str) -> SegmentedLine:
         if isinstance(item, _Atom):
             if item.kind == "space":
                 emit(item.surface, "", 0, item.group, False)
-                pending_space = True
+                pending_space, suppress_space = True, False
             elif item.kind == "punct":
                 opening = item.surface[:1] in _OPENING
-                emit(item.surface, to_strict_ascii(item.surface), 0, item.group, opening or pending_space)
+                # Spaces are explicit atoms. A punctuation run stays attached, even when
+                # the dictionary splits it into separate tokens or treats a quote as opening.
+                previous = items[i - 1] if i else None
+                space = isinstance(previous, _Atom) and previous.kind == "space"
+                emit(item.surface, to_strict_ascii(item.surface), 0, item.group, space)
                 pending_space, suppress_space = not opening, opening
             elif item.kind == "latin":
-                emit(item.surface, to_strict_ascii(item.surface), _latin_morae(item.surface), item.group, True)
+                previous = items[i - 1] if i else None
+                space = not isinstance(previous, _Atom) or previous.kind not in ("punct", "latin")
+                emit(item.surface, to_strict_ascii(item.surface), _latin_morae(item.surface), item.group, space)
             else:
                 unread.append(item.surface)
                 emit(item.surface, "", 2 * len(item.surface), item.group, item.word_start or pending_space)

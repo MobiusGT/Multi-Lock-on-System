@@ -138,10 +138,15 @@ extension ProjectArchiveEngine {
         mutating func update(_ snapshot: inout ProjectArchiveStateSnapshot, project: UUID, preset: UUID?, session: UUID?) {
             let original = snapshot.job?.uid
             if var state = snapshot.karaokeState {
-                state.cueLinks = state.cueLinks?.map { link in
+                func remap(_ link: KaraokeCueLink) -> KaraokeCueLink {
                     var updated = link
                     updated.cues = link.cues.map { id($0) }
                     return updated
+                }
+                state.cueLinks = state.cueLinks?.map(remap)
+                if var tracks = state.tracks {
+                    for i in tracks.indices { tracks[i].cueLinks = tracks[i].cueLinks?.map(remap) }
+                    state.tracks = tracks
                 }
                 if var blocks = state.importedBlocks {
                     for i in blocks.indices { updateBlock(&blocks[i]) }

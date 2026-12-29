@@ -292,6 +292,9 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
     public var beatGrid: KaraokeBeatGrid?
     /// 20n-QA5 (S-161): persisted link between imported lyric rows and episode cues. Nil when lyrics were not imported from cues.
     public var cueLinks: [KaraokeCueLink]?
+    /// The top-level song mirrors the selection for older readers. Both fields are absent for a default OP.
+    public var tracks: [KaraokeSongTrack]?
+    public var activeTrackID: UUID?
 
     public init(
         rawLyrics: String,
@@ -303,7 +306,8 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
         document: KaraokeDocument? = nil,
         importedBlocks: [ImportedKaraokeBlock]? = nil,
         beatGrid: KaraokeBeatGrid? = nil,
-        cueLinks: [KaraokeCueLink]? = nil
+        cueLinks: [KaraokeCueLink]? = nil,
+        tracks: [KaraokeSongTrack]? = nil, activeTrackID: UUID? = nil
     ) {
         self.beatGrid = beatGrid
         self.rawLyrics = rawLyrics
@@ -315,6 +319,8 @@ public struct ZGMFXKaraokeState: Codable, Equatable, Sendable {
         self.document = document
         self.importedBlocks = importedBlocks
         self.cueLinks = cueLinks
+        self.tracks = tracks
+        self.activeTrackID = activeTrackID
     }
 }
 

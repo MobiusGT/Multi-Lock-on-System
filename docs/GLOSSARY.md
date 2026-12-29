@@ -61,6 +61,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Lyrics, Style, Lines | The three sections below the Karaoke stage. Enter words in **Lyrics**, choose effects and edit Song Blocks in **Style**, and adjust timing in **Lines** | Pages, Modes |
 | Design Preview | The loop beside the video that shows the selected line with its current effects and colors. It stays in sight as you scroll or change sections | Live Preview, Demo |
 | Customize This Preset | Opens **Customize** in **Style** with every setting of the chosen preset: colors, fill, guide, effects, transitions and scene. **Edit Effects** does it for a saved preset | Edit Preset, Fork |
+| Song Track | The opening, ending or insert song being edited. Each keeps its own lyrics, timing and style. Preview and export include all timed songs | Song Block, Lane |
+| Add Song | Create an **Opening**, **Ending** or **Insert Song**. Use **Song Track Actions** to rename, duplicate or delete the selected song | New Lane |
 | Import from OP/ED Karaoke Cues | Take the lyrics, translation and time of an opening or ending from the lines of the episode. The badge says whether they are **Japanese**, **Romaji** or **Primary Text**, the text of the subtitle | Pull Lyrics, Sync from Cues |
 | Write Timings to Cues | Give the lines that the lyrics came from their `\k` times, in one `⌘Z` step. Locked lines stay as they are | Export to Cues, Push Timing |
 | Karaoke Animation | How a line of karaoke comes in and goes out, and what each syllable does while it is sung. **Edit Animation…** tries it on the video of the line, and **Apply** changes the lines in one `⌘Z` step | Effects, FX, Template |

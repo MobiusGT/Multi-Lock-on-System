@@ -239,3 +239,18 @@ def test_known_names_help_where_no_dictionary_reads_kanji(monkeypatch: pytest.Mo
     _force_tier(monkeypatch, "kana")
     names = {"花": "Hana"}
     assert romanize_japanese("花が") == "" and romanize_japanese("花が", names=names) == "Hana ga"
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("OH MY GOD!!", "OH MY GOD!!"), ("What?!", "What?!"), ("Wait... now", "Wait... now"),
+    ('"Go!")', '"Go!")'), ("cho-dai", "cho-dai"), ("don't", "don't"), ("rock'n'roll", "rock'n'roll"),
+    ("it’s", "it's"), ("left—right", "left-right"), ("one - two", "one - two"), ("Hey! !", "Hey! !"),
+])
+def test_lyric_spacing(source: str, expected: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert segment_syllables(source).romaji == expected
+    _force_tier(monkeypatch, "kana")
+    assert segment_syllables(source).romaji == expected
+
+
+def test_kana_word_after_comma_keeps_hepburn_spacing(cutlet_tier: None) -> None:
+    assert segment_syllables("君は、今").romaji == "kimi wa, ima"

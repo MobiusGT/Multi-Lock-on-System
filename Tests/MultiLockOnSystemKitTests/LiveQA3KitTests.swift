@@ -185,7 +185,7 @@ struct LiveQA3KitTests {
 
         // Extreme drag clamps cleanly to [minVideoHeight, maxVideoHeight]
         #expect(solver.resizedHeight(moving: .height, by: -10_000, in: 1_200) == KaraokeStageSolver.minVideoHeight)
-        #expect(solver.resizedHeight(moving: .height, by: 10_000, in: 1_600) == KaraokeStageSolver.maxVideoHeight)
+        #expect(solver.resizedHeight(moving: .height, by: 10_000, in: 1_920) == KaraokeStageSolver.maxVideoHeight)
         #expect(KaraokeStageSolver.clampedVideoHeight(.nan) == KaraokeStageSolver.defaultVideoHeight)
 
         // Persistence round-trip via UserDefaults (never Models.swift)

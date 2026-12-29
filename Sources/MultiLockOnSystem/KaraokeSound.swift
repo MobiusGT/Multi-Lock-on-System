@@ -225,12 +225,12 @@ extension AppModel {
 
     /// The beats of the song on the page, in one `⌘Z` step.
     func setKaraokeBeats(_ grid: KaraokeBeatGrid?, name: String, undoManager: UndoManager?) {
-        let old = karaokeBeatGrid, video = karaokeVideoURL
+        let old = karaokeBeatGrid, video = karaokeVideoURL, track = karaokeCues.trackList.selection
         guard grid != old else { return }
         karaokeBeatGrid = grid
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             // The song of another video has beats of its own.
-            guard model.karaokeVideoURL == video else { return }
+            guard model.karaokeVideoURL == video, model.karaokeCues.trackList.selection == track else { return }
             model.setKaraokeBeats(old, name: name, undoManager: undoManager)
         }
         undoManager?.setActionName(name)

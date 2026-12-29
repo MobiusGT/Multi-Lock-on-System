@@ -93,6 +93,12 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
 
     let frames: [Frame]
     let frameMs: Int
+    var filmStartMs = 0
+
+    /// Samples are centered in each interval. Hold the edge frames outside the song, never wrap.
+    func playbackPlace(atMs ms: Int) -> Int {
+        min(max(0, frames.count - 1), max(0, ms - filmStartMs) / max(1, frameMs))
+    }
     /// 20n-QA2: the part of the picture that the loop of the Karaoke page looks at, from 0 to 1.
     var focus = CGRect(x: 0, y: 0, width: 1, height: 1)
     /// Width divided by height of the whole picture.
@@ -145,7 +151,7 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         if case .song(let loop) = scene {
             restingPlace = try await Self.restingPlace(of: loop, canvasSize: size)
         }
-        var film = Self(frames: frames, frameMs: frameMs, aspectRatio: shape.width / shape.height)
+        var film = Self(frames: frames, frameMs: frameMs, filmStartMs: startMs, aspectRatio: shape.width / shape.height)
         film.focus = film.focus(of: scene, resting: restingPlace)
         return film
     }

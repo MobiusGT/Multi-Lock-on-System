@@ -406,11 +406,11 @@ extension AppModel {
 
     /// Makes one undo step of what changed since `before`, so a slider that was dragged is one step too.
     func keepKaraokeAnimation(from before: KaraokeAnimationChoice, undoManager: UndoManager?) {
-        let video = karaokeVideoURL
+        let video = karaokeVideoURL, track = karaokeCues.trackList.selection
         guard before != karaokeAnimationChoice, let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { [weak undoManager] model in
             // The song of another video has a look of its own.
-            guard model.karaokeVideoURL == video else { return }
+            guard model.karaokeVideoURL == video, model.karaokeCues.trackList.selection == track else { return }
             let now = model.karaokeAnimationChoice
             model.karaokeAnimationChoice = before
             model.keepKaraokeAnimation(from: now, undoManager: undoManager)

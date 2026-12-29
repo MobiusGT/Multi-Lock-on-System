@@ -66,7 +66,7 @@ nonisolated struct ZGMFXLocalStore: Sendable {
     /// - Parameter isActive: 19d-3b: false for songs that were changed in Sub Review, so the Karaoke page still opens at its own job.
     func saveKaraokeState(_ state: ZGMFXKaraokeState?, jobUID: UUID, isActive: Bool = true) throws {
         let isEmpty = state.map {
-            $0.rawLyrics.isEmpty && $0.rawTranslation.isEmpty && $0.document == nil && $0.importedBlocks?.isEmpty != false
+            $0.tracks?.isEmpty != false && $0.rawLyrics.isEmpty && $0.rawTranslation.isEmpty && $0.document == nil && $0.importedBlocks?.isEmpty != false
         } ?? true
         try write(isEmpty ? nil : state, to: karaokeStateURL(jobUID: jobUID))
         if !isEmpty, isActive { try write(LastActivePointer(jobUID: jobUID), to: lastActiveKaraokeURL) }

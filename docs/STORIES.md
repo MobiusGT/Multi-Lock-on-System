@@ -2377,6 +2377,17 @@ I can compare a subtitle with burned-in text, type into a line with one click, a
 
 Status: done
 
+### S-192 Style each song and follow the video (`20t`)
+
+I can time and style each opening, ending and insert song separately, then watch and export them together.
+
+- **Song Track** keeps lyrics, translation, timing, beat grid, cue links and styling together. I can add, rename, duplicate and delete songs with one undo step. Importing OP or ED cues finds their song or creates one.
+- The Karaoke player, Sub Review, Theater QC and **Include Karaoke** share the same songs. Covered unstyled cues stay as ASS comments. A single rendered song keeps the original style names.
+- A Romaji-only lyric appears once. Joined words and punctuation keep their spacing. Accepted MMS lines below 30% get the low-confidence warning.
+- **Design Preview** follows playback, then returns to its own loop. Either divider can enlarge the video up to 760 pt when the window has room.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -64,7 +64,7 @@ struct KaraokePage: View {
             jobUID: model.karaokeJobUID,
             videoURL: model.karaokeVideoURL,
             lineIndex: selectedLine?.index,
-            songID: model.karaokeCues.imported?.id
+            songID: model.karaokeCues.trackList.selection.uuidString
         )
     }
 
@@ -115,7 +115,7 @@ struct KaraokePage: View {
 
             GeometryReader { area in
                 let available = area.size.height - LayoutMetric.karaokeStageReserve
-                let compact = available < KaraokeStageSolver.minVideoHeight
+                let compact = area.size.height < LayoutMetric.karaokeCompactStageHeight
                 // Keep the full preview strip and first tile row above the window bar even with a wrapped toolbar.
                 VStack(alignment: .leading, spacing: compact ? Space.xs : Space.sm) {
                     liveStage(compact: compact, limit: available, windowSize: area.size)
@@ -201,7 +201,7 @@ struct KaraokePage: View {
                     model.exportKaraokeASS()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
-                .disabled((model.karaokeDocument == nil && !hasSongs) || model.karaokeIsAligning)
+                .disabled((model.karaokeRenderTracks().isEmpty && !hasSongs) || model.karaokeIsAligning)
                 .help("Export the standalone karaoke .ass script (⌥⌘E)")
             }
         }
@@ -216,6 +216,7 @@ struct KaraokePage: View {
             .labelsHidden()
             .fixedSize()
             .help("Edit lyrics, style the song or time its lines")
+            KaraokeSongTrackBar()
             Spacer(minLength: 0)
             Toggle(isOn: $showsSubtitleOnVideo) {
                 Label("Subtitle on Video", systemImage: "captions.bubble")
@@ -300,6 +301,7 @@ struct KaraokePage: View {
             }
         }
         .id(section)
+        .id(model.karaokeCues.trackList.selection)
     }
 
     private func go(to target: KaraokeSoundShelf.Jump) {
@@ -381,12 +383,14 @@ struct KaraokePage: View {
                 .help("Use the \(chapter.kind.displayTitle) chapter (\(chapter.formattedRange)) as the song span")
             }
 
+            let trackID = model.karaokeCues.trackList.selection
             KaraokeTimestampField(
                 label: "Song Start",
                 milliseconds: model.karaokeSongStartMs,
                 focus: $focusedField,
                 field: .songStart
             ) { parsed in
+                guard model.karaokeCues.trackList.selection == trackID else { return }
                 model.setKaraokeSongSpan(startMs: parsed, endMs: max(model.karaokeSongEndMs, parsed + 1_000))
             }
             Text("→")
@@ -398,6 +402,7 @@ struct KaraokePage: View {
                 focus: $focusedField,
                 field: .songEnd
             ) { parsed in
+                guard model.karaokeCues.trackList.selection == trackID else { return }
                 model.setKaraokeSongSpan(startMs: model.karaokeSongStartMs, endMs: parsed)
             }
             Text(String(format: "%.1f s", Double(spanMs) / 1_000))
@@ -415,7 +420,7 @@ struct KaraokePage: View {
 
             InfoPopoverButton(
                 title: "Song Span",
-                message: "The song span limits alignment to one Opening or Ending. Detected OP and ED chapters appear as one-click presets. Edit Start and End as MM:SS.mmm or HH:MM:SS.mmm and press Return."
+                message: "The song span limits alignment to the selected song. Detected OP and ED chapters appear as one-click presets. Edit Start and End as MM:SS.mmm or HH:MM:SS.mmm and press Return."
             )
         }
     }
@@ -652,7 +657,7 @@ struct KaraokePage: View {
                 zoomResetID: stageZoomResetKey
             )
 
-            if !compact, model.karaokeDocument == nil, !hasSongs {
+            if !compact, model.karaokeRenderTracks().isEmpty, !hasSongs {
                 Text("Click Align & Synthesize to show the karaoke script on the video.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -782,6 +787,7 @@ struct KaraokePage: View {
 
                 excludedLines(document)
 
+                let trackID = model.karaokeCues.trackList.selection
                 let linkStates = model.karaokeLineLinkStates(for: document)
                 LazyVStack(alignment: .leading, spacing: Space.sm) {
                     ForEach(document.lines) { line in
@@ -805,14 +811,25 @@ struct KaraokePage: View {
                                 model.retryKaraokeLines([line.index], override: override, undoManager: undoManager)
                             },
                             onFitToVocals: { model.fitKaraokeLineToVocals(line.index, undoManager: undoManager) },
-                            onCommitTranslation: { model.updateKaraokeLineTranslation(line.index, text: $0, undoManager: undoManager) },
-                            onCommitStart: { model.updateKaraokeLineTiming(line.index, startMs: $0, undoManager: undoManager) },
-                            onCommitEnd: { model.updateKaraokeLineTiming(line.index, endMs: $0, undoManager: undoManager) },
+                            onCommitTranslation: { value in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
+                                model.updateKaraokeLineTranslation(line.index, text: value, undoManager: undoManager)
+                            },
+                            onCommitStart: { value in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
+                                model.updateKaraokeLineTiming(line.index, startMs: value, undoManager: undoManager)
+                            },
+                            onCommitEnd: { value in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
+                                model.updateKaraokeLineTiming(line.index, endMs: value, undoManager: undoManager)
+                            },
                             onNudge: { model.nudgeKaraokeLine(line.index, byMs: $0, undoManager: undoManager) },
                             onCommitRomaji: { syllable, text in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
                                 model.updateKaraokeSyllableRomaji(line.index, syllable: syllable, romaji: text, undoManager: undoManager)
                             },
                             onCommitDuration: { syllable, cs in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
                                 model.updateKaraokeSyllableDuration(line.index, syllable: syllable, durationCs: cs, undoManager: undoManager)
                             }
                         )
@@ -825,7 +842,7 @@ struct KaraokePage: View {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Label("No Karaoke Synthesized Yet", systemImage: SidebarItem.karaoke.symbol)
                         .font(.headline)
-                    Text("Paste the Japanese lyrics, choose the OP or ED song span, then click Align & Synthesize. Lines and syllables appear here for review and fine timing.")
+                    Text("Paste the lyrics, choose the song span, then click Align & Synthesize. Lines and syllables appear here for review and fine timing.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -28,7 +28,7 @@ public struct KaraokeStageSolver: Equatable, Sendable {
 
     public static let defaultVideoHeight: CGFloat = 288
     public static let minVideoHeight: CGFloat = 160
-    public static let maxVideoHeight: CGFloat = 540
+    public static let maxVideoHeight: CGFloat = 760
     public static let bottomDividerThickness: CGFloat = ClassicWorkspaceLayoutSolver.dividerThickness
     public static let videoHeightStorageKey = "karaoke.stage.videoHeight"
 

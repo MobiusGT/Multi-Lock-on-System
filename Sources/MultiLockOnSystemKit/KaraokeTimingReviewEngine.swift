@@ -274,9 +274,9 @@ public struct KaraokeTimingReviewFlag<ID: Hashable & Sendable>: Equatable, Ident
 
 /// Pure, deterministic line-level overlap detector, suspect-line classifier, and jump-queue helper.
 public enum KaraokeTimingReviewEngine: Sendable {
-    /// Accepted alignments (`>= 0.25` in `KaraokeAlignmentQualityPolicy`) below 50% mean confidence
+    /// Accepted alignments (`>= 0.25` in `KaraokeAlignmentQualityPolicy`) below 30% mean confidence
     /// are surfaced as line-level **Suspect** flags for quick human review without rejecting them.
-    public static let lowLineConfidenceThreshold: Double = 0.50
+    public static let lowLineConfidenceThreshold: Double = 0.30
     /// Thresholds for flagging a single low-confidence outlier word between strong neighbors
     /// (e.g. anime ateji like 運命/sadame) without noisy per-syllable heuristics.
     public static let outlierWordMaxConfidence: Double = 0.35

@@ -9,6 +9,7 @@ import SwiftUI
 struct KaraokeStageTools: View {
     @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
+    @State private var playbackLine: Int?
     let loop: KaraokeDesignLoop
     let compact: Bool
     @Binding var animationName: String
@@ -20,9 +21,9 @@ struct KaraokeStageTools: View {
     var body: some View {
         let choice = model.karaokeAnimationChoice, scene = scene(of: choice)
         VStack(alignment: .leading, spacing: Space.sm) {
-            KaraokeDesignLoopView(loop: loop, resetID: zoomResetID)
+            KaraokeDesignLoopView(loop: loop, playbackLine: $playbackLine, resetID: zoomResetID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .help("Your design over and over. Pinch or scroll to zoom, drag to pan")
+                .help("Follows the video while playing. Pinch or scroll to zoom, drag to pan")
             KaraokeQuickControls(choice: choice, name: $animationName, keep: keep, customize: customize)
             if !compact { KaraokeLineRibbon() }
         }
@@ -32,7 +33,8 @@ struct KaraokeStageTools: View {
 
     /// The line in view, or the word of the app until there is a song.
     private func scene(of choice: KaraokeAnimationChoice) -> KaraokeBackdropScene {
-        if let song = KaraokeSongLoop(document: model.karaokeDocument, selected: model.karaokeSelectedLineIndex, config: model.karaokeRenderInputConfig()) { return .song(song) }
+        let selected = model.karaokePreviewPlayer.isPlaying ? playbackLine ?? model.karaokeSelectedLineIndex : model.karaokeSelectedLineIndex
+        if let song = KaraokeSongLoop(document: model.karaokeDocument, selected: selected, config: model.karaokeRenderInputConfig()) { return .song(song) }
         let look = KaraokeAnimationPreset(name: "Stage", fill: choice.fill, animation: choice.animation)
         return .sample(KaraokePreviewSample(look, palette: model.karaokePageColors))
     }
