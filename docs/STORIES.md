@@ -2480,6 +2480,16 @@ I notice nothing. My episodes, presets, exports and shortcuts are what they were
 
 Status: done
 
+### S-201 Fine-timing refinement with Kugiri (`22i`)
+
+I can ask MMS 300M Karaoke to refine syllable starts and held note endings on my Mac.
+
+- **Refine Timing with Kugiri (Stage B)** is off by default. Qwen3 skips it. **Step 4 — Fine-Timing Refinement** offers the optional ~20 MB MLX model and its non-commercial license notice.
+- The worker reuses the hidden states of the MMS pass. Cue-linked lines keep their bounds. Each vocal lane keeps its own order, and a predicted release stays where Kugiri heard it.
+- The download, scanner and worker check the pinned file. Missing or unusable weights leave MMS timing and vocal separation intact and show a warning. Alignment runs offline.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

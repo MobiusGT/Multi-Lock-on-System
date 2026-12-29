@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Presence and integrity state of a cached local MLX/Whisper model checkpoint.
@@ -90,6 +91,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
     public var datasetNotice: String?
     /// Optional Hugging Face `allow_patterns` restricting snapshot downloads (e.g., SubRoformer Core ML package only).
     public var downloadAllowPatterns: [String]?
+    public var downloadRevision: String?
+    public var expectedFileSHA256: [String: String]?
 
     public static let wavLMRepoID = "microsoft/wavlm-base-plus-sv"
     public var isCoreMLPackage: Bool { runtimeTag?.localizedCaseInsensitiveContains("Core ML") == true }
@@ -179,7 +182,9 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         licenseTag: String? = nil,
         runtimeTag: String? = nil,
         datasetNotice: String? = nil,
-        downloadAllowPatterns: [String]? = nil
+        downloadAllowPatterns: [String]? = nil,
+        downloadRevision: String? = nil,
+        expectedFileSHA256: [String: String]? = nil
     ) {
         self.id = id
         self.repoID = repoID
@@ -197,6 +202,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         self.runtimeTag = runtimeTag
         self.datasetNotice = datasetNotice
         self.downloadAllowPatterns = downloadAllowPatterns
+        self.downloadRevision = downloadRevision
+        self.expectedFileSHA256 = expectedFileSHA256
     }
 
     public init(from decoder: Decoder) throws {
@@ -216,6 +223,8 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
         licenseTag = try c.decodeIfPresent(String.self, forKey: .licenseTag)
         runtimeTag = try c.decodeIfPresent(String.self, forKey: .runtimeTag)
         datasetNotice = try c.decodeIfPresent(String.self, forKey: .datasetNotice)
+        downloadRevision = try c.decodeIfPresent(String.self, forKey: .downloadRevision)
+        expectedFileSHA256 = try c.decodeIfPresent([String: String].self, forKey: .expectedFileSHA256)
         downloadAllowPatterns = try c.decodeIfPresent([String].self, forKey: .downloadAllowPatterns)
     }
 
@@ -360,7 +369,7 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .diarization
         ),
 
-        // v1.3.0 Karaoke Vocal Separation, De-Reverb & Forced Alignment Models (8 confirmed repos)
+        // Karaoke models in pipeline order
         LocalModelSpec(
             id: "subroformer-coreml",
             repoID: SubRoformerModelBundle.repositoryID,
@@ -469,6 +478,24 @@ public struct LocalModelSpec: Identifiable, Hashable, Codable, Sendable {
             requiredExtra: .audio,
             licenseTag: "Apache-2.0",
             runtimeTag: "MLX"
+        ),
+
+        LocalModelSpec(
+            id: "kugiri-mlx",
+            repoID: KaraokeRefinerModel.kugiri.rawValue,
+            displayName: "Kugiri Fine-Timing Refiner",
+            kind: .forcedAlignment,
+            approximateDownloadSize: "~20 MB Storage",
+            peakRAMGB: 0.4,
+            estimatedStorageGB: 0.02,
+            note: "Optional second stage for MMS-300M syllable starts and held note endings.",
+            requiredExtra: .audio,
+            licenseTag: "CC-BY-NC-SA-4.0",
+            runtimeTag: "MLX",
+            datasetNotice: "Kugiri weights are licensed for non-commercial use only (CC-BY-NC-SA-4.0).",
+            downloadAllowPatterns: [KaraokeRefinerModel.kugiri.checkpointFilename],
+            downloadRevision: KaraokeRefinerModel.kugiri.pinnedRevision,
+            expectedFileSHA256: [KaraokeRefinerModel.kugiri.checkpointFilename: KaraokeRefinerModel.kugiri.checkpointSHA256]
         ),
 
         // Vision OCR & JP->EN Local Models — Newest Families Only
@@ -785,8 +812,8 @@ public enum ModelCacheScanner: Sendable {
 
         var snapshot = dirURL
         if spec.usesHubCache {
-            guard let revision = try? String(contentsOf: dirURL.appending(path: "refs/main"), encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let revision = spec.downloadRevision ?? (try? String(contentsOf: dirURL.appending(path: "refs/main"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)),
                   revision.count == 40, revision.allSatisfy(\.isHexDigit) else {
                 return LocalModelStatus(spec: spec, directoryURL: dirURL, presence: .incomplete, sizeBytes: 0, fileCount: 0)
             }
@@ -843,7 +870,15 @@ public enum ModelCacheScanner: Sendable {
 
         let hasConfig: Bool
         let hasWeights: Bool
-        if spec.isCoreMLPackage {
+        if let hashes = spec.expectedFileSHA256, !hashes.isEmpty {
+            hasConfig = true // The joint checkpoint carries its configuration in the header.
+            hasWeights = hashes.allSatisfy { name, hash in
+                guard name.hasSuffix(".safetensors"), !name.contains("/"), files.contains(name.lowercased()) else { return false }
+                let file = snapshot.appending(path: name).resolvingSymlinksInPath()
+                guard file.path.hasPrefix(dirURL.resolvingSymlinksInPath().path + "/") else { return false }
+                return matchesSHA256(file, expected: hash)
+            }
+        } else if spec.isCoreMLPackage {
             let coreMLBundlePresent = SubRoformerModelBundle.locate(in: snapshot) != nil
             hasConfig = coreMLBundlePresent
             hasWeights = coreMLBundlePresent
@@ -877,6 +912,21 @@ public enum ModelCacheScanner: Sendable {
         )
         status.hasCTranslateWeights = files.contains("model.bin")
         return status
+    }
+
+    private static func matchesSHA256(_ file: URL, expected: String) -> Bool {
+        do {
+            let input = try FileHandle(forReadingFrom: file)
+            defer { try? input.close() }
+            var hash = SHA256()
+            while let data = try input.read(upToCount: 1 << 20), !data.isEmpty {
+                try Task.checkCancellation()
+                hash.update(data: data)
+            }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined() == expected.lowercased()
+        } catch {
+            return false
+        }
     }
 
     public static func formatByteCount(_ bytes: Int64) -> String {
@@ -971,36 +1021,21 @@ public enum ModelCacheScanner: Sendable {
         spec: LocalModelSpec,
         destinationDirectory: URL
     ) -> [String] {
-        if let patterns = spec.downloadAllowPatterns, !patterns.isEmpty,
-           let patternsData = try? JSONEncoder().encode(patterns),
-           let patternsJSON = String(data: patternsData, encoding: .utf8)
-        {
-            let code = """
-            import functools, json, sys
-            sys.path.insert(0, "src")
-            from huggingface_hub import snapshot_download
-            from multi_lock_on_system_worker.model_download import download_model
-            repo_id, dest, mode, raw_patterns = sys.argv[1:5]
-            patterns = json.loads(raw_patterns)
-            download_model(
-                repo_id,
-                dest,
-                uses_hub_cache=(mode == "hub"),
-                snapshot_download=functools.partial(snapshot_download, allow_patterns=patterns),
-            )
-            """
-            return [
-                "run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
-                spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory", patternsJSON,
-            ]
-        }
         let code = """
         import sys
         sys.path.insert(0, "src")
         from multi_lock_on_system_worker.model_download import cli
         sys.exit(cli())
         """
-        return ["run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
-                spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory"]
+        var arguments = ["run", "--no-sync", "--with", "huggingface-hub", "python", "-c", code,
+                         spec.repoID, destinationDirectory.path, spec.usesHubCache ? "hub" : "directory"]
+        if let revision = spec.downloadRevision { arguments += ["--revision", revision] }
+        if let patterns = spec.downloadAllowPatterns, !patterns.isEmpty {
+            arguments += ["--allow_patterns"] + patterns
+        }
+        for (name, digest) in (spec.expectedFileSHA256 ?? [:]).sorted(by: { $0.key < $1.key }) {
+            arguments += ["--expected_file_sha256", name, digest]
+        }
+        return arguments
     }
 }

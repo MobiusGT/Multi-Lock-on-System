@@ -65,6 +65,7 @@ public enum KaraokeModelStep: String, CaseIterable, Identifiable, Sendable {
     case vocalSeparation = "step1-vocal-separation"
     case dereverb = "step2-dereverb"
     case forcedAlignment = "step3-forced-alignment"
+    case timingRefinement = "step4-timing-refinement"
 
     public var id: String { rawValue }
 
@@ -72,6 +73,7 @@ public enum KaraokeModelStep: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .vocalSeparation: "Step 1 — Vocal Separation"
         case .dereverb: "Step 2 — De-Reverb / Stem Cleanup"
+        case .timingRefinement: "Step 4 — Fine-Timing Refinement"
         case .forcedAlignment: "Step 3 — Forced Alignment & Syllable Timing"
         }
     }
@@ -80,6 +82,7 @@ public enum KaraokeModelStep: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .vocalSeparation: "Separates vocals from backing instruments (optional; start with Raw Mix first)."
         case .dereverb: "Removes hall echo and reverb tails from an isolated vocal stem."
+        case .timingRefinement: "Refines MMS-300M syllable starts and held note endings."
         case .forcedAlignment: "Aligns lyrics to sung audio for true per-syllable timings."
         }
     }
@@ -91,7 +94,7 @@ public enum KaraokeModelStep: String, CaseIterable, Identifiable, Sendable {
     public static func classify(_ spec: LocalModelSpec) -> KaraokeModelStep? {
         switch spec.kind {
         case .forcedAlignment:
-            return .forcedAlignment
+            return spec.repoID == KaraokeRefinerModel.kugiri.rawValue ? .timingRefinement : .forcedAlignment
         case .vocalSeparation:
             let lowerRepo = spec.repoID.lowercased()
             let lowerID = spec.id.lowercased()

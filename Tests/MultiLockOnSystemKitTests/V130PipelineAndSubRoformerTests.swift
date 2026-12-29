@@ -438,10 +438,10 @@ struct CaptureQueuePipelineEngineTests {
 
 @Suite("19p Dependencies v1.3.0 Catalog, Vocal Shootout & Engine Shootout 3-State Verdict")
 struct V130CatalogAndShootoutTests {
-    @Test("All 8 v1.3.0 vocal/alignment models are cataloged with licenses, SubRoformer MUSDB18-HQ notice, and scanner verification")
-    func dependenciesEightModelCatalogAndScanner() throws {
+    @Test("All 9 karaoke models are cataloged with licenses, SubRoformer MUSDB18-HQ notice, and scanner verification")
+    func dependenciesKaraokeModelCatalogAndScanner() throws {
         let v130Models = LocalModelSpec.vocalAndAlignmentCatalog
-        #expect(v130Models.count == 8)
+        #expect(v130Models.count == 9)
         let repoIDs = Set(v130Models.map(\.repoID))
         #expect(repoIDs == [
             "mlx-community/mel-roformer-kim-vocal-2-mlx",
@@ -452,6 +452,7 @@ struct V130CatalogAndShootoutTests {
             "mobiusNT/mms-300m-ForcedAligner-karaoke-ja-Latn-MLX-fp32",
             "mlx-community/Qwen3-ForcedAligner-0.6B-bf16",
             "archimickey/SubRoformer",
+            "boonyakorn-tan/kugiri",
         ])
 
         let sub = try #require(v130Models.first { $0.repoID == "archimickey/SubRoformer" })

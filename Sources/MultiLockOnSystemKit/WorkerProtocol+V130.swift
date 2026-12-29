@@ -141,6 +141,7 @@ public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
     public var songEndMs: Int?
     /// 22d (S-196): Looks in the sound for the end of the last note of each line. Nil is not written, so the request stays as it was.
     public var detectHeldNotes: Bool?
+    public var kugiriRefinerModel: String?
     /// 22d (S-196): After the raw mix, aligns only weak lines again on their voice alone, which this MLX separator takes out.
     public var retryWeakLinesOnVocals: Bool?
     public var retryVocalIsolationModel: String?
@@ -221,6 +222,7 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
     public var warnings: [String]?
     /// `"raw"` or `"dry"`, returned by `19o` when aligning raw mix or isolated dry vocals.
     public var selectedSource: String?
+    public var refinedByKugiri: Bool?
     public var rawConfidence: Double?
     public var dryConfidence: Double?
     public var dryStemPath: String?
@@ -240,9 +242,11 @@ public struct WorkerAlignKaraokeSyllablesResult: Codable, Equatable, Sendable {
         dryConfidence: Double? = nil,
         dryStemPath: String? = nil,
         startMs: Int? = nil,
-        endMs: Int? = nil
+        endMs: Int? = nil,
+        refinedByKugiri: Bool? = nil
     ) {
         (self.model, self.syllables, self.warnings) = (model, syllables, warnings)
+        self.refinedByKugiri = refinedByKugiri
         self.selectedSource = selectedSource
         self.rawConfidence = rawConfidence
         self.dryConfidence = dryConfidence

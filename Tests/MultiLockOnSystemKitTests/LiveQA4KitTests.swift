@@ -209,7 +209,7 @@ struct LiveQA4KitTests {
         #expect(allVerified.isReady && allVerified.missingItems.isEmpty && allVerified.blockingErrorDescription == nil)
     }
 
-    @Test("Dependencies Karaoke Models group cleanly into ordered pipeline-step subcategories (Steps 1, 2, 3)")
+    @Test("Dependencies Karaoke Models group cleanly into ordered pipeline-step subcategories (Steps 1, 2, 3, 4)")
     func karaokeModelStepSubcategories() throws {
         let statuses = LocalModelSpec.catalog.map { spec in
             LocalModelStatus(
@@ -224,12 +224,13 @@ struct LiveQA4KitTests {
         let karaokeGroup = try #require(sections.groups.first { $0.role == .karaokeAndVocalAudio })
         let subgroups = karaokeGroup.karaokeSubgroups
 
-        #expect(subgroups.map(\.step) == [.vocalSeparation, .dereverb, .forcedAlignment])
+        #expect(subgroups.map(\.step) == [.vocalSeparation, .dereverb, .forcedAlignment, .timingRefinement])
         #expect(subgroups[0].step.title == "Step 1 — Vocal Separation")
         #expect(subgroups[1].step.title == "Step 2 — De-Reverb / Stem Cleanup")
         #expect(subgroups[2].step.title == "Step 3 — Forced Alignment & Syllable Timing")
 
-        // Every single Karaoke model appears in exactly one step subgroup (5 + 1 + 2 = 8 models)
+        // Every single Karaoke model appears in exactly one step subgroup (5 + 1 + 2 + 1 = 9 models)
+        #expect(subgroups[3].models.count == 1)
         #expect(subgroups[0].models.count == 5)
         #expect(subgroups[1].models.count == 1)
         #expect(subgroups[2].models.count == 2)

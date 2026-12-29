@@ -6,7 +6,9 @@ This module must import without optional extras: the app runs it with only `hugg
 
 from __future__ import annotations
 
+import argparse
 from contextlib import redirect_stdout
+import hashlib
 import io
 from pathlib import Path
 import sys
@@ -143,6 +145,9 @@ def download_model(
     destination: str,
     *,
     uses_hub_cache: bool,
+    revision: str | None = None,
+    allow_patterns: list[str] | None = None,
+    expected_file_sha256: dict[str, str] | None = None,
     stream: TextIO | None = None,
     snapshot_download: Callable[..., Any] | None = None,
     min_interval: float = MIN_INTERVAL_SECONDS,
@@ -156,19 +161,46 @@ def download_model(
     target: dict[str, Any] = (
         {"cache_dir": str(Path(destination).parent)} if uses_hub_cache else {"local_dir": destination}
     )
+    if revision:
+        target["revision"] = revision
+    if allow_patterns:
+        target["allow_patterns"] = allow_patterns
     with redirect_stdout(sys.stderr):  # Library prints must not break the event stream.
         try:
             files = snapshot_download(repo_id=repo_id, dry_run=True, tqdm_class=progress_class(None), **target)
             reporter.plan(list(files))
         except Exception as exc:  # noqa: BLE001 - sizes are optional, and the real download reports real errors
             print(f"Could not read model sizes first: {exc}", file=sys.stderr, flush=True)
-        snapshot_download(repo_id=repo_id, tqdm_class=progress_class(reporter), **target)
+        snapshot = snapshot_download(repo_id=repo_id, tqdm_class=progress_class(reporter), **target)
+    for name, expected in (expected_file_sha256 or {}).items():
+        if Path(name).name != name or not name.endswith(".safetensors"):
+            raise ValueError("Invalid checkpoint filename.")
+        file = Path(snapshot if uses_hub_cache else destination) / name
+        resolved = file.resolve(strict=True)
+        if not resolved.is_relative_to(Path(destination).resolve()) or not resolved.is_file():
+            raise ValueError("Checkpoint outside download folder.")
+        with resolved.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected.lower():
+            file.unlink()
+            if uses_hub_cache and resolved.parent == Path(destination).resolve() / "blobs":
+                resolved.unlink(missing_ok=True)
+            raise ValueError("Checkpoint SHA-256 mismatch. Download again.")
     reporter.finish()
 
 
 def cli(argv: list[str] | None = None) -> int:
-    repo_id, destination, mode = sys.argv[1:4] if argv is None else argv
-    print(f"Downloading {repo_id} into {destination}...", file=sys.stderr, flush=True)
-    download_model(repo_id, destination, uses_hub_cache=mode == "hub")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("repo_id")
+    parser.add_argument("destination")
+    parser.add_argument("mode", choices=("directory", "hub"))
+    parser.add_argument("--revision")
+    parser.add_argument("--allow_patterns", nargs="+")
+    parser.add_argument("--expected_file_sha256", nargs=2, action="append")
+    args = parser.parse_args(argv)
+    print(f"Downloading {args.repo_id} into {args.destination}...", file=sys.stderr, flush=True)
+    download_model(args.repo_id, args.destination, uses_hub_cache=args.mode == "hub",
+                   revision=args.revision, allow_patterns=args.allow_patterns,
+                   expected_file_sha256=dict(args.expected_file_sha256 or []))
     print("Download complete.", file=sys.stderr, flush=True)
     return 0

@@ -165,9 +165,10 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
         for bool_key in ("splitMorae", "compareRawAndDry", "wholeSong", "detectHeldNotes", "retryWeakLinesOnVocals"):
             if payload.get(bool_key) is not None and not isinstance(payload[bool_key], bool):
                 raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{bool_key} must be a boolean.")
-        retry_model = payload.get("retryVocalIsolationModel")
-        if retry_model is not None and (not isinstance(retry_model, str) or not retry_model.strip()):
-            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables.retryVocalIsolationModel must be a non-empty string.")
+        for model_key in ("retryVocalIsolationModel", "kugiriRefinerModel"):
+            model = payload.get(model_key)
+            if model is not None and (not isinstance(model, str) or not model.strip()):
+                raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{model_key} must be a non-empty string.")
         whole_song = bool(payload.get("wholeSong", False))
         for ms_key in ("songStartMs", "songEndMs"):
             val = payload.get(ms_key)

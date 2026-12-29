@@ -79,7 +79,7 @@ nonisolated struct SyllableBatch: Sendable {
                 throw KaraokeSyllableAlignmentError.weakAlignment(reason)
             }
             // 22e: an end that the aligner heard is not filled up to the end of the cue.
-            let durations = detectHeldNotes ? timing.durations : KaraokeSyllableTiming.holdingLastNote(
+            let durations = detectHeldNotes || result.refinedByKugiri == true ? timing.durations : KaraokeSyllableTiming.holdingLastNote(
                 timing.durations, leadCs: timing.leadCs, lastEndSeconds: result.syllables.last?.endSeconds ?? 0,
                 startMs: evalStartMs, endMs: evalEndMs, hasCue: request.hasCue
             )
@@ -694,6 +694,10 @@ extension AppModel {
                 reportFailure(blocking)
                 return
             }
+            if let warning = readiness.refinerFallbackWarning {
+                preRunWarnings.append(warning)
+                effectivePipeline.refineWithKugiri = false
+            }
             if retryOverride.isolatesVocals != true, let warning = readiness.rawMixFallbackWarning {
                 preRunWarnings.append(warning)
                 effectivePipeline = readiness.effectivePipeline(from: effectivePipeline)
@@ -704,6 +708,12 @@ extension AppModel {
             return
         }
         launch.clearEndpointCredentials()
+        if effectivePipeline.usesKugiri {
+            let pin = KaraokeRefinerModel.kugiri
+            launch.environmentOverrides["KUGIRI_REVISION"] = pin.pinnedRevision
+            launch.environmentOverrides["KUGIRI_FILENAME"] = pin.checkpointFilename
+            launch.environmentOverrides["KUGIRI_SHA256"] = pin.checkpointSHA256
+        }
         let run = activity("Timing Syllables", page: reportToKaraokePage ? .karaoke : .sttCompare, jobUID: episode) { [weak self] in
             self?.subReviewTools.stop()
         }

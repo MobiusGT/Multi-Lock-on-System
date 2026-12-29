@@ -11,7 +11,7 @@
 | Sub Review page | `STTCompareView` (`STTComparePage`, toolbar, **Display**, `LineChangeFollower`), `EpisodeLines` (the lines of the page, read again only when some come or go; `LoadedLineCount`), `STTCompareRows` (`STTCompareList`, `LineActions`, row bodies), `AppModel+STTCompare` (rows, line edits, tags, order), `AppModel+SubtitleImport` (S-176 Sub Review subtitle import, `SubReviewSubtitleImportState`, `SubtitleImportPromptSheet`, video-optional episodes, atomic Replace Lines, Stage 1/2 overwrite guards), `ReviewContextRailView`, `HonorificsSourceBadge`, `SeasonMemorySuggestionCard` |
 | Sub Review: Classic | `STTCompareClassic` (`ClassicPanes`, `ClassicRow`), `ClassicRowFace` (number, times and text of a row in one picture), `ClassicInlineEdit` (typing in a row, stored at a pause) |
 | Sub Review: video | `STTCompareGallery` (`LineVideoView`, `LineVideoOwner`, filmstrip), `AppModel+STTGallery` (the shared line player), `LineSubtitles` (live `.ass` over the video, **Subtitle on Video**), `CueStageView` (`CueStageText`), `CueFrameSheet` (**Frame & Subtitle**), `CueStillLoader` (filmstrip pictures), `AppModel+FrameTiming` |
-| Sub Review: tools | `SubReviewTools` (state, **Show Speech on Signs**, menu mirror, scene cuts, snap, shift, split), `SubReviewToolControls` (buttons, menus, sheets, `LineSoundPanels`), `AppModel+SyllableTiming` ⚠ (**Auto-Time Syllables**, partial runs, `expandBoundsAndRetryKaraokeLine`, karaoke styles) |
+| Sub Review: tools | `SubReviewTools` (state, **Show Speech on Signs**, menu mirror, scene cuts, snap, shift, split), `SubReviewToolControls` (buttons, menus, sheets, `LineSoundPanels`), `AppModel+SyllableTiming` ⚠ (**Auto-Time Syllables**, `SyllableBatch.record` preserves Kugiri endings, partial runs, `expandBoundsAndRetryKaraokeLine`, karaoke styles) |
 | Line edits and undo | `AppModel+CueEditing` (`PendingCueEdit`, `flushPendingCueEdits`), `CueEditHistory` (`CueBatchState`, `changeCues`), `AppModel+CombineLines`, `AppModel+Review` ⚠, `AppModel+Spelling`, `AppModel+OCRText` (`checkOCRText`, `SystemWordChecker`: doubtful OCR text), `AppModel+ClearContents` |
 | Flagged Review | `FlaggedReviewView` ⚠ (`FlaggedReviewChanges`, `FlaggedReviewDetail`, `FlaggedOCRPicker`), `FlaggedNameSuggestions` (**Replace with “…”**, **Replace All**, **Add to Show Glossary**), `AppModel+ShowNoise`, `ShowNoiseViews`, `OnionSkinVerifyOverlay` |
 | Sub Compare | `SubCompareView` ⚠, `SubCompareRows` (`SubCompareList`, `SubCompareLine`: the cards in a `ReusedRowList`), `AppModel+SubCompare` ⚠, `ConflictJudgeRunner` |
@@ -34,7 +34,7 @@
 | Text tools | `FindReplaceSheetView`, `SmartRewrapSheetView`, `SpreadsheetRoundTripSheetView`, `AppModel+SpreadsheetRoundTrip` |
 | Projects | `ProjectArchiveSheetView`, `AppModel+ProjectArchive` (`.stts`), `ZGMFXSyncSheetView`, `AppModel+ZGMFX`, `EpisodeCheckpointsSheetView`, `AppModel+Checkpoints` (cues, ASS typography, Song Blocks) |
 | Engines and worker | `EngineManager`, `DependencyManager`, `ModelCacheManager`, `WorkerSyncService`, `EngineShootoutSheetView` (3-state verdict), `VocalShootoutController`, `VocalSeparationShootoutSheetView` (30s benchmark + A/B audition), `Benchmark` |
-| Settings | `SettingsView`; `UI/`: `EnginesSettings` ⚠, `DependenciesSettings` ⚠, `AppearanceSettings`, `RemoteServersSettingsSection`, `WiredLimitSettings`, `KaraokePipelineCard` |
+| Settings | `SettingsView`; `UI/`: `EnginesSettings` ⚠, `DependenciesSettings` ⚠, `AppearanceSettings`, `RemoteServersSettingsSection`, `WiredLimitSettings`, `KaraokePipelineCard` (**Refine Timing with Kugiri (Stage B)**) |
 | Checks in the app | `SelfTest` ⚠, `SeedData`, `Snapshot` ⚠; `Snapshot+` `ModelsAndPresets`, `Series`, `STTClassic`, `STTEditing`, `STTFrames`, `STTScroll` (Sub Review, Karaoke and all nine workspaces with Activity Bar updates), `STTStage` |
 
 ## Design: `UI/` and `DesignKit/`
@@ -49,6 +49,8 @@
 | Audio and pictures | `AudioWaveformStripView` ⚠ (`CueWaveformPanel`), `CueSpectrogramPanel` (`SpectrogramPicture`, `SceneCutTicks`), `SyllableDividers` (`SyllableOverlay`, `SyllableDrag`, `setSyllables`), `AudioWaveformDetailViews`, `MagneticTimelineView`, `CachedCropImage` |
 
 ## Tests: `Tests/MultiLockOnSystemTests/`
+
+`Milestone22iAppTests` checks Kugiri endings, the Settings switch, its help, undo and Qwen3 availability.
 
 `Milestone22hAppTests` covers the schema version on stores without one, the three transient controllers behind the old names of `AppModel`, `ExportSession` without its sheet, and the chapter rows in it.
 `Milestone22gAppTests` covers Custom Studio search, recipe edits, undo, locked lines, JSON sharing and live starter previews.

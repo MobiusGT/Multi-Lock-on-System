@@ -12,6 +12,7 @@ from bisect import bisect_right
 from contextlib import nullcontext
 import difflib
 import math
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -1186,6 +1187,22 @@ def load_qwen3_aligner_model(model_spec: str) -> Any:
     return model
 
 
+@dataclass
+class _MMSCut:
+    """Stage B input, kept with the exact Stage A pass that won source and padding selection."""
+    mix: PreparedPCM | Path
+    origin_ms: int
+    stop_ms: int
+    pca: dict[str, np.ndarray]
+    logp: np.ndarray | None = None
+    ssl: np.ndarray | None = None
+    hold_audio: np.ndarray | None = None
+
+    def encode(self, aligner, audio, reclaim_fn):
+        self.logp, self.ssl = _run_mms_encoder_log_probs(aligner, audio, reclaim_fn=reclaim_fn, ssl_pca=self.pca)
+        return self.logp
+
+
 def align_slice_with_mms(
     model: Any,
     audio_16k: np.ndarray,
@@ -1198,32 +1215,11 @@ def align_slice_with_mms(
     line_start_seconds: float,
     line_end_seconds: float,
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
+    cut: _MMSCut | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Runs one `mms-300m` forward pass + CTC Viterbi alignment on a 16 kHz mono audio slice."""
-    x = np.asarray(audio_16k, dtype=np.float32)
-    x_norm = (x - float(np.mean(x))) / (float(np.std(x)) + 1e-7)
-
-    mx_mod: Any = None
-    try:
-        import mlx.core as mx  # type: ignore[import-not-found]
-
-        if callable(getattr(mx, "array", None)):
-            mx_mod = mx
-    except Exception:
-        mx_mod = None
-
-    batch_in = logits = None
-    try:
-        batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
-        logits = model(batch_in)
-        logits_np = mlx_to_numpy_float32(logits)
-    finally:
-        del batch_in, logits
-        reclaim_fn()
-
-    if logits_np.ndim == 3:
-        logits_np = logits_np[0]
-    log_probs = _log_softmax_np(logits_np.astype(np.float64))
+    log_probs = (cut.encode(model, audio_16k, reclaim_fn) if cut is not None
+                 else _mms_window_log_probs(model, audio_16k, reclaim_fn))
     token_lists = [syllable_to_mms_tokens(syl, vocab, split_morae=split_morae) for syl in syllables]
     return ctc_forced_align_syllables(
         log_probs,
@@ -1610,15 +1606,54 @@ def _whole_song_span_ms(payload: dict[str, Any], total_ms: int) -> tuple[int, in
     return start_ms, end_ms
 
 
+def _local_refiner_paths(spec, repo, revision, filename):
+    """Check the final file too. A hub symlink may point into blobs, never outside a trusted root."""
+    roots = [Path(value) for key in ("MLOS_MODELS_DIR", "HF_HUB_CACHE", "HF_HOME")
+             if (value := os.environ.get(key, "").strip())]
+    roots.extend(trusted_roots())
+    if spec == repo:
+        slug = repo.replace("/", "--")
+        candidates = []
+        for root in roots:
+            candidates.append(root / slug / filename)
+            for cache in (root, root / "hub"):
+                candidates.append(cache / f"models--{slug}" / "snapshots" / revision / filename)
+    else:
+        path = Path(spec)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("Invalid refiner location")
+        candidates = [path if path.suffix == ".safetensors" else path / filename]
+    for path in candidates:
+        resolved = path.resolve()
+        if not any(resolved.is_relative_to(root.resolve()) for root in roots):
+            raise ValueError("Untrusted checkpoint")
+        if resolved.is_file():
+            yield resolved
+
+
+def _project_ssl(states, pca):
+    from .kugiri_refiner import SSL_LAYERS
+
+    parts = []
+    for layer in SSL_LAYERS:
+        h = mlx_to_numpy_float32(states[layer][0])
+        parts.append((h - pca[f"mean_{layer}"]) @ pca[f"proj_{layer}"])
+    values = np.concatenate(parts, axis=1)
+    if not np.isfinite(values).all():
+        raise ValueError("Invalid hidden states")
+    return np.clip(np.rint(values * 25 + 128), 0, 255).astype(np.uint8)
+
+
 def _run_mms_encoder_log_probs(
     aligner: Any,
     audio_16k: np.ndarray,
     *,
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
-) -> np.ndarray:
+    ssl_pca: dict | None = None,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray | None]:
     """Keep one global CTC frame grid even when the encoder needs several windows."""
     if len(audio_16k) <= MMS_SINGLE_PASS_SAMPLES:
-        return _mms_window_log_probs(aligner, audio_16k, reclaim_fn)
+        return _mms_window_log_probs(aligner, audio_16k, reclaim_fn, ssl_pca)
 
     # The CNN needs 400 samples for a frame, but advances only 320. Partition by
     # frame starts, not by the number a bare 60-second slice would produce.
@@ -1626,21 +1661,30 @@ def _run_mms_encoder_log_probs(
     core = 60 * MMS_SAMPLE_RATE // stride
     context = 10 * MMS_SAMPLE_RATE // stride
     total = feat_extract_output_length(len(audio_16k))
-    pieces = []
+    pieces, projected = [], []
     for first in range(0, total, core):
         stop = min(first + core, total)
         left = max(0, first - context)
         window = audio_16k[left * stride : (stop + context) * stride]
-        probs = _mms_window_log_probs(aligner, window, reclaim_fn)
+        result = _mms_window_log_probs(aligner, window, reclaim_fn, ssl_pca)
+        if ssl_pca is None:
+            probs = result
+        else:
+            probs, ssl = result
+            if ssl is not None:
+                projected.append(ssl[first - left:stop - left])
         if len(probs) < stop - left:
             raise KaraokeError("MMS-300M returned too few frames for a song window.")
         pieces.append(probs[first - left : stop - left])
-    return np.concatenate(pieces, axis=0)
+    logp = np.concatenate(pieces, axis=0)
+    if ssl_pca is None:
+        return logp
+    return logp, np.concatenate(projected) if len(projected) == len(pieces) else None
 
 
 def _mms_window_log_probs(
-    aligner: Any, audio_16k: np.ndarray, reclaim_fn: Callable[[], None]
-) -> np.ndarray:
+    aligner: Any, audio_16k: np.ndarray, reclaim_fn: Callable[[], None], ssl_pca: dict | None = None,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray | None]:
     """Runs one MMS forward pass on 16 kHz mono audio, converts to NumPy float64 log-probs, and frees MLX buffers."""
     x = np.asarray(audio_16k, dtype=np.float32)
     x_norm = (x - float(np.mean(x))) / (float(np.std(x)) + 1e-7)
@@ -1654,18 +1698,33 @@ def _mms_window_log_probs(
     except Exception:
         mx_mod = None
 
-    batch_in = logits = None
+    batch_in = logits = outputs = ssl = None
     try:
         batch_in = mx_mod.array(x_norm[None, :]) if mx_mod is not None else x_norm[None, :]
-        logits = aligner(batch_in)
+        if ssl_pca and hasattr(aligner, "wav2vec2") and hasattr(aligner, "lm_head"):
+            try:
+                outputs = aligner.wav2vec2(batch_in, output_hidden_states=True, return_dict=True)
+            except Exception:
+                outputs = None  # A backend without hidden-state support still has its normal CTC interface.
+        logits = aligner.lm_head(outputs.last_hidden_state) if outputs is not None else aligner(batch_in)
         logits_np = mlx_to_numpy_float32(logits)
+        if ssl_pca == {}:
+            ssl = np.empty((logits_np.shape[-2], 0), dtype=np.uint8)
+        elif outputs is not None:
+            try:
+                ssl = _project_ssl(outputs.hidden_states, ssl_pca)
+                if len(ssl) != logits_np.shape[-2]:
+                    ssl = None
+            except Exception:
+                ssl = None  # Projection failure must never invalidate usable CTC logits.
     finally:
-        del batch_in, logits
+        del batch_in, logits, outputs
         reclaim_fn()
 
     if logits_np.ndim == 3:
         logits_np = logits_np[0]
-    return _log_softmax_np(logits_np.astype(np.float64))
+    logp = _log_softmax_np(logits_np.astype(np.float64))
+    return logp if ssl_pca is None else (logp, ssl)
 
 
 def _fit_song_line(
@@ -1715,6 +1774,89 @@ def _fit_song_line(
     return start_cs, end_cs, spans
 
 
+class _KugiriStage:
+    """One checkpoint per job. A failed prediction commits no changes to the lane or cue."""
+
+    def __init__(self, spec, reclaim_fn):
+        self.reclaim_fn = reclaim_fn
+        self.pca = self.models = None
+        self.warning = "Kugiri could not refine timing. Kept MMS-300M timings."
+        try:
+            from . import kugiri_refiner as kg
+
+            pin = {key: os.environ.get("KUGIRI_" + key.upper(), value) for key, value in kg.DEFAULT_PIN.items()}
+            path = kg.resolve_local_kugiri_checkpoint(spec, pin)
+            self.models, self.pca, self.infer = kg.load_kugiri_checkpoint(path)
+        except FileNotFoundError:
+            self.warning = "Kugiri is missing. Kept MMS-300M timings."
+        except Exception:
+            self.warning = "Kugiri could not be verified or loaded. Kept MMS-300M timings."
+
+    def apply(self, lines, features, bounds, *, cue=False):
+        found = [line for line in lines if line.get("syllables") and not line.get("error")]
+        if not found:
+            return False
+        try:
+            updates = self._predict(found, features, bounds, cue)
+        except Exception:
+            for line in found:
+                line["warnings"] = [*line.get("warnings", [])[:MAX_WARNINGS - 1], self.warning]
+            return False
+        for line, update in zip(found, updates):
+            line.update(update)
+        return True
+
+    def _predict(self, lines, cut: _MMSCut | None, bounds, cue):
+        if self.models is None or cut is None:
+            raise ValueError("No features")
+        from . import kugiri_refiner as kg
+
+        mix, origin, stop = cut.mix, cut.origin_ms, cut.stop_ms
+        if cut.ssl is None:
+            raise ValueError("No hidden states")
+        if isinstance(mix, Path):
+            mix = prepare_pcm(mix, start_ms=origin, end_ms=stop, allowed_roots=trusted_roots())
+        wav = mix.stereo(kg.SR, origin, stop).mean(axis=0, dtype=np.float32)
+        song = kg.make_song(wav, cut.logp, cut.ssl, lines, origin)
+        starts, ends, bad = kg.predict_as_set(self.models, song, self.infer, self.reclaim_fn)
+        if not np.isfinite([starts, ends, bad]).all() or len(starts) != len(song["line"]):
+            raise ValueError("Invalid timing")
+        updates = []
+        unit = 0
+        cursor = bounds[0]
+        for i, line in enumerate(lines):
+            low = max(cursor, lines[i - 1]["endMs"]) if i else cursor
+            high = lines[i + 1]["startMs"] if i + 1 < len(lines) else bounds[1]
+            spans = []
+            cursor = low
+            for span in line["syllables"]:
+                start = min(high, max(cursor, origin + round(float(starts[unit]))))
+                end = min(high, max(start, origin + round(float(ends[unit]))))
+                if not cue:
+                    start = max(cursor, round(start / 10) * 10)
+                    end = min(high, max(start, round(end / 10) * 10))
+                spans.append(dict(span, startSeconds=start / 1000, endSeconds=end / 1000,
+                                  confidence=float(np.clip(1 - bad[unit], 0, 1))))
+                cursor = end
+                unit += 1
+            first = round(spans[0]["startSeconds"] * 1000)
+            if cursor <= first:
+                raise ValueError("Collapsed line")
+            start_ms, end_ms = bounds if cue else (first, cursor)
+            updates.append(dict(syllables=spans, refinedByKugiri=True, startMs=start_ms, endMs=end_ms))
+        return updates
+
+    def finish_cue(self, result, options):
+        cut = result.pop("_kugiri", None)
+        if result.get("error"):
+            return
+        bounds = (_int(options["startMs"]), _int(options["endMs"]))
+        if not self.apply([result], cut, bounds, cue=True) and cut and cut.hold_audio is not None:
+            result["syllables"] = _hold_last_syllable(
+                result["syllables"], cut.hold_audio, cut.origin_ms / 1000, bounds[1] / 1000
+            )
+
+
 def _align_whole_song_mms(
     payload: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -1722,6 +1864,7 @@ def _align_whole_song_mms(
     model_spec: str,
     loaded: Any,
     reclaim_fn: Callable[[], None],
+    stage: _KugiriStage | None = None,
 ) -> list[dict[str, Any]]:
     """22e (S-197): Aligns every vocal lane of the song on its own, and gives the lines back in the order of `rows`.
 
@@ -1731,16 +1874,16 @@ def _align_whole_song_mms(
     lanes: dict[str, list[int]] = {}
     for place, row in enumerate(rows):
         lanes.setdefault(str(row.get("lane") or "").strip(), []).append(place)
-    log_probs: dict[str, np.ndarray] = {}
+    log_probs: dict[str, tuple] = {}
     if len(lanes) < 2:
-        return _align_song_lane_mms(payload, rows, sound, model_spec, loaded, reclaim_fn, log_probs)
+        return _align_song_lane_mms(payload, rows, sound, model_spec, loaded, reclaim_fn, log_probs, stage)
 
     results: list[dict[str, Any]] = [{} for _ in rows]
     failures: list[KaraokeError] = []
     for places in lanes.values():
         try:
             found = _align_song_lane_mms(
-                payload, [rows[place] for place in places], sound, model_spec, loaded, reclaim_fn, log_probs
+                payload, [rows[place] for place in places], sound, model_spec, loaded, reclaim_fn, log_probs, stage
             )
         except KaraokeError as exc:
             # A lane that cannot be aligned, such as one without any words, takes no other singer with it.
@@ -1762,7 +1905,8 @@ def _align_song_lane_mms(
     model_spec: str,
     loaded: Any,
     reclaim_fn: Callable[[], None],
-    song_log_probs: dict[str, np.ndarray],
+    song_log_probs: dict[str, tuple],
+    stage: _KugiriStage | None = None,
 ) -> list[dict[str, Any]]:
     """21q (S-181): Whole-song MMS CTC forced alignment for unlinked pasted lyrics without real cue times.
 
@@ -1824,9 +1968,16 @@ def _align_song_lane_mms(
         if span_end_s <= span_start_s:
             raise KaraokeError("Audio slice is empty for the requested whole-song span.")
 
-        log_probs = song_log_probs.get(name)
-        if log_probs is None:
-            log_probs = song_log_probs[name] = _run_mms_encoder_log_probs(aligner, mono_16k, reclaim_fn=reclaim_fn)
+        if name not in song_log_probs:
+            features = None
+            if stage is not None and stage.pca is not None:
+                features = _MMSCut(raw or Path(payload["audioPath"]), round(slice_start_s * 1000),
+                                   span_end_ms + ALIGN_SLICE_PAD_MS, stage.pca)
+                log_probs = features.encode(aligner, mono_16k, reclaim_fn)
+            else:
+                log_probs = _run_mms_encoder_log_probs(aligner, mono_16k, reclaim_fn=reclaim_fn)
+            song_log_probs[name] = log_probs, features
+        log_probs, _ = song_log_probs[name]
         global_spans, ctc_warnings = ctc_forced_align_syllables(
             log_probs,
             all_syllables,
@@ -1926,7 +2077,10 @@ def _align_song_lane_mms(
 
     chosen_source = dry if selected_source == "dry" else raw
     _refine_lines(chosen_source, chosen_lines, bounds)
-    if payload.get("detectHeldNotes") is True:
+    refined = stage is not None and stage.apply(
+        chosen_lines, song_log_probs[selected_source][1], (bounds[0] * 10, bounds[1] * 10)
+    )
+    if not refined and payload.get("detectHeldNotes") is True:
         _hold_last_notes(chosen_source, chosen_lines, bounds)
 
     out: list[dict[str, Any]] = []
@@ -1946,6 +2100,7 @@ def _align_song_lane_mms(
 def _align_line(
     payload: dict[str, Any], sound: _SongSound, model_spec: str, loaded: Any,
     reclaim_fn: Callable[[], None], on_progress: Callable[[float, int, int, str], None] | None,
+    stage: _KugiriStage | None = None,
 ) -> dict[str, Any]:
     aligner_family = _classify_aligner_family(model_spec)
     if aligner_family == "mms" and isinstance(loaded, tuple) and len(loaded) == 3:
@@ -1976,7 +2131,8 @@ def _align_line(
     line_start_s = start_ms / 1000.0
     line_end_s = end_ms / 1000.0
 
-    def _align_slice(source_wav: PreparedPCM, pad_ms: int) -> tuple[list[dict[str, Any]], list[str]]:
+    def _align_slice(source_wav: PreparedPCM, pad_ms: int) -> tuple[list[dict[str, Any]], list[str], _MMSCut | None]:
+        cut = None
         mono_16k, slice_start_s = _read_audio_16k_mono_slice(
             source_wav,
             start_ms=start_ms,
@@ -1995,6 +2151,10 @@ def _align_line(
                 reclaim_fn=reclaim_fn,
             )
         else:
+            if stage and stage.pca is not None:
+                cut = _MMSCut(raw or Path(payload["audioPath"]), round(slice_start_s * 1000), end_ms + pad_ms, stage.pca)
+                if payload.get("detectHeldNotes") is True:
+                    cut.hold_audio = mono_16k
             spans, notes = align_slice_with_mms(
                 aligner,
                 mono_16k,
@@ -2006,12 +2166,13 @@ def _align_line(
                 line_start_seconds=line_start_s,
                 line_end_seconds=line_end_s,
                 reclaim_fn=reclaim_fn,
+                **({"cut": cut} if cut is not None else {}),
             )
-        if payload.get("detectHeldNotes") is True:
+        if cut is None and payload.get("detectHeldNotes") is True:
             spans = _hold_last_syllable(spans, mono_16k, slice_start_s, line_end_s)
-        return spans, notes
+        return spans, notes, cut
 
-    def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str]]:
+    def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str], _MMSCut | None]:
         primary = _align_slice(source_wav, ALIGN_SLICE_PAD_MS)
         if aligner_family != "mms" or end_ms - start_ms >= MMS_SHORT_LINE_MS:
             return primary
@@ -2035,27 +2196,27 @@ def _align_line(
     if dry is None:
         if on_progress is not None:
             on_progress(0.75, 1, 2, "Aligning syllables on raw mix…")
-        chosen_spans, pass_warnings = _align_one(raw)
+        chosen_spans, pass_warnings, chosen_cut = _align_one(raw)
         raw_conf, _ = _mean_syllable_confidence(chosen_spans)
         selected_source = "raw"
         warnings.extend(pass_warnings)
     elif not compare_raw_and_dry:
         if on_progress is not None:
             on_progress(0.75, 1, 2, "Aligning syllables on isolated vocal stem…")
-        chosen_spans, pass_warnings = _align_one(dry)
+        chosen_spans, pass_warnings, chosen_cut = _align_one(dry)
         dry_conf, _ = _mean_syllable_confidence(chosen_spans)
         selected_source = "dry"
         warnings.extend(pass_warnings)
     else:
         if on_progress is not None:
             on_progress(0.70, 1, 3, "Aligning raw mix for raw-vs-dry comparison…")
-        raw_spans, raw_warnings = _align_one(raw)
+        raw_spans, raw_warnings, raw_cut = _align_one(raw)
         raw_conf, raw_ok = _mean_syllable_confidence(raw_spans)
         reclaim_fn()
 
         if on_progress is not None:
             on_progress(0.85, 2, 3, "Aligning isolated dry vocal stem for comparison…")
-        dry_spans, dry_warnings = _align_one(dry)
+        dry_spans, dry_warnings, dry_cut = _align_one(dry)
         dry_conf, dry_ok = _mean_syllable_confidence(dry_spans)
 
         if raw_ok != dry_ok:
@@ -2067,11 +2228,11 @@ def _align_line(
             pick_dry = dry_conf > raw_conf
 
         if pick_dry:
-            chosen_spans = dry_spans
+            chosen_spans, chosen_cut = dry_spans, dry_cut
             selected_source = "dry"
             warnings.extend(dry_warnings)
         else:
-            chosen_spans = raw_spans
+            chosen_spans, chosen_cut = raw_spans, raw_cut
             selected_source = "raw"
             warnings.extend(raw_warnings)
     if on_progress is not None:
@@ -2083,6 +2244,8 @@ def _align_line(
         "warnings": warnings[:MAX_WARNINGS],
         "selectedSource": selected_source,
     }
+    if chosen_cut is not None:
+        result["_kugiri"] = chosen_cut
     if raw_conf is not None:
         result["rawConfidence"] = round(raw_conf, 4)
     if dry_conf is not None:
@@ -2208,6 +2371,11 @@ def _finish_weak_line(line: _WeakLine, dry: dict[str, Any] | None) -> dict[str, 
     return result
 
 
+def _supports_kugiri(spec: str) -> bool:
+    name = spec.strip().lower()
+    return name == "mms" or ("mms-300m" in name and _classify_aligner_family(name) == "mms")
+
+
 def run_align_karaoke_syllables(
     payload: dict[str, Any],
     *,
@@ -2219,6 +2387,23 @@ def run_align_karaoke_syllables(
     on_memory: Callable[[MemoryReleaseReport], None] | None = None,
 ) -> dict[str, Any]:
     """Prepare each cut once, then stream independent lines in model order (or one whole-song MMS pass)."""
+    stage = None
+    model = payload.get("kugiriRefinerModel")
+    try:
+        if model:
+            rows = [payload] if payload.get("wholeSong") else payload.get("lines") or [payload]
+            if any(_supports_kugiri(row.get("model") or payload.get("model") or MMS_KARAOKE_JA_REPO) for row in rows):
+                stage = _KugiriStage(model, reclaim_fn)
+        return _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_progress, on_line, on_memory, stage)
+    finally:
+        if stage is not None:
+            stage.models = stage.pca = None
+            report = release_accelerator_memory("karaoke_kugiri_refiner")
+            if on_memory:
+                on_memory(report)
+
+
+def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_progress, on_line, on_memory, stage):
     batch = payload.get("lines") is not None
     whole_song = bool(payload.get("wholeSong", False))
     rows = payload["lines"] if batch else [payload]
@@ -2269,7 +2454,7 @@ def run_align_karaoke_syllables(
                 loaded = load_mms_aligner_model(spec)
             if on_progress:
                 on_progress(0.0, 0, len(rows), f"Aligning {len(rows)} unlinked lines across song…")
-            line_results = _align_whole_song_mms(options, rows, sound, spec, loaded, reclaim_fn)
+            line_results = _align_whole_song_mms(options, rows, sound, spec, loaded, reclaim_fn, stage)
             for row, result in zip(rows, line_results):
                 publish(row, result)
         finally:
@@ -2343,16 +2528,17 @@ def run_align_karaoke_syllables(
                 for row in lines:
                     publish(row, dict(model=spec, syllables=[], error=redact(exc)))
                 continue
+            refiner = stage if stage and _supports_kugiri(spec) else None
             for row in lines:
                 path = row.get("audioPath") or payload.get("audioPath")
                 options = dict(
-                    row, language=payload.get("language"), splitMorae=payload.get("splitMorae"),
+                    row, audioPath=path, language=payload.get("language"), splitMorae=payload.get("splitMorae"),
                     detectHeldNotes=payload.get("detectHeldNotes"),
                 )
                 try:
                     if path in errors:
                         raise KaraokeError(errors[path])
-                    result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress)
+                    result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress, refiner)
                 except Exception as exc:
                     if not batch and not retry_model:
                         raise
@@ -2363,6 +2549,8 @@ def run_align_karaoke_syllables(
                 if retry_model and path in sounds and _is_weak(result):
                     weak.append(_WeakLine(row, options, spec, path, result))
                     continue
+                if refiner:
+                    refiner.finish_cue(result, options)
                 if not batch:
                     return result
                 publish(row, result)
@@ -2394,12 +2582,13 @@ def run_align_karaoke_syllables(
                     for line in lines:
                         line.dry = None
                         line.notes.append(f"Weak lines could not be retried on isolated vocals. {problem}")
+            refiner = stage if stage and _supports_kugiri(spec) else None
             for line in lines:
                 dry = None
                 if line.dry is not None:
                     try:
                         dry = _align_line(
-                            line.options, _SongSound(None, line.dry, None, []), spec, loaded, reclaim_fn, None
+                            line.options, _SongSound(None, line.dry, None, []), spec, loaded, reclaim_fn, None, refiner
                         )
                     except Exception as exc:
                         dry = dict(model=spec, syllables=[], error=redact(exc))
@@ -2407,6 +2596,9 @@ def run_align_karaoke_syllables(
                         reclaim_fn()
                     line.dry = None
                 result = _finish_weak_line(line, dry)
+                if refiner:
+                    refiner.finish_cue(result, line.options)
+                    line.raw.pop("_kugiri", None)
                 if not batch:
                     if result.get("error"):
                         raise KaraokeError(result["error"])

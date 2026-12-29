@@ -192,6 +192,19 @@ struct KaraokePipelineCard: View {
             note("For Japanese songs, with the raw mix first. Songs in other languages go to Qwen3 ForcedAligner.")
         }
 
+        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Toggle("Refine Timing with Kugiri (Stage B)", isOn: Binding(
+                get: { pipeline.usesKugiri },
+                set: { isOn in update("Refine Timing with Kugiri") { $0.refineWithKugiri = isOn } }
+            ))
+            .disabled(pipeline.aligner == .qwen3)
+            .help(pipeline.aligner == .qwen3
+                ? "Choose MMS 300M Karaoke to use Kugiri. Qwen3 does not provide MMS features."
+                : "Refine MMS-300M syllable starts and held endings on the raw mix with a ~20 MB MLX model.")
+            Spacer(minLength: Space.sm)
+            stepBadge(readiness.timingRefiner, target: KaraokeModelStep.timingRefinement.sectionID)
+        }
+
         Toggle("Compare Raw Mix and Dry Vocals", isOn: Binding(
             get: { pipeline.activelyComparesRawAndDry }, set: { isOn in update("Compare Raw Mix and Dry Vocals") { $0.comparesRawAndDry = isOn } }
         ))

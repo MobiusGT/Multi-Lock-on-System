@@ -50,6 +50,16 @@ public enum KaraokeDereverbModel: String, CaseIterable, Codable, Identifiable, S
     public var title: String { "BS-RoFormer De-Reverb" }
 }
 
+/// The app sends the same pin to the downloader and to the offline worker.
+public enum KaraokeRefinerModel: String, Sendable {
+    case kugiri = "boonyakorn-tan/kugiri"
+
+    public var pinnedRevision: String { "4727708732f99dbd4d262c29fe2585ddbf945bba" }
+    public var checkpointFilename: String { "refiner-2.safetensors" }
+    public var checkpointSHA256: String { "da72eb3f386fc4002f457e16987a7ce4eac491d362b2bda1ed563a16a7566bb4" }
+    public var checkpointByteSize: Int64 { 19_921_300 }
+}
+
 /// How a line looks once its syllables are timed.
 public enum KaraokeDefaultEffect: String, CaseIterable, Codable, Identifiable, Sendable {
     case none, animation, template
@@ -70,6 +80,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     public var comparesRawAndDry = false
     /// Follows the sound of the last note of a line until it ends.
     public var detectHeldNotes = false
+    public var refineWithKugiri = false
+    public var usesKugiri: Bool { refineWithKugiri && aligner == .mmsKaraokeJapanese }
     /// Aligns only the weak lines again, on their voice alone.
     public var retryWeakLinesOnVocals = false
     /// What takes the voice out for that. It depends on the models on this Mac, so it is looked up for each run and never stored.
@@ -84,7 +96,7 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case vocalIsolation, dereverb, splitsMorae, aligner, comparesRawAndDry, detectHeldNotes, retryWeakLinesOnVocals
+        case vocalIsolation, dereverb, splitsMorae, aligner, comparesRawAndDry, detectHeldNotes, refineWithKugiri, retryWeakLinesOnVocals
         case showsDryStem, defaultEffect, animationName, template
     }
 
@@ -97,6 +109,7 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         splitsMorae = value(.splitsMorae, new.splitsMorae)
         aligner = value(.aligner, new.aligner)
         comparesRawAndDry = value(.comparesRawAndDry, new.comparesRawAndDry)
+        refineWithKugiri = value(.refineWithKugiri, new.refineWithKugiri)
         detectHeldNotes = value(.detectHeldNotes, new.detectHeldNotes)
         retryWeakLinesOnVocals = value(.retryWeakLinesOnVocals, new.retryWeakLinesOnVocals)
         showsDryStem = value(.showsDryStem, new.showsDryStem)
@@ -155,6 +168,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         payload.splitMorae = splitsMorae
         payload.compareRawAndDry = activelyComparesRawAndDry ? true : nil
         payload.vocalCacheDir = isolatesVocals ? vocalCacheDirectory?.path : nil
+        let refiner: KaraokeRefinerModel? = usesKugiri && payload.model == KaraokeAlignerModel.mmsKaraokeJapanese.rawValue ? .kugiri : nil
+        payload.kugiriRefinerModel = refiner?.rawValue
         payload.detectHeldNotes = detectHeldNotes ? true : nil
         let separator = activelyRetriesWeakLines && retrySeparator?.runsInWorker == true ? retrySeparator : nil
         payload.retryWeakLinesOnVocals = separator == nil ? nil : true
@@ -249,6 +264,16 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         )
         if let alignerItem { missing.append(alignerItem) }
 
+        var refinerStatus = KaraokePipelineStepStatus.notUsed
+        if usesKugiri {
+            let (status, item) = checkModel(
+                repoID: KaraokeRefinerModel.kugiri.rawValue, fallbackName: "Kugiri", step: .timingRefinement,
+                impact: "Kugiri is unavailable. Syllables keep their MMS-300M timings.", isBlocking: false
+            )
+            refinerStatus = status
+            if let item { missing.append(item) }
+        }
+
         // 20n-QA5 (S-161): If the chosen aligner is missing, check whether another aligner is already verified
         // on disk so the UI can offer it explicitly without ever switching silently.
         let alternativeAligners: [KaraokeAlignerModel]
@@ -308,6 +333,7 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
             vocalIsolation: vocalStatus,
             dereverb: dereverbStatus,
             aligner: alignerStatus,
+            timingRefiner: refinerStatus,
             runtime: runtimeStatus,
             missingItems: missing,
             availableAlternativeAligners: alternativeAligners,
@@ -386,6 +412,7 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
     public var vocalIsolation: KaraokePipelineStepStatus
     public var dereverb: KaraokePipelineStepStatus
     public var aligner: KaraokePipelineStepStatus
+    public var timingRefiner: KaraokePipelineStepStatus = .notUsed
     public var runtime: KaraokePipelineStepStatus
     public var missingItems: [KaraokePipelineMissingItem]
     /// Other aligners that are already downloaded and verified on disk when the chosen aligner is missing.
@@ -397,6 +424,7 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
         vocalIsolation: KaraokePipelineStepStatus,
         dereverb: KaraokePipelineStepStatus,
         aligner: KaraokePipelineStepStatus,
+        timingRefiner: KaraokePipelineStepStatus = .notUsed,
         runtime: KaraokePipelineStepStatus,
         missingItems: [KaraokePipelineMissingItem],
         availableAlternativeAligners: [KaraokeAlignerModel] = [],
@@ -405,6 +433,7 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
         self.vocalIsolation = vocalIsolation
         self.dereverb = dereverb
         self.aligner = aligner
+        self.timingRefiner = timingRefiner
         self.runtime = runtime
         self.missingItems = missingItems
         self.availableAlternativeAligners = availableAlternativeAligners
@@ -416,7 +445,13 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
     /// Missing requirements that truly prevent forced alignment (aligner, worker runtime, required FFmpeg).
     public var blockingItems: [KaraokePipelineMissingItem] { missingItems.filter(\.isBlocking) }
     /// Missing optional preprocessing models (vocal separator or de-reverb) that downgrade cleanly to raw mix.
-    public var fallbackItems: [KaraokePipelineMissingItem] { missingItems.filter { !$0.isBlocking } }
+    public var fallbackItems: [KaraokePipelineMissingItem] {
+        missingItems.filter { !$0.isBlocking && $0.repoID != KaraokeRefinerModel.kugiri.rawValue }
+    }
+
+    public var refinerFallbackWarning: String? {
+        missingItems.first { $0.repoID == KaraokeRefinerModel.kugiri.rawValue }?.impact
+    }
     /// True whenever the aligner and runtime can run, even if vocal separation or de-reverb falls back to raw mix.
     public var canAlign: Bool { blockingItems.isEmpty }
     public var fallsBackToRawMix: Bool { canAlign && !fallbackItems.isEmpty }
@@ -447,6 +482,7 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
     public func effectivePipeline(from pipeline: KaraokePipelineConfiguration) -> KaraokePipelineConfiguration {
         var effective = pipeline
         effective.retrySeparator = retrySeparator
+        if !timingRefiner.isReady { effective.refineWithKugiri = false }
         guard !fallbackItems.isEmpty else { return effective }
         // The switch is off in Settings while Vocal Isolation is chosen, so a missing model must not turn it on.
         effective.retryWeakLinesOnVocals = false
