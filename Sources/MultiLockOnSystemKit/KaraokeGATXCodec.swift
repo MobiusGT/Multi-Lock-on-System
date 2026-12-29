@@ -190,6 +190,7 @@ public enum KaraokeGATXCodec {
         let raw = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["presets"] as? [Any] ?? []
         let readable = zip(raw, reader.items).filter { $0.1.preset != nil }.map(\.0)
         var adjustedRecipes = false
+        var packFields = Set<String>()
         let adjusted = zip(readable, document.presets).filter { source, preset in
             guard var source = source as? [String: Any], let data = try? JSONEncoder().encode(preset), let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
             // Another name for the second one of two is no loss.
@@ -198,8 +199,19 @@ public enum KaraokeGATXCodec {
                !holds((result["animation"] as? [String: Any])?["customRecipes"], recipes) {
                 adjustedRecipes = true
             }
+            func guide(_ object: [String: Any]) -> [String: Any]? {
+                (object["animation"] as? [String: Any])?["guideMotion"] as? [String: Any]
+            }
+            for slot in ["packMovement", "packTrail"] {
+                guard let spec = guide(source)?[slot] as? [String: Any] else { continue }
+                let safe = guide(result)?[slot] as? [String: Any]
+                for (key, value) in spec where !holds(safe?[key], value) {
+                    packFields.insert("\(slot).\(cleaned(key, 48))")
+                }
+            }
             return !holds(result, source)
         }.map(\.1.name)
+        if !packFields.isEmpty { changes.append("Adjusted guide settings for \(packFields.sorted().prefix(12).joined(separator: ", ")).") }
         if adjustedRecipes { changes.append("Custom recipes were adjusted. Each preset keeps up to four recipes with three emitters each and supported settings.") }
         if !adjusted.isEmpty {
             changes.append("Adjusted to the limits of this version: \(adjusted.prefix(5).joined(separator: ", "))\(adjusted.count > 5 ? " and \(adjusted.count - 5) more" : "").")
@@ -299,6 +311,8 @@ public enum KaraokeGATXCodec {
             copy.backdrop = layer
         }
         if var guide = copy.guideMotion {
+            guide.packMovement = guide.packMovement?.clamped()
+            guide.packTrail = guide.packTrail?.clamped()
             guide.trackColorHex = color(guide.trackColorHex)
             guide.impact.accentHex = color(guide.impact.accentHex)
             copy.guideMotion = guide

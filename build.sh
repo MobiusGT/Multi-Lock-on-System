@@ -150,6 +150,13 @@ if [[ -d "$here/Icon/AppIcon.icon" || -d "$here/Icon/source" ]]; then
   done
 fi
 
+# Declarative karaoke packs are optional resources, independent of the worker.
+for pack in "$here"/Resources/karaoke_packs/*.mlspack; do
+  [[ -f "$pack" && ! -L "$pack" ]] || continue
+  mkdir -p "$resources/karaoke_packs"
+  cp -X "$pack" "$resources/karaoke_packs/"
+done
+
 # Bundle only worker metadata and package sources, then generate the manifest.
 if [[ -d "$here/worker" ]]; then
   dest_worker="$app/Contents/Resources/worker"

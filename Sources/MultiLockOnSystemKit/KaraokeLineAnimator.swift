@@ -22,6 +22,16 @@ struct KaraokeAnimatedEvent: Equatable {
 /// `KaraokePopOff`, the bands and clips in `KaraokeClips`, the rest by the name of its slot. `KaraokeEventBudget` puts all of it
 /// together and keeps a line within its limit.
 struct KaraokeLineAnimator {
+    func packTrailEvents(_ trail: KaraokePackTrail, hops: [KaraokeGuideHopArc], layer: Int, budget: Int) -> [KaraokeAnimatedEvent] {
+        guard budget > 0 else { return [] }
+        let shares = KaraokeEventBudget.trailShares(trail, hops: hops, limit: budget)
+        return hops.indices.flatMap { i in
+            var hop = hops[i]
+            if i + 1 < hops.count { hop.nextHopLengthCs = hops[i + 1].length }
+            return trail.draw(hop, animator: self, layer: layer, limit: shares[i])
+        }
+    }
+
     /// How a layer of the line is drawn. The glow is a layer of its own below the line.
     struct Look {
         /// Nil for a glow, which has one color.

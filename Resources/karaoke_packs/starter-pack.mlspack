@@ -1,0 +1,265 @@
+{
+  "format" : "mls-pack",
+  "manifest" : {
+    "author" : "Multi Lock-on System",
+    "id" : "mls.starter",
+    "name" : "Harbor Lights",
+    "notes" : "Original CC0 designs for guides and lyrics.",
+    "slotCounts" : {
+      "movement" : 3,
+      "recipe" : 2,
+      "trail" : 3
+    },
+    "version" : "1.0"
+  },
+  "movements" : [
+    {
+      "accentColorHex" : "#FFE9AA",
+      "companionMode" : "single",
+      "curveProfile" : "doubleHop",
+      "groupTitle" : "Harbor Flights",
+      "hangBias" : 0,
+      "help" : "Bounce twice and scatter light on landing.",
+      "id" : "skipping-stone",
+      "keywords" : [
+        "pebble",
+        "skip"
+      ],
+      "lateralDrift" : 0,
+      "midAlpha" : 0,
+      "oscillations" : 2,
+      "peakLift" : 18,
+      "propAccent" : "landingSparks",
+      "searchAliases" : [
+        "shorebound"
+      ],
+      "segments" : 10,
+      "squashX" : 1.1000000000000001,
+      "squashY" : 0.90000000000000002,
+      "staysOnPlane" : false,
+      "themeBucket" : "Nature & Weather",
+      "tiltPeakDeg" : -24,
+      "title" : "Skipping Stone",
+      "yawTurns" : 0
+    },
+    {
+      "accentColorHex" : "#F78C72",
+      "companionMode" : "single",
+      "curveProfile" : "boomerangLoop",
+      "groupTitle" : "Harbor Flights",
+      "hangBias" : 0,
+      "help" : "Loop back on a fine line.",
+      "id" : "kite-turn",
+      "keywords" : [
+        "kite",
+        "wind"
+      ],
+      "lateralDrift" : 0,
+      "midAlpha" : 0,
+      "oscillations" : 2,
+      "peakLift" : 52,
+      "propAccent" : "tetherLine",
+      "searchAliases" : [
+        "tack"
+      ],
+      "segments" : 12,
+      "squashX" : 1,
+      "squashY" : 1,
+      "staysOnPlane" : false,
+      "themeBucket" : "Festival & Old Japan",
+      "tiltPeakDeg" : 65,
+      "title" : "Kite Turn",
+      "yawTurns" : 0
+    },
+    {
+      "companionMode" : "afterimageEcho",
+      "curveProfile" : "waveSurf",
+      "groupTitle" : "Harbor Flights",
+      "hangBias" : 0.12,
+      "help" : "Surf a low wave with a fading echo.",
+      "id" : "swell",
+      "keywords" : [
+        "sea",
+        "surf"
+      ],
+      "lateralDrift" : 4,
+      "midAlpha" : 0,
+      "oscillations" : 2,
+      "peakLift" : 25,
+      "propAccent" : "none",
+      "searchAliases" : [
+        "tideline"
+      ],
+      "segments" : 10,
+      "squashX" : 1,
+      "squashY" : 1,
+      "staysOnPlane" : false,
+      "themeBucket" : "Nature & Weather",
+      "tiltPeakDeg" : 12,
+      "title" : "Tidal Swell",
+      "yawTurns" : 0
+    }
+  ],
+  "recipes" : [
+    {
+      "groupTitle" : "Port Lights",
+      "id" : "beacon",
+      "keywords" : [
+        "flash"
+      ],
+      "recipe" : {
+        "emitters" : [
+
+        ],
+        "id" : "5F28C3A0-0F50-4ADB-B579-115C12480AFC",
+        "layer" : "behindText",
+        "name" : "Beacon Sweep",
+        "target" : "syllable",
+        "textTransform" : {
+          "blur" : 0,
+          "easing" : "easeInOut",
+          "flashHex" : "#FFDF78",
+          "offsetX" : 0,
+          "offsetY" : -4,
+          "outlineDelta" : 0,
+          "rotationDeg" : 5,
+          "scaleXPercent" : 110,
+          "scaleYPercent" : 100
+        }
+      },
+      "searchAliases" : [
+        "lighthouse"
+      ],
+      "themeBucket" : "Music & Stage",
+      "title" : "Beacon Sweep"
+    },
+    {
+      "groupTitle" : "Port Lights",
+      "id" : "salt",
+      "keywords" : [
+        "ice"
+      ],
+      "recipe" : {
+        "emitters" : [
+          {
+            "blur" : 0,
+            "colorHex" : "#97DFFF",
+            "count" : 10,
+            "durationMs" : 850,
+            "fadeOut" : true,
+            "id" : "5149D79C-EBFA-46B1-B999-E055CC692101",
+            "motion" : "waveAcross",
+            "secondaryColorHex" : "#FEFFFF",
+            "shape" : "diamond",
+            "sizePx" : 8,
+            "spinDeg" : 70,
+            "spreadPx" : 92
+          }
+        ],
+        "id" : "30648897-7072-4C0B-86C2-87F52A6BB768",
+        "layer" : "behindText",
+        "name" : "Salt Crystals",
+        "target" : "line"
+      },
+      "searchAliases" : [
+        "briny"
+      ],
+      "themeBucket" : "Nature & Weather",
+      "title" : "Salt Crystals"
+    }
+  ],
+  "schemaVersion" : 1,
+  "trails" : [
+    {
+      "blur" : 0,
+      "density" : 8,
+      "driftSpeedPx" : 0,
+      "driftVerticalPx" : 0,
+      "groupTitle" : "Harbor Wakes",
+      "help" : "Weave two strands of sea glass.",
+      "id" : "reef",
+      "keywords" : [
+        "weave"
+      ],
+      "landingBurst" : false,
+      "opacity" : 0.84999999999999998,
+      "primaryColorHex" : "#5BD7BA",
+      "renderStyle" : "braidHelix",
+      "searchAliases" : [
+        "glasscord"
+      ],
+      "secondaryColorHex" : "#9FEEFF",
+      "spinDeg" : 0,
+      "stampShape" : "star",
+      "tailScale" : 0.69999999999999996,
+      "taperTail" : true,
+      "themeBucket" : "Nature & Weather",
+      "title" : "Reef Braid",
+      "usesParticlesLayer" : false,
+      "waveAmplitudePx" : 5,
+      "waveCycles" : 2,
+      "widthPx" : 2
+    },
+    {
+      "accentColorHex" : "#FFF2AA",
+      "blur" : 0.5,
+      "density" : 6,
+      "driftSpeedPx" : 3,
+      "driftVerticalPx" : 8,
+      "groupTitle" : "Harbor Wakes",
+      "help" : "Leave floating amber diamonds.",
+      "id" : "lanterns",
+      "keywords" : [
+        "warm"
+      ],
+      "landingBurst" : false,
+      "opacity" : 0.84999999999999998,
+      "primaryColorHex" : "#FFB45C",
+      "renderStyle" : "stampTrail",
+      "searchAliases" : [
+        "lamplight"
+      ],
+      "secondaryColorHex" : "#FF825C",
+      "spinDeg" : 35,
+      "stampShape" : "diamond",
+      "tailScale" : 0.69999999999999996,
+      "taperTail" : true,
+      "themeBucket" : "Festival & Old Japan",
+      "title" : "Drifting Lanterns",
+      "usesParticlesLayer" : true,
+      "waveAmplitudePx" : 4,
+      "waveCycles" : 2,
+      "widthPx" : 4
+    },
+    {
+      "blur" : 0,
+      "density" : 9,
+      "driftSpeedPx" : 6,
+      "driftVerticalPx" : 9,
+      "groupTitle" : "Harbor Wakes",
+      "help" : "Release tiny bubbles into the wake.",
+      "id" : "foam",
+      "keywords" : [
+        "ocean"
+      ],
+      "landingBurst" : true,
+      "opacity" : 0.84999999999999998,
+      "primaryColorHex" : "#BBFAFF",
+      "renderStyle" : "bubbleWake",
+      "searchAliases" : [
+        "fizz"
+      ],
+      "secondaryColorHex" : "#5CAFFF",
+      "spinDeg" : 0,
+      "stampShape" : "star",
+      "tailScale" : 0.69999999999999996,
+      "taperTail" : true,
+      "themeBucket" : "Nature & Weather",
+      "title" : "Foam Pearls",
+      "usesParticlesLayer" : false,
+      "waveAmplitudePx" : 4,
+      "waveCycles" : 2,
+      "widthPx" : 4
+    }
+  ]
+}

@@ -25,7 +25,7 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     /// 19q: colors of its icon by the name of a part, such as `Top Dome`. A part without one keeps its own.
     public var guidePartColorOverrides: [String: ASSColor]
     /// 19w: optional line track or trail following the guide. `.none` in everything saved before.
-    public var trackKind: KaraokeGuideTrackKind
+    public var trackKind: KaraokeGuideTrackKind { didSet { packTrail = nil } }
     /// 19w: optional `#RRGGBB` override for the track color. Empty follows the track's palette or line sung color.
     public var trackColorHex: String
     /// 19w: opacity of the track (`0.15...1.0`).
@@ -37,7 +37,11 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     /// 19r: it flies like a butterfly from syllable to syllable. Nil in everything saved before.
     public var flutterDrop: KaraokeFlutterDrop?
     /// How to travel between contacts. Omitted for all pre-20d guides.
-    public var movement: KaraokeGuideMovement
+    public var movement: KaraokeGuideMovement { didSet { packMovement = nil } }
+    /// Self-contained so saved songs keep playing after the source pack is removed.
+    public var packMovement: KaraokePackMovement?
+    public var packTrail: KaraokePackTrail?
+    var hasTrack: Bool { packTrail != nil || trackKind != .none }
 
     public static let contactOffsetRange = -4.0...8.0
     public static let trackOpacityRange = 0.15...1.0
@@ -64,7 +68,7 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
 
     public var isEmpty: Bool { self == .plain }
     /// Whether it does anything but hop.
-    var moves: Bool { movement != .classicHop || squashes || spins || flashes || wobbles || pushesDown || flutterDrop != nil }
+    var moves: Bool { packMovement != nil || movement != .classicHop || squashes || spins || flashes || wobbles || pushesDown || flutterDrop != nil }
     /// Also for values from a file that someone edited.
     var contactOffset: Double { contactOffsetPx.isFinite ? min(max(contactOffsetPx, Self.contactOffsetRange.lowerBound), Self.contactOffsetRange.upperBound) : 0 }
     var safeTrackColorHex: String { ASSExporter.assColorCode(fromHex: trackColorHex) == nil ? "" : trackColorHex }
@@ -76,7 +80,7 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case squashes, spins, flashes, wobbles, pushesDown, opticalHitboxEnabled, contactOffsetPx, guidePartColorOverrides
         case trackKind, trackColorHex, trackOpacity, trackWidthPx
-        case impact, flutterDrop, movement
+        case impact, flutterDrop, movement, packMovement, packTrail
     }
 
     /// A color that can't be read is left out, and the others stay.
@@ -105,6 +109,14 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
             movement: (try? c.decode(KaraokeGuideMovement.self, forKey: .movement)) ?? .classicHop
         )
         contactOffsetPx = contactOffset
+        if let spec = try? c.decode(KaraokePackMovement.self, forKey: .packMovement) {
+            movement = .classicHop
+            packMovement = spec.clamped()
+        }
+        if let spec = try? c.decode(KaraokePackTrail.self, forKey: .packTrail) {
+            trackKind = .none
+            packTrail = spec.clamped()
+        }
     }
 
     /// What is new since 19q is only there when it is used, so a preset of before is the same file as before.
@@ -125,6 +137,8 @@ public struct KaraokeGuideMotion: Codable, Equatable, Hashable, Sendable {
         if impact.isActive { try c.encode(impact, forKey: .impact) }
         try c.encodeIfPresent(flutterDrop, forKey: .flutterDrop)
         if movement != .classicHop { try c.encode(movement, forKey: .movement) }
+        try c.encodeIfPresent(packMovement, forKey: .packMovement)
+        try c.encodeIfPresent(packTrail, forKey: .packTrail)
     }
 }
 
@@ -179,6 +193,18 @@ extension KaraokeAnimation {
 
     public mutating func resetGuideColors() {
         if guideMotion?.guidePartColorOverrides.isEmpty == false { setGuide(\.guidePartColorOverrides, [:]) }
+    }
+
+    public mutating func setGuidePackMovement(_ spec: KaraokePackMovement?) {
+        setGuideEnabled(true)
+        setGuide(\.movement, .classicHop)
+        setGuide(\.packMovement, spec?.clamped())
+    }
+
+    public mutating func setGuidePackTrail(_ spec: KaraokePackTrail?) {
+        setGuideEnabled(true)
+        setGuideTrack(.none)
+        setGuide(\.packTrail, spec?.clamped())
     }
 
     /// 19w: sets the optional bounce guide line track; returning to `.none` clears unused track styling so untouched motion stays empty.
@@ -335,13 +361,15 @@ extension KaraokeLineAnimator {
         // Half of the line is for the guide with its track, and the rest for everything else.
         let totalRoom = max(1, eventLimit / 2)
         // 20b: a landing and two parts of a hop with every layer of its icon come first. The track gets what is left of that.
-        let movement = guide.movement
+        let pack = guide.packMovement?.clamped()
+        let movement = pack == nil ? guide.movement : .classicHop
+        let staysOnPlane = pack?.staysOnPlane ?? movement.staysOnPlane
         // 20n: while one of the two that leapfrog lands, the other one waits behind it, and needs its own events for that.
         let waits = movement == .leapfrog && sung.count > 1 ? sung.count { contact($0) > 0 } : 0
         let minimum = movement == .classicHop ? 3 : (movement == .spinningClash ? 6 : (waits > 0 ? 5 : 4))
         var colors = icon.map { guideLayers(of: $0, hops: sung.count, eventsEach: minimum) } ?? 1
         let least = min(totalRoom, 3 * sung.count * colors)
-        let wholeRoom = guide.trackKind == .none ? totalRoom : max(least, totalRoom * 2 / 3)
+        let wholeRoom = !guide.hasTrack ? totalRoom : max(least, totalRoom * 2 / 3)
         // 19r: the two butterflies that follow get what the first one leaves.
         let flutter = guide.flutterDrop, isSwarm = flutter?.flight == .trailingSwarm && sung.count > 1, room = isSwarm ? max(least, wholeRoom * 3 / 5) : wholeRoom
         // 20n: a catch needs both of its guides on each hop. On a long line they rather have fewer layers than one of them is missing.
@@ -436,7 +464,7 @@ extension KaraokeLineAnimator {
         }
 
         let last = sung.count - 1
-        let entry = spot(0, movement.staysOnPlane ? 0 : 1.5 * height)
+        let entry = spot(0, staysOnPlane ? 0 : 1.5 * height)
         var arrival = Leg(startCs: max(0, sung[0].startCs - 25), endCs: sung[0].startCs, from: entry, to: spot(0), fade: "\\fad(100,0)")
         if flutter != nil {
             // 19r: down from the side that the line begins on.
@@ -462,7 +490,7 @@ extension KaraokeLineAnimator {
                 contactFrom: above(piece, heights[place]), contactTo: above(next, heights[place + 1]),
                 apexHeight: height, isVertical: isVertical
             )
-            if movement != .classicHop {
+            if movement != .classicHop || pack != nil {
                 if let ceiling { arc.apexHeight = ceiling + 38 * unit - altitude(arc.middle) }
                 let waiting = from
                 if movement == .leapfrog {
@@ -472,13 +500,20 @@ extension KaraokeLineAnimator {
                 let slots = flightRoom / max(1, colors)
                 let gap = piece.text.last?.isWhitespace == true || next.text.first?.isWhitespace == true
                     || next.startCs > piece.endCs || abs(arc.span) > (piece.length + next.length) / 2 + 2 * unit
-                arc.path = movementPath(movement, arc: arc, limit: movement.legLimit(slots), gap: gap, final: place + 1 == last,
-                                        spin: turn) { reach($0, [$1]) }
+                let legs: [Leg]
+                if let pack {
+                    arc.path = pack.frames(arc, unit: unit, slots: slots, spin: turn) { reach($0, [$1]) }
+                    legs = packLegs(pack, arc: arc, slots: slots, radius: radius)
+                    events += packProps(pack, arc: arc, radius: radius, layer: look.layer + 1, color: sungColor,
+                                        limit: flightRoom - legs.count * colors)
+                } else {
+                    arc.path = movementPath(movement, arc: arc, limit: movement.legLimit(slots), gap: gap, final: place + 1 == last,
+                                            spin: turn) { reach($0, [$1]) }
+                    legs = movementLegs(movement, arc: arc, waiting: waiting, slots: slots)
+                    events += movementProps(movement, arc: arc, radius: radius, final: place + 1 == last, layer: look.layer + 1,
+                                            color: sungColor, limit: flightRoom - legs.count * colors)
+                }
                 hopArcs.append(arc)
-                let legs = movementLegs(movement, arc: arc, waiting: waiting, slots: slots)
-                let props = movementProps(movement, arc: arc, radius: radius, final: place + 1 == last, layer: look.layer + 1,
-                                          color: sungColor, limit: flightRoom - legs.count * colors)
-                events += props
                 for (index, step) in legs.enumerated() {
                     var leg = step
                     if index == 0, isFlat(place), movement != .leapfrog, leg.sizes.isEmpty {
@@ -489,7 +524,6 @@ extension KaraokeLineAnimator {
                 }
                 continue
             }
-            hopArcs.append(arc)
             // 19r: a butterfly leans into its way instead, and is level again as it lands.
             let bank = flutter != nil && turn == 0 ? (isVertical || to.x >= from.x ? -1 : 1) * KaraokeFlutterDrop.bank : 0
             func way(_ part: Int) -> (cs: Int, point: CGPoint, angle: Double) {
@@ -497,6 +531,14 @@ extension KaraokeLineAnimator {
                 let line = CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share)
                 return (start + length * part / count, isVertical ? CGPoint(x: line.x + up, y: line.y) : CGPoint(x: line.x, y: line.y - up), turn == 0 && bank != 0 && part > 0 && part < count ? bank * sin(.pi * share) : turn * share)
             }
+            // Follow the actual quantized legs, including uneven durations on short Classic hops.
+            if guide.packTrail != nil {
+                arc.path = (0...count).map {
+                    let pose = way($0)
+                    return KaraokeGuideFrame(cs: pose.cs, point: pose.point, angle: pose.angle, yaw: 0, scale: whole, alpha: 0)
+                }
+            }
+            hopArcs.append(arc)
             for part in 0..<count {
                 let (one, other) = (way(part), way(part + 1)), life = (other.cs - one.cs) * 10
                 var leg = Leg(startCs: one.cs, endCs: other.cs, from: one.point, to: other.point, angle: one.angle)
@@ -515,33 +557,42 @@ extension KaraokeLineAnimator {
             leg.angles = [(0, (step.endCs - step.startCs) * 10, step.angles.last)]
             return fly(leg, as: Array(layers.prefix(step.layers)), at: step.size)
         } : []
-        if hopArcs.isEmpty, guide.trackKind != .none {
+        if hopArcs.isEmpty, guide.hasTrack {
             // Single-syllable line: trace the entry drop into the syllable so tracks still preview cleanly.
-            let entryStart = max(0, sung[0].startCs - 25)
+            let entryStart = guide.packTrail == nil ? max(0, sung[0].startCs - 25) : arrival.startCs
             if sung[0].startCs > entryStart {
                 hopArcs.append(KaraokeGuideHopArc(
                     hopIndex: 0, startCs: entryStart, endCs: sung[0].startCs, from: entry, to: spot(0),
                     contactFrom: entry, contactTo: above(sung[0], heights[0]),
-                    apexHeight: movement.staysOnPlane ? 0 : height * 0.5, isVertical: isVertical
+                    apexHeight: staysOnPlane ? 0 : height * 0.5, isVertical: isVertical
                 ))
+                if guide.packTrail != nil {
+                    hopArcs[0].path = [(entryStart, arrival.from), (arrival.endCs, arrival.to)].map {
+                        KaraokeGuideFrame(cs: $0.0, point: $0.1, angle: 0, yaw: 0, scale: whole, alpha: 0)
+                    }
+                }
             }
         }
         let trackEvents: [KaraokeAnimatedEvent]
-        if guide.trackKind != .none {
+        if guide.hasTrack {
             let free = max(0, totalRoom - events.count - followers.count)
             let baseBudget = detail.bands <= 1 ? min(free, max(1, hopArcs.count)) : (detail.isThin ? free / 2 : free)
             // 21h: when a multi-guide movement + rich icon is already near the 1,500-event playback warning threshold,
             // trim segmented trail density gracefully while keeping >= 2 events per hop.
             let warningHeadroom = KaraokeEventBudget.playbackWarningThreshold - 120 - events.count - followers.count
             let budget = events.count > 650 ? min(baseBudget, max(hopArcs.count * 2, warningHeadroom)) : baseBudget
-            trackEvents = guideTrackEvents(hops: hopArcs, guide: guide, look: look, sungColor: sungColor, budget: budget)
+            if let trail = guide.packTrail {
+                trackEvents = packTrailEvents(trail.clamped(), hops: hopArcs, layer: look.layer + 1, budget: budget)
+            } else {
+                trackEvents = guideTrackEvents(hops: hopArcs, guide: guide, look: look, sungColor: sungColor, budget: budget)
+            }
         } else {
             trackEvents = []
         }
         events += land(last)
         let start = sung[last].startCs + contact(sung[last]), left = min(durationCs - start, 110)
         guard guide.wobbles, left >= 30 else {
-            var leg = Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, movement.staysOnPlane ? 0 : height), fade: "\\fad(0,150)")
+            var leg = Leg(startCs: start, endCs: min(durationCs, start + 30), from: low(last), to: spot(last, staysOnPlane ? 0 : height), fade: "\\fad(0,150)")
             if isOptical, isFlat(last) { springs(&leg, over: 120) }
             flap(&leg, from: start, to: start + 30)
             return trackEvents + followers + events + fly(leg)

@@ -23,6 +23,17 @@ public enum KaraokeEventBudget {
         return shares
     }
 
+    /// Include each strand and landing in the guide share before allocating other effects.
+    static func trailShares(_ trail: KaraokePackTrail, hops: [KaraokeGuideHopArc], limit: Int) -> [Int] {
+        let wanted = hops.map { hop in
+            if trail.renderStyle == .landingMarkers { return 1 }
+            let slices = max(trail.density, hop.path.count - 1)
+            let count = slices * trail.strands + (trail.landingBurst ? 1 : 0)
+            return trail.loose ? min(KaraokeParticleLayer.maxPerSyllable, count) : count
+        }
+        return shares(wanted, of: limit)
+    }
+
     /// The shapes of several effects on one syllable, in their order. Each effect keeps its first ones, which are the most important.
     static func fairly<Item>(_ effects: [[Item]], limit: Int = KaraokeParticleLayer.maxPerSyllable) -> [Item] {
         guard effects.reduce(0, { $0 + $1.count }) > limit else { return effects.flatMap(\.self) }

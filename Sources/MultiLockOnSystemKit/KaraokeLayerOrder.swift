@@ -32,6 +32,7 @@ extension KaraokeAnimation {
     /// What the guide throws up where it lands, and on its way.
     private var guideDrawsParticles: Bool {
         guard hasGuide else { return false }
+        if guideMotion?.packMovement?.drawsParticles == true || guideMotion?.packTrail?.drawsParticles == true { return true }
         if bounceImpact != nil || scattersSyllables { return true }
         return switch guideMotion?.movement {
         case .wireAndGas, .bikeSlide, .spinningClash: true

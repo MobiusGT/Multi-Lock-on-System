@@ -2501,6 +2501,17 @@ I can refine a batch of linked cues with the surrounding song as context and kee
 
 Status: done
 
+### S-203 Modular karaoke packs and declarative guide effects (`22k`)
+
+I can keep guide movements, trails and Custom Studio recipes in a portable `.mlspack`. A song or shared preset keeps its guide effects even if the pack is removed.
+
+- The Kit reads bounded JSON, skips unreadable items with import notes and clamps values on import and export. Pack files supply no scripts, ASS tags or font glyphs.
+- The store scans manifests before loading items, keeps user packs and enabled state in `karaoke_presets/packs/` and indexes private aliases for search. The bundled CC0 **Harbor Lights** pack has three movements, three trails and two recipes.
+- Twenty movement profiles and eighteen trail styles follow the same optical contacts, timing, layers and line budget as built-in guides. The 619 curated presets retain their sorted JSON and ASS previews.
+- The Pack Shelf, Pack Manager, app search and libass checks follow in `22l`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
