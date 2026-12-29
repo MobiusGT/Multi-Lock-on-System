@@ -116,6 +116,8 @@ final class KaraokeAnimationShelf {
     @ObservationIgnored private(set) var isReading = false
     @ObservationIgnored private var arrived: [KaraokeAnimationPreset] = []
     @ObservationIgnored private var hasPendingPresetSave = false
+    /// 22a: the fonts of the script on the video of the Karaoke page that were looked for last. Nil without a script.
+    @ObservationIgnored fileprivate(set) var scriptFonts: KaraokeScriptFonts?
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
@@ -419,11 +421,64 @@ extension AppModel {
     }
 
     /// Puts the script on the video of the Karaoke page, or takes it away while **Subtitle on Video** is off.
-    func drawKaraokeScript() {
-        let isOn = UserDefaults.standard.object(forKey: LineSubtitles.storageKey) as? Bool ?? true
-        guard isOn, !karaokePreviewScript.isEmpty else { return karaokePreviewPlayer.clearLiveASSScript(slot: .primary) }
-        karaokePreviewPlayer.setLiveASSScript(
-            karaokePreviewScript, slot: .primary, projectFontDirectories: karaokeVideoURL.map { [$0.deletingLastPathComponent()] } ?? []
+    /// - Returns: 22a: whether the fonts of the script are looked for. A script in other colors or with other effects has the ones of before.
+    @discardableResult
+    func drawKaraokeScript() -> Bool {
+        let isOn = UserDefaults.standard.object(forKey: LineSubtitles.storageKey) as? Bool ?? true, player = karaokePreviewPlayer, shelf = subReviewTools.animations
+        guard isOn, !karaokePreviewScript.isEmpty else {
+            shelf.scriptFonts = nil
+            player.clearLiveASSScript(slot: .primary)
+            return false
+        }
+        let fonts = KaraokeScriptFonts(script: karaokePreviewScript, video: player.loadedVideoURL, isVideoLoaded: player.isFileLoaded), findsFonts = fonts != shelf.scriptFonts
+        shelf.scriptFonts = fonts
+        player.setLiveASSScript(
+            karaokePreviewScript, slot: .primary, projectFontDirectories: karaokeVideoURL.map { [$0.deletingLastPathComponent()] } ?? [], findsFonts: findsFonts
         )
+        return findsFonts
+    }
+}
+
+/// 22a: what decides which font files a video needs for a script: the fonts of all its styles, those of the songs that were imported among
+/// them, the `\fn` tags, and the video. It is read from the script and not from the settings, which can be ahead of it.
+nonisolated struct KaraokeScriptFonts: Equatable, Sendable {
+    let faces: Set<ASSFontInspector.Face>
+    /// Columns take `@` fonts.
+    let isVertical: Bool
+    let tags: Set<String>
+    let video: URL?
+    /// The player forgets its fonts with the video.
+    let isVideoLoaded: Bool
+
+    init(script: String, video: URL?, isVideoLoaded: Bool) {
+        let header = Self.header(of: script)
+        faces = Self.faces(in: header)
+        isVertical = header.contains(",@")
+        tags = Self.fontTags(in: script)
+        (self.video, self.isVideoLoaded) = (video, isVideoLoaded)
+    }
+
+    static func styleFaces(of script: String) -> Set<ASSFontInspector.Face> { faces(in: header(of: script)) }
+
+    /// A script can have thousands of events, and its styles are in front of them.
+    private static func header(of script: String) -> String {
+        script.range(of: "[Events]", options: .literal).map { String(script[..<$0.lowerBound]) } ?? script
+    }
+
+    private static func faces(in header: String) -> Set<ASSFontInspector.Face> { Set(ASSFontInspector.styleFaces(in: header).map(\.face)) }
+
+    private static func fontTags(in script: String) -> Set<String> {
+        var script = script, names: Set<String> = []
+        script.withUTF8 { bytes in
+            var place = 0
+            while place + 3 < bytes.count, let hit = memchr(bytes.baseAddress! + place, 0x5C, bytes.count - place) {
+                place = bytes.baseAddress!.distance(to: hit.assumingMemoryBound(to: UInt8.self)) + 1
+                guard place + 1 < bytes.count, bytes[place] == 0x66, bytes[place + 1] == 0x6E else { continue }
+                // Up to the next tag, or the end of all tags.
+                let name = bytes[(place + 2)...].prefix { $0 != 0x5C && $0 != 0x7D && $0 != 0x0A }
+                names.insert(String(decoding: name, as: UTF8.self))
+            }
+        }
+        return names
     }
 }

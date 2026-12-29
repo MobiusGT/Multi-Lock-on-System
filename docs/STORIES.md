@@ -2388,6 +2388,18 @@ I can time and style each opening, ending and insert song separately, then watch
 
 Status: done
 
+### S-193 See a design at once (`22a`)
+
+I can try presets, colors and lines on the Karaoke page, or play the song, and **Design Preview** follows without stuttering.
+
+- Up to four parts of a preview are drawn side by side and put together in order. All 619 built-in presets give the same pictures as before, picture for picture. The first look at a change has 32 pictures, 768 pixels wide.
+- The lines beside the one in view are drawn only for a choreography or a **Line Scene**. Where a line is at rest is looked for once, also for other presets and colors.
+- The sharp preview is as wide as the view needs. Zooming in draws it with up to 1,920 pixels.
+- The last eight previews stay in memory, up to 96 MB, and are back at once. While the video plays, the next line is drawn ahead. A pause, another design, another song or leaving the page ends that.
+- The video looks for the fonts of a karaoke script again only when the script has other fonts or the video changes.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

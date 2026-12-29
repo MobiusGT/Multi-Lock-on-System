@@ -1,6 +1,7 @@
 import MultiLockOnSystemKit
 import PsychoFrame
 import SwiftUI
+import Synchronization
 
 // MARK: - 19g The stage without a video
 
@@ -17,6 +18,7 @@ nonisolated enum KaraokeBackdropScene: Equatable, Sendable {
 /// 20n-QA2: one line of the song on the Karaoke page, in the design of the page.
 nonisolated struct KaraokeSongLoop: Equatable, Sendable {
     let line: KaraokeLine
+    /// 22a: empty when nothing in the design reaches over to another line, so libass draws up to three times fewer events.
     let neighbors: [KaraokeLine]
     let sound: KaraokeSoundEnvelope?
     var config: KaraokeRenderConfig
@@ -24,7 +26,8 @@ nonisolated struct KaraokeSongLoop: Equatable, Sendable {
     /// Nil without a line that has something to sing.
     init?(document: KaraokeDocument?, selected: Int?, config: KaraokeRenderConfig) {
         guard let document, let place = document.lines.firstIndex(where: { $0.index == selected }) ?? document.lines.indices.first else { return nil }
-        let line = document.lines[place], around = [place - 1, place + 1].filter(document.lines.indices.contains)
+        let reachesOver = config.animation.choreography != nil || config.animation.isStaged
+        let line = document.lines[place], around = reachesOver ? [place - 1, place + 1].filter(document.lines.indices.contains) : []
         guard !line.syllables.isEmpty else { return nil }
         (self.line, neighbors, sound) = (line, around.map { document.lines[$0] }, document.sound)
         var config = config
@@ -32,6 +35,12 @@ nonisolated struct KaraokeSongLoop: Equatable, Sendable {
         if config.showRomaji, !line.romaji.trimmingCharacters(in: .whitespaces).isEmpty { config.showJapanese = false }
         config.showTranslation = false
         self.config = config
+    }
+
+    /// 22a: the next line with something to sing, which the video reaches after this one.
+    static func next(after line: Int?, in document: KaraokeDocument?) -> Int? {
+        guard let document, let place = document.lines.firstIndex(where: { $0.index == line }) ?? document.lines.indices.first else { return nil }
+        return document.lines[(place + 1)...].first { !$0.syllables.isEmpty }?.index
     }
 
     /// When the line can be seen, with its lead-in and lead-out.
@@ -49,8 +58,12 @@ nonisolated struct KaraokeSongLoop: Equatable, Sendable {
     }
 
     /// 21f: static resting script for `line` alone (no animation or scene graphics), used to frame the full line cleanly.
+    /// 22a: always in the same colors, which move nothing, so other colors find the place that is known.
     func restingScript() -> String {
         var config = config
+        let plain = KaraokeRenderConfig()
+        (config.highlightColorHex, config.baseColorHex, config.outlineColorHex, config.title) = (plain.highlightColorHex, plain.baseColorHex, plain.outlineColorHex, plain.title)
+        if !config.glowColorHex.isEmpty { config.glowColorHex = plain.baseColorHex }
         config.applyMeasuredAdvanceRatios()
         return KaraokeEngine.restingScript(for: line, neighbors: neighbors, config: config)
     }
@@ -73,22 +86,32 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
 
         /// Twenty pictures a second for four seconds, in twice the size of the stage. A longer line has as many, further apart.
         static let stage = Self(maxFrames: 80, shortestFrameMs: 50, width: 768)
-        /// The first look at a change, which is there in a moment.
-        static let draft = Self(maxFrames: 40, shortestFrameMs: 66, width: 960)
+        /// The first look at a change, which is there in a moment. 22a: fewer and smaller pictures, which take half as long.
+        static let draft = Self(maxFrames: 32, shortestFrameMs: 66, width: 768)
         /// Thirty pictures a second for five seconds, from close up.
         static let sharp = Self(maxFrames: 150, shortestFrameMs: 33, width: 1_920)
 
         /// The sharpest one whose pictures together stay small in memory. A scene as wide as the video needs many times what a word does.
-        static func sharp(after draft: KaraokeBackdropFilm) -> Self {
+        /// 22a: and no sharper than the view can show. Without a width of the view, or while someone zooms in, it is as sharp as it gets.
+        static func sharp(after film: KaraokeBackdropFilm, viewportPixelWidth: Int? = nil) -> Self {
             var quality = sharp
-            let count = Double(min(quality.maxFrames, max(1, draft.durationMs / quality.shortestFrameMs)))
-            let drawn = draft.frames.reduce(0.0) { $0 + Double(($1.image?.bytesPerRow ?? 0) * ($1.image?.height ?? 0)) } / Double(max(1, draft.frames.count))
+            let count = Double(min(quality.maxFrames, max(1, film.durationMs / quality.shortestFrameMs)))
+            let drawn = Double(film.bytes) / Double(max(1, film.frames.count))
             let scale = (maxBytes / max(1, drawn * count)).squareRoot()
-            quality.width = min(quality.width, max(Self.draft.width, Int(Double(Self.draft.width) * scale) / 16 * 16))
+            quality.width = min(ceiling(for: film, viewportPixelWidth: viewportPixelWidth), max(smallestSharpWidth, Int(Double(film.width) * scale) / 16 * 16))
             return quality
         }
 
+        /// 22a: the width at which a pixel of the film is one of the screen, in steps of 16.
+        static func ceiling(for film: KaraokeBackdropFilm, viewportPixelWidth: Int?) -> Int {
+            guard let viewportPixelWidth, viewportPixelWidth > 0 else { return sharp.width }
+            let width = Double(viewportPixelWidth) / max(0.35, Double(film.focus.width))
+            return min(sharp.width, max(draft.width, Int((width / 16).rounded(.up)) * 16))
+        }
+
         private static let maxBytes = 96.0 * 1_024 * 1_024
+        /// Also of a scene that takes more memory.
+        private static let smallestSharpWidth = 960
     }
 
     let frames: [Frame]
@@ -103,6 +126,11 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
     var focus = CGRect(x: 0, y: 0, width: 1, height: 1)
     /// Width divided by height of the whole picture.
     var aspectRatio = 16.0 / 9
+    /// 22a: pixels of the whole picture.
+    var width = Quality.draft.width
+
+    /// 22a: what the pictures take in memory.
+    var bytes: Int { frames.reduce(0) { $0 + ($1.image.map { $0.bytesPerRow * $0.height } ?? 0) } }
 
     var durationMs: Int { frames.count * frameMs }
 
@@ -113,8 +141,9 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
     var restPlace: Int { frames.count / 2 }
 
     /// Nil when there is nothing to show.
+    /// - Parameter knownFocus: 22a: the one of a film of the same scene, which then is not looked for again.
     @concurrent
-    static func film(_ scene: KaraokeBackdropScene, quality: Quality = .stage) async throws -> Self? {
+    static func film(_ scene: KaraokeBackdropScene, quality: Quality = .stage, knownFocus: CGRect? = nil) async throws -> Self? {
         let script: String, startMs: Int, durationMs: Int, shape: CGSize
         switch scene {
         case .line(let line):
@@ -133,9 +162,46 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         try Task.checkCancellation()
         let frameMs = max(quality.shortestFrameMs, durationMs / quality.maxFrames), count = max(1, durationMs / frameMs), width = quality.width
         let size = VideoSize(width: width, height: min(width, Int((Double(width) * shape.height / shape.width).rounded())))
+        // 22a: first, because it also asks for the fonts of the line.
+        var resting: CGRect?
+        if case .song(let loop) = scene, knownFocus == nil { resting = try await restingPlace(of: loop, canvasSize: size, aspectRatio: shape.width / shape.height) }
+        let frames = try await frames(of: script, canvasSize: size, seconds: (0..<count).map { (Double(startMs) + (Double($0) + 0.5) * Double(frameMs)) / 1_000 })
+        guard !frames.isEmpty else { return nil }
+        var film = Self(frames: frames, frameMs: frameMs, filmStartMs: startMs, aspectRatio: shape.width / shape.height, width: width)
+        film.focus = knownFocus ?? film.focus(of: scene, resting: resting)
+        return film
+    }
+
+    // MARK: 22a Several pictures at once
+
+    /// How many parts of a film are drawn side by side. A short one is not worth a second renderer.
+    static func chunkCount(for frames: Int) -> Int {
+        frames < 12 ? 1 : min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+    }
+
+    /// The pictures of a script in the order of `seconds`. Each part of them has a libass of its own.
+    @concurrent
+    static func frames(of script: String, canvasSize size: VideoSize, seconds: [Double], chunks: Int? = nil) async throws -> [Frame] {
+        let chunks = min(chunks ?? chunkCount(for: seconds.count), seconds.count)
+        guard chunks > 1 else { return try await drawn(script, canvasSize: size, seconds: seconds) }
+        // Core Text can stall when several threads ask for the same new fonts, so one picture alone asks for them first.
+        if !KaraokeFilmFonts.isKnown(script) { _ = try await drawn(script, canvasSize: size, seconds: [seconds[0]]) }
+        return try await withThrowingTaskGroup(of: (Int, [Frame]).self) { group in
+            for chunk in 0..<chunks {
+                let part = Array(seconds[seconds.count * chunk / chunks..<seconds.count * (chunk + 1) / chunks])
+                group.addTask { (chunk, try await drawn(script, canvasSize: size, seconds: part)) }
+            }
+            var parts = [[Frame]](repeating: [], count: chunks)
+            for try await (chunk, frames) in group { parts[chunk] = frames }
+            try Task.checkCancellation()
+            return parts.flatMap(\.self)
+        }
+    }
+
+    @concurrent
+    private static func drawn(_ script: String, canvasSize size: VideoSize, seconds: [Double]) async throws -> [Frame] {
         let request = ASSBitmapRasterizationRequest(
-            script: .string(script), canvasSize: size, times: .seconds((0..<count).map { (Double(startMs) + (Double($0) + 0.5) * Double(frameMs)) / 1_000 }),
-            configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
+            script: .string(script), canvasSize: size, times: .seconds(seconds), configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
         )
         var frames: [Frame] = []
         for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) {
@@ -146,39 +212,19 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
                 height: place.height / CGFloat(size.height)
             )))
         }
-        guard !frames.isEmpty else { return nil }
-        var restingPlace: CGRect?
-        if case .song(let loop) = scene {
-            restingPlace = try await Self.restingPlace(of: loop, canvasSize: size)
-        }
-        var film = Self(frames: frames, frameMs: frameMs, filmStartMs: startMs, aspectRatio: shape.width / shape.height)
-        film.focus = film.focus(of: scene, resting: restingPlace)
-        return film
+        KaraokeFilmFonts.note(script)
+        return frames
     }
 
     /// 21f: rasterizes one static frame of the line at rest so framing covers the full line regardless of departing/arriving effects or wide scenes.
     @concurrent
-    private static func restingPlace(of loop: KaraokeSongLoop, canvasSize size: VideoSize) async throws -> CGRect? {
+    private static func restingPlace(of loop: KaraokeSongLoop, canvasSize size: VideoSize, aspectRatio: Double) async throws -> CGRect? {
         try Task.checkCancellation()
-        let midSeconds = Double(loop.line.startMs + max(loop.line.endMs, loop.line.startMs + 10)) / 2_000
-        let request = ASSBitmapRasterizationRequest(
-            script: .string(loop.restingScript()),
-            canvasSize: size,
-            times: .seconds([midSeconds]),
-            configuration: PsychoFramePlayerController.makeBatchInspectionConfiguration()
-        )
-        for try await frame in PsychoFrameTools.rasterizeASSBitmaps(request) {
-            try Task.checkCancellation()
-            let place = frame.placementRect
-            guard !place.isEmpty else { return nil }
-            return CGRect(
-                x: place.minX / CGFloat(size.width),
-                y: place.minY / CGFloat(size.height),
-                width: place.width / CGFloat(size.width),
-                height: place.height / CGFloat(size.height)
-            )
+        let script = loop.restingScript()
+        return try await KaraokeRestingPlaces.shared.place(of: .init(script: script, aspectRatio: aspectRatio)) {
+            let midSeconds = Double(loop.line.startMs + max(loop.line.endMs, loop.line.startMs + 10)) / 2_000
+            return try await drawn(script, canvasSize: size, seconds: [midSeconds]).first.flatMap { $0.place.isEmpty ? nil : $0.place }
         }
-        return nil
     }
 
     /// A word of the app is always in the same place, so the loop never jumps when an effect is wider than another one. A line of the
@@ -219,6 +265,57 @@ nonisolated struct KaraokeBackdropFilm: Sendable {
         // The middle of the focus is in the middle of the view. The backdrop is one color, so nothing shows where the picture ends.
         let x = size.width / 2 - focus.midX * width, y = size.height / 2 - focus.midY * height
         return CGRect(x: x + place.minX * width, y: y + place.minY * height, width: place.width * width, height: place.height * height)
+    }
+}
+
+/// 22a: where lines are at rest, from 0 to 1. Another preset or other colors for a line leave it in its place.
+nonisolated final class KaraokeRestingPlaces: Sendable {
+    struct Key: Hashable, Sendable {
+        let script: String
+        let aspectRatio: Double
+    }
+
+    static let shared = KaraokeRestingPlaces()
+    static let limit = 64
+    /// The last one was asked for last.
+    private let known = Mutex<[(key: Key, place: CGRect)]>([])
+
+    var count: Int { known.withLock { $0.count } }
+
+    func place(of key: Key) -> CGRect? {
+        known.withLock { known in
+            guard let index = known.lastIndex(where: { $0.key == key }) else { return nil }
+            let found = known.remove(at: index)
+            known.append(found)
+            return found.place
+        }
+    }
+
+    /// The known place, or the one that `draw` finds. Nil is asked for again.
+    func place(of key: Key, draw: @Sendable () async throws -> CGRect?) async throws -> CGRect? {
+        if let place = place(of: key) { return place }
+        guard let place = try await draw() else { return nil }
+        known.withLock { known in
+            known.removeAll { $0.key == key }
+            known.append((key, place))
+            if known.count > Self.limit { known.removeFirst() }
+        }
+        return place
+    }
+}
+
+/// 22a: the fonts that libass drew with since the app started. Only the first script with a font has to wait for it.
+nonisolated enum KaraokeFilmFonts {
+    private static let known = Mutex<Set<Set<ASSFontInspector.Face>>>([])
+
+    static func isKnown(_ script: String) -> Bool {
+        let faces = KaraokeScriptFonts.styleFaces(of: script)
+        return known.withLock { $0.contains(faces) }
+    }
+
+    static func note(_ script: String) {
+        let faces = KaraokeScriptFonts.styleFaces(of: script)
+        known.withLock { _ = $0.insert(faces) }
     }
 }
 

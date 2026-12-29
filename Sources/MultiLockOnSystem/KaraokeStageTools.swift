@@ -19,7 +19,7 @@ struct KaraokeStageTools: View {
     let customize: () -> Void
 
     var body: some View {
-        let choice = model.karaokeAnimationChoice, scene = scene(of: choice)
+        let choice = model.karaokeAnimationChoice, stage = stage(of: choice)
         VStack(alignment: .leading, spacing: Space.sm) {
             KaraokeDesignLoopView(loop: loop, playbackLine: $playbackLine, resetID: zoomResetID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -27,16 +27,30 @@ struct KaraokeStageTools: View {
             KaraokeQuickControls(choice: choice, name: $animationName, keep: keep, customize: customize)
             if !compact { KaraokeLineRibbon() }
         }
-        .onChange(of: scene, initial: true) { loop.show(scene) }
+        .onChange(of: stage, initial: true) {
+            loop.show(stage.scene)
+            loop.prewarm(stage.next)
+        }
         .onDisappear { loop.stop() }
     }
 
+    private struct Stage: Equatable {
+        let scene: KaraokeBackdropScene
+        /// 22a: the line that the video reaches next. Nil while it does not play.
+        var next: KaraokeBackdropScene?
+    }
+
     /// The line in view, or the word of the app until there is a song.
-    private func scene(of choice: KaraokeAnimationChoice) -> KaraokeBackdropScene {
-        let selected = model.karaokePreviewPlayer.isPlaying ? playbackLine ?? model.karaokeSelectedLineIndex : model.karaokeSelectedLineIndex
-        if let song = KaraokeSongLoop(document: model.karaokeDocument, selected: selected, config: model.karaokeRenderInputConfig()) { return .song(song) }
+    private func stage(of choice: KaraokeAnimationChoice) -> Stage {
+        let isPlaying = model.karaokePreviewPlayer.isPlaying, document = model.karaokeDocument
+        let selected = isPlaying ? playbackLine ?? model.karaokeSelectedLineIndex : model.karaokeSelectedLineIndex
+        let config = model.karaokeRenderInputConfig()
+        if let song = KaraokeSongLoop(document: document, selected: selected, config: config) {
+            let next = isPlaying ? KaraokeSongLoop.next(after: selected, in: document).flatMap { KaraokeSongLoop(document: document, selected: $0, config: config) } : nil
+            return Stage(scene: .song(song), next: next.map { .song($0) })
+        }
         let look = KaraokeAnimationPreset(name: "Stage", fill: choice.fill, animation: choice.animation)
-        return .sample(KaraokePreviewSample(look, palette: model.karaokePageColors))
+        return Stage(scene: .sample(KaraokePreviewSample(look, palette: model.karaokePageColors)))
     }
 
     private func keep(_ before: KaraokeAnimationChoice) {
