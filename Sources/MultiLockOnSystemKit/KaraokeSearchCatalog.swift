@@ -132,6 +132,7 @@ public enum KaraokeSearchCatalog {
         case beam(KaraokeBeamPalette), emitter(KaraokeBeamEmitter)
         case movement(KaraokeGuideMovement), scene(KaraokeLineSceneKind)
         case sung(KaraokeSungFXKind)
+        case packMovement(KaraokePackMovement), packTrail(KaraokePackTrail), packRecipe(KaraokePackRecipeItem)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -749,4 +750,22 @@ public extension KaraokeBeamPalette {
 
 public extension KaraokeBeamEmitter {
     var title: String { self == .cannon ? "Tactical Pulse Emitter" : "Energy Charge Orb" }
+}
+
+
+extension KaraokeSearchResult {
+    /// Preserve the store's ranking and display-safe tag when routing a hit to the Customizer.
+    package func mapItem<T>(_ transform: (Item) -> T) -> KaraokeSearchResult<T> {
+        .init(item: transform(item), score: score, matchedTag: matchedTag)
+    }
+}
+
+extension KaraokeSearchCatalog {
+    public static func effect(for item: KaraokePackSearchItem) -> Effect {
+        switch item.value {
+        case .movement(let spec): .packMovement(spec)
+        case .trail(let spec): .packTrail(spec)
+        case .recipe(let spec): .packRecipe(spec)
+        }
+    }
 }

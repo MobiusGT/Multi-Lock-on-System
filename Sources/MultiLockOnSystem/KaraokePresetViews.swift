@@ -36,6 +36,7 @@ struct KaraokePresetMenu: View {
         Menu("Presets", systemImage: "square.and.arrow.up.on.square") {
             Button("New Preset", systemImage: "plus", action: make)
             Divider()
+            Button("Manage Packs…", systemImage: "shippingbox") { shelf.packShelf.managing = true }
             Button("Import .gatx…", systemImage: "square.and.arrow.down") { shelf.pickFiles() }
             if !shelf.packs.isEmpty {
                 Menu("Export Pack") {
@@ -56,11 +57,19 @@ struct KaraokePresetMenu: View {
 
 /// What the library says and asks: messages, the files to import, and the details of a preset.
 struct KaraokePresetSheets: ViewModifier {
+    @Environment(AppModel.self) private var model
     @Environment(\.undoManager) private var undoManager
     @Bindable var shelf: KaraokeAnimationShelf
 
     func body(content: Content) -> some View {
+        @Bindable var packs = shelf.packShelf
         content
+            .sheet(isPresented: $packs.managing) {
+                let active = (shelf.draft?.choice ?? model.karaokeAnimationChoice).animation.customRecipes
+                KaraokePackManagerSheet(shelf: packs, recipes: active.isEmpty ? shelf.saved.flatMap { $0.animation.customRecipes } : active)
+                    .sheetCanvas()
+                    .sheet(item: $packs.importing) { KaraokePackImportSheet(shelf: packs, preview: $0).sheetCanvas() }
+            }
             .sheet(item: $shelf.importing) { KaraokePresetImportSheet(files: $0, shelf: shelf, undoManager: undoManager).sheetCanvas() }
             .sheet(item: Bindable(shelf.icons).importing) { KaraokeIconImportSheet(item: $0).sheetCanvas() }
             .sheet(item: $shelf.describing) { request in

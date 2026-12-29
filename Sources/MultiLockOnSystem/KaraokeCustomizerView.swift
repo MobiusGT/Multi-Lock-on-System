@@ -9,6 +9,12 @@ import SwiftUI
 struct KaraokeAnimationEffects: View {
     private typealias Browser = KaraokeEffectBrowser
 
+    @Environment(AppModel.self) private var model
+    private struct PackQuery: Equatable {
+        let text: String
+        let revision: Int
+    }
+
     @Binding var choice: KaraokeAnimationChoice
     let browser: KaraokeEffectBrowser
     let settle: @MainActor (KaraokeAnimationChoice) -> Void
@@ -33,6 +39,11 @@ struct KaraokeAnimationEffects: View {
                 } else if browser.selectedTab == .customStudio {
                     KaraokeCustomEffectStudioView(steps: steps, events: browser.events)
                 } else {
+                    if browser.selectedTab == .guideMovement {
+                        KaraokePackButton(slot: .movement, steps: steps)
+                    } else if browser.selectedTab == .guideTrail {
+                        KaraokePackButton(slot: .trail, steps: steps)
+                    }
                     KaraokeCustomizerGallery(
                         tab: browser.selectedTab,
                         choice: $choice,
@@ -43,6 +54,9 @@ struct KaraokeAnimationEffects: View {
             }
         }
         .task { await browser.prepare() }
+        .task(id: PackQuery(text: browser.search, revision: model.subReviewTools.animations.packShelf.revision)) {
+            await browser.searchPacks(model.subReviewTools.animations.packShelf)
+        }
         .task(id: Browser.Styling(choice)) { await browser.count(Browser.Styling(choice)) }
     }
 
@@ -161,6 +175,7 @@ struct KaraokeAnimationEffects: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .disabled(target.addsRecipe && choice.animation.customRecipes.count >= KaraokeCustomEffectRecipe.maxRecipes)
             if target.hasExit {
                 KaraokeChoiceButton(
                     title: "Exit with \(entry.title)", isOn: isExit, help: "Use for line exit", resetTo: target.resetTo,

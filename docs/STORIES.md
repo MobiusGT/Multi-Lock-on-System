@@ -2512,6 +2512,17 @@ I can keep guide movements, trails and Custom Studio recipes in a portable `.mls
 
 Status: done
 
+### S-204 Manage and use karaoke packs (`22l`)
+
+I can review a pack before installing it, find its effects in Customize and share my own Custom Studio recipes.
+
+- **Presets → Manage Packs…** lists bundled and user packs. I can turn either kind on or off, review adjustments before installing a file and delete an installed copy.
+- **Pack Movements…**, **Pack Trails…** and **Add from Pack…** filter by theme. Customize searches enabled packs by name, code, group, keyword and private alias. Labels and ASS omit aliases.
+- Choosing a guide effect or adding one of up to four recipes takes one undo step and leaves text-locked lines alone. Current Settings shows the chosen movement and trail. **Export Pack…** saves the active recipes. Manage Packs can also export saved recipes when none are active.
+- The starter pack is checked in horizontal and vertical libass renders with private fonts, including trail bounds, particle order and the line budget.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

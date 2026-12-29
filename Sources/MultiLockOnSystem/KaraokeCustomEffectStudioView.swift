@@ -33,6 +33,7 @@ extension KaraokeChoiceSteps {
 }
 
 struct KaraokeCustomEffectStudioView: View {
+    @Environment(AppModel.self) private var model
     let steps: KaraokeChoiceSteps
     let events: Int
 
@@ -71,6 +72,8 @@ struct KaraokeCustomEffectStudioView: View {
                     }
                 }
                 .fixedSize().disabled(full).help("Add an editable example")
+                KaraokePackButton(slot: .recipe, steps: steps).disabled(full)
+                KaraokePackExportButton(shelf: model.subReviewTools.animations.packShelf, recipes: recipes, title: "Export Pack…")
                 Button("Import JSON…") { pickingFile = true }
                     .disabled(full).help("Add a recipe from a JSON file up to 256 KB")
                 Button("Paste JSON") {
@@ -91,6 +94,9 @@ struct KaraokeCustomEffectStudioView: View {
                     Button("Copy JSON") { if let recipe = recipes.first { copy(recipe) } }
                         .disabled(recipes.isEmpty).help("Copy this recipe for sharing")
                 }
+            }
+            if let message = model.subReviewTools.animations.packShelf.message {
+                KaraokeSongNote(message, isWarning: true)
             }
             if !feedback.isEmpty {
                 Label(feedback, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")

@@ -10,8 +10,13 @@ struct KaraokeGuideMovementRow: View {
     }
 
     var body: some View {
-        HStack(spacing: Space.sm) {
-            Picker("Guide Movement", selection: selection) {
+        let pack = steps.now.animation.guideMotion?.packMovement
+        WrappingRow(spacing: Space.sm) {
+            Picker("Guide Movement", selection: Binding<KaraokeGuideMovement?>(
+                get: { pack == nil ? selection.wrappedValue : nil },
+                set: { if let value = $0 { selection.wrappedValue = value } }
+            )) {
+                if let pack { Text(pack.title).tag(nil as KaraokeGuideMovement?) }
                 ForEach(KaraokeGuideMovement.Category.allCases, id: \.self) { category in
                     Section(category.rawValue) {
                         ForEach(category.movements, id: \.self) { movement in
@@ -22,16 +27,22 @@ struct KaraokeGuideMovementRow: View {
             }
             .pickerStyle(.menu)
             .controlSize(.small)
-            .help(selection.wrappedValue.help)
-            // 20n-QA2
-            KaraokePictureWell(
-                title: "Guide Movement", options: KaraokeGuideMovement.Category.allCases.flatMap(\.movements), selection: selection, example: .classicHop, name: \.title, help: \.help
-            ) { movement in
-                steps.look(movement.title) {
-                    $0.animation.setGuideEnabled(true)
-                    $0.animation.setGuide(\.movement, movement)
+            .frame(maxWidth: LayoutMetric.inspectorMin)
+            .help(pack?.title ?? selection.wrappedValue.help)
+            if pack != nil {
+                Button("Reset Movement", systemImage: "arrow.counterclockwise") { selection.wrappedValue = .classicHop }
+                    .labelStyle(.iconOnly).help("Return to Classic Hop (⌘Z to undo)")
+            } else {
+                KaraokePictureWell(
+                    title: "Guide Movement", options: KaraokeGuideMovement.Category.allCases.flatMap(\.movements), selection: selection, example: .classicHop, name: \.title, help: \.help
+                ) { movement in
+                    steps.look(movement.title) {
+                        $0.animation.setGuideEnabled(true)
+                        $0.animation.setGuide(\.movement, movement)
+                    }
                 }
             }
+            KaraokePackButton(slot: .movement, steps: steps)
         }
     }
 }
@@ -131,11 +142,19 @@ struct KaraokeGuideTrackRow: View {
 
     var body: some View {
         let motion = steps.now.animation.guideMotion ?? .plain
-        let active = motion.trackKind.isActive
+        let pack = motion.packTrail
+        let active = motion.trackKind.isActive || pack != nil
+        let color = pack?.primaryColorHex ?? motion.trackColorHex
         VStack(alignment: .leading, spacing: Space.xs) {
-            HStack(spacing: Space.xs) {
-                KaraokeOptionPicture(look: Self.look(active ? motion.trackKind : KaraokeGuideTrackKind.activeCases[0], colors: steps.now.palette), isDimmed: !active)
-                Picker("Guide Track", selection: selection) {
+            WrappingRow(spacing: Space.xs) {
+                if pack == nil {
+                    KaraokeOptionPicture(look: Self.look(active ? motion.trackKind : KaraokeGuideTrackKind.activeCases[0], colors: steps.now.palette), isDimmed: !active)
+                }
+                Picker("Guide Track", selection: Binding<KaraokeGuideTrackKind?>(
+                    get: { pack == nil ? selection.wrappedValue : nil },
+                    set: { if let value = $0 { selection.wrappedValue = value } }
+                )) {
+                    if let pack { Text(pack.title).tag(nil as KaraokeGuideTrackKind?) }
                     Text(KaraokeGuideTrackKind.none.title).tag(KaraokeGuideTrackKind.none)
                     ForEach(KaraokeGuideTrackCategory.allCases, id: \.self) { category in
                         Section(category.title) {
@@ -146,7 +165,13 @@ struct KaraokeGuideTrackRow: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .help("Optional line track or trail following the guide’s movement")
+                .frame(maxWidth: LayoutMetric.inspectorMin)
+                .help(pack?.title ?? "Optional line track or trail following the guide’s movement")
+                if pack != nil {
+                    Button("Reset Trail", systemImage: "arrow.counterclockwise") { selection.wrappedValue = .none }
+                        .labelStyle(.iconOnly).help("Remove the pack trail (⌘Z to undo)")
+                }
+                KaraokePackButton(slot: .trail, steps: steps)
                 Button("Browse Trails…", systemImage: "magnifyingglass") { isBrowsing = true }
                     .help("Search and filter all \(KaraokeGuideTrackKind.activeCases.count) bounce guide tracks and trails")
                     .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
@@ -161,16 +186,22 @@ struct KaraokeGuideTrackRow: View {
                 )
             }
             if active {
-                KaraokeSlotNote(motion.trackKind.help + ".")
+                if pack == nil { KaraokeSlotNote(motion.trackKind.help + ".") }
                 Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
                     KaraokeSliderRow(
-                        name: "Track Width", title: "Guide Track", value: motion.trackWidthPx, range: KaraokeGuideMotion.trackWidthRange,
+                        name: "Track Width", title: "Guide Track", value: pack?.widthPx ?? motion.trackWidthPx, range: KaraokeGuideMotion.trackWidthRange,
                         help: "Stroke width of the guide track in pixels of a 720p video", format: .amount(.pixels, step: 0.5), steps: steps
-                    ) { steps.choice.wrappedValue.animation.setGuide(\.trackWidthPx, $0) }
+                    ) {
+                        if pack != nil { steps.choice.wrappedValue.animation.guideMotion?.packTrail?.widthPx = $0 }
+                        else { steps.choice.wrappedValue.animation.setGuide(\.trackWidthPx, $0) }
+                    }
                     KaraokeSliderRow(
-                        name: "Track Opacity", title: "Guide Track", value: motion.trackOpacity, range: KaraokeGuideMotion.trackOpacityRange,
+                        name: "Track Opacity", title: "Guide Track", value: pack?.opacity ?? motion.trackOpacity, range: KaraokeGuideMotion.trackOpacityRange,
                         help: "Visibility of the guide track behind the bouncing guide", format: .percent, steps: steps
-                    ) { steps.choice.wrappedValue.animation.setGuide(\.trackOpacity, $0) }
+                    ) {
+                        if pack != nil { steps.choice.wrappedValue.animation.guideMotion?.packTrail?.opacity = $0 }
+                        else { steps.choice.wrappedValue.animation.setGuide(\.trackOpacity, $0) }
+                    }
                 }
                 .font(.caption)
                 WrappingRow(spacing: Space.sm) {
@@ -180,10 +211,13 @@ struct KaraokeGuideTrackRow: View {
                             .accessibilityHidden(true)
                         KaraokeShadeWell(
                             title: "Guide Track Color",
-                            help: motion.trackColorHex.isEmpty ? "Follows the track palette or line color. Pick a custom color" : "Custom color for the guide track",
-                            hex: motion.trackColorHex.isEmpty ? (steps.now.palette?.sungHex ?? "#5EC8FF") : motion.trackColorHex,
+                            help: color.isEmpty ? "Follows the track palette or line color. Pick a custom color" : "Custom color for the guide track",
+                            hex: color.isEmpty ? (steps.now.palette?.sungHex ?? "#5EC8FF") : color,
                             steps: steps
-                        ) { steps.choice.wrappedValue.animation.setGuide(\.trackColorHex, $0) }
+                        ) {
+                            if pack != nil { steps.choice.wrappedValue.animation.guideMotion?.packTrail?.primaryColorHex = $0 }
+                            else { steps.choice.wrappedValue.animation.setGuide(\.trackColorHex, $0) }
+                        }
                     }
                     if !motion.trackColorHex.isEmpty {
                         Button("Reset Track Color", systemImage: "arrow.counterclockwise") {

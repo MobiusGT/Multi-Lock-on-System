@@ -21,10 +21,11 @@ extension KaraokeEffectBrowser {
         /// 21c: turns the effect off, or puts a setting of one back to its default.
         let clear: Apply?
         var resetTo: String? = nil
+        var addsRecipe = false
 
         /// Whether a choice has it already, so using it would change nothing.
         @MainActor func isOn(in choice: KaraokeAnimationChoice, exit: Bool = false) -> Bool {
-            guard let apply else { return false }
+            guard !addsRecipe, let apply else { return false }
             var copy = choice
             apply(&copy, exit)
             return copy == choice
@@ -178,6 +179,25 @@ extension KaraokeEffectBrowser {
         return entries
     }
 
+    nonisolated static func packEntry(_ item: KaraokePackSearchItem) -> Entry {
+        let effect = KaraokeSearchCatalog.effect(for: item)
+        switch item.value {
+        case .movement: return packDestination(item, effect, .guide, "Pack Movement")
+        case .trail: return packDestination(item, effect, .tracks, "Pack Trail")
+        case .recipe: return packDestination(item, effect, .particles, "Pack Recipe", addsRecipe: true)
+        }
+    }
+
+    nonisolated private static func packDestination(_ item: some KaraokeSearchableItem, _ effect: KaraokeSearchCatalog.Effect,
+                                                    _ role: Role, _ label: String, addsRecipe: Bool = false) -> Entry {
+        let row: Row = addsRecipe ? .customStudio : .part(.fill)
+        let target = Destination(role: role, row: row, group: nil, hasExit: false, apply: { choice, _ in
+            choice.selectEffect(effect, exit: false)
+        }, clear: { choice, _ in choice.clearEffect(effect, exit: false) }, addsRecipe: addsRecipe)
+        return Entry(id: "pack." + item.id, title: item.title, subtitle: item.groupTitle.isEmpty ? label : item.groupTitle,
+                     groupTitle: label, themeBucket: item.themeBucket, value: target)
+    }
+
     private static func effect(_ item: KaraokeSearchCatalog.EffectItem) -> Entry {
         let role: Role, part: Part, group: Group?
         var hasExit = false
@@ -192,6 +212,9 @@ extension KaraokeEffectBrowser {
             (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
+        case .packMovement: return packDestination(item, item.value, .guide, "Pack Movement")
+        case .packTrail: return packDestination(item, item.value, .tracks, "Pack Trail")
+        case .packRecipe: return packDestination(item, item.value, .particles, "Pack Recipe", addsRecipe: true)
         case .movement:
             resetTo = KaraokeGuideMovement.classicHop.title
             (role, part, group) = (.guide, .fill, .fill(.guides))
@@ -252,8 +275,9 @@ extension KaraokeAnimationChoice {
         case .thematic(let kind): animation[thematic: kind] = nil
         case .scene: animation.setScene(nil)
         case .sung(let kind): animation[sung: kind] = nil
-        case .movement: animation.setGuide(\.movement, .classicHop)
-        case .track: animation.setGuideTrack(.none)
+        case .movement, .packMovement: animation.setGuide(\.movement, .classicHop)
+        case .track, .packTrail: animation.setGuideTrack(.none)
+        case .packRecipe: break
         case .impact: animation.setBounceImpact(.none)
         case .handoff, .transition, .beam, .emitter:
             guard var line = animation.lineTransition else { return }
@@ -267,7 +291,7 @@ extension KaraokeAnimationChoice {
         }
     }
 
-    fileprivate mutating func selectEffect(_ effect: KaraokeSearchCatalog.Effect, exit: Bool) {
+    mutating func selectEffect(_ effect: KaraokeSearchCatalog.Effect, exit: Bool) {
         switch effect {
         case .signature(let kind):
             if animation[signature: kind] == nil { animation[signature: kind] = .init(kind) }
@@ -282,6 +306,11 @@ extension KaraokeAnimationChoice {
         case .scene(let kind): animation.setScene(kind)
         case .sung(let kind):
             if animation[sung: kind] == nil { animation[sung: kind] = .init(kind) }
+        case .packMovement(let spec): animation.setGuidePackMovement(spec)
+        case .packTrail(let spec): animation.setGuidePackTrail(spec)
+        case .packRecipe(let item):
+            guard animation.customRecipes.count < KaraokeCustomEffectRecipe.maxRecipes else { return }
+            animation.customRecipes.append(item.recipe.clamped())
         case .movement(let movement):
             animation.setGuideEnabled(true)
             animation.setGuide(\.movement, movement)

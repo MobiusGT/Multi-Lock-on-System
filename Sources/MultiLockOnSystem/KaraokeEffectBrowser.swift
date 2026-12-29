@@ -55,7 +55,8 @@ extension KaraokeAnimationEffects {
             case .exit: KaraokeLineEffect.allCases.filter { animation.exits[$0] != nil }.map(\.title)
             case .fill: animation.fillEffect.map { [KaraokeFillMode(tag: .kf, effect: $0).title] } ?? []
             case .gradient: animation.gradient.map { ["\($0.mode.title(isReversed: $0.isReversed)), \($0.target.title)"] } ?? []
-            case .guide: animation.hasGuide ? [animation.guideIcon.flatMap { $0.name.isEmpty ? nil : $0.name } ?? "Classic Ball"] : []
+            case .guide: animation.hasGuide ? [animation.guideIcon.flatMap { $0.name.isEmpty ? nil : $0.name } ?? "Classic Ball"]
+                + [animation.guideMotion?.packMovement?.title, animation.guideMotion?.packTrail?.title].compactMap { $0 } : []
             case .beat: KaraokeBeatEffect.allCases.filter { animation.beats[$0] != nil }.map(\.title)
             case .popReturn: animation.popReturn.map { [$0.kind.title] } ?? []
             case .glowOutline: animation.glowOutline.map { [$0.kind.title] } ?? []
@@ -230,8 +231,8 @@ final class KaraokeEffectBrowser {
         case .guideMovement:
             guard a.hasGuide else { return false }
             let m = a.guideMotion ?? .plain
-            return m.movement != .classicHop || m.pushesDown || m.squashes || m.spins || m.flashes || m.wobbles || m.flutterDrop != nil
-        case .guideTrail: return a.hasGuide && a.guideMotion?.trackKind.isActive == true
+            return m.packMovement != nil || m.movement != .classicHop || m.pushesDown || m.squashes || m.spins || m.flashes || m.wobbles || m.flutterDrop != nil
+        case .guideTrail: return a.hasGuide && (a.guideMotion?.packTrail != nil || a.guideMotion?.trackKind.isActive == true)
         case .bounceImpact: return a.hasGuide && a.guideMotion?.impact.isActive == true
         case .sungFX: return !a.sungFX.isEmpty
         case .signatureAndPacks: return !a.signatures.isEmpty || !a.foodAnimalFX.isEmpty || !a.thematicFX.isEmpty
@@ -250,6 +251,7 @@ final class KaraokeEffectBrowser {
     /// Maps a search entry's destination to its matching horizontal tab.
     static func tab(for entry: Entry) -> Tab {
         let id = entry.id
+        if id.hasPrefix("pack.") { return entry.value.addsRecipe ? .customStudio : .currentSettings }
         if id.hasPrefix("icon.") || id == "guide.classicBall" { return .guideIcon }
         if id.hasPrefix("movement.") { return .guideMovement }
         if id.hasPrefix("track.") { return .guideTrail }
@@ -436,7 +438,32 @@ final class KaraokeEffectBrowser {
         case bounceImpact, flutterDrop, customStudio
     }
 
-    private(set) var results: [KaraokeSearchResult<Entry>] = []
+    private var builtInResults: [KaraokeSearchResult<Entry>] = []
+    private var combined: (shelf: KaraokePackShelf, revision: Int, hits: [KaraokeSearchResult<Entry>])?
+    var results: [KaraokeSearchResult<Entry>] {
+        guard let combined, combined.revision == combined.shelf.revision else { return builtInResults }
+        return combined.hits
+    }
+
+    func searchPacks(_ shelf: KaraokePackShelf) async {
+        guard isSearching else { return }
+        let query = search, revision = shelf.revision
+        var hits = [KaraokeSearchResult<KaraokePackSearchItem>]()
+        for slot in KaraokePackSlot.allCases {
+            guard !Task.isCancelled else { return }
+            hits += await shelf.search(query, in: slot)
+        }
+        let matches = await Self.merge(builtInResults, hits)
+        guard !Task.isCancelled, search == query, revision == shelf.revision else { return }
+        combined = (shelf, revision, matches)
+    }
+
+    @concurrent nonisolated private static func merge(
+        _ builtIns: [KaraokeSearchResult<Entry>], _ hits: [KaraokeSearchResult<KaraokePackSearchItem>]
+    ) async -> [KaraokeSearchResult<Entry>] {
+        (builtIns + hits.map { $0.mapItem(packEntry) }).sorted { $0.score > $1.score }
+    }
+
     @ObservationIgnored private var index: KaraokeSearchIndex<Entry>?
 
     private static let searchableEntries: [Entry] = {
@@ -469,9 +496,10 @@ final class KaraokeEffectBrowser {
         didSet {
             guard search != oldValue else { return }
             folded = []
-            guard isSearching else { results = []; return }
+            combined = nil
+            guard isSearching else { builtInResults = []; return }
             if index == nil { index = KaraokeSearchIndex(Self.searchableEntries) }
-            if let index { results = KaraokeSearchEngine.search(query: search, in: index) }
+            if let index { builtInResults = KaraokeSearchEngine.search(query: search, in: index) }
         }
     }
     /// 20b: the events of a usual line with what is chosen, and whether someone closed the warning about them. It stays closed until the

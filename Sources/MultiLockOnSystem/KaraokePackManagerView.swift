@@ -1,0 +1,235 @@
+import AppKit
+import MultiLockOnSystemKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct KaraokePackManagerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let shelf: KaraokePackShelf
+    let recipes: [KaraokeCustomEffectRecipe]
+    @State private var deleting: KaraokePackManifest?
+    @State private var choosing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.sm) {
+                Text("Manage Packs").font(.headline)
+                if shelf.isLoading { ProgressView().controlSize(.small) }
+            }
+            KaraokeSlotNote("Enabled packs appear in Customize. Lines keep their effects even if you turn off or delete a pack.")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.sm) {
+                    ForEach(shelf.manifests) { pack in
+                        HStack(alignment: .top, spacing: Space.sm) {
+                            Toggle(pack.name, isOn: Binding(get: { !shelf.disabledPackIDs.contains(pack.id) }, set: { enabled in
+                                Task { await shelf.setEnabled(enabled, for: pack.id) }
+                            }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .accessibilityLabel("Enable \(pack.name)").help("Include this pack in Customize and search")
+                            KaraokePackDetails(pack: pack)
+                            Spacer(minLength: 0)
+                            if !pack.isBundled {
+                                Button("Delete", systemImage: "trash", role: .destructive) { deleting = pack }
+                                    .labelStyle(.iconOnly).help("Delete \(pack.name) from this Mac")
+                                    .accessibilityLabel("Delete \(pack.name)")
+                            }
+                        }
+                        .padding(Space.md)
+                        .background(Surface.card, in: RoundedRectangle(cornerRadius: Radius.row))
+                    }
+                }
+            }
+            .frame(height: LayoutMetric.karaokeCardsHeight)
+            .overlay {
+                if shelf.manifests.isEmpty && !shelf.isLoading {
+                    ContentUnavailableView("No Packs", systemImage: "shippingbox", description: Text("Import a .mlspack file to get started."))
+                }
+            }
+            if let message = shelf.message { KaraokeSongNote(message, isWarning: true) }
+            HStack(spacing: Space.sm) {
+                Button("Import .mlspack…") { choosing = true }.help("Check a pack and review adjustments before installing")
+                KaraokePackExportButton(shelf: shelf, recipes: recipes, title: "Export Custom Recipes as .mlspack…")
+                Spacer(minLength: 0)
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).help("Close Manage Packs")
+            }
+        }
+        .padding(Space.xl)
+        .frame(width: LayoutMetric.sheetWide)
+        .disabled(shelf.isLoading)
+        .interactiveDismissDisabled(shelf.isLoading)
+        .onExitCommand { if !shelf.isLoading { dismiss() } }
+        .noInitialFocus()
+        .task { await shelf.refresh() }
+        .onDisappear { shelf.message = nil }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [UTType(filenameExtension: "mlspack") ?? .data]) { result in
+            switch result {
+            case .success(let url): Task { await shelf.openImport(url) }
+            case .failure(let error): shelf.message = error.localizedDescription
+            }
+        }
+        .confirmationDialog("Delete this pack?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { pack in
+            Button("Delete \(pack.name)", role: .destructive) { Task { await shelf.deletePack(id: pack.id) } }
+        } message: { _ in Text("This removes the installed copy. Existing lines keep their effects.") }
+    }
+}
+
+private struct KaraokePackDetails: View {
+    let pack: KaraokePackManifest
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                Text(pack.name).font(.headline).lineLimit(1).help(pack.name)
+                StatusBadge(title: pack.isBundled ? "Bundled" : "User", symbol: pack.isBundled ? "shippingbox" : "person", tone: .info)
+                    .fixedSize()
+            }
+            Text(["Version " + pack.version, pack.author].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Movements \(pack.slotCounts[.movement, default: 0]) · Trails \(pack.slotCounts[.trail, default: 0]) · Recipes \(pack.slotCounts[.recipe, default: 0])")
+                .monospacedDigit()
+            if !pack.notes.isEmpty { KaraokeSlotNote(pack.notes) }
+        }
+    }
+}
+
+struct KaraokePackImportSheet: View {
+    let shelf: KaraokePackShelf
+    let preview: KaraokePackImportPreview
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text("Import Pack").font(.headline)
+            Text(preview.filename).lineLimit(1).truncationMode(.middle).help(preview.filename)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.sm) {
+                    KaraokePackDetails(pack: preview.document.manifest)
+                    Divider()
+                    if preview.changes.isEmpty { Text("No adjustments needed.") }
+                    ForEach(preview.changes, id: \.self) { KaraokeSongNote($0, isWarning: true) }
+                }
+            }
+            .frame(maxHeight: LayoutMetric.karaokeCardsHeight)
+            if let message = shelf.message { KaraokeSongNote(message, isWarning: true) }
+            HStack(spacing: Space.sm) {
+                Spacer(minLength: 0)
+                Button("Cancel", role: .cancel) { shelf.importing = nil }
+                    .keyboardShortcut(.cancelAction).help("Close without installing this pack")
+                Button("Install") { Task { await shelf.confirmImport(preview) } }
+                    .keyboardShortcut(.defaultAction).help("Keep this copy in your karaoke packs")
+            }
+        }
+        .disabled(shelf.isLoading)
+        .interactiveDismissDisabled(shelf.isLoading)
+        .padding(Space.xl)
+        .frame(width: LayoutMetric.sheetRegular)
+        .noInitialFocus()
+    }
+}
+
+struct KaraokePackExportButton: View {
+    let shelf: KaraokePackShelf
+    let recipes: [KaraokeCustomEffectRecipe]
+    let title: String
+
+    var body: some View {
+        Button(title) {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [UTType(filenameExtension: "mlspack") ?? .data]
+            panel.nameFieldStringValue = "Custom Recipes.mlspack"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            Task {
+                await shelf.exportRecipesAsPack(name: url.deletingPathExtension().lastPathComponent, author: "", notes: "",
+                                                recipes: recipes, to: url)
+            }
+        }
+        .disabled(recipes.isEmpty || shelf.isLoading)
+        .help(recipes.isEmpty ? "Add a Custom Studio recipe first" : "Save \(recipes.count) recipes together. The filename becomes the pack name.")
+    }
+}
+
+struct KaraokePackButton: View {
+    @Environment(AppModel.self) private var model
+    let slot: KaraokePackSlot
+    let steps: KaraokeChoiceSteps
+    @State private var showing = false
+
+    var body: some View {
+        let title = switch slot {
+        case .movement: "Pack Movements…"
+        case .trail: "Pack Trails…"
+        case .recipe: "Add from Pack…"
+        }
+        Button(title) { showing = true }
+            .controlSize(.small)
+            .help("Choose from enabled packs in Presets → Manage Packs")
+            .popover(isPresented: $showing) {
+                KaraokePackBrowserPopover(shelf: model.subReviewTools.animations.packShelf, slot: slot) { item in
+                    showing = false
+                    model.subReviewTools.animations.gallery.effects.select(KaraokeEffectBrowser.packEntry(item), steps: steps)
+                }
+            }
+    }
+}
+
+struct KaraokePackBrowserPopover: View {
+    let shelf: KaraokePackShelf
+    let slot: KaraokePackSlot
+    let choose: (KaraokePackSearchItem) -> Void
+    @State private var query = ""
+    @State private var theme: KaraokeSearchTheme?
+    @State private var groups: [KaraokeSearchTheme: [KaraokePackSearchItem]]?
+    private struct Request: Equatable {
+        let query: String
+        let revision: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            KaraokeSearchBar(title: "Search Packs", text: $query, count: nil)
+            Picker("Theme", selection: $theme) {
+                Text("All Themes").tag(nil as KaraokeSearchTheme?)
+                ForEach(KaraokeSearchTheme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu).help("Show effects from one theme")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.sm) {
+                    if let groups {
+                        let themes = KaraokeSearchTheme.allCases.filter { (theme == nil || theme == $0) && groups[$0] != nil }
+                        if themes.isEmpty {
+                            KaraokeSlotNote("No matches. Check your filters or enable packs in Presets → Manage Packs.")
+                        }
+                        ForEach(themes, id: \.self) { bucket in
+                            Text(bucket.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                            ForEach(groups[bucket] ?? []) { item in
+                                Button { choose(item) } label: {
+                                    HStack(spacing: Space.sm) {
+                                        Text(item.title).lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain).help("Apply \(item.title) (undo with ⌘Z)")
+                            }
+                        }
+                    } else { ProgressView().controlSize(.small) }
+                }
+            }
+            .frame(height: LayoutMetric.karaokeCardsHeight)
+        }
+        .padding(Space.lg)
+        .frame(width: LayoutMetric.sheetCompact)
+        .task(id: Request(query: query, revision: shelf.revision)) {
+            groups = nil
+            let hits = await shelf.search(query, in: slot)
+            let found = await Self.group(hits)
+            if !Task.isCancelled { groups = found }
+        }
+    }
+
+    @concurrent nonisolated private static func group(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>]) async
+        -> [KaraokeSearchTheme: [KaraokePackSearchItem]] {
+        Dictionary(grouping: hits.map(\.item), by: \.themeBucket)
+    }
+}

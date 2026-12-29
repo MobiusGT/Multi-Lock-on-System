@@ -98,6 +98,11 @@ final class KaraokeAnimationShelf {
     let pins: KaraokePins
     /// 19l: pictures that became icons.
     let icons = KaraokeIconShelf()
+    // A shelf without a preset store belongs to an ephemeral window.
+    @ObservationIgnored private var packLayout: ProjectStorageLayout?
+    @ObservationIgnored private(set) lazy var packShelf = KaraokePackShelf(
+        layout: packLayout ?? .init(baseURL: URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory))
+    )
     /// 19g: the colors that someone chose for the Karaoke page in the library, and the ones that it had before.
     fileprivate var pagePalette: KaraokeColorPalette?
     @ObservationIgnored fileprivate var pageColors: KaraokeColorPalette?
@@ -129,6 +134,7 @@ final class KaraokeAnimationShelf {
 
     /// Reads the saved presets from their file, and moves those that are still in the settings into it. 20b: away from the main thread.
     func keep(in store: KaraokePresetStore) {
+        packLayout = .init(baseURL: store.url.deletingLastPathComponent().deletingLastPathComponent())
         let queue = KaraokeFileQueue<[KaraokeAnimationPreset]> { try store.save($0) } report: { [weak self, defaults] error in
             // They stay in the settings until they are in the file.
             if error == nil { defaults?.removeObject(forKey: Self.key) }
