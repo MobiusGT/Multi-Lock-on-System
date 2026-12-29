@@ -3,6 +3,8 @@
 import hashlib
 import json
 import math
+import re
+import unicodedata
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -203,6 +205,12 @@ _LONG = str.maketrans({c: v * 2 for c, v in zip("āīūēōâîûêô", "aiueoai
 def _morae(text, previous):
     result = []
     rest = hepburn._hira(text.translate(_LONG))
+    rest = "".join(c for c in rest if c in "'-" or (
+        not c.isspace() and unicodedata.category(c)[0] not in "PSMC"))
+    rest = re.sub(r"(?<!n)'", "", rest)
+    rest = re.sub(r"(?<=[aiueo])-$", "ー", rest).replace("-", "")
+    if re.fullmatch(r"[aiueo]+h", rest):
+        rest = rest[:-1]
     while rest:
         c, following = rest[0], rest[1:2]
         size = 1
@@ -240,6 +248,9 @@ def _morae(text, previous):
 
 def syllable_tokens(text, table=None, *, english=False, previous=""):
     table = _TABLE if table is None else table
+    letters = re.sub("[^a-zA-Z]", "", text)
+    if letters.isupper() and not re.fullmatch(r"[AIUEO]+H?", letters):
+        english = True
     text = text.strip().lower().replace("’", "'")
     morae = [] if english else _morae(text, previous)
     ids = [table.get(m, 1) for m in morae] or [table["_" + c] for c in text if "_" + c in table] or [1]
@@ -500,20 +511,29 @@ def order_path(scores, min_gap=3):
 
 
 def window_median(logp, centers, half=30):
-    result = []
-    for row, center in zip(logp, centers, strict=True):
-        lo = max(0, int(center) - half)
-        cut = row[lo:int(center) + half + 1]
-        cdf = np.cumsum(np.exp(cut - cut.max()))
-        result.append(lo + np.searchsorted(cdf, cdf[-1] * 0.5))
-    return np.array(result)
+    rows = np.arange(len(logp))
+    frames = np.rint(centers).astype(np.int64)[:, None] + np.arange(-half, half + 1)
+    width = logp.shape[1]
+    p = np.exp(logp[rows[:, None], frames.clip(0, width - 1)].astype(np.float64))
+    p[(frames < 0) | (frames >= width)] = 0.0
+    p += 1e-12
+    p /= p.sum(axis=1, keepdims=True)
+    c = p.cumsum(axis=1)
+    j = (c < 0.5).sum(axis=1)
+    prev = np.where(j > 0, c[rows, j - 1], 0.0)
+    return frames[rows, j] - 0.5 + np.clip((0.5 - prev) / p[rows, j], 0, 1)
 
 
 def least_error(logp, first, cap=50):
+    if first >= len(logp):
+        return float(len(logp) - 1)
+    p = np.exp(logp.astype(np.float64))
+    before = np.arange(len(p)) < first
+    p[before] = 0.0
     kernel = cap - np.abs(np.arange(-cap, cap + 1))
-    score = np.convolve(np.exp(logp), kernel)[cap:-cap]
-    first = int(math.ceil(first))
-    return first + int(np.argmax(score[first:]))
+    near = np.convolve(p, kernel)[cap:-cap]
+    near[before] = -1.0
+    return float(np.argmax(near))
 
 
 def decode_line(ls, le, half=30):
@@ -524,7 +544,8 @@ def decode_line(ls, le, half=30):
     scores = smooth(le)
     for i in range(len(starts) - 1):
         lo, hi = starts[i], starts[i + 1]
-        peak = lo + np.argmax(scores[i, lo:math.ceil(hi) + 1])
+        first = min(scores.shape[1] - 1, max(0, math.ceil(lo)))
+        peak = first + np.argmax(scores[i, first:math.ceil(hi) + 1])
         ends[i] = np.clip(window_median(le[i:i + 1], [peak], half)[0], lo, hi)
     return starts, ends
 

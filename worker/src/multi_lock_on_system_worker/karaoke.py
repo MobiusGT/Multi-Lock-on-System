@@ -1821,40 +1821,83 @@ class _KugiriStage:
         starts, ends, bad = kg.predict_as_set(self.models, song, self.infer, self.reclaim_fn)
         if not np.isfinite([starts, ends, bad]).all() or len(starts) != len(song["line"]):
             raise ValueError("Invalid timing")
+        if not cue:
+            # Round once on the absolute grid. A late release yields to the next
+            # refined onset, including across line boundaries within this lane.
+            low, high = math.ceil(bounds[0] / 10), bounds[1] // 10
+            starts = np.maximum.accumulate(np.rint((starts + origin) / 10).clip(low, high)) * 10
+            ends = np.rint((ends + origin) / 10).clip(low, high) * 10
+            ends[:-1] = np.minimum(ends[:-1], starts[1:])
         updates = []
         unit = 0
-        cursor = bounds[0]
-        for i, line in enumerate(lines):
-            low = max(cursor, lines[i - 1]["endMs"]) if i else cursor
-            high = lines[i + 1]["startMs"] if i + 1 < len(lines) else bounds[1]
+        for line in lines:
+            # Kugiri measures onset certainty even for unrelated text. Preserve
+            # MMS's rejection of a weak or degenerate alignment after retiming.
+            mean, non_degenerate = _mean_syllable_confidence(line["syllables"])
+            if cue:
+                low, high = line.get("startMs", bounds[0]), line.get("endMs", bounds[1])
+                cursor = low
             spans = []
-            cursor = low
             for span in line["syllables"]:
-                start = min(high, max(cursor, origin + round(float(starts[unit]))))
-                end = min(high, max(start, origin + round(float(ends[unit]))))
-                if not cue:
-                    start = max(cursor, round(start / 10) * 10)
-                    end = min(high, max(start, round(end / 10) * 10))
-                spans.append(dict(span, startSeconds=start / 1000, endSeconds=end / 1000,
-                                  confidence=float(np.clip(1 - bad[unit], 0, 1))))
+                if cue:
+                    start = min(high, max(cursor, origin + round(float(starts[unit]))))
+                    end = min(high, max(start, origin + round(float(ends[unit]))))
+                else:
+                    start = int(starts[unit])
+                    end = max(start, int(ends[unit]))
+                confidence = float(np.clip(1 - bad[unit], 0, 1))
+                if not non_degenerate:
+                    confidence = 0.0
+                elif mean < MMS_CONFIDENCE_FLOOR:
+                    confidence = min(confidence, span["confidence"])
+                spans.append(dict(span, startSeconds=start / 1000, endSeconds=end / 1000, confidence=confidence))
                 cursor = end
                 unit += 1
             first = round(spans[0]["startSeconds"] * 1000)
             if cursor <= first:
+                if cue:
+                    # A prediction outside one cue must not discard its neighbors.
+                    updates.append({})
+                    continue
                 raise ValueError("Collapsed line")
-            start_ms, end_ms = bounds if cue else (first, cursor)
+            start_ms, end_ms = (low, high) if cue else (first, cursor)
             updates.append(dict(syllables=spans, refinedByKugiri=True, startMs=start_ms, endMs=end_ms))
         return updates
 
+    def cue_cut(self, sound, path, rows, loaded):
+        """Keep Stage A line-local. Share one extra encoder grid for the full mix."""
+        start = min(_int(row["startMs"]) for row in rows)
+        end = max(_int(row["endMs"]) for row in rows)
+        mix = sound.raw or Path(path)
+        try:
+            audio, origin = _read_audio_16k_mono_slice(
+                mix, start_ms=start, end_ms=end, allowed_roots=trusted_roots())
+            cut = _MMSCut(mix, round(origin * 1000), end + ALIGN_SLICE_PAD_MS, self.pca)
+            cut.encode(loaded[0] if isinstance(loaded, tuple) else loaded, audio, self.reclaim_fn)
+            return cut
+        except Exception:
+            return None  # apply() issues the same private-data-safe warning as for a missing projection.
+
+    def finish_cues(self, entries, cut):
+        # Predict in song order and publish in request order. Cue bounds may overlap.
+        lines = []
+        for options, result in entries:
+            if not result.get("error"):
+                result.update(startMs=_int(options["startMs"]), endMs=_int(options["endMs"]))
+                lines.append(result)
+        ordered = sorted(lines, key=lambda line: line["startMs"])
+        self.apply(ordered, cut, (0, 0), cue=True)
+        for line in lines:
+            local = line.pop("_kugiri", None)
+            if not line.get("refinedByKugiri"):
+                line.pop("startMs")
+                end = line.pop("endMs")
+                if local and local.hold_audio is not None:
+                    line["syllables"] = _hold_last_syllable(
+                        line["syllables"], local.hold_audio, local.origin_ms / 1000, end / 1000)
+
     def finish_cue(self, result, options):
-        cut = result.pop("_kugiri", None)
-        if result.get("error"):
-            return
-        bounds = (_int(options["startMs"]), _int(options["endMs"]))
-        if not self.apply([result], cut, bounds, cue=True) and cut and cut.hold_audio is not None:
-            result["syllables"] = _hold_last_syllable(
-                result["syllables"], cut.hold_audio, cut.origin_ms / 1000, bounds[1] / 1000
-            )
+        self.finish_cues([(options, result)], result.get("_kugiri"))
 
 
 def _align_whole_song_mms(
@@ -2100,7 +2143,7 @@ def _align_song_lane_mms(
 def _align_line(
     payload: dict[str, Any], sound: _SongSound, model_spec: str, loaded: Any,
     reclaim_fn: Callable[[], None], on_progress: Callable[[float, int, int, str], None] | None,
-    stage: _KugiriStage | None = None,
+    stage: _KugiriStage | None = None, *, shared_cut: bool = False,
 ) -> dict[str, Any]:
     aligner_family = _classify_aligner_family(model_spec)
     if aligner_family == "mms" and isinstance(loaded, tuple) and len(loaded) == 3:
@@ -2166,7 +2209,7 @@ def _align_line(
                 line_start_seconds=line_start_s,
                 line_end_seconds=line_end_s,
                 reclaim_fn=reclaim_fn,
-                **({"cut": cut} if cut is not None else {}),
+                **({"cut": cut} if cut is not None and not shared_cut else {}),
             )
         if cut is None and payload.get("detectHeldNotes") is True:
             spans = _hold_last_syllable(spans, mono_16k, slice_start_s, line_end_s)
@@ -2514,6 +2557,8 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                 raise
             errors[path] = redact(exc)
 
+    pending = {}
+    features = {}
     for spec, lines in groups.items():
         family = _classify_aligner_family(spec)
         if progress:
@@ -2529,8 +2574,17 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                     publish(row, dict(model=spec, syllables=[], error=redact(exc)))
                 continue
             refiner = stage if stage and _supports_kugiri(spec) else None
+            by_path = {}
+            if batch and refiner and refiner.pca is not None:
+                for row in lines:
+                    path = row.get("audioPath") or payload.get("audioPath")
+                    by_path.setdefault(path, []).append(row)
+                for path, members in by_path.items():
+                    if len(members) > 1 and path in sounds:
+                        pending[spec, path] = []
             for row in lines:
                 path = row.get("audioPath") or payload.get("audioPath")
+                shared = (spec, path) in pending
                 options = dict(
                     row, audioPath=path, language=payload.get("language"), splitMorae=payload.get("splitMorae"),
                     detectHeldNotes=payload.get("detectHeldNotes"),
@@ -2538,7 +2592,8 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                 try:
                     if path in errors:
                         raise KaraokeError(errors[path])
-                    result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress, refiner)
+                    result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress, refiner,
+                                         shared_cut=shared)
                 except Exception as exc:
                     if not batch and not retry_model:
                         raise
@@ -2546,14 +2601,21 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                 if result.get("error"):
                     # Until here the exception itself held on to the tensors of the line that failed.
                     reclaim_fn()
+                if shared:
+                    pending[spec, path].append((options, result))
                 if retry_model and path in sounds and _is_weak(result):
                     weak.append(_WeakLine(row, options, spec, path, result))
+                    continue
+                if shared:
                     continue
                 if refiner:
                     refiner.finish_cue(result, options)
                 if not batch:
                     return result
                 publish(row, result)
+            for path, members in by_path.items():
+                if (spec, path) in pending:
+                    features[spec, path] = refiner.cue_cut(sounds[path], path, members, loaded)
         finally:
             del loaded
             report = release_accelerator_memory("karaoke_forced_align")
@@ -2585,10 +2647,12 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
             refiner = stage if stage and _supports_kugiri(spec) else None
             for line in lines:
                 dry = None
+                shared = (spec, line.path) in pending
                 if line.dry is not None:
                     try:
                         dry = _align_line(
-                            line.options, _SongSound(None, line.dry, None, []), spec, loaded, reclaim_fn, None, refiner
+                            line.options, _SongSound(None, line.dry, None, []), spec, loaded, reclaim_fn, None, refiner,
+                            shared_cut=shared,
                         )
                     except Exception as exc:
                         dry = dict(model=spec, syllables=[], error=redact(exc))
@@ -2596,6 +2660,11 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                         reclaim_fn()
                     line.dry = None
                 result = _finish_weak_line(line, dry)
+                if shared:
+                    # Replace the pending Stage A row in place after source selection.
+                    line.raw.clear()
+                    line.raw.update(result)
+                    continue
                 if refiner:
                     refiner.finish_cue(result, line.options)
                     line.raw.pop("_kugiri", None)
@@ -2610,6 +2679,11 @@ def _run_syllable_job(payload, separator_loader, aligner_loader, reclaim_fn, on_
                 report = release_accelerator_memory("karaoke_forced_align")
                 if on_memory:
                     on_memory(report)
+
+    for key, entries in pending.items():
+        stage.finish_cues(entries, features.pop(key))
+        for options, result in entries:
+            publish(options, result)
 
     summary = dict(model=payload.get("model") or MMS_KARAOKE_JA_REPO, syllables=[])
     if collected:

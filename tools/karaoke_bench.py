@@ -1,5 +1,6 @@
 """Offline, resumable karaoke benchmark. See docs/karaoke-bench.md."""
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import fcntl
 import hashlib
 import inspect
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 from time import perf_counter
 
@@ -356,6 +358,8 @@ def evaluate(stage, numbers, specs):
         raise SystemExit("No usable songs in selection")
     if stage == "score":
         score(numbers, usable, specs)
+    elif stage == "kugiri":
+        kugiri_benchmark(numbers, usable, specs)
     else:
         align_all(stage, numbers, usable, specs)
 
@@ -863,14 +867,108 @@ def report_markdown(report, by_song, checks):
     return "\n".join(out) + "\n"
 
 
+def cue_predictions(model, wav, lines, setup):
+    """Exercise the worker's cue batch without exposing reference syllable times."""
+    from multi_lock_on_system_worker import karaoke as k, kugiri_refiner as kg
+
+    rows = [dict(id=str(i), startMs=line["start"], endMs=line["end"],
+                 syllables=[u["text"] for u in line["units"]]) for i, line in enumerate(lines)]
+    payload = dict(audioPath=str(wav), lines=rows, detectHeldNotes=setup == "H")
+    if setup == "G":
+        payload["kugiriRefinerModel"] = kg.REPO
+    response = k.run_align_karaoke_syllables(payload, aligner_loader=lambda *_: model)
+    results = {line["id"]: line for line in response["lines"]}
+    predictions = []
+    for row in rows:
+        result = results[row["id"]]
+        if result.get("error"):
+            if not any(s in result["error"] for s in ("too short", "could not locate", "no alignable")):
+                raise RuntimeError(result["error"])
+            predictions.append([dict(start=row["startMs"], end=row["startMs"], confidence=0,
+                                     failure=True)] * len(row["syllables"]))
+            continue
+        if setup == "G" and any("Kugiri" in w for w in result["warnings"]):
+            raise RuntimeError(f"Kugiri fallback on cue {row['id']}: {result['warnings']}")
+        predictions.append([dict(start=round(s["startSeconds"] * 1000), end=round(s["endSeconds"] * 1000),
+                                 confidence=s["confidence"]) for s in result["syllables"]])
+    return predictions
+
+
+def acceptance_changes(before, after):
+    pairs = [(judge(a, [])["reject"], judge(b, [])["reject"]) for a, b in zip(before, after, strict=True)]
+    return dict(total=len(pairs), stageAAccepted=sum(not a for a, b in pairs),
+                accepted=sum(not b for a, b in pairs), rescued=sum(a and not b for a, b in pairs),
+                lost=sum(not a and b for a, b in pairs))
+
+
+def kugiri_setup(name, numbers, refs):
+    """A fresh process per setup gives independent macOS RSS and MLX high-water marks."""
+    import mlx.core as mx
+    from multi_lock_on_system_worker import karaoke as k
+    from multi_lock_on_system_worker.memory import release_accelerator_memory
+
+    os.environ["MLS_TRUSTED_ROOTS"] = json.dumps([str(ROOT)])
+    case, setup = name[:-1], name[-1]
+    controls = case in ("wrong", "instrumental")
+    pairs = pairs_for(refs)
+    model = k.load_mms_aligner_model(str(MODELS / MODEL["mms"]))
+    mx.reset_peak_memory()
+    metrics, times, changes = [], {}, []
+    for n in numbers:
+        lines = challenge(n, case, refs[n], refs, pairs)
+        if not lines:
+            continue
+        wav = folder(n) / "raw.wav"
+        start = perf_counter()
+        if setup == "A":
+            predictions = predict(model, wav, "A", lines, None)
+        else:
+            predictions = cue_predictions(model, wav, lines, setup)
+        mx.synchronize()
+        times[n] = perf_counter() - start
+        print(f"Song {n} {name} {times[n]:.3f}s", flush=True)
+        if controls or name == "rawG":
+            # Use today's Stage A including its short-line retry, outside the timed run.
+            before = cue_predictions(model, wav, lines, "A")
+            changes.append(acceptance_changes(before, predictions))
+        if not controls:
+            offset = read(folder(n) / "sync.json")["data"]["offset"]
+            metrics.append(dict(summarize(refs[n], predictions, setup, offset), seconds=times[n]))
+    result = aggregate(metrics) if metrics else {}
+    if changes:
+        result["acceptance"] = {k: sum(row[k] for row in changes) for k in changes[0]}
+    del model
+    release_accelerator_memory("kugiri_benchmark")
+    mx.synchronize()
+    result.update(times=times, seconds=float(np.mean(list(times.values()))) if times else None,
+                  peakRSS=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  peakMLX=mx.get_peak_memory(), activeAfter=mx.get_active_memory(), cacheAfter=mx.get_cache_memory())
+    return result
+
+
+def kugiri_benchmark(numbers, usable, specs):
+    # Independent of the A–F planner, prediction files, load log and winners.
+    refs = {n: prepare(n, specs[n])[0] for n in usable}
+    report = {}
+    for name in ("rawA", "rawH", "rawG", "plusG", "minusG", "wrongG", "instrumentalG"):
+        with ProcessPoolExecutor(max_workers=1) as pool:
+            row = pool.submit(kugiri_setup, name, numbers, refs).result()
+        report[name] = row
+        scores = row.get("scores", {})
+        print(name, {k: scores.get(k) for k in ("syllable", "word", "lastHeld")},
+              {k: v for k, v in row.items() if k not in ("scores", "times", "stats")}, flush=True)
+    save((ROOT if numbers == usable else folder(numbers[0])) / "kugiri.json", report)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices="extract separate sync raw score vocals checks".split(), required=True)
+    parser.add_argument("--stage", choices="extract separate sync raw score vocals checks kugiri".split(), required=True)
     parser.add_argument("--song", type=int, choices=SONGS)
     args = parser.parse_args()
-    for volume in ("Media", "Media2", "Downloads"):
-        if not os.path.ismount("/Volumes/" + volume):
-            raise SystemExit(f"Missing volume {volume}")
+    if args.stage == "extract":
+        for volume in ("Media", "Media2", "Downloads"):
+            if not os.path.ismount("/Volumes/" + volume):
+                raise SystemExit(f"Missing volume {volume}")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["MLOS_MODELS_DIR"] = str(MODELS)
     with (ROOT / "lock").open("w") as lock:

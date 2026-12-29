@@ -1,4 +1,4 @@
-"""22i / S-201. Small synthetic packed ensembles, fake MMS and local PCM only."""
+"""22i–22j / S-201–202. Small synthetic packed ensembles, fake MMS and local PCM only."""
 
 import hashlib
 import io
@@ -82,7 +82,8 @@ def test_load_and_forward(tmp_path, members):
     # The left edge truncates this median window, so the median is one frame past the mode.
     assert np.searchsorted(np.cumsum(prior[:36]), prior[:36].sum() / 2) == 6
     starts, ends, bad = kg.predict_as_set(models, song, infer, lambda: None)
-    np.testing.assert_array_equal(starts, [60, 250])
+    # Two passes with the fractional first-pass medians fed back into the prior.
+    np.testing.assert_allclose(starts, [62.64102, 246.20331], atol=1e-3)
     assert ends[-1] >= starts[-1] and (bad >= 0).all()
 
 
@@ -143,6 +144,9 @@ def test_vocabulary_and_scalars():
         ("matcha", "ma Q cha"), ("shyō", "sho o"), ("sen'ai", "se N a i"),
         ("konnichi", "ko N ni chi"), ("sampō", "sa N po o"), ("sitihudzi", "shi chi fu ji"),
         ("can't", "_c _a _n _' _t"), ("strength", "_s _t _r _g _t _h"), ("aiueokaku", "a i u o ka ku"),
+        ("tameni.", "ta me ni"), ("cho-dai", "cho da i"), ("suki,", "su ki"), ("su-!", "su u"),
+        ("♪su\u200b ki\u0301。", "su ki"), ("NO!", "_n _o"), ("BE", "_b _e"),
+        ("MY", "_m _y"), ("GOD!!", "_g _o _d"), ("AH", "a"), ("OH", "o"), ("AAH", "a a"),
     ]:
         ids = [t[m] for m in tokens.split()]
         assert kg.syllable_tokens(text) == ids + [0] * (6 - len(ids)), text
@@ -210,13 +214,31 @@ def test_decoder():
     le = np.roll(ls, 45, axis=1)
     le[0] = np.roll(ls[0], 27)
     np.testing.assert_array_equal(kg.order_path(ls), [5, 30, 90])
-    np.testing.assert_array_equal(kg.window_median(ls, [3, 28, 91]), [5, 30, 90])
+    np.testing.assert_allclose(kg.window_median(ls, [3, 28, 91]), [5, 30, 90])
     assert kg.least_error(le[-1], 90) == 135
     s, e = kg.decode_line(ls, le)
-    np.testing.assert_array_equal(s, [5, 30, 90])
-    np.testing.assert_array_equal(e, [30, 75, 135])
+    np.testing.assert_allclose(s, [5, 30, 90])
+    np.testing.assert_allclose(e, [30, 75, 135])
     scores = np.array([[0, 7, 0, 0, 8, 0, 0, 0], [0, 0, 0, 0, 9, 0, 0, 0]])
     np.testing.assert_array_equal(kg.order_path(scores), [1, 4])
+
+
+def test_fractional_window_and_release():
+    p = np.log(np.array([[.25, .75, 1], [1, .75, .25]], np.float32))
+    # Rounding puts half the window off the grid. Outside mass must not repeat an edge.
+    medians = kg.window_median(p, [.49, 1.51], half=1)
+    assert medians.dtype == np.float64
+    np.testing.assert_allclose(medians, [5 / 6, 7 / 6])
+    ls = np.full((2, 40), -100, np.float32)
+    ls[0, 4:6] = ls[1, 25:27] = np.log([.25, .75])
+    starts, ends = kg.decode_line(ls, np.roll(ls, 5, axis=1), half=5)
+    assert starts.dtype == ends.dtype == np.float64
+    np.testing.assert_allclose(starts, [4 + 5 / 6, 25 + 5 / 6])
+    np.testing.assert_allclose(ends, [9 + 5 / 6, 31])
+    # A large peak before the onset must have no influence even within the cap.
+    release = np.log(np.array([.98, .001, .001, .018]))
+    assert kg.least_error(release, .5) == 3.
+    assert kg.least_error(release, 4) == kg.least_error(release, 9) == 3.
 
 
 class MMS:
@@ -277,20 +299,24 @@ def run(payload, model):
     return ka.run_align_karaoke_syllables(payload, aligner_loader=lambda *_: model, reclaim_fn=lambda: None)
 
 
-@pytest.mark.parametrize("batch", [True, False])
-def test_cue_linked(tmp_path, audio, monkeypatch, batch):
+@pytest.mark.parametrize("batch_size", [None, 1, 2])
+def test_cue_linked(tmp_path, audio, monkeypatch, batch_size):
     model = MMS()
     file = checkpoint(tmp_path / "ref.safetensors")
     events = []
     monkeypatch.setattr(ka, "release_accelerator_memory", events.append)
     monkeypatch.setattr(ka, "detect_held_note_release", lambda *_: pytest.fail("heuristic overrode Stage B"))
-    monkeypatch.setattr(kg, "predict_as_set", lambda *_: (np.array([-30, 800]), np.array([900, 4000]), np.array([.2, .8])))
+    def refine(models, song, *_):
+        count = batch_size or 1
+        assert len(song["line"]) == 2 * count
+        return np.tile([-30, 800], count), np.tile([900, 4000], count), np.tile([.2, .8], count)
+    monkeypatch.setattr(kg, "predict_as_set", refine)
     payload = dict(audio, kugiriRefinerModel=str(file), detectHeldNotes=True)
-    if batch:
-        payload["lines"] = [dict(audio, id="a"), dict(audio, id="b")]
+    if batch_size:
+        payload["lines"] = [dict(audio, id=str(i)) for i in range(batch_size)]
     result = run(payload, model)
-    lines = result["lines"] if batch else [result]
-    assert model.hidden == model.head == len(lines) and model.forward == 0
+    lines = result["lines"] if batch_size else [result]
+    assert model.hidden == model.head == 1 and model.forward == (2 if batch_size == 2 else 0)
     assert events.count("karaoke_kugiri_refiner") == 1
     for line in lines:
         assert (line["startMs"], line["endMs"]) == (150, 3000) and line["refinedByKugiri"]
@@ -317,6 +343,100 @@ def test_whole_song_lanes(tmp_path, audio, monkeypatch):
         assert 0 <= a["startMs"] < a["endMs"] <= b["startMs"] < b["endMs"] <= 4000
 
 
+@pytest.mark.parametrize("boundary", [610, 2230])
+def test_whole_song_uses_refined_neighbors(tmp_path, audio, monkeypatch, boundary):
+    rows = [dict(id=syl, syllables=[syl]) for syl in ("ka", "mi")]
+    def refine(models, song, *_):
+        assert song["hyp_e"][0] > 610 and song["hyp_s"][1] < 2230
+        return np.array([124.6, boundary + 3.]), np.array([2900., 5000.]), np.zeros(2)
+    monkeypatch.setattr(kg, "predict_as_set", refine)
+    payload = dict(audio, wholeSong=True, lines=rows, kugiriRefinerModel=str(checkpoint(tmp_path / "test.safetensors")))
+    a, b = run(payload, MMS())["lines"]
+    assert (a["startMs"], a["endMs"], b["startMs"], b["endMs"]) == (120, boundary, boundary, 4000)
+    assert a["syllables"][-1]["endSeconds"] == b["syllables"][0]["startSeconds"] == boundary / 1000
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_full_cut_once_per_path_after_source_selection(tmp_path, audio, monkeypatch, retry):
+    model = MMS()
+    file = checkpoint(tmp_path / "ref.safetensors")
+    other = tmp_path / "other.wav"
+    other.write_bytes((tmp_path / "song.wav").read_bytes())
+    rows = [dict(id=f"{i}-{start}", audioPath=path, syllables=["ka"], startMs=start, endMs=end)
+            for i, path in enumerate((audio["audioPath"], str(other)))
+            for start, end in [(1900, 3400), (600, 2350)]]
+    calls, sizes = [], []
+    mel = kg.compute_log_mel_24k
+    def full_mel(wav):
+        sizes.append(len(wav))
+        return mel(wav)
+    def refine(models, song, *_):
+        calls.append(song["line"].tolist())
+        assert len(song["mel"]) == 350 and len(song["em"]) == len(song["ssl"]) == 175
+        assert song["hyp_s"][0] < song["hyp_s"][1]
+        # Times are relative to the shared 250 ms origin. The cues overlap.
+        return np.array([0., 1700.]), np.array([2500., 4000.]), np.zeros(2)
+    monkeypatch.setattr(kg, "compute_log_mel_24k", full_mel)
+    monkeypatch.setattr(kg, "predict_as_set", refine)
+    if retry:
+        def isolate(weak, name, sounds, *_):
+            assert len(weak) == 4
+            for line in weak:
+                line.raw["syllables"][0]["confidence"] = .1
+                line.dry = sounds[line.path].raw
+        monkeypatch.setattr(ka, "_is_weak", lambda result: True)
+        monkeypatch.setattr(ka, "_isolate_weak_lines", isolate)
+    payload = dict(lines=rows, kugiriRefinerModel=str(file), retryWeakLinesOnVocals=retry,
+                   retryVocalIsolationModel="fake")
+    results = run(payload, model)["lines"]
+    assert model.hidden == model.head == 2 and model.forward == (8 if retry else 4)
+    assert calls == [[0, 1], [0, 1]] and sizes == [84000, 84000]
+    assert [line["id"] for line in results] == [row["id"] for row in rows]
+    for row, line in zip(rows, results, strict=True):
+        assert line["selectedSource"] == ("dry" if retry else "raw")
+        assert "_kugiri" not in line and line["refinedByKugiri"]
+        assert (line["startMs"], line["endMs"]) == (row["startMs"], row["endMs"])
+        span, = line["syllables"]
+        assert span["startSeconds"] == (.6 if row["startMs"] == 600 else 1.95)
+        assert span["endSeconds"] == row["endMs"] / 1000
+
+
+def test_full_cut_failure_restores_each_held_note(tmp_path, audio, monkeypatch):
+    payload = dict(lines=[dict(audio, id=str(i)) for i in range(2)], detectHeldNotes=True)
+    monkeypatch.setattr(ka, "detect_held_note_release", lambda *_: 2.55)
+    baseline = run(payload, MMS())["lines"]
+    def fail(*_):
+        raise ValueError("private")
+    monkeypatch.setattr(kg, "predict_as_set", fail)
+    actual = run(dict(payload, kugiriRefinerModel=str(checkpoint(tmp_path / "ref.safetensors"))), MMS())["lines"]
+    for row in actual:
+        assert "Kugiri" in row["warnings"].pop()
+        assert row["syllables"][-1]["endSeconds"] == 2.55
+    assert actual == baseline
+
+
+@pytest.mark.parametrize("confidence, collapsed, expected", [
+    (.24, 0, .24),  # Concentrated timing cannot establish a match to unrelated words.
+    (.95, 2, 0.),   # Repairing zero durations must not erase a Stage A rejection.
+    (.25, 1, .90),  # Both boundaries are inclusive in KaraokeAlignmentQualityPolicy.
+])
+def test_refinement_preserves_mms_rejections(tmp_path, audio, monkeypatch, confidence, collapsed, expected):
+    def align(*args, **kwargs):
+        return [dict(index=i, text="ka", startSeconds=.2 + i / 10,
+                     endSeconds=.2 + (i + int(i >= collapsed)) / 10, confidence=confidence)
+                for i in range(5)], []
+    def refine(models, song, *_):
+        return np.arange(5) * 200 + 300, np.arange(5) * 200 + 450, np.full(5, .1)
+    monkeypatch.setattr(ka, "ctc_forced_align_syllables", align)
+    monkeypatch.setattr(kg, "predict_as_set", refine)
+    payload = dict(audio, syllables=["ka"] * 5, kugiriRefinerModel=str(checkpoint(tmp_path / "ref.safetensors")))
+    result = run(payload, MMS())
+    assert result["refinedByKugiri"] and result["rawConfidence"] == confidence
+    assert [s["confidence"] for s in result["syllables"]] == pytest.approx([expected] * 5)
+    assert all(s["endSeconds"] > s["startSeconds"] for s in result["syllables"])
+    assert result["syllables"][-1]["endSeconds"] == 1.25
+
+
 def test_off_and_qwen_never_load(audio, monkeypatch):
     monkeypatch.setattr(kg, "load_kugiri_checkpoint", lambda *_: pytest.fail("unexpected Kugiri load"))
     monkeypatch.setattr(ka, "_KugiriStage", lambda *_: pytest.fail("unexpected Stage B"))
@@ -328,6 +448,10 @@ def test_off_and_qwen_never_load(audio, monkeypatch):
     for payload in (audio, dict(audio, kugiriRefinerModel=None)):
         assert json.dumps(run(payload, model)).encode() == json.dumps(expected).encode()
     assert model.forward == 2 and not model.hidden
+    rows = [dict(audio, id=str(i)) for i in range(2)]
+    batch = run(dict(lines=rows), model)
+    assert json.dumps(batch["lines"]).encode() == json.dumps([dict(expected, id=r["id"]) for r in rows]).encode()
+    assert model.forward == 4 and not model.hidden
     monkeypatch.setattr(ka, "align_slice_with_qwen3", lambda *a, **kw: (expected["syllables"], []))
     assert "refinedByKugiri" not in run(dict(audio, model="Qwen3", kugiriRefinerModel=kg.REPO), model)
 

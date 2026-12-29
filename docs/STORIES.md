@@ -2490,6 +2490,17 @@ I can ask MMS 300M Karaoke to refine syllable starts and held note endings on my
 
 Status: done
 
+### S-202 Kugiri timing and confidence on real songs (`22j`)
+
+I can refine a batch of linked cues with the surrounding song as context and keep each cue within its original times.
+
+- Kugiri uses fractional frames, ignores punctuation inside Japanese morae and distinguishes uppercase English from vowel interjections. In whole songs, the next refined onset limits a release. Linked cues share one padded cut for audio features, even when a weak line retries on isolated vocals.
+- The pinned two-member `refiner-2.safetensors` ran on all ten songs in the [local benchmark](karaoke-bench.md). Across 1,631 syllables the mean song median / p90 fell from 49.50 / 292.40 ms with MMS to 48.40 / 97.87 ms with Kugiri. The shares within 50 / 100 ms rose from 57.33% / 81.17% to 61.24% / 85.72%. Word median fell from 57.50 to 44.05 ms. Kugiri took 4.5585 s/song versus 1.7117 for MMS. MMS may have seen these songs in training.
+- Held endings averaged 111.5 ms early by signed song median, compared with 134 ms early for MMS and 97 ms late with Detect Held Notes. Shifting cues by +300 / −300 ms gave Kugiri onset medians of 51.55 / 49.80 ms.
+- Preserving weak or collapsed MMS rejection signals cut wrong-lyrics accepts from 66/137 to 0/137 and instrumental accepts from 8/10 to 0/10. All 127 singing lines accepted by MMS stayed accepted. Eight more lines with good refined timing stayed flagged. Peak RSS and active MLX memory for raw Kugiri were 1,754.39 and 3,029.24 MiB.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
