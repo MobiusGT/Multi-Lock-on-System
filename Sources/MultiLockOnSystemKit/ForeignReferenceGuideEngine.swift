@@ -324,6 +324,75 @@ public struct ForeignSyncProbeResult: Equatable, Sendable {
     }
 }
 
+public struct ForeignSyncOffsetCandidate: Equatable, Sendable {
+    public let offsetMs: Int
+    public let probeResult: ForeignSyncProbeResult
+
+    public init(offsetMs: Int, probeResult: ForeignSyncProbeResult) {
+        self.offsetMs = ForeignReferenceConfig.clampOffset(offsetMs)
+        self.probeResult = probeResult
+    }
+}
+
+public struct ForeignSyncOffsetSweepPlan: Equatable, Sendable {
+    public let currentOffsetMs: Int
+
+    public init(currentOffsetMs: Int) {
+        self.currentOffsetMs = ForeignReferenceConfig.clampOffset(currentOffsetMs)
+    }
+
+    public var coarseOffsetsMs: [Int] {
+        let deltas: [Int] = [0] + stride(from: 1_000, through: 15_000, by: 1_000).flatMap { [-$0, $0] }
+        return offsets(around: [currentOffsetMs], deltas: deltas)
+    }
+
+    public func fineOffsetsMs(around peaks: [Int]) -> [Int] {
+        offsets(around: peaks, deltas: Array(stride(from: -750, through: 750, by: 250)))
+    }
+
+    private func offsets(around peaks: [Int], deltas: [Int]) -> [Int] {
+        var seen = Set<Int>()
+        return peaks.flatMap { peak in
+            let center = ForeignReferenceConfig.clampOffset(peak)
+            return deltas.map { ForeignReferenceConfig.clampOffset(center + $0) }
+        }.filter { seen.insert($0).inserted }
+    }
+
+    public func ranked(_ candidates: [ForeignSyncOffsetCandidate]) -> [ForeignSyncOffsetCandidate] {
+        candidates.sorted { lhs, rhs in
+            let a = lhs.probeResult, b = rhs.probeResult
+            if a.visibleTextCount != b.visibleTextCount { return a.visibleTextCount > b.visibleTextCount }
+            if a.blankRatio != b.blankRatio { return a.blankRatio < b.blankRatio }
+            let left = abs(lhs.offsetMs - currentOffsetMs), right = abs(rhs.offsetMs - currentOffsetMs)
+            return left == right ? lhs.offsetMs < rhs.offsetMs : left < right
+        }
+    }
+}
+
+public struct ForeignSyncOffsetEstimate: Equatable, Sendable {
+    public let recommendedOffsetMs: Int?
+    public let probeResult: ForeignSyncProbeResult
+    public let baselineResult: ForeignSyncProbeResult
+    public let testedOffsetsCount: Int
+
+    public var statusSummary: String {
+        guard let offset = recommendedOffsetMs else { return "No clear offset found within ±15 s — try Windowed Scan" }
+        let signed = offset.formatted(.number.sign(strategy: .always()))
+        return "Estimated \(signed) ms (\(probeResult.visibleTextCount) of \(probeResult.probedCount) cues matched)"
+    }
+}
+
+public struct ForeignGapRescuePlan: Equatable, Sendable {
+    public let cuesToRescue: [ForeignReferenceDialogueCue]
+    public let skippedReason: String?
+}
+
+extension CachedStage1Cue {
+    public var isForeignDialogueCandidate: Bool {
+        !isSign && !isTypeset && !isTypesetSweepProbe && !isNoise
+    }
+}
+
 /// One cue produced by Exact Timing Overlay before/after adjacent duplicate deduplication.
 public struct ExactOverlayCueCandidate: Equatable, Sendable {
     public var id: UUID
@@ -784,6 +853,61 @@ public enum ForeignReferenceGuideEngine: Sendable {
             visibleTextCount: visibleTextCount,
             blankRatioThreshold: blankRatioThreshold
         )
+    }
+
+    /// Compare like-for-like probes only. A refined pass can also report the coarse offsets it visited.
+    public static func selectBestOffset(
+        candidates: [ForeignSyncOffsetCandidate],
+        currentOffsetMs: Int,
+        baseline: ForeignSyncProbeResult,
+        previouslyTestedOffsets: [Int] = []
+    ) -> ForeignSyncOffsetEstimate {
+        let plan = ForeignSyncOffsetSweepPlan(currentOffsetMs: currentOffsetMs)
+        let winner = plan.ranked(candidates).first
+        let result = winner?.probeResult ?? baseline
+        let improvement = result.visibleTextCount - baseline.visibleTextCount
+        let clear = improvement > 0 && (!result.shouldWarn || (improvement >= 2 && result.blankRatio <= 0.50))
+        return ForeignSyncOffsetEstimate(
+            recommendedOffsetMs: clear ? winner?.offsetMs : nil,
+            probeResult: result,
+            baselineResult: baseline,
+            testedOffsetsCount: Set(previouslyTestedOffsets).union(candidates.map(\.offsetMs)).count
+        )
+    }
+
+    public static func unmatchedForeignDialogueCues(
+        from dialogue: [ForeignReferenceDialogueCue],
+        discoveredCues: [CachedStage1Cue],
+        minOverlapMs: Int = 80,
+        minOverlapFraction: Double = 0.15,
+        maxUnmatchedFraction: Double = 0.40
+    ) -> ForeignGapRescuePlan {
+        let discovered = discoveredCues.filter(\.isForeignDialogueCandidate).sorted { $0.startMs < $1.startMs }
+        var first = 0
+        var unmatched: [ForeignReferenceDialogueCue] = []
+        for cue in dialogue.sorted(by: { $0.startMs < $1.startMs }) where cue.endMs - cue.startMs >= 80 {
+            while first < discovered.count && discovered[first].endMs <= cue.startMs { first += 1 }
+            var covered = false
+            for other in discovered[first...] {
+                if other.startMs >= cue.endMs { break }
+                let overlap = min(other.endMs, cue.endMs) - max(other.startMs, cue.startMs)
+                guard overlap > 0 else { continue }
+                // Match the absolute OR fractional overlap used for metadata transfer.
+                let shorter = min(cue.endMs - cue.startMs, other.endMs - other.startMs)
+                if overlap >= minOverlapMs || Double(overlap) / Double(shorter) >= minOverlapFraction {
+                    covered = true
+                    break
+                }
+            }
+            if !covered { unmatched.append(cue) }
+        }
+        guard !unmatched.isEmpty else {
+            return ForeignGapRescuePlan(cuesToRescue: [], skippedReason: "No uncovered dialogue cues")
+        }
+        guard Double(unmatched.count) / Double(dialogue.count) <= maxUnmatchedFraction else {
+            return ForeignGapRescuePlan(cuesToRescue: [], skippedReason: "Too many gaps. Check the foreign reference offset.")
+        }
+        return ForeignGapRescuePlan(cuesToRescue: unmatched, skippedReason: nil)
     }
 
     // MARK: 4. Windowed Scan ±1.0 s Range Merger

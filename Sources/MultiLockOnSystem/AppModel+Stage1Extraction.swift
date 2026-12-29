@@ -64,6 +64,7 @@ extension AppModel {
             extractionErrorMessage = "Relink or remove the foreign reference before extraction."
             return
         }
+        capturePipeline.foreignReference.cancelOffsetEstimate()
         let resume = resumingProbe || (!forceRerun && capturePipeline.pausedDuringStage[jobUID] == .stage1CueDetection)
         let saved = resume ? capturePipeline.stage1Baselines[jobUID] : nil
         if resumingProbe && saved == nil {
@@ -338,6 +339,9 @@ extension AppModel {
                         windowRanges = []
                     }
 
+                    // Stage1Runner saves discovery before returning. Defer metadata and mark that
+                    // intermediate record unusable until gap rescue and sign import both finish.
+                    let needsRescue = resolvedTrack != nil && foreignConfig?.mode != .exactTimingOverlay
                     let request = Stage1RunRequest(
                         jobUID: jobUID,
                         videoPath: jobVideoPath,
@@ -350,9 +354,9 @@ extension AppModel {
                         engines: inputs.engines,
                         ffmpegPath: ffmpegPath,
                         cacheRootDirectory: assetsRoot,
-                        stage1Fingerprint: fingerprints.stage1,
+                        stage1Fingerprint: needsRescue ? "pending-foreign-rescue" : fingerprints.stage1,
                         probedChapters: jobChapters,
-                        foreignReferenceTrack: resolvedTrack,
+                        foreignReferenceTrack: needsRescue ? nil : resolvedTrack,
                         foreignReferenceConfig: foreignConfig,
                         scanWindowRanges: windowRanges,
                         extraCustomWords: hints,
@@ -378,11 +382,16 @@ extension AppModel {
                     }
 
                     let outcome = try await Stage1Runner.$sourceLocks.withValue(cueLocks) {
-                        try await Stage1Runner.run(
-                            request: request,
-                            processBox: processBox,
-                            checkpoint: checkpoint,
-                            onProgress: progressHandler
+                        let scan = try await Stage1Runner.run(
+                            request: request, processBox: processBox, checkpoint: checkpoint
+                        ) { update in
+                            if !needsRescue || update.fraction != 1 { progressHandler(update) }
+                        }
+                        guard needsRescue, !scan.wasCancelled, let track = resolvedTrack, let config = foreignConfig
+                        else { return scan }
+                        return try await Stage1Runner.finalizeForeignScan(
+                            scan, request: request, track: track, config: config, fingerprint: fingerprints.stage1,
+                            processBox: processBox, onProgress: progressHandler
                         )
                     }
                     return .completed(outcome, resolvedTrack)

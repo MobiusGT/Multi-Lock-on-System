@@ -2450,6 +2450,16 @@ When two singers sing at once, I can say who sings which line, so both lines are
 
 Status: done
 
+### S-198 Find a foreign subtitle offset and recover missed hardsub lines (`22f`)
+
+I can line up a foreign reference with my video and recover isolated dialogue that the first scan missed, without sending anything to an AI service.
+
+- **Auto-Estimate** checks up to six dialogue midpoints in one-second steps within ±15 seconds of **Time Offset**. If a shift improves the result, it checks the two best offsets in 250 ms steps with three frames per cue on up to ten cues. Only a clear improvement changes the saved value.
+- In the sync warning, **Auto-Estimate Offset** fills in a suggestion. **Adjust Offset** saves it and repeats the sync check. **Stop** or an inconclusive search leaves the field alone.
+- **Windowed Scan** and **Off / Metadata Only** check uncovered dialogue of at least 80 ms before transferring metadata. They skip rescue when more than 40% of dialogue is missing. A new line needs readable Vision text distinct from nearby lines within 600 ms. **Exact Timing Overlay** already reads every reference line.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

@@ -25,7 +25,62 @@ final class ForeignReferenceUIState {
     var loadedTracks: [UUID: ForeignReferenceTrack] = [:]
     var isLoadingByJob: [UUID: Bool] = [:]
     var errorByJob: [UUID: String] = [:]
-    var pendingSyncProbeWarning: PendingForeignSyncProbeWarning? = nil
+    var pendingSyncProbeWarning: PendingForeignSyncProbeWarning? {
+        didSet {
+            if oldValue?.id != pendingSyncProbeWarning?.id { cancelOffsetEstimate() }
+        }
+    }
+    private(set) var isEstimatingOffset = false
+    var offsetEstimateMessage: String?
+    var offsetEstimateProgress: String?
+    @ObservationIgnored private(set) var offsetEstimateTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var offsetEstimateProcessBox: ActiveProcessBox?
+    private(set) var offsetEstimateJobUID: UUID?
+
+    func startOffsetEstimate(
+        for jobUID: UUID,
+        operation: @escaping @MainActor (ActiveProcessBox) async throws -> ForeignSyncOffsetEstimate,
+        onRecommendation: @escaping @MainActor (Int) -> Void
+    ) {
+        cancelOffsetEstimate()
+        let box = ActiveProcessBox()
+        offsetEstimateProcessBox = box
+        offsetEstimateJobUID = jobUID
+        isEstimatingOffset = true
+        offsetEstimateProgress = "Preparing offset search…"
+        offsetEstimateTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                if self.offsetEstimateProcessBox === box {
+                    self.isEstimatingOffset = false
+                    self.offsetEstimateProgress = nil
+                    self.offsetEstimateTask = nil
+                    self.offsetEstimateProcessBox = nil
+                }
+            }
+            do {
+                let result = try await operation(box)
+                try Task.checkCancellation()
+                guard self.offsetEstimateProcessBox === box else { return }
+                if let offset = result.recommendedOffsetMs { onRecommendation(offset) }
+                self.offsetEstimateMessage = result.statusSummary
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), self.offsetEstimateProcessBox === box else { return }
+                self.offsetEstimateMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelOffsetEstimate() {
+        offsetEstimateTask?.cancel()
+        offsetEstimateProcessBox?.terminateAndClear()
+        offsetEstimateTask = nil
+        offsetEstimateProcessBox = nil
+        offsetEstimateJobUID = nil
+        isEstimatingOffset = false
+        offsetEstimateProgress = nil
+        offsetEstimateMessage = nil
+    }
     var fillingCueUID: UUID? = nil
     var fillErrorMessage: String? = nil
 
@@ -58,12 +113,14 @@ final class ForeignReferenceUIState {
     }
 
     func cancelAll() {
+        cancelOffsetEstimate()
         for task in parseTasks.values { task.cancel() }
         parseTasks.removeAll()
         cancelFill()
     }
 
     func clear(jobUID: UUID) {
+        if offsetEstimateJobUID == jobUID { cancelOffsetEstimate() }
         parseTasks[jobUID]?.cancel()
         parseTasks[jobUID] = nil
         loadedTracks[jobUID] = nil
@@ -209,105 +266,143 @@ extension Stage1Runner {
             return ForeignSyncProbeResult(probedCount: 0, visibleTextCount: 0)
         }
 
-        let cacheManager = StageCacheManager(rootDirectory: request.cacheRootDirectory)
-        let probeDir = cacheManager.stage1CropsDirectory(for: request.jobUID)
-        try FileManager.default.createDirectory(at: probeDir, withIntermediateDirectories: true)
-
-        let masks = request.preset.exclusionMasks.map(\.rect)
-        let ocrLanguages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
-        let customWords = ForeignReferenceGuideEngine.supplementedCustomWords(
-            base: Stage1VisionSupport.buildCustomWords(from: request.preset),
-            foreignHints: request.extraCustomWords
+        let result = try await probeOffsets(
+            request: request, cues: probeCues, trackOffset: track.offsetMs, offsets: [track.offsetMs],
+            midpointOnly: false, processBox: processBox, ffmpegSpawnCounter: ffmpegSpawnCounter,
+            onProgress: onProgress
         )
-        let maxVideoMs = max(1, Int((max(0.1, request.durationSeconds) * 1_000.0).rounded()))
-        let isFrameDelta = request.engines.stage1Engine == .frameDelta
-
+        let evaluation = result[0].probeResult
         onProgress(Stage1ProgressUpdate(
-            scannedFrames: 0,
-            totalFrames: probeCues.count,
-            fraction: 0.05,
-            message: "Checking sync against \(probeCues.count) foreign cues…"
-        ))
-
-        var cropsByOffset: [Int: BatchedCueCrop] = [:]
-        for zoneKind in [ZoneKind.bottom, ZoneKind.top] {
-            let matching = probeCues.enumerated().filter { _, cue in
-                let effective: ZoneKind = (cue.isTopZone && request.preset.hasTopZone) ? .top : .bottom
-                return effective == zoneKind
-            }
-            guard !matching.isEmpty else { continue }
-            let zoneRect = (zoneKind == .top && request.preset.hasTopZone)
-                ? request.preset.topZone
-                : request.preset.bottomZone
-
-            let items: [(index: Int, timestampsMs: [Int])] = matching.map { offset, cue in
-                let ts = ForeignReferenceGuideEngine.exactOverlaySampleTimestampsMs(
-                    startMs: cue.startMs,
-                    endMs: cue.endMs,
-                    maxVideoMs: maxVideoMs
-                )
-                return (offset, ts)
-            }
-            let batchResult = extractBatchedCueCrops(
-                timestampItems: items,
-                zoneRect: zoneRect,
-                exclusionMasks: masks,
-                preferVideoToolbox: true,
-                request: request,
-                tempParentDir: probeDir,
-                processBox: processBox,
-                ffmpegSpawnCounter: ffmpegSpawnCounter
-            )
-            for (k, v) in batchResult { cropsByOffset[k] = v }
-        }
-
-        if Task.isCancelled {
-            throw CancellationError()
-        }
-
-        let visionFailure = Stage1VisionFailure()
-        var visibleCount = 0
-        let frozenCrops = cropsByOffset
-
-        let detectedFlags = await concurrentFrames(probeCues.count) { offset -> Bool? in
-            guard !Task.isCancelled, !visionFailure.hasFailed else { return nil }
-            guard let entry = frozenCrops[offset] else { return false }
-            if isFrameDelta {
-                return hasSubtitleLumaPresence(rgba: entry.crop.rgbaData)
-            }
-            let res: Bool? = await visionFailure.capture(accurateReads) {
-                let outcome = try recognizeCompositedCropWithConditionalContrast(
-                    crop: entry.crop,
-                    sourceFramesRGBA: entry.sourceFramesRGBA,
-                    recognitionLanguages: ocrLanguages,
-                    customWords: customWords
-                )
-                let cleaned = outcome.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !cleaned.isEmpty && !outcome.result.isNoise
-            }
-            return res ?? false
-        }
-
-        if Task.isCancelled {
-            throw CancellationError()
-        }
-        try visionFailure.check()
-
-        for hasText in detectedFlags where hasText == true {
-            visibleCount += 1
-        }
-
-        let evaluation = ForeignReferenceGuideEngine.evaluateSyncProbe(
-            probedCount: probeCues.count,
-            visibleTextCount: visibleCount
-        )
-        onProgress(Stage1ProgressUpdate(
-            scannedFrames: probeCues.count,
-            totalFrames: probeCues.count,
-            fraction: 1.0,
+            scannedFrames: probeCues.count, totalFrames: probeCues.count, fraction: 1,
             message: "Sync probe: \(evaluation.summaryText)"
         ))
         return evaluation
+    }
+
+    @concurrent
+    nonisolated static func estimateForeignReferenceOffset(
+        request: Stage1RunRequest, track: ForeignReferenceTrack, currentOffsetMs: Int,
+        processBox: ActiveProcessBox,
+        onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void = { _ in }
+    ) async throws -> ForeignSyncOffsetEstimate {
+        try await withTaskCancellationHandler {
+            try await withTaskExecutorPreference(MediaScanExecutor.shared) {
+                try Task.checkCancellation()
+                guard FileManager.default.isExecutableFile(atPath: request.ffmpegPath) else {
+                    throw Stage1RunnerError.missingFFmpeg
+                }
+                guard FileManager.default.fileExists(atPath: request.videoPath) else {
+                    throw Stage1RunnerError.videoFileMissing(request.videoPath)
+                }
+                let plan = ForeignSyncOffsetSweepPlan(currentOffsetMs: currentOffsetMs)
+                let coarse = try await probeOffsets(
+                    request: request,
+                    cues: ForeignReferenceGuideEngine.selectSyncProbeCues(from: track.dialogue, targetCount: 6),
+                    trackOffset: track.offsetMs, offsets: plan.coarseOffsetsMs, midpointOnly: true,
+                    processBox: processBox, onProgress: onProgress
+                )
+                let baseline = coarse[0].probeResult
+                let ranked = plan.ranked(coarse)
+                guard ranked[0].probeResult.visibleTextCount > baseline.visibleTextCount else {
+                    return ForeignReferenceGuideEngine.selectBestOffset(
+                        candidates: coarse, currentOffsetMs: plan.currentOffsetMs, baseline: baseline
+                    )
+                }
+                // Re-probe the current offset with exactly the same cues and medians as the finalists.
+                let peaks = ranked.prefix(2).map(\.offsetMs)
+                let fineOffsets = plan.fineOffsetsMs(around: peaks).filter { $0 != plan.currentOffsetMs }
+                let fine = try await probeOffsets(
+                    request: request,
+                    cues: ForeignReferenceGuideEngine.selectSyncProbeCues(from: track.dialogue),
+                    trackOffset: track.offsetMs, offsets: [plan.currentOffsetMs] + fineOffsets,
+                    midpointOnly: false, processBox: processBox, onProgress: onProgress
+                )
+                return ForeignReferenceGuideEngine.selectBestOffset(
+                    candidates: fine, currentOffsetMs: plan.currentOffsetMs, baseline: fine[0].probeResult,
+                    previouslyTestedOffsets: plan.coarseOffsetsMs
+                )
+            }
+        } onCancel: {
+            processBox.terminateAndClear()
+        }
+    }
+
+    /// Flatten offset × cue pairs into bounded per-zone batches. Out-of-video samples count as blanks.
+    private nonisolated static func probeOffsets(
+        request: Stage1RunRequest, cues: [ForeignReferenceDialogueCue], trackOffset: Int,
+        offsets: [Int], midpointOnly: Bool, processBox: ActiveProcessBox,
+        ffmpegSpawnCounter: OSAllocatedUnfairLock<Int>? = nil,
+        onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
+    ) async throws -> [ForeignSyncOffsetCandidate] {
+        let maxVideoMs = max(1, Int((request.durationSeconds * 1_000).rounded()))
+        let masks = request.preset.exclusionMasks.map(\.rect)
+        let languages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
+        let words = ForeignReferenceGuideEngine.supplementedCustomWords(
+            base: Stage1VisionSupport.buildCustomWords(from: request.preset), foreignHints: request.extraCustomWords
+        )
+        let failure = Stage1VisionFailure()
+        var hits = Array(repeating: 0, count: offsets.count)
+        let total = offsets.count * cues.count
+        var completed = 0
+        for zone in [ZoneKind.bottom, .top] {
+            let rect = zone == .top ? request.preset.topZone : request.preset.bottomZone
+            var items: [(index: Int, timestampsMs: [Int])] = []
+            for (slot, offset) in offsets.enumerated() {
+                let delta = offset - trackOffset
+                for (index, cue) in cues.enumerated() {
+                    guard (cue.isTopZone && request.preset.hasTopZone) == (zone == .top) else { continue }
+                    guard cue.startMs < maxVideoMs - delta, cue.endMs > -delta else {
+                        completed += 1
+                        continue
+                    }
+                    let start = max(0, cue.startMs + delta)
+                    let end = min(maxVideoMs - delta, cue.endMs) + delta
+                    let times = midpointOnly ? [start + (end - start) / 2]
+                        : ForeignReferenceGuideEngine.exactOverlaySampleTimestampsMs(startMs: start, endMs: end)
+                    items.append((slot * cues.count + index, times))
+                }
+            }
+            for start in stride(from: 0, to: items.count, by: cropExtractionBatchSize) {
+                try Task.checkCancellation()
+                let batch = Array(items[start..<min(start + cropExtractionBatchSize, items.count)])
+                let phase = offsets.count == 1 ? "Checking sync" : (midpointOnly ? "Checking offsets" : "Refining offsets")
+                onProgress(Stage1ProgressUpdate(
+                    scannedFrames: completed, totalFrames: total,
+                    message: "\(phase)… \(completed) of \(total) samples"
+                ))
+                let crops = extractBatchedCueCrops(
+                    timestampItems: batch, zoneRect: rect, exclusionMasks: masks, preferVideoToolbox: true,
+                    request: request, tempParentDir: FileManager.default.temporaryDirectory,
+                    processBox: processBox, ffmpegSpawnCounter: ffmpegSpawnCounter
+                )
+                try Task.checkCancellation()
+                let flags = await concurrentFrames(batch.count) { index -> Bool? in
+                    guard !failure.hasFailed, let entry = crops[batch[index].index] else { return false }
+                    if request.engines.stage1Engine == .frameDelta {
+                        return hasSubtitleLumaPresence(rgba: entry.crop.rgbaData)
+                    }
+                    return await failure.capture(accurateReads) {
+                        let outcome = try recognizeCompositedCropWithConditionalContrast(
+                            crop: entry.crop, sourceFramesRGBA: entry.sourceFramesRGBA,
+                            recognitionLanguages: languages, customWords: words
+                        )
+                        return !outcome.result.isNoise && !outcome.result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }
+                }
+                try Task.checkCancellation()
+                try failure.check()
+                for index in flags.indices where flags[index] == true {
+                    hits[batch[index].index / cues.count] += 1
+                }
+                completed += batch.count
+            }
+        }
+        return offsets.indices.map {
+            ForeignSyncOffsetCandidate(
+                offsetMs: offsets[$0],
+                probeResult: ForeignReferenceGuideEngine.evaluateSyncProbe(probedCount: cues.count, visibleTextCount: hits[$0])
+            )
+        }
     }
 
     // MARK: Exact Timing Overlay (Fastest Guided Hardsub Stage 1)
@@ -413,7 +508,7 @@ extension Stage1Runner {
                         )
                         group.addTask {
                             guard !Task.isCancelled, !visionFailure.hasFailed else { return nil }
-                            let built = await readExactOverlayCue(
+                            let (read, image) = await readExactOverlayCue(
                                 foreign: foreign,
                                 cueNumber: idx + 1,
                                 sampleTimestampsMs: sampleTimes,
@@ -424,10 +519,17 @@ extension Stage1Runner {
                                 precomposited: pre,
                                 isFrameDelta: isFrameDelta,
                                 request: request,
-                                cacheManager: cacheManager,
                                 processBox: processBox,
                                 visionFailure: visionFailure
                             )
+                            var built = read
+                            // Exact Overlay keeps even empty reads for manual review.
+                            if let image, !Task.isCancelled {
+                                let name = String(format: "cue_%04d.png", idx + 1)
+                                if (try? TemporalMedianCompositor.saveCropPNG(
+                                    image, filename: name, jobUID: request.jobUID, cacheManager: cacheManager
+                                )) != nil { built.cropFilename = name }
+                            }
                             return (idx, built)
                         }
                     }
@@ -564,10 +666,9 @@ extension Stage1Runner {
         precomposited: BatchedCueCrop?,
         isFrameDelta: Bool,
         request: Stage1RunRequest,
-        cacheManager: StageCacheManager,
         processBox: ActiveProcessBox,
         visionFailure: Stage1VisionFailure
-    ) async -> ExactOverlayCueCandidate {
+    ) async -> (ExactOverlayCueCandidate, CGImage?) {
         var effectiveRect = baseZone
         var wasAutoExpanded = false
         var composited = precomposited?.crop ?? compositeCrop(
@@ -659,29 +760,15 @@ extension Stage1Runner {
             }
         }
 
-        // Always save crop PNG (including empty-OCR cues) so the reviewer can inspect the frame in Sub Review.
-        var savedFilename: String? = nil
-        if let finalCrop = composited, !Task.isCancelled {
-            let filename = String(format: "cue_%04d.png", cueNumber)
-            if (try? TemporalMedianCompositor.saveCropPNG(
-                finalCrop.image,
-                filename: filename,
-                jobUID: request.jobUID,
-                cacheManager: cacheManager
-            )) != nil {
-                savedFilename = filename
-            }
-        }
-
         let edgeNames = CropEdge.allCases.filter { recordedClippedEdges.contains($0) }.map(\.rawValue)
-        return ExactOverlayCueCandidate(
+        return (ExactOverlayCueCandidate(
             id: UUID(),
             startMs: foreign.startMs,
             endMs: foreign.endMs,
             zone: foreign.zone,
             ocrText: finalText,
             confidence: finalConfidence,
-            cropFilename: savedFilename,
+            cropFilename: nil,
             effectiveCropRect: effectiveRect,
             wasAutoExpanded: wasAutoExpanded,
             clippedEdges: edgeNames,
@@ -689,6 +776,154 @@ extension Stage1Runner {
             actor: foreign.actor,
             isItalic: foreign.isItalic,
             isTopZone: foreign.isTopZone
+        ), composited?.image)
+    }
+
+    // MARK: Foreign-guided gap rescue
+
+    /// A nearby line can be the same subtitle with slightly different timing in the two tracks.
+    nonisolated static func acceptsGapRead(
+        text: String, isNoise: Bool, startMs: Int, endMs: Int, neighbors: [CachedStage1Cue]
+    ) -> Bool {
+        let normalized = ForeignReferenceGuideEngine.normalizedOCRTextForDedup(text)
+        guard !isNoise, !normalized.isEmpty else { return false }
+        return !neighbors.contains { cue in
+            cue.isForeignDialogueCandidate && startMs - cue.endMs <= 600 && cue.startMs - endMs <= 600
+                && ForeignReferenceGuideEngine.normalizedOCRTextForDedup(cue.rawText) == normalized
+        }
+    }
+
+    @concurrent
+    nonisolated static func rescueForeignGapCues(
+        request: Stage1RunRequest, track: ForeignReferenceTrack, discoveredCues: [CachedStage1Cue],
+        processBox: ActiveProcessBox,
+        onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void = { _ in }
+    ) async throws -> [CachedStage1Cue] {
+        try Task.checkCancellation()
+        guard request.foreignReferenceConfig?.mode != .exactTimingOverlay else { return discoveredCues }
+        let plan = ForeignReferenceGuideEngine.unmatchedForeignDialogueCues(
+            from: track.dialogue, discoveredCues: discoveredCues
+        )
+        let limit = max(1, Int((request.durationSeconds * 1_000).rounded()))
+        let gaps = plan.cuesToRescue.filter { min(limit, $0.endMs) - $0.startMs >= 80 }
+        guard !gaps.isEmpty else { return discoveredCues }
+        let pulse = Stage1Pulse(onProgress)
+        return try await withTaskCancellationHandler {
+            try await withTaskExecutorPreference(MediaScanExecutor.shared) {
+                try await Stage1Pulse.$current.withValue(pulse) {
+                    try await readForeignGaps(
+                        gaps, discovered: discoveredCues, request: request, maxVideoMs: limit,
+                        processBox: processBox, pulse: pulse
+                    )
+                }
+            }
+        } onCancel: {
+            processBox.terminateAndClear()
+        }
+    }
+
+    private nonisolated static func readForeignGaps(
+        _ gaps: [ForeignReferenceDialogueCue], discovered: [CachedStage1Cue], request: Stage1RunRequest,
+        maxVideoMs: Int, processBox: ActiveProcessBox, pulse: Stage1Pulse
+    ) async throws -> [CachedStage1Cue] {
+        let cache = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        let directory = cache.stage1CropsDirectory(for: request.jobUID)
+        let masks = request.preset.exclusionMasks.map(\.rect)
+        let languages = Stage1VisionSupport.hardsubVisionLanguages(presetOCRLanguage: request.preset.subtitleOCRLanguage)
+        let words = ForeignReferenceGuideEngine.supplementedCustomWords(
+            base: Stage1VisionSupport.buildCustomWords(from: request.preset), foreignHints: request.extraCustomWords
+        )
+        let failure = Stage1VisionFailure()
+        let dialogue = discovered.filter(\.isForeignDialogueCandidate).sorted { $0.startMs < $1.startMs }
+        var next = 0
+        var rescued: [CachedStage1Cue] = []
+        for start in stride(from: 0, to: gaps.count, by: cropExtractionBatchSize) {
+            try Task.checkCancellation()
+            pulse.send(Stage1ProgressUpdate(
+                scannedFrames: start, totalFrames: gaps.count, fraction: 0.99,
+                message: "Checking missing dialogue… \(start) of \(gaps.count)",
+                watchdogEvent: start == 0 ? .accurateStartup : .progress
+            ))
+            let indices = start..<min(start + cropExtractionBatchSize, gaps.count)
+            let items = indices.map { index in
+                (index: index, timestampsMs: ForeignReferenceGuideEngine.exactOverlaySampleTimestampsMs(
+                    startMs: gaps[index].startMs, endMs: gaps[index].endMs, maxVideoMs: maxVideoMs
+                ))
+            }
+            var crops: [Int: BatchedCueCrop] = [:]
+            for zone in [ZoneKind.bottom, .top] {
+                let batch = items.filter { (gaps[$0.index].isTopZone && request.preset.hasTopZone) == (zone == .top) }
+                guard !batch.isEmpty else { continue }
+                crops.merge(extractBatchedCueCrops(
+                    timestampItems: batch, zoneRect: zone == .top ? request.preset.topZone : request.preset.bottomZone,
+                    exclusionMasks: masks, preferVideoToolbox: true, request: request,
+                    tempParentDir: directory, processBox: processBox
+                )) { _, new in new }
+            }
+            // Keep time order across both zones so the previous rescued line also participates in dedup.
+            for item in items {
+                try Task.checkCancellation()
+                pulse.beat()
+                let gap = gaps[item.index]
+                let rect = gap.isTopZone && request.preset.hasTopZone ? request.preset.topZone : request.preset.bottomZone
+                let (read, image) = await readExactOverlayCue(
+                    foreign: gap, cueNumber: item.index + 1, sampleTimestampsMs: item.timestampsMs,
+                    baseZone: rect, exclusionMasks: masks, ocrLanguages: languages, customWords: words,
+                    precomposited: crops[item.index], isFrameDelta: false, request: request,
+                    processBox: processBox, visionFailure: failure
+                )
+                try Task.checkCancellation()
+                try failure.check()
+                while next < dialogue.count && dialogue[next].startMs < gap.startMs { next += 1 }
+                let neighbors = [next > 0 ? dialogue[next - 1] : nil, next < dialogue.count ? dialogue[next] : nil,
+                                 rescued.last].compactMap { $0 }
+                let end = min(maxVideoMs, gap.endMs)
+                guard let image, acceptsGapRead(
+                    text: read.ocrText, isNoise: SubtitleNoiseFilter.isNoise(read.ocrText),
+                    startMs: gap.startMs, endMs: end, neighbors: neighbors
+                ) else { continue }
+                let filename = String(format: "gap_%04d.png", item.index + 1)
+                _ = try TemporalMedianCompositor.saveCropPNG(
+                    image, filename: filename, jobUID: request.jobUID, cacheManager: cache
+                )
+                rescued.append(CachedStage1Cue(
+                    id: read.id, index: 0, startMs: gap.startMs, endMs: end, zone: read.zone,
+                    rawText: read.ocrText, cropFilename: filename, effectiveCropRect: read.effectiveCropRect,
+                    wasAutoExpanded: read.wasAutoExpanded, clippedEdges: read.clippedEdges, confidence: read.confidence
+                ))
+            }
+        }
+        guard !rescued.isEmpty else { return discovered }
+        var merged = (discovered + rescued).sorted { $0.startMs < $1.startMs }
+        for index in merged.indices { merged[index].index = index + 1 }
+        return merged
+    }
+
+    /// Discovery writes a provisional cache record. Only a complete, enriched result can be reused.
+    nonisolated static func finalizeForeignScan(
+        _ outcome: Stage1RunOutcome, request: Stage1RunRequest, track: ForeignReferenceTrack,
+        config: ForeignReferenceConfig, fingerprint: String, processBox: ActiveProcessBox,
+        onProgress: @escaping @Sendable (Stage1ProgressUpdate) -> Void
+    ) async throws -> Stage1RunOutcome {
+        let cache = StageCacheManager(rootDirectory: request.cacheRootDirectory)
+        // Later stages can read cues.json directly. Retain discovery in memory only during rescue,
+        // so cancellation or an OCR failure cannot leave an incomplete cue list on disk.
+        try FileManager.default.removeItem(at: cache.stage1CuesURL(for: request.jobUID))
+        let merged = try await rescueForeignGapCues(
+            request: request, track: track, discoveredCues: outcome.cues, processBox: processBox, onProgress: onProgress
+        )
+        try Task.checkCancellation()
+        let cues = applyForeignMetadataAndSigns(to: merged, track: track, config: config)
+        try Task.checkCancellation()
+        try cache.saveStage1Cues(cues, fingerprint: fingerprint, jobUID: request.jobUID)
+        onProgress(Stage1ProgressUpdate(
+            scannedFrames: outcome.scannedFrames, totalFrames: outcome.scannedFrames, fraction: 1,
+            message: "Stage 1 complete (\(cues.count) cues)"
+        ))
+        return Stage1RunOutcome(
+            cues: cues, scannedFrames: outcome.scannedFrames, usedCache: outcome.usedCache, wasCancelled: false,
+            scanDurationSeconds: outcome.scanDurationSeconds, refineDurationSeconds: outcome.refineDurationSeconds,
+            typesetSweepDurationSeconds: outcome.typesetSweepDurationSeconds, filteredNoiseCount: outcome.filteredNoiseCount
         )
     }
 
@@ -706,7 +941,7 @@ extension Stage1Runner {
         config: ForeignReferenceConfig
     ) -> [CachedStage1Cue] {
         var updated = cues.map { cue -> CachedStage1Cue in
-            guard !cue.isTypeset && !cue.isSign && !cue.isTypesetSweepProbe && !cue.isNoise else {
+            guard cue.isForeignDialogueCandidate else {
                 return cue
             }
             guard let match = ForeignReferenceGuideEngine.matchOverlappingForeignCues(
@@ -790,6 +1025,7 @@ extension AppModel {
         limits: SubtitleImportLimits = .default
     ) -> Task<Void, Never> {
         let state = capturePipeline.foreignReference
+        state.cancelOffsetEstimate()
         state.parseTasks[jobUID]?.cancel()
         state.errorByJob[jobUID] = nil
         state.isLoadingByJob[jobUID] = true
@@ -901,8 +1137,59 @@ extension AppModel {
             try Task.checkCancellation()
             return try ForeignReferenceGuideEngine.loadAndClassify(url: url, offsetMs: offset)
         }
+        try Task.checkCancellation()
         capturePipeline.foreignReference.loadedTracks[jobUID] = track
         return track
+    }
+
+    /// A sheet edits a draft. Without a draft callback the attached job owns the new offset.
+    func estimateForeignOffset(
+        for jobUID: UUID, currentOffsetMs: Int, onRecommendation: (@MainActor (Int) -> Void)? = nil
+    ) {
+        let state = capturePipeline.foreignReference
+        guard !isExtracting, !state.isEstimatingOffset, state.isLoadingByJob[jobUID] != true,
+              let job = fetchJob(uid: jobUID), !job.inputSourceKind.isBitmapSubtitle,
+              let config = job.foreignReferenceConfig else { return }
+        let inputs = stageCacheInputs(for: job)
+        let request = Stage1RunRequest(
+            jobUID: jobUID, videoPath: job.sourcePath, codedWidth: max(2, job.videoWidth),
+            codedHeight: max(2, job.videoHeight), sampleAspectRatio: job.sampleAspectRatio,
+            frameRate: job.frameRate, durationSeconds: job.durationSeconds, preset: inputs.preset,
+            engines: inputs.engines, ffmpegPath: dependencies.probes[.ffmpeg]?.executablePath ?? "",
+            cacheRootDirectory: presetAssetsRootDirectory, stage1Fingerprint: "", foreignReferenceConfig: config
+        )
+        let selection = selectedJobUID
+        state.startOffsetEstimate(for: jobUID) { [weak self] box in
+            guard let self else { throw CancellationError() }
+            let track = try await self.loadForeignReferenceTrackOffMain(for: config, jobUID: jobUID)
+            try Task.checkCancellation()
+            let result = try await Stage1Runner.estimateForeignReferenceOffset(
+                request: request, track: track, currentOffsetMs: currentOffsetMs, processBox: box
+            ) { update in
+                Task { @MainActor [weak state = state] in
+                    guard state?.offsetEstimateProcessBox === box else { return }
+                    state?.offsetEstimateProgress = update.message
+                }
+            }
+            guard !self.isExtracting, self.selectedJobUID == selection,
+                  let current = self.fetchJob(uid: jobUID), current.sourcePath == request.videoPath,
+                  current.foreignReferenceConfig?.filePath == config.filePath,
+                  current.foreignReferenceConfig?.offsetMs == config.offsetMs else { throw CancellationError() }
+            return result
+        } onRecommendation: { [weak self] offset in
+            if let onRecommendation { onRecommendation(offset) }
+            else { self?.updateForeignReferenceOffset(offset, for: jobUID) }
+        }
+        // Also covers changes initiated by commands and the queue while the controls are hidden.
+        withObservationTracking {
+            _ = selectedJobUID
+            _ = isExtracting
+        } onChange: { [weak state, weak box = state.offsetEstimateProcessBox] in
+            Task { @MainActor in
+                guard let box, state?.offsetEstimateProcessBox === box else { return }
+                state?.cancelOffsetEstimate()
+            }
+        }
     }
 
     // MARK: Sync Probe Warning Resolution Actions

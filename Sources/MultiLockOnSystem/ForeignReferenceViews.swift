@@ -59,7 +59,15 @@ struct ForeignReferenceControlSection: View {
             isDropTargeted = targeted
         }
         .onAppear { syncOffsetField() }
-        .onChange(of: job.uid) { syncOffsetField() }
+        .onChange(of: job.uid) { old, _ in
+            if uiState.offsetEstimateJobUID == old { uiState.cancelOffsetEstimate() }
+            syncOffsetField()
+        }
+        .onDisappear {
+            if uiState.offsetEstimateJobUID == job.uid && uiState.pendingSyncProbeWarning == nil {
+                uiState.cancelOffsetEstimate()
+            }
+        }
         .onChange(of: config?.offsetMs) { syncOffsetField() }
     }
 
@@ -159,7 +167,10 @@ struct ForeignReferenceControlSection: View {
                     .help("Constant time shift in milliseconds applied to foreign reference timestamps before Stage 1 (positive delays, negative advances)")
                 Stepper("Time Offset", value: Binding(
                     get: { config.offsetMs },
-                    set: { model.updateForeignReferenceOffset($0, for: job.uid) }
+                    set: {
+                        uiState.offsetEstimateMessage = nil
+                        model.updateForeignReferenceOffset($0, for: job.uid)
+                    }
                 ), in: ForeignReferenceConfig.offsetBoundsMs, step: 100)
                 .labelsHidden()
                 .controlSize(.small)
@@ -169,6 +180,24 @@ struct ForeignReferenceControlSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .disabled(uiState.isEstimatingOffset)
+
+            if isHardsub {
+                Button("Auto-Estimate") {
+                    let typed = Int(offsetText.trimmingCharacters(in: .whitespacesAndNewlines))
+                    model.estimateForeignOffset(for: job.uid, currentOffsetMs: typed ?? config.offsetMs) { offset in
+                        model.updateForeignReferenceOffset(offset, for: job.uid)
+                        offsetText = String(offset)
+                    }
+                }
+                .controlSize(.small)
+                .disabled(isLoading || model.isExtracting || uiState.isEstimatingOffset)
+                .help("Check the video within ±15 seconds and save a clear match as the Time Offset")
+            }
+        }
+
+        if isHardsub, uiState.pendingSyncProbeWarning == nil, uiState.offsetEstimateJobUID == job.uid {
+            ForeignOffsetStatus(state: uiState, showStop: true)
         }
 
         WrappingRow(spacing: Space.md) {
@@ -230,6 +259,7 @@ struct ForeignReferenceControlSection: View {
     private func commitOffsetField() {
         let trimmed = offsetText.trimmingCharacters(in: .whitespacesAndNewlines)
         if let parsed = Int(trimmed) {
+            uiState.offsetEstimateMessage = nil
             model.updateForeignReferenceOffset(parsed, for: job.uid)
             offsetText = String(ForeignReferenceConfig.clampOffset(parsed))
         } else {
@@ -255,6 +285,28 @@ struct ForeignReferenceControlSection: View {
     }
 }
 
+private struct ForeignOffsetStatus: View {
+    let state: ForeignReferenceUIState
+    let showStop: Bool
+
+    var body: some View {
+        if let message = state.offsetEstimateProgress ?? state.offsetEstimateMessage {
+            HStack(spacing: Space.sm) {
+                if showStop && state.isEstimatingOffset {
+                    ProgressView().controlSize(.small)
+                    Button("Stop") { state.cancelOffsetEstimate() }
+                        .controlSize(.small)
+                        .help("Stop checking offsets and keep the current value")
+                }
+                Text(message)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 // MARK: - Pre-OCR Sync Probe Warning Sheet (Exact Timing Overlay)
 
 /// Shown when Pre-OCR Sync Probe finds `> 30%` blank OCR reads on sampled foreign dialogue cues.
@@ -262,6 +314,7 @@ struct ForeignSyncProbeWarningSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    private var uiState: ForeignReferenceUIState { model.capturePipeline.foreignReference }
     let warning: PendingForeignSyncProbeWarning
     @State private var offsetMs: Int
     @State private var offsetText: String
@@ -306,6 +359,7 @@ struct ForeignSyncProbeWarningSheet: View {
                         .font(.callout.monospacedDigit())
                         .multilineTextAlignment(.trailing)
                         .frame(width: 96)
+                        .disabled(uiState.isEstimatingOffset)
                         .onChange(of: offsetText) { _, newValue in
                             if let parsed = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
                                 offsetMs = ForeignReferenceConfig.clampOffset(parsed)
@@ -314,6 +368,7 @@ struct ForeignSyncProbeWarningSheet: View {
                         .help("Enter an updated constant time offset in milliseconds before re-probing")
                     Stepper("Time Offset", value: $offsetMs, in: ForeignReferenceConfig.offsetBoundsMs, step: 250)
                         .labelsHidden()
+                        .disabled(uiState.isEstimatingOffset)
                         .onChange(of: offsetMs) { _, newValue in
                             offsetText = String(newValue)
                         }
@@ -321,7 +376,22 @@ struct ForeignSyncProbeWarningSheet: View {
                     Text("ms")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                    if uiState.isEstimatingOffset {
+                        ProgressView().controlSize(.small)
+                        Button("Stop") { uiState.cancelOffsetEstimate() }
+                            .help("Stop checking offsets and keep the current value")
+                    } else {
+                        Button("Auto-Estimate Offset") {
+                            model.estimateForeignOffset(for: warning.jobUID, currentOffsetMs: offsetMs) { offset in
+                                offsetMs = offset
+                                offsetText = String(offset)
+                            }
+                        }
+                        .disabled(model.isExtracting || uiState.isLoadingByJob[warning.jobUID] == true)
+                        .help("Check the video within ±15 seconds. Review the estimate before choosing Adjust Offset.")
+                    }
                 }
+                ForeignOffsetStatus(state: uiState, showStop: false)
             }
             .padding(Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -359,6 +429,7 @@ struct ForeignSyncProbeWarningSheet: View {
                     model.resolveSyncProbeAdjustOffset(finalOffset)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(uiState.isEstimatingOffset)
                 .keyboardShortcut(.defaultAction)
                 .help("Save the adjusted offset and re-run the Pre-OCR Sync Probe")
             }
@@ -366,6 +437,7 @@ struct ForeignSyncProbeWarningSheet: View {
         .padding(Space.xl)
         .frame(width: LayoutMetric.sheetWide)
         .noInitialFocus()
+        .onDisappear { uiState.cancelOffsetEstimate() }
     }
 }
 
