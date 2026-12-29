@@ -167,7 +167,10 @@ public actor KaraokePackStore {
 
     public func search(_ query: String, in slot: KaraokePackSlot) throws -> [KaraokeSearchResult<KaraokePackSearchItem>] {
         if let index = indexes[slot] { return KaraokeSearchEngine.search(query: query, in: index) }
-        let index = try KaraokeSearchIndex(searchItems(for: slot))
+        let items = try searchItems(for: slot)
+        // Opening the unfiltered browser needs catalog order only. Build postings on the first query.
+        if query.isEmpty { return items.map { .init(item: $0, score: 0, matchedTag: nil) } }
+        let index = KaraokeSearchIndex(items)
         indexes[slot] = index
         return KaraokeSearchEngine.search(query: query, in: index)
     }

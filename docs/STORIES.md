@@ -2523,6 +2523,17 @@ I can review a pack before installing it, find its effects in Customize and shar
 
 Status: done
 
+### S-205 Movement Mega-Pack (`22m`)
+
+I can browse 1,376 original CC0 guide movements by genre or find one by name, code or private alias.
+
+- **Movement Mega-Pack** covers M33–M1412, with four merged entries omitted. The browser shows all 11 original genres under nine theme filters. Only the manifest loads during discovery.
+- The guide can follow 20 curves with five companion modes and nine accents. **Plane-Space Bubble** pauses between hops while **Time-Bubble Drift Turn** traces an oval. **Teleport Whistle Ride** sweeps across the line while **Griffon Cliff Drop** plunges into a midair catch.
+- Search aliases stay out of labels and ASS. A selection takes one undo step and leaves text-locked lines alone. Turning the pack off hides its movements.
+- Kit checks the catalog, player rules and 619 curated presets. App tests inspect and rasterize every curve in horizontal and vertical layouts with private fonts.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

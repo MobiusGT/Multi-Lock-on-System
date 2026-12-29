@@ -46,12 +46,16 @@ public struct KaraokeSearchIndex<Item: KaraokeSearchableItem>: Sendable {
             for word in words {
                 postings[word, default: []].append(Posting(offset: offset, inTitle: titleWords.contains(word)))
             }
-            let phrases = " " + (title + tags).joined(separator: " ") + " "
-            for (index, family) in families.enumerated() {
-                if family.concepts.contains(where: { concept in
-                    if concept.contains(" ") { return phrases.contains(" \(concept) ") || phrases.contains(" \(concept)s ") }
-                    return words.contains(concept) || words.contains(concept + "s")
-                }) { concepts[index].append((offset, family.concepts.contains(titles[offset]))) }
+            let tokens = title + tags
+            var matched = Set<Int>()
+            for (position, token) in tokens.enumerated() {
+                guard let candidates = KaraokeSearchEngine.conceptsByFirstWord[token] else { continue }
+                for candidate in candidates where tokens[(position + 1)...].starts(with: candidate.tail) {
+                    matched.insert(candidate.family)
+                }
+            }
+            for index in matched {
+                concepts[index].append((offset, families[index].concepts.contains(titles[offset])))
             }
         }
         self.titles = titles
@@ -63,6 +67,21 @@ public struct KaraokeSearchIndex<Item: KaraokeSearchableItem>: Sendable {
 
 public enum KaraokeSearchEngine {
     private static let locale = Locale(identifier: "en_US_POSIX")
+
+    // Compile the fixed vocabulary once. A pack item only checks phrases beginning
+    // at one of its tokens, including the same trailing-s variants as a single word.
+    fileprivate static let conceptsByFirstWord: [String: [(family: Int, tail: [String])]] = {
+        var lookup = [String: [(family: Int, tail: [String])]]()
+        for (index, family) in KaraokeSearchAliases.families.enumerated() {
+            for concept in family.concepts {
+                for spelling in [concept, concept + "s"] {
+                    let words = spelling.split(separator: " ").map(String.init)
+                    if let first = words.first { lookup[first, default: []].append((index, Array(words.dropFirst()))) }
+                }
+            }
+        }
+        return lookup
+    }()
 
     public static func tokens(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: locale)

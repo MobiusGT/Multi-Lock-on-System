@@ -17,11 +17,18 @@ struct Milestone22lAppTests {
         return root
     }
 
+    private func starterBundle(in root: URL) throws -> URL {
+        let directory = root.appending(path: "bundle", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = "starter-pack.mlspack"
+        try FileManager.default.copyItem(at: bundle.appending(path: file), to: directory.appending(path: file))
+        return directory
+    }
+
     @MainActor @Test func discovery() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
-        let directory = root.appending(path: "bundle")
-        try FileManager.default.copyItem(at: bundle, to: directory)
+        let directory = try starterBundle(in: root)
         let shelf = KaraokePackShelf(layout: .init(baseURL: root), bundledDirectory: directory)
         #expect(shelf.manifests.isEmpty && !shelf.isLoading)
         await shelf.refresh()
@@ -75,7 +82,7 @@ struct Milestone22lAppTests {
     @MainActor @Test func searchAndUndo() async throws {
         let root = try scratch(), studio = try Studio()
         defer { studio.close(); try? FileManager.default.removeItem(at: root) }
-        let shelf = KaraokePackShelf(layout: .init(baseURL: root), bundledDirectory: bundle)
+        let shelf = KaraokePackShelf(layout: .init(baseURL: root), bundledDirectory: try starterBundle(in: root))
         let browser = KaraokeEffectBrowser()
         await browser.prepare()
         await shelf.refresh()

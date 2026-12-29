@@ -121,7 +121,9 @@ struct Milestone22kKitTests {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }
         let layout = ProjectStorageLayout(baseURL: root)
-        let bundle = starter.deletingLastPathComponent()
+        let bundle = root.appending(path: "bundle", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: starter, to: bundle.appending(path: starter.lastPathComponent))
         let store = Store(layout: layout, bundledDirectory: bundle)
         let list = try await store.discover()
         let bundled = try #require(list.first)
