@@ -197,17 +197,24 @@ public struct KaraokeLineAlignmentDiagnostic: Equatable, Sendable {
     public var detail: String
     public var meanConfidence: Double?
     public var outlierWordText: String?
+    public let suggestedStartShiftMs: Int?
+    public let suggestedEndShiftMs: Int?
+    public var hasBoundaryShift: Bool { suggestedStartShiftMs != nil || suggestedEndShiftMs != nil }
 
     public init(
         reasons: [KaraokeTimingReviewReason] = [],
         detail: String = "",
         meanConfidence: Double? = nil,
-        outlierWordText: String? = nil
+        outlierWordText: String? = nil,
+        suggestedStartShiftMs: Int? = nil,
+        suggestedEndShiftMs: Int? = nil
     ) {
         self.reasons = reasons
         self.detail = detail
         self.meanConfidence = meanConfidence
         self.outlierWordText = outlierWordText
+        self.suggestedStartShiftMs = suggestedStartShiftMs.flatMap { $0 < 0 ? max(-350, $0) : nil }
+        self.suggestedEndShiftMs = suggestedEndShiftMs.flatMap { $0 > 0 ? min(350, $0) : nil }
     }
 
     public var isSuspect: Bool { !reasons.isEmpty }
@@ -379,14 +386,32 @@ public enum KaraokeTimingReviewEngine: Sendable {
             notes.append("Low line alignment confidence (\(pct)%)")
         }
 
-        let zeroCount = ratedIndices.count { idx in
+        var before = 0, after = 0, unexplained = 0
+        var readings: [String] = []
+        for idx in ratedIndices {
             let span = result.syllables[idx]
             let dur = durations.indices.contains(idx) ? durations[idx] : 0
-            return dur <= 0 || span.endSeconds <= span.startSeconds
+            guard dur <= 0 || span.endSeconds <= span.startSeconds else { continue }
+            // Worker times have four decimal places. Round away binary noise before
+            // rounding the necessary expansion up to the next whole centisecond.
+            if span.boundaryClamped == "beforeStart", let raw = span.rawStartSeconds, raw < span.startSeconds {
+                before = max(before, expansionMs(span.startSeconds - raw))
+            } else if span.boundaryClamped == "afterEnd", let raw = span.rawEndSeconds, raw > span.endSeconds {
+                after = max(after, expansionMs(raw - span.endSeconds))
+            } else if span.confidence == 0, span.text.contains(where: \.isNumber) {
+                readings.append(span.text)
+            } else {
+                unexplained += 1
+            }
         }
-        if zeroCount > 0 {
+        if before > 0 || after > 0 || unexplained > 0 || !readings.isEmpty {
             reasons.append(.collapsedSyllables)
-            notes.append("\(zeroCount) \(zeroCount == 1 ? "syllable" : "syllables") collapsed to zero duration")
+            if before > 0 { notes.append("First syllable started ~\(before) ms before cue start") }
+            if after > 0 { notes.append("Last syllable finished ~\(after) ms after cue end") }
+            for text in readings { notes.append("Syllable “\(text)” contains digits — set a Sung Reading") }
+            if unexplained > 0 {
+                notes.append("\(unexplained) \(unexplained == 1 ? "syllable" : "syllables") collapsed to zero duration")
+            }
         }
 
         // Check for a single low-confidence outlier word between strong neighbors (e.g., anime ateji).
@@ -434,15 +459,29 @@ public enum KaraokeTimingReviewEngine: Sendable {
             reasons: reasons,
             detail: notes.joined(separator: " · "),
             meanConfidence: meanConfidence,
-            outlierWordText: outlierText
+            outlierWordText: outlierText,
+            suggestedStartShiftMs: -before,
+            suggestedEndShiftMs: after
         )
     }
 
+    private static func expansionMs(_ seconds: Double) -> Int {
+        let tenths = (min(seconds, 360_000) * 10_000).rounded()
+        return max(1, Int(ceil(tenths / 100))) * 10
+    }
+
     /// Builds a suspect diagnostic for a line whose alignment failed or was rejected by `KaraokeAlignmentQualityPolicy`.
-    public static func failedDiagnostic(reason: String, keptEarlierTiming: Bool) -> KaraokeLineAlignmentDiagnostic {
+    public static func failedDiagnostic(
+        reason: String, keptEarlierTiming: Bool, evidence: KaraokeLineAlignmentDiagnostic? = nil
+    ) -> KaraokeLineAlignmentDiagnostic {
         let prefix = keptEarlierTiming
             ? "Alignment failed (kept earlier timing)"
             : "Alignment failed (using estimated timing)"
+        if var evidence, evidence.reasons.contains(.collapsedSyllables) {
+            evidence.reasons.insert(.alignmentFailed, at: 0)
+            evidence.detail = "\(prefix): \(evidence.detail)"
+            return evidence
+        }
         let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = cleanReason.isEmpty ? prefix : "\(prefix): \(cleanReason)"
         return KaraokeLineAlignmentDiagnostic(reasons: [.alignmentFailed], detail: detail)

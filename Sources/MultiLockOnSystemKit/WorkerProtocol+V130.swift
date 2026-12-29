@@ -152,13 +152,24 @@ public struct WorkerKaraokeSyllableSpan: Codable, Equatable, Sendable {
     /// `0...1`, or nil from a model without one.
     public var confidence: Double?
 
-    public init(index: Int? = nil, text: String, startSeconds: Double, endSeconds: Double, confidence: Double? = nil) {
+    public var rawStartSeconds: Double?
+    public var rawEndSeconds: Double?
+    public var boundaryClamped: String?
+
+    public init(
+        index: Int? = nil, text: String, startSeconds: Double, endSeconds: Double, confidence: Double? = nil,
+        rawStartSeconds: Double? = nil, rawEndSeconds: Double? = nil, boundaryClamped: String? = nil
+    ) {
+        self.rawStartSeconds = rawStartSeconds
+        self.rawEndSeconds = rawEndSeconds
+        self.boundaryClamped = boundaryClamped
         (self.index, self.text, self.confidence) = (index, text, confidence)
         (self.startSeconds, self.endSeconds) = (startSeconds, endSeconds)
     }
 
     private enum CodingKeys: String, CodingKey {
         case index, text, startSeconds, endSeconds, startCs, endCs, confidence
+        case rawStartSeconds, rawEndSeconds, boundaryClamped
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,7 +181,10 @@ public struct WorkerKaraokeSyllableSpan: Codable, Equatable, Sendable {
         self.init(
             index: try c.decodeIfPresent(Int.self, forKey: .index), text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
             startSeconds: try time(.startSeconds, .startCs), endSeconds: try time(.endSeconds, .endCs),
-            confidence: try c.decodeIfPresent(Double.self, forKey: .confidence)
+            confidence: try c.decodeIfPresent(Double.self, forKey: .confidence),
+            rawStartSeconds: try c.decodeIfPresent(Double.self, forKey: .rawStartSeconds),
+            rawEndSeconds: try c.decodeIfPresent(Double.self, forKey: .rawEndSeconds),
+            boundaryClamped: try c.decodeIfPresent(String.self, forKey: .boundaryClamped)
         )
     }
 
@@ -181,6 +195,9 @@ public struct WorkerKaraokeSyllableSpan: Codable, Equatable, Sendable {
         try c.encode(startSeconds, forKey: .startSeconds)
         try c.encode(endSeconds, forKey: .endSeconds)
         try c.encodeIfPresent(confidence, forKey: .confidence)
+        try c.encodeIfPresent(rawStartSeconds, forKey: .rawStartSeconds)
+        try c.encodeIfPresent(rawEndSeconds, forKey: .rawEndSeconds)
+        try c.encodeIfPresent(boundaryClamped, forKey: .boundaryClamped)
     }
 
     public var startCs: Int { Self.centiseconds(startSeconds) }

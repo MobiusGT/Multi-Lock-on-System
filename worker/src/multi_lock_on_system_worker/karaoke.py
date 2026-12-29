@@ -1054,6 +1054,13 @@ def ctc_forced_align_syllables(
                 "confidence": round(conf, 4),
             }
         )
+        if raw_end > raw_start and clamped_end <= clamped_start:
+            if raw_end <= line_start or raw_start >= line_end:
+                spans[-1].update(
+                    rawStartSeconds=round(raw_start, 4),
+                    rawEndSeconds=round(raw_end, 4),
+                    boundaryClamped="beforeStart" if raw_end <= line_start else "afterEnd",
+                )
         prev_end = clamped_end
 
     if not any(float(s["endSeconds"]) > float(s["startSeconds"]) for s in spans):
@@ -1510,6 +1517,31 @@ def _run_mms_encoder_log_probs(
     *,
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
 ) -> np.ndarray:
+    """Keep one global CTC frame grid even when the encoder needs several windows."""
+    if len(audio_16k) <= 90 * MMS_SAMPLE_RATE:
+        return _mms_window_log_probs(aligner, audio_16k, reclaim_fn)
+
+    # The CNN needs 400 samples for a frame, but advances only 320. Partition by
+    # frame starts, not by the number a bare 60-second slice would produce.
+    stride = MMS_FRAME_STRIDE_SAMPLES
+    core = 60 * MMS_SAMPLE_RATE // stride
+    context = 10 * MMS_SAMPLE_RATE // stride
+    total = feat_extract_output_length(len(audio_16k))
+    pieces = []
+    for first in range(0, total, core):
+        stop = min(first + core, total)
+        left = max(0, first - context)
+        window = audio_16k[left * stride : (stop + context) * stride]
+        probs = _mms_window_log_probs(aligner, window, reclaim_fn)
+        if len(probs) < stop - left:
+            raise KaraokeError("MMS-300M returned too few frames for a song window.")
+        pieces.append(probs[first - left : stop - left])
+    return np.concatenate(pieces, axis=0)
+
+
+def _mms_window_log_probs(
+    aligner: Any, audio_16k: np.ndarray, reclaim_fn: Callable[[], None]
+) -> np.ndarray:
     """Runs one MMS forward pass on 16 kHz mono audio, converts to NumPy float64 log-probs, and frees MLX buffers."""
     x = np.asarray(audio_16k, dtype=np.float32)
     x_norm = (x - float(np.mean(x))) / (float(np.std(x)) + 1e-7)
@@ -1548,7 +1580,7 @@ def _align_whole_song_mms(
     """21q (S-181): Whole-song MMS CTC forced alignment for unlinked pasted lyrics without real cue times.
 
     Joins all lines' syllables in sequence across `[songStartMs, songEndMs]` (falling back to full clip bounds
-    when unset), runs one MMS encoder pass + one global CTC Viterbi alignment, and derives monotonic,
+    when unset), runs the MMS encoder and one global CTC Viterbi alignment, and derives monotonic,
     non-overlapping per-line `startMs`, `endMs`, and syllable spans.
     """
     if isinstance(loaded, tuple) and len(loaded) == 3:
@@ -1667,6 +1699,7 @@ def _align_whole_song_mms(
                 if not has_tokens[j] or float(s["endSeconds"]) <= float(s["startSeconds"]):
                     norm_spans.append(
                         {
+                            **s,  # Preserve optional acoustic bounds for review.
                             "index": j,
                             "text": str(syls[j]),
                             "startSeconds": round(cursor, 4),

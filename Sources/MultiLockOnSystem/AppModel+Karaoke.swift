@@ -533,6 +533,16 @@ extension AppModel {
                 if self.karaokePipeline.splitsMorae {
                     document.lines = document.lines.map(\.splittingRomaji)
                 }
+                // Re-synthesis rebuilds syllables. Carry readings only across identical lyric units.
+                if let previous {
+                    for old in previous.lines where old.syllables.contains(where: { $0.sungReading != nil }) {
+                        guard let i = document.lines.firstIndex(where: { $0.sourceIndex == old.sourceIndex && $0.text == old.text }),
+                              document.lines[i].syllables.elementsEqual(old.syllables, by: { $0.text == $1.text }) else { continue }
+                        for k in old.syllables.indices {
+                            document.lines[i].syllables[k].sungReading = old.syllables[k].sungReading
+                        }
+                    }
+                }
                 if isFromEpisode { (document.requestedCutMode, document.resolvedCutMode) = (requestedCutMode, document.detectedCutMode) }
                 var notes: [String] = []
                 var interruption: String?
@@ -608,7 +618,8 @@ extension AppModel {
                                 notes.append(Self.rejectedTiming(&document.lines[idx], previous: old, reason: reason))
                                 runDiagnostics[line.index] = KaraokeTimingReviewEngine.failedDiagnostic(
                                     reason: reason,
-                                    keptEarlierTiming: hadEarlier && document.lines[idx].timingSource != .estimated
+                                    keptEarlierTiming: hadEarlier && document.lines[idx].timingSource != .estimated,
+                                    evidence: outcome.diagnostics[.line(line.index)]
                                 )
                             } else if let old {
                                 document.lines[idx] = old
@@ -849,6 +860,17 @@ extension AppModel {
             line.endMs += shift
         }
         karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
+    }
+
+    func updateKaraokeSyllableSungReading(_ index: Int, syllable: Int, reading: String, undoManager: UndoManager?) {
+        mutateKaraokeLine(index, actionName: "Edit Sung Reading", undoManager: undoManager) { line in
+            guard line.syllables.indices.contains(syllable) else { return }
+            let old = line.syllables[syllable].sungReading
+            line.syllables[syllable].sungReading = reading
+            if line.syllables[syllable].sungReading != old {
+                karaokeTimingReview.clearSuspectFlag(forKaraokeLine: index)
+            }
+        }
     }
 
     func updateKaraokeSyllableRomaji(_ index: Int, syllable: Int, romaji: String, undoManager: UndoManager?) {

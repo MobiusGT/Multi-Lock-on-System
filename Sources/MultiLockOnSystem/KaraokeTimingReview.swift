@@ -248,6 +248,51 @@ extension AppModel {
 
 // MARK: - Compact Retry Timing Menu & Suspect Lines Jump Bar
 
+/// Keep the draft local until Return, Done or Clear makes a single undoable edit.
+struct KaraokeSungReadingButton: View {
+    let syllable: KaraokeSyllable
+    let commit: (String) -> Void
+    @State private var isPresented = false
+    @State private var draft = ""
+
+    var body: some View {
+        Button("Sung Reading", systemImage: "waveform") {
+            draft = syllable.sungReading ?? ""
+            isPresented = true
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .font(.caption)
+        .foregroundStyle(syllable.sungReading == nil ? Color.secondary : Palette.accent)
+        .accessibilityValue(syllable.sungReading ?? "Default")
+        .help(syllable.sungReading.map { "Sung Reading (\($0))" } ?? "Set a Sung Reading for this syllable")
+        .popover(isPresented: $isPresented) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                TextField("Sung Reading", text: $draft, prompt: Text(syllable.romaji.isEmpty ? syllable.text : syllable.romaji))
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { save(draft) }
+                Text("Only forced alignment uses this pronunciation. Displayed lyrics, Romaji and ASS export stay the same.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Clear") { save("") }
+                        .disabled(syllable.sungReading == nil && draft.isEmpty)
+                    Spacer()
+                    Button("Done") { save(draft) }
+                }
+            }
+            .padding(Space.lg)
+            .frame(width: LayoutMetric.inspectorIdeal)
+        }
+    }
+
+    private func save(_ reading: String) {
+        isPresented = false
+        commit(reading)
+    }
+}
+
 /// Reusable menu items for **Retry Timing** on a Karaoke line or Sub Review cue selection.
 struct KaraokeRetryTimingMenuItems: View {
     let availability: KaraokeTimingRetryAvailability

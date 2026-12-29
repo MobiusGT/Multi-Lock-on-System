@@ -2413,6 +2413,17 @@ I can bring in files, archive a project and work on karaoke, and the app says wh
 
 Status: done
 
+### S-195 Uika model-independent karaoke alignment, wave 1 (`22c`)
+
+I can correct how a syllable sounds or where a line starts and retry just the part of the song that needs work.
+
+- Whole-song MMS uses overlapping windows for audio longer than 90 seconds. Shorter slices and slices of exactly 90 seconds keep their single pass.
+- A **Suspect** line tells me when a syllable fell outside its cue. **Expand Bounds & Retry** uses up to 350 ms of free space on either side. A successful retry updates the line and its unlocked cues together in one `⌘Z` step.
+- **Align from Playhead** and **Align from Here** leave earlier lines, their review flags and locked timing alone.
+- I can give a syllable its own **Sung Reading**, including a number the aligner could not time. The reading stays with the project. It never changes the displayed lyrics or ASS text.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

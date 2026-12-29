@@ -810,6 +810,8 @@ struct KaraokePage: View {
                             onRetry: { override in
                                 model.retryKaraokeLines([line.index], override: override, undoManager: undoManager)
                             },
+                            onExpandBounds: { model.expandBoundsAndRetryKaraokeLine(line.index, undoManager: undoManager) },
+                            onAlignFromHere: { model.autoTimeKaraokeLines(fromLineIndex: line.index, undoManager: undoManager) },
                             onFitToVocals: { model.fitKaraokeLineToVocals(line.index, undoManager: undoManager) },
                             onCommitTranslation: { value in
                                 guard model.karaokeCues.trackList.selection == trackID else { return }
@@ -827,6 +829,12 @@ struct KaraokePage: View {
                             onCommitRomaji: { syllable, text in
                                 guard model.karaokeCues.trackList.selection == trackID else { return }
                                 model.updateKaraokeSyllableRomaji(line.index, syllable: syllable, romaji: text, undoManager: undoManager)
+                            },
+                            onCommitReading: { syllable, reading in
+                                guard model.karaokeCues.trackList.selection == trackID else { return }
+                                model.updateKaraokeSyllableSungReading(
+                                    line.index, syllable: syllable, reading: reading, undoManager: undoManager
+                                )
                             },
                             onCommitDuration: { syllable, cs in
                                 guard model.karaokeCues.trackList.selection == trackID else { return }
@@ -854,7 +862,7 @@ struct KaraokePage: View {
     }
 
     private func linesHeader(_ document: KaraokeDocument) -> some View {
-        HStack(spacing: Space.sm) {
+        AdaptiveRow(wraps: narrowToolbar) {
             Text("Lines & Syllables")
                 .font(.headline)
             StatusBadge(title: document.resolvedCutMode.title, symbol: "scissors", tone: .info)
@@ -881,7 +889,7 @@ struct KaraokePage: View {
                 )
                 .help("Reading source for ASCII Modified Hepburn Romaji")
             }
-            Spacer(minLength: Space.sm)
+            if !narrowToolbar { Spacer(minLength: Space.sm) }
             if model.hasKaraokeCueTargets {
                 Button("Write Timings to Cues", systemImage: "square.and.arrow.up.on.square") { model.writeKaraokeTimingsToCues(undoManager: undoManager) }
                     .controlSize(.small)
@@ -889,11 +897,22 @@ struct KaraokePage: View {
                     .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
                     .help("Give the lines in Sub Review that these lyrics came from their \\k times. Locked lines stay as they are (undo with ⌘Z)")
             }
-            Button("Auto-Time Syllables", systemImage: "metronome") { model.autoTimeKaraokeLines(undoManager: undoManager) }
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
-                .help("Find when each syllable is sung in every line, with a model on this Mac (undo with ⌘Z)")
+            Menu {
+                Button("Align from Playhead", systemImage: "play.fill") {
+                    let ms = model.karaokePreviewPlayer.clock.currentTime.seconds * 1_000
+                    guard ms.isFinite, ms >= 0, ms < Double(Int.max) else { return }
+                    model.autoTimeKaraokeLines(fromPlayheadMs: Int(ms), undoManager: undoManager)
+                }
+                .disabled(!hasPreviewVideo)
+            } label: {
+                Label("Auto-Time Syllables", systemImage: "metronome")
+            } primaryAction: {
+                model.autoTimeKaraokeLines(undoManager: undoManager)
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(model.karaokeIsAligning || model.subReviewTools.activity != nil)
+            .help("Time all unlocked lines, or use the menu to start at the playhead (undo with ⌘Z)")
         }
     }
 
@@ -1454,12 +1473,15 @@ private struct KaraokeLineRow: View {
     let onSelect: () -> Void
     let onPreview: () -> Void
     let onRetry: (KaraokeTimingRetryOverride) -> Void
+    let onExpandBounds: () -> Void
+    let onAlignFromHere: () -> Void
     let onFitToVocals: () -> Void
     let onCommitTranslation: (String) -> Void
     let onCommitStart: (Int) -> Void
     let onCommitEnd: (Int) -> Void
     let onNudge: (Int) -> Void
     let onCommitRomaji: (Int, String) -> Void
+    let onCommitReading: (Int, String) -> Void
     let onCommitDuration: (Int, Int) -> Void
 
     @State private var showSyllables = false
@@ -1566,6 +1588,13 @@ private struct KaraokeLineRow: View {
                     isDisabled: isTimingLocked || isBusy,
                     onRetry: onRetry
                 )
+                Divider()
+                if reviewFlag?.diagnostic?.hasBoundaryShift == true {
+                    Button("Expand Bounds & Retry", systemImage: "arrow.left.and.right", action: onExpandBounds)
+                        .help("Use up to 350 ms of free space on each side and retry this line")
+                }
+                Button("Align from Here", systemImage: "forward.end", action: onAlignFromHere)
+                    .help("Time this line and the unlocked lines that follow")
             } label: {
                 Label("Retry Timing", systemImage: "arrow.clockwise")
                     .font(.caption.weight(.medium))
@@ -1653,6 +1682,8 @@ private struct KaraokeLineRow: View {
                     HStack(spacing: Space.xs) {
                         Text(syllable.text)
                             .font(.body)
+                            .lineLimit(1)
+                            .help(syllable.text)
                         if syllable.rubyIndex != nil {
                             Image(systemName: "textformat.superscript")
                                 .font(.caption)
@@ -1660,6 +1691,8 @@ private struct KaraokeLineRow: View {
                                 .help("Reading of a ruby base")
                                 .accessibilityLabel("Ruby reading")
                         }
+                        Spacer(minLength: 0)
+                        KaraokeSungReadingButton(syllable: syllable) { onCommitReading(k, $0) }
                     }
                     KaraokeCommitField(
                         label: "Romaji",

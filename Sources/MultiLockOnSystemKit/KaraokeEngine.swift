@@ -47,6 +47,17 @@ public struct KaraokeSyllable: Equatable, Codable, Sendable {
     public var durationCs: Int
     public var rubyIndex: Int?
     public var spaceBefore: Bool
+    /// Pronunciation for forced alignment only. Renderers use the original lyrics and Romaji.
+    public var sungReading: String? = nil {
+        didSet { sungReading = Self.normalizedReading(sungReading) }
+    }
+
+    public var alignmentText: String { sungReading ?? (romaji.isEmpty ? text : romaji) }
+
+    private static func normalizedReading(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
 
     public init(
         text: String,
@@ -54,7 +65,8 @@ public struct KaraokeSyllable: Equatable, Codable, Sendable {
         moraCount: Int = 1,
         durationCs: Int = 0,
         rubyIndex: Int? = nil,
-        spaceBefore: Bool = false
+        spaceBefore: Bool = false,
+        sungReading: String? = nil
     ) {
         self.text = text
         self.romaji = romaji
@@ -62,6 +74,18 @@ public struct KaraokeSyllable: Equatable, Codable, Sendable {
         self.durationCs = max(0, durationCs)
         self.rubyIndex = rubyIndex
         self.spaceBefore = spaceBefore
+        self.sungReading = Self.normalizedReading(sungReading)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        text = try values.decode(String.self, forKey: .text)
+        romaji = try values.decode(String.self, forKey: .romaji)
+        moraCount = try values.decode(Int.self, forKey: .moraCount)
+        durationCs = try values.decode(Int.self, forKey: .durationCs)
+        rubyIndex = try values.decodeIfPresent(Int.self, forKey: .rubyIndex)
+        spaceBefore = try values.decode(Bool.self, forKey: .spaceBefore)
+        sungReading = Self.normalizedReading(try values.decodeIfPresent(String.self, forKey: .sungReading))
     }
 
     /// Untimed punctuation or spacing that renders inside the neighboring `\k` block.

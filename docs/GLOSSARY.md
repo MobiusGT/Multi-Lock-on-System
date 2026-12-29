@@ -217,6 +217,10 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Split Cue at Playhead | Start a new cue at the frame that the video shows | Cut Here |
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |
 | Auto-Time Syllables | Find when each syllable is sung, with a model on this Mac. Nothing starts it but you | Auto-Karaoke, Sync, Align |
+| Align from Playhead | In the **Auto-Time Syllables** menu, time unlocked lines that end after the playhead, including the current line | Resume Alignment |
+| Align from Here | In **Retry Timing**, time this Karaoke line and all unlocked lines after it | Restart at Line |
+| Expand Bounds & Retry | When singing falls outside a cue, use up to 350 ms of free space on each side and time the line again in one `⌘Z` step | Grow Cue |
+| Sung Reading | How a syllable is pronounced for forced alignment. The waveform button edits it without changing the displayed lyrics, Romaji, ruby or ASS text | Phonetic Override |
 | Retry Timing | Compact per-line menu on Karaoke lines and Sub Review cues: **Retry Line**, **Retry with MMS 300M Karaoke** / **Retry with Qwen3 ForcedAligner**, and **Retry on Isolated Vocals** / **Retry on Raw Mix** without changing saved global Karaoke Pipeline settings | Re-Align, Override Timing |
 | Retry Failed Lines | One-click action on the Karaoke timing warning banner that re-runs syllable alignment only for lines that failed or were flagged suspect in the last run | Retry All Errors |
 | Suspect Lines | Compact jump bar (**Previous**, **Next Suspect**, **Mark Reviewed**) in Karaoke **Lines** and Sub Review for line-level **Overlap** and **Suspect** flags (failed alignment, low confidence, collapsed syllables, or a single low-confidence outlier word) | Bad Lines, Confidence Highlights |
