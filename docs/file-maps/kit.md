@@ -43,7 +43,7 @@
 
 ## Tests: `Tests/MultiLockOnSystemKitTests/`
 
-`Milestone21uKitTests` covers nested review intervals, private paths, indexed restoration, approval invalidation, portable archives, song slots and consent, short overlays and render bounds.
+`Milestone21uKitTests` covers nested review intervals, private paths and text that looks like them (S-189), indexed restoration, approval invalidation, portable archives, song slots and consent, short overlays and render bounds.
 
 `Milestone21pKitTests` covers batch requests and results, song language, held notes and cuts. `Milestone21qKitTests` covers whole-song protocol compatibility, overlap detection, outlier-word suspect classification, jump stepping and one-off retry availability. `Milestone21rKitTests` covers confirmed glossary `customWords` with zero Stage 1 cache churn, decoupled `SubtitleOCRLanguage` fingerprint and bitmap/sign language routing, row-overlap grouping, crop padding/bitmap matte/adaptive `minimumTextHeight`, `topCandidates(3)` reranking, conditional contrast 2nd-pass policy, `Accelerate` full-buffer diff, cue-bracket timing ranges, dual-zone stack slicing, batched FFmpeg crop args and legacy migration. `Milestone21sKitTests` covers foreign reference Dialogue/Sign/Romaji `\k` classification with `offsetMs`, Exact Timing Overlay 3-frame sampling and adjacent duplicate deduplication, empty/`< 30%` truncation detection, `±1.0 s` Windowed Scan range merging, Pre-OCR Sync Probe selection/thresholding, lock-safe metadata transfer, Latin proper-noun extraction, `21p`-safe Romaji `\k` harvesting, and `ASSReviewMetadata` zero-path-leak round-trip with Clean Copy byte-parity.
 

@@ -162,6 +162,78 @@ struct Milestone21uKitTests {
         #expect(try clean(["scriptInfoLines": ["Title: A", "Video File: ../b/c.mkv", "Audio File: /nas/c.mka"]]) == ["scriptInfoLines": ["Title: A", "", ""]])
     }
 
+    // MARK: 20q (S-189)
+
+    private static let textLikePaths = [
+        #"Note:\NCome on"#, #"Alert:\NRun!"#, #"Note:\hWait"#, #"Plan B:\NGo"#, #"Plan B:\NGo\Nnow"#, #"A:\NNo way\nOh"#, #"A:\hHi{\i1} you{\i0}"#,
+        "/whispers/", #"{\i1}/Hey/{\i0}"#, "♪ /la la/ ♪", "../..", "https://example.com/a?b=1#c", "https://ja.wikipedia.org/wiki/猫", "https://…",
+        "Room:204", "EP:01", "Home:204", "Hmm...\\NYes", "Wait.../Go", "and/or 24/7", "Meet ~ /here", "models/actors", #"Open the file:\NNow"#,
+        #"code once,return string.format("{\\an5\\move(%d)\\t(\\frz9)}", (x)/2)"#,
+    ]
+    private static let paths = [
+        #"C:\NewFolder\ep01.mkv"#, #"C:\Home\user\ep01.mkv"#, #"D:\NAS\ep01.mkv"#, #"C:\New Folder\ep01.mkv"#, #"D:\NAS\Naru.mkv"#, #"C:\home\me\a"#,
+        #"C:\media\c.mkv"#, "D:/media/c.mkv", #"\\server\share\c"#, "~/Anime/ep01.mkv", "~/Work/sub.ass", "~/Projects/x/a.ass", "Open (~/Movies/c.mkv)",
+        "/Users/me/ep01.mkv", "[/Volumes/Disk/c.mkv]", "file:///Users/a/c.mkv", "file:/tmp/a",
+    ]
+
+    private func clean(_ value: [String: [String]]) throws -> [String: [String]] {
+        try JSONDecoder().decode([String: [String]].self, from: ProjectArchiveEngine.portableJSON(JSONEncoder().encode(value)))
+    }
+
+    @Test func portableArchiveRemovesEveryHomeAndDriveFolderButNoText() throws {
+        for text in Self.textLikePaths { #expect(try clean(["editedText": [text]]) == ["editedText": [text]], "\(text)") }
+        for path in Self.paths { #expect(try clean(["editedText": [path]]) == ["editedText": [""]], "\(path)") }
+        let fonts = ["Arial", "Hiragino Sans W3", "/nas/fonts/Custom.ttf", "~/Fonts/Custom.ttf", #"D:\NAS\Custom.otf"#, #"~\Fonts\Custom.ttf"#, "fonts/Custom.ttf"]
+        #expect(try clean(["fontDependencies": fonts])["fontDependencies"]
+            == ["Arial", "Hiragino Sans W3", "Custom.ttf", "Custom.ttf", "Custom.otf", "Custom.ttf", "Custom.ttf"])
+    }
+
+    @Test func fontsOfAnExportLeaveTheirFoldersBehind() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = ProjectStorageLayout(baseURL: root), job = UUID(), url = root.appending(path: "test.stts")
+        try layout.project(job).exportHistory.save(EpisodeExportRecord(
+            format: .ass, destinationPaths: ["/nas/out/a.ass"], subtitleRevision: 1, fontDependencies: ["Arial", "/nas/fonts/Custom.ttf", "~/Fonts/Own.ttf"]
+        ))
+        _ = try ProjectArchiveEngine.createArchive(
+            projectID: job, projectTitle: "Test", episodeTitle: "One", appVersion: "1.3.0",
+            stateSnapshot: .init(job: ArchivedExtractionJob(uid: job, title: "Episode", sourcePath: "a.mkv")), storageLayout: layout, to: url
+        )
+        let history = try #require(try SafeZipArchive.read(from: url).first { $0.path.contains("export_history/") })
+        let text = String(decoding: history.data, as: UTF8.self)
+        #expect(!text.contains("nas") && !text.contains("~/") && !text.contains("fonts/"))
+        #expect(text.contains("Custom.ttf") && text.contains("Own.ttf") && text.contains("Arial"))
+    }
+
+    @Test func reviewCommentsKeepTextAndKaraokeThatLookLikePaths() throws {
+        for text in Self.textLikePaths {
+            let karaoke = CueKaraoke(syllables: [.init(text: text, durationCs: 100)], style: .init(name: "Song"))
+            let cue = ExportableSubtitleCue(index: 1, startMs: 0, endMs: 1000, text: "Hi", speakerLabel: text, signComment: text,
+                                            karaoke: karaoke, sttOriginal: text, sttRomanized: text, sttEnglish: text)
+            let script = ASSExporter.render([cue], options: review)
+            let read = try ASSReviewMetadata.read(script), record = try #require(read?.records.first)
+            #expect([record.stt, record.romaji, record.ai, record.cue.speakerLabel, record.cue.signComment] == Array(repeating: text, count: 5), "\(text)")
+            #expect(record.cue.karaoke == karaoke, "\(text)")
+            let imported = try ASSReviewMetadata.readForImport(script), entry = try #require(imported?.entries.first)
+            #expect(entry.stt == text && entry.cue.karaoke == karaoke, "\(text)")
+        }
+    }
+
+    @Test func reviewCommentsStillLoseLocalPathsAndPrivateAddresses() throws {
+        let addresses = [
+            "http://localhost:9000/v1", "https://127.0.0.1/a", "http://[::1]:8080", "http://192.168.1.2:9876/v1", "http://nas/share", "http://gpu.local:8000/v1",
+            "ws://box.lan/a", "smb://files.example.com/a", "https://me:pass@example.com/a", "localhost:9000", "nas.local:445", "10.0.0.2:80",
+            "../a", "./a", "../../a", "../.hidden", #"..\media\a"#, #"~\Anime\a.mkv"#,
+        ]
+        for text in Self.paths + addresses {
+            let karaoke = CueKaraoke(syllables: [.init(text: "Hi", durationCs: 100)], style: .init(name: text))
+            let cue = ExportableSubtitleCue(index: 1, startMs: 0, endMs: 1000, text: "Hi", speakerLabel: text, karaoke: karaoke, sttOriginal: text, sttEnglish: "A/B")
+            let read = try ASSReviewMetadata.read(ASSExporter.render([cue], options: review)), record = try #require(read?.records.first)
+            #expect(record.stt.isEmpty && record.cue.speakerLabel.isEmpty && record.cue.karaoke == nil, "\(text)")
+            #expect(record.ai == "A/B")
+        }
+    }
+
     @Test func portableArchiveContainsNoAbsolutePathsAndRetainsRelinkIdentity() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

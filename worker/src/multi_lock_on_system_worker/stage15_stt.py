@@ -27,6 +27,7 @@ from .gemini import canonical_model
 from .diagnostics import capture
 from .safety import (
     MAX_AUDIO_BYTES,
+    confined_directory,
     confined_file,
     private_copy,
     trusted_roots,
@@ -34,7 +35,6 @@ from .safety import (
     bounded_json,
     strip_json_fences,
     atomic_write_json,
-    output_directory,
     fingerprint_for,
     read_json,
     redact,
@@ -2202,7 +2202,13 @@ def _stitch_and_merge_chunks(
     return merged, report_payload, centroids
 
 
-@checkpointed("stage15_stt")
+def _confined_output(value: Any, internal_roots: Sequence[Path]) -> Path:
+    try:
+        return confined_directory(value, trusted_roots(*internal_roots), "stage15")
+    except ValueError as exc:
+        raise Stage15ProviderError(f"Stage 1.5 output folder rejected: {exc}") from exc
+
+
 def run_stage15_stt(
     payload: dict[str, Any],
     *,
@@ -2220,13 +2226,20 @@ def run_stage15_stt(
     chunked cloud checkpointing & rate-limit recovery, and explicit MLX Metal cache release.
 
     `internal_roots` are private folders of the calling worker code. They never come from a request."""
+    # 20q (S-189): `checkpointed` makes the folder and writes into it, so the folder is checked before that.
+    output_dir = _confined_output(payload.get("outputDir") or payload.get("checkpointDir"), internal_roots)
+    return _checkpointed_stage15_stt(
+        {**payload, "outputDir": str(output_dir)}, on_progress=on_progress, on_memory=on_memory, on_rate_limited=on_rate_limited,
+        provider_call=provider_call, moss_provider_call=moss_provider_call, tie_breaker_call=tie_breaker_call,
+        cancelled=cancelled, sleep_fn=sleep_fn, internal_roots=(*internal_roots, output_dir),
+    )
+
+
+@checkpointed("stage15_stt")
+def _checkpointed_stage15_stt(payload: dict[str, Any], **options: Any) -> dict[str, Any]:
     # Only checkpoint JSON and the original WAV need to survive pauses. Never retain speech crops.
     with tempfile.TemporaryDirectory(prefix="mlos-stt-") as scratch:
-        return _run_stage15_stt(
-            payload, Path(scratch), on_progress=on_progress, on_memory=on_memory, on_rate_limited=on_rate_limited,
-            provider_call=provider_call, moss_provider_call=moss_provider_call, tie_breaker_call=tie_breaker_call,
-            sleep_fn=sleep_fn, cancelled=cancelled, internal_roots=internal_roots,
-        )
+        return _run_stage15_stt(payload, Path(scratch), **options)
 
 
 def _run_stage15_stt(
@@ -2245,7 +2258,7 @@ def _run_stage15_stt(
     word_timestamp = mode == "VERBATIM" and payload.get("geminiTranscribeEnableWordTimestamps", True)
     model = canonical_model(resolve_stt_model(engine, str(payload.get("model") or ""), source_language))
     audio_wav_path = str(payload.get("audioWavPath") or "")
-    output_dir = output_directory(payload.get("outputDir"), "stage15")
+    output_dir = _confined_output(payload.get("outputDir"), internal_roots)
     base_url = optional_base_url(payload.get("baseURL"))
     glossary = list(payload.get("glossary") or [])
     chunk_seconds = min(600, max(10, int(payload.get("chunkDurationSeconds", 300))))

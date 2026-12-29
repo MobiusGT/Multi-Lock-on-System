@@ -28,7 +28,7 @@ from .gemini import canonical_model
 from multi_lock_on_system_worker.contact_sheet import safe_image_bytes
 from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_accelerator_memory
 from multi_lock_on_system_worker.rate_limit import RateLimitEvent
-from multi_lock_on_system_worker.safety import atomic_output, confined_file, output_directory
+from multi_lock_on_system_worker.safety import atomic_output, confined_directory, confined_file, trusted_roots
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage2_ocr import Stage2Provider, Stage2ProviderError, run_stage2_ocr
 from multi_lock_on_system_worker.stage35_qa import Stage35ProviderError, run_stage35_qa
@@ -218,7 +218,7 @@ def run_selective_reextract(
 
     raw_output_dir = payload.get("outputDir")
     try:
-        output_dir = output_directory(raw_output_dir, "reextract")
+        output_dir = confined_directory(raw_output_dir, trusted_roots(), "reextract")
     except ValueError as exc:
         raise SelectiveReextractError("invalid_path", str(exc)) from exc
 
@@ -452,7 +452,8 @@ def run_selective_reextract(
                         on_memory=_forward_memory,
                         on_rate_limited=on_rate_limited,
                         provider_call=stt_provider_call,
-                        internal_roots=[Path(scratch)],
+                        # Without an `outputDir`, the folder is one that the worker made in its temporary folder.
+                        internal_roots=[Path(scratch), output_dir],
                     )
                 except Stage15ProviderError as exc:
                     raise SelectiveReextractError("re_transcribe_failed", str(exc)) from exc

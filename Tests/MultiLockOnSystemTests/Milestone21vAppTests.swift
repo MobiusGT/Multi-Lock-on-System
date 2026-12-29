@@ -586,6 +586,77 @@ struct Milestone21vAppTests {
         try await page.wait("The wheel rests") { !rows.isLiveScrolling }
     }
 
+    @Test("20q: a scrolling whose end AppKit leaves out gives hover and help back", arguments: ["key", "app", "time", "window"])
+    func missingEndOfScrolling(_ reason: String) async throws {
+        let page = try Page(lines: 200, mode: .classic)
+        defer { page.close() }
+        for cue in page.cues { cue.isVerified = true }
+        let list = try await page.list(), scroll = try #require(list.scrollView as? ReusedRowScrollView), rows = scroll.rows
+        try await page.settle()
+        func post(_ name: Notification.Name, _ object: Any) { NotificationCenter.default.post(name: name, object: object) }
+        func move(_ offset: CGFloat) {
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            post(NSScrollView.didLiveScrollNotification, scroll)
+        }
+        func isRestored(_ comment: Comment) throws {
+            #expect(!rows.isLiveScrolling && rows.waitingRowCount == 0, comment)
+            let row = try #require(rows.subviews.first { "\(type(of: $0))".contains("Host") && scroll.contentView.bounds.contains($0.frame) })
+            let middle = scroll.contentView.convert(CGPoint(x: row.frame.midX, y: row.frame.midY), from: rows)
+            #expect(rows.hitTest(middle, for: .mouseMoved)?.isDescendant(of: row) == true && !row.trackingAreas.isEmpty, comment)
+        }
+
+        post(NSScrollView.willStartLiveScrollNotification, scroll)
+        for step in 1...10 { move(CGFloat(step) * 40) }
+        rows.subviews.forEach { $0.updateTrackingAreas() }
+        #expect(rows.isLiveScrolling && rows.waitingRowCount > 0)
+        switch reason {
+        case "key":
+            let other = NSWindow(contentRect: .init(x: 0, y: 0, width: 10, height: 10), styleMask: .borderless, backing: .buffered, defer: true)
+            other.isReleasedWhenClosed = false
+            post(NSWindow.didResignKeyNotification, other)
+            #expect(rows.isLiveScrolling, "Another window does not count")
+            post(NSWindow.didResignKeyNotification, page.window)
+        case "app": post(NSApplication.didResignActiveNotification, NSApplication.shared)
+        case "window":
+            // The list goes to another window. The old one says nothing to it any more, and the new one does.
+            let other = NSWindow(contentRect: page.window.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            other.isReleasedWhenClosed = false
+            let home = try #require(scroll.superview), frame = scroll.frame
+            other.contentView?.addSubview(scroll)
+            #expect(!rows.isLiveScrolling)
+            post(NSScrollView.willStartLiveScrollNotification, scroll)
+            post(NSWindow.didResignKeyNotification, page.window)
+            #expect(rows.isLiveScrolling)
+            post(NSWindow.didResignKeyNotification, other)
+            #expect(!rows.isLiveScrolling)
+            home.addSubview(scroll)
+            scroll.frame = frame
+            return
+        default:
+            // Every step starts the wait again, so a long scrolling never gets its hover back too early.
+            for step in 1...12 {
+                try await Task.sleep(for: ReusedRows.endlessDelay / 8)
+                move(400 + CGFloat(step) * 20)
+                #expect(rows.isLiveScrolling, "step \(step)")
+            }
+            let last = ContinuousClock.now
+            try await page.wait("The wait is over") { !rows.isLiveScrolling }
+            #expect(ContinuousClock.now - last > ReusedRows.endlessDelay / 2)
+        }
+        try isRestored("\(reason)")
+
+        // The same scrolling can go on, and the next one works as always.
+        move(700)
+        #expect(rows.isLiveScrolling)
+        try await page.wait("The steps rest") { !rows.isLiveScrolling }
+        post(NSScrollView.willStartLiveScrollNotification, scroll)
+        #expect(rows.isLiveScrolling)
+        post(NSScrollView.didEndLiveScrollNotification, scroll)
+        try await page.wait("The list rests") { !rows.isLiveScrolling }
+        try isRestored("next")
+    }
+
     @Test("Help is there again for the line that a row shows after scrolling")
     func helpAfterScrolling() async throws {
         let page = try Page(lines: 120, mode: .compact)

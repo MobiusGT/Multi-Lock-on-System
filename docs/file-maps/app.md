@@ -49,7 +49,7 @@
 
 ## Tests: `Tests/MultiLockOnSystemTests/`
 
-`Milestone21vAppTests` covers runs that end late, partly or wrongly: karaoke estimates and stopped retries, **Fill from Foreign Sub**, song scans and banners, failed or stopped `ffmpeg`, WAV framing, the Stage 2.5 cache, AI Drafts, trusted worker folders, and hover that waits while `ReusedRowList` scrolls.
+`Milestone21vAppTests` covers runs that end late, partly or wrongly: karaoke estimates and stopped retries, **Fill from Foreign Sub**, song scans and banners, failed or stopped `ffmpeg`, WAV framing, the Stage 2.5 cache, AI Drafts, trusted worker folders, and hover that waits while `ReusedRowList` scrolls and comes back without an end of the scrolling.
 
 `Milestone21uAppTests` covers Stage 1 replacement and rollback, episode-owned karaoke links, harvest history, full bundle signatures, subtitle attachment undo and migration from the populated 1.2.0 SQLite schema.
 

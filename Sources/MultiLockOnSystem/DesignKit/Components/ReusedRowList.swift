@@ -482,6 +482,8 @@ final class ReusedRows: NSView {
     private var lastScroll = ContinuousClock.now
     private var preparing: Task<Void, Never>?
     private var observers: [any NSObjectProtocol] = []
+    /// The window can change while the list stays in its scroll view.
+    private var windowObservers: [any NSObjectProtocol] = []
     private let owner = UUID()
 
     /// 21v (S-187): someone scrolls with a trackpad or a wheel right now, or did so a moment ago. Jumps and drags don't count.
@@ -489,9 +491,14 @@ final class ReusedRows: NSView {
     /// AppKit announced the end of this scrolling. A wheel with notches only reports its single steps.
     private var hasLiveEnd = false
     private var resting: Task<Void, Never>?
+    /// 20q (S-189): AppKit can leave out the end, such as when a sheet, another app or a Space takes the window away.
+    private var watching: Task<Void, Never>?
+    private var lastLiveStep = ContinuousClock.now
     private let waiting = NSHashTable<NSView>.weakObjects()
     /// How long the list rests before the row under the pointer gets its hover back.
     nonisolated static let hoverDelay = Duration.milliseconds(150)
+    /// How long a scrolling without a step may miss its end before the rows get their hover back anyway.
+    nonisolated static let endlessDelay = Duration.milliseconds(750)
 
     /// How many rows were built since the list opened. The rest of the time it uses them again.
     private(set) var builtCount = 0
@@ -516,15 +523,24 @@ final class ReusedRows: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        func observer(_ name: Notification.Name, _ object: AnyObject, _ action: @escaping @MainActor (ReusedRows) -> Void) -> any NSObjectProtocol {
+            NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self) } }
+            }
+        }
+        if let window, windowObservers.isEmpty {
+            windowObservers = [
+                observer(NSWindow.didResignKeyNotification, window) { $0.restoreHover() },
+                observer(NSApplication.didResignActiveNotification, NSApplication.shared) { $0.restoreHover() },
+            ]
+        }
         guard observers.isEmpty, let clip, let scrollView = enclosingScrollView else { return }
         func observe(_ name: Notification.Name, _ object: NSView, _ action: @escaping @MainActor (ReusedRows) -> Void) {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { if let self { action(self) } }
-            })
+            observers.append(observer(name, object, action))
         }
         observe(NSView.boundsDidChangeNotification, clip) { $0.scrolled() }
         observe(NSScrollView.willStartLiveScrollNotification, scrollView) { $0.liveScrollStarted(hasEnd: true) }
-        observe(NSScrollView.didLiveScrollNotification, scrollView) { if !$0.hasLiveEnd { $0.liveScrollStarted(hasEnd: false) } }
+        observe(NSScrollView.didLiveScrollNotification, scrollView) { $0.liveScrollStepped() }
         observe(NSScrollView.didEndLiveScrollNotification, scrollView) { $0.restoreHoverLater() }
     }
 
@@ -535,7 +551,19 @@ final class ReusedRows: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil { close() }
+        stopObservingWindow()
+        if newWindow == nil { close() } else { restoreHover() }
+    }
+
+    private func stopObservingWindow() {
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers = []
+    }
+
+    isolated deinit {
+        resting?.cancel()
+        watching?.cancel()
+        (observers + windowObservers).forEach(NotificationCenter.default.removeObserver)
     }
 
     private func close() {
@@ -543,6 +571,7 @@ final class ReusedRows: NSView {
         preparing = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        stopObservingWindow()
         restoreHover()
         if let probe { GridProbes.shared.remove(kind: .probe, name: probe, owner: owner) }
     }
@@ -559,9 +588,26 @@ final class ReusedRows: NSView {
         if hasEnd {
             resting?.cancel()
             resting = nil
+            lastLiveStep = .now
+            if watching == nil { watching = Task { [weak self] in await self?.watchForMissingEnd() } }
         } else {
             restoreHoverLater()
         }
+    }
+
+    /// Runs with every frame of a scrolling, so it only notes the time.
+    private func liveScrollStepped() {
+        if hasLiveEnd { lastLiveStep = .now } else { liveScrollStarted(hasEnd: false) }
+    }
+
+    /// One task for a whole scrolling. It sleeps again when there was a step meanwhile.
+    private func watchForMissingEnd() async {
+        while hasLiveEnd {
+            let end = lastLiveStep + Self.endlessDelay
+            if ContinuousClock.now >= end { return restoreHover() }
+            guard (try? await Task.sleep(until: end)) != nil, !Task.isCancelled else { return }
+        }
+        watching = nil
     }
 
     private func restoreHoverLater() {
@@ -581,7 +627,8 @@ final class ReusedRows: NSView {
     /// Brings help, cursors and hover up to date, also for the row that now lies under a pointer that did not move.
     private func restoreHover() {
         resting?.cancel()
-        resting = nil
+        watching?.cancel()
+        (resting, watching) = (nil, nil)
         guard isLiveScrolling else { return }
         (isLiveScrolling, hasLiveEnd) = (false, false)
         let rows = waiting.allObjects

@@ -131,15 +131,22 @@ public struct ASSReviewMetadata: Equatable, Sendable {
 
     // Only review fields cross this boundary. Never encode options, a project, source names,
     // model settings or worker configuration. Also guard against paths and secrets pasted into text.
+    // Local folders follow `ProjectArchiveEngine.localPath`, so `Note:\N…`, `/whispers/` and `Room:204` stay. This adds
+    // relative folders (`../a`, not `../..`), file servers, addresses of this Mac or its network, and named secrets.
     private static let privateValue = try! NSRegularExpression(
-        pattern: #"(?i)://|\bfile:|(?<![\p{L}\p{N}_])(?:~?|\.\.?|models?)/[^\s]|[a-z]:[\\/]|\\\\[^\\\s]+\\|(?:~|\.\.?)\\[^\s]"#
-            + #"|\b[a-z][\w.-]*:\d{2,5}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\[[\da-f:]+\]:\d+"#
+        pattern: #"(?i)(?<![\p{L}\p{N}_.])\.\.?/(?!\.\.?(?:[/\s]|$))[^\s]|(?<![\p{L}\p{N}_.~])(?:~|\.\.?)\\(?!(?-i:[Nnh]))[^\s\\]"#
+            + #"|\b(?:smb|afp|nfs|cifs|s?ftp|ssh|webdavs?)://|://\[|\[[\da-f:]+\]:\d|\b(?:\d{1,3}\.){3}\d{1,3}\b"#
+            // A host without a dot, or with an ending that never exists on the internet.
+            + #"|://(?:(?:[\w-]+\.)*(?:"# + privateHost + #")|[\w-]+)(?!\.?[\w-])|\b(?:localhost|[\w-]+\.(?:"# + privateHost + #")):\d{2,5}\b"#
             + #"|\b(?:api[-_ ]?key|password|secret|token|endpoint|credential)s?\s*[:=]"#
     )
+    private static let privateHost = "localhost|localdomain|local|lan|internal|intranet|home|home\\.arpa|test|example|invalid"
 
     private static func safe(_ text: String) -> String {
+        let whole = NSRange(text.startIndex..., in: text)
         guard text.utf8.count <= textLimit,
-              privateValue.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil,
+              privateValue.firstMatch(in: text, range: whole) == nil,
+              ProjectArchiveEngine.localPath.firstMatch(in: text, range: whole) == nil,
               DiagnosticRedactor.redact(text) == text else { return "" }
         return text
     }

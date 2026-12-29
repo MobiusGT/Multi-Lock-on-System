@@ -2,17 +2,19 @@
 
 import json
 import os
+import tempfile
 import wave
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from multi_lock_on_system_worker import karaoke, safety, stage15_stt, vocal_isolation
+from multi_lock_on_system_worker import karaoke, safety, selective_reextract, stage15_stt, vocal_isolation
 from multi_lock_on_system_worker.ai_draft import AIDraftError, run_generate_ai_draft
 from multi_lock_on_system_worker.protocol import ProtocolError, parse_request_line
 from multi_lock_on_system_worker.safety import confined_directory, private_copy, trusted_roots
-from multi_lock_on_system_worker.selective_reextract import run_selective_reextract
+from multi_lock_on_system_worker.selective_reextract import SelectiveReextractError, run_selective_reextract
 from multi_lock_on_system_worker.stage15_stt import Stage15ProviderError, run_stage15_stt
 from multi_lock_on_system_worker.stage25_enrich import run_stage25_enrich
 from multi_lock_on_system_worker.vocal_isolation import VocalIsolationError, resolve_local_audio_model_dir, run_vocal_isolation_shootout
@@ -171,6 +173,70 @@ def test_a_slice_of_selective_reextraction_is_trusted_by_the_worker_itself(place
         stt_provider_call=provider,
     )
     assert heard == [1000] and result["sttSegments"][0]["startMs"] >= 300
+
+
+def _heard(_spec, _engine, _model):
+    return [{"start": 0, "end": 0.5, "text": "行くぞ"}]
+
+
+def test_stt_output_folder_stays_inside_the_trusted_roots(places: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """20q (S-189): `checkpointed` used to make the folder before anybody looked at it."""
+    cache, outside = places
+    audio = _wav(cache / "episode.wav")
+    (cache / "link").symlink_to(outside)
+    base = {"jobID": "j", "audioWavPath": str(audio), "engine": "mlxWhisper", "sourceLanguage": "jpn"}
+    bad = [str(outside / "new"), str(cache / "link" / "new"), str(cache / ".." / "outside" / "new"), "relative/new", str(tempfile.gettempdir())]
+    for key in ("outputDir", "checkpointDir"):
+        for path in bad:
+            with pytest.raises(Stage15ProviderError, match="output folder"):
+                run_stage15_stt({**base, key: path}, provider_call=lambda *_: pytest.fail("Nothing may be heard."))
+    assert os.listdir(outside) == []
+
+    # A trusted folder, a folder of the calling worker code and no folder at all still work.
+    for extra, roots in (({"outputDir": str(cache / "good")}, ()), ({"outputDir": str(outside / "own")}, (outside / "own",)), ({}, ())):
+        result = run_stage15_stt({**base, **extra}, provider_call=_heard, internal_roots=roots)
+        assert result["segments"][0]["text"] == "行くぞ"
+        assert not extra or (Path(extra["outputDir"]) / "stt.json").is_file()
+
+    # Without a list of the app, the temporary folder counts.
+    monkeypatch.delenv(safety.TRUSTED_ROOTS_KEY)
+    monkeypatch.setattr(safety.tempfile, "gettempdir", lambda: str(cache))
+    assert run_stage15_stt({**base, "outputDir": str(cache / "default")}, provider_call=_heard)["segments"]
+    with pytest.raises(Stage15ProviderError, match="output folder"):
+        run_stage15_stt({**base, "outputDir": str(outside / "new")}, provider_call=_heard)
+    assert os.listdir(outside) == ["own"]
+
+
+def test_reextraction_output_folder_stays_inside_the_trusted_roots(places: tuple[Path, Path]) -> None:
+    cache, outside = places
+    (cache / "link").symlink_to(outside)
+    _wav(outside / "audio.wav", seconds=3)
+    base = {"jobID": "j", "operation": "re_transcribe_slice", "startMs": 500, "endMs": 1500, "engine": "mlxWhisper"}
+    for folder in (outside, outside / "new", cache / "link", cache / ".." / "outside"):
+        with pytest.raises(SelectiveReextractError) as error:
+            run_selective_reextract({**base, "audioWavPath": str(outside / "audio.wav"), "outputDir": str(folder)}, stt_provider_call=_heard)
+        assert error.value.code == "invalid_path"
+    assert os.listdir(outside) == ["audio.wav"]
+
+    good = _wav(cache / "selective" / "audio.wav", seconds=3)
+    result = run_selective_reextract({**base, "audioWavPath": str(good), "outputDir": str(good.parent)}, stt_provider_call=_heard)
+    assert result["sttSegments"] and (good.parent / "stt_slice" / "stt.json").is_file()
+
+
+def test_reextraction_without_a_folder_uses_its_own_private_one(places: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only `Cache/` is in the list here, and the private folder is in the temporary one."""
+    _, outside = places
+    private = outside / "private"
+    private.mkdir()
+    audio = _wav(private / "audio.wav", seconds=3)
+    monkeypatch.setattr(safety.tempfile, "mkdtemp", lambda *_args, **_kwargs: str(private))
+    monkeypatch.setattr(selective_reextract.tempfile, "TemporaryDirectory", lambda **_kwargs: nullcontext(str(private / "scratch")))
+    (private / "scratch").mkdir()
+    result = run_selective_reextract(
+        {"jobID": "j", "operation": "re_transcribe_slice", "audioWavPath": str(audio), "startMs": 500, "endMs": 1500, "engine": "mlxWhisper"},
+        stt_provider_call=_heard,
+    )
+    assert result["sttSegments"]
 
 
 def _aligner(fails: int | None = None):

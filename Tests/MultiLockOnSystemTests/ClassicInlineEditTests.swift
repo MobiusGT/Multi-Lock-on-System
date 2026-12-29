@@ -73,6 +73,21 @@ struct ClassicInlineEditTests {
         #expect(page.model.selectedCueUID == page.cues[3].uid && QuietKeys.shared.caught == beeps, "The review keys work at once")
     }
 
+    @Test("20q: Split Cue shows the letters that are still on their way to the line")
+    func splitHasPendingText() async throws {
+        let (page, list, _) = try await page(), cue = page.cues[2]
+        defer { page.close() }
+        let editor = try await open(2, page, list)
+        type("Oh, ", in: editor)
+        #expect(cue.editedText == "Line 3" && page.model.storeTyping != nil, "The pause of 300 ms is not over")
+        page.model.openSplit(cue)
+        guard case .split(let request) = page.model.workspaceSheet else { return #expect(Bool(false), "Split Cue opens") }
+        #expect(request.cue.text == "Oh, Line 3" && request.cue.id == cue.uid)
+        #expect(cue.editedText == "Oh, Line 3" && cue.userModifiedText)
+        #expect(page.model.storeTyping == nil && page.model.pendingCueEdit == nil && !page.container.mainContext.hasChanges)
+        page.model.workspaceSheet = nil
+    }
+
     /// The text box of an editor on its own, for one track of a line.
     private struct Editor: View {
         let cue: SubtitleCue

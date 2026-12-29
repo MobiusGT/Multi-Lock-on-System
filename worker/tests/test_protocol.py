@@ -116,7 +116,8 @@ def test_parse_request_line_rejects_malformed_envelopes() -> None:
         ),
     ],
 )
-def test_stdio_round_trip_all_commands(command: str, payload_key: str, payload: dict) -> None:
+def test_stdio_round_trip_all_commands(command: str, payload_key: str, payload: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MLS_TRUSTED_ROOTS", '["/tmp"]')
     req = {
         "protocolVersion": PROTOCOL_VERSION,
         "requestID": f"req-{command}",

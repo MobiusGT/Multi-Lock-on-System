@@ -283,6 +283,7 @@ extension AppModel {
     }
 
     func openSplit(_ cue: SubtitleCue) {
+        guard flushPendingCueEdits() else { return }
         workspaceSheet = .split(IntelligentCueSplitRequest(
             workspace: workspaceTitle,
             cue: IntelligentCueSplitInput(

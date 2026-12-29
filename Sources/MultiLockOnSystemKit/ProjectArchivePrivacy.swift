@@ -47,12 +47,16 @@ extension ProjectArchiveEngine {
         pattern: #"(?i)\bfile:\s*[/\\]|[a-z]:[/\\]|\\\\[^\\\s]+\\|(?<![\p{L}\p{N}_])(?:~?|\.\.?)/[^\s]"#
     )
     /// Everywhere else there can be subtitle text and template code. `Run:\N`, `/whispers/` and `"\\an5\\pos"` are no paths,
-    /// so only a folder of this Mac, a drive, a server or a `file:` address counts.
-    private static let localPath = try! NSRegularExpression(
-        pattern: #"(?i)\bfile:/|(?<![\p{L}\p{N}_])[a-z]:(?:/|\\(?!N|h))[^\s/\\]|\\\\[^\\\s]+\\[^\\\s]"#
-            + #"|(?<![\p{L}\p{N}_/])(?:/(?:Users|Volumes|home|private|tmp|var|opt|usr|mnt|Library|Applications|System)"#
-            + #"|~/(?:Desktop|Documents|Downloads|Library|Movies|Music|Pictures|Public))/[^\s]"#
+    /// so only a folder of this Mac, a home folder, a drive, a server or a `file:` address counts.
+    ///
+    /// After a drive, `\N` and `\h` can also be the line break and hard space of ASS (`Plan B:\NGo`). They start a folder only when
+    /// a later backslash starts something else (`C:\NewFolder\ep01.mkv`) or when a media file follows (`D:\NAS\Naru.mkv`).
+    static let localPath = try! NSRegularExpression(
+        pattern: #"(?i)\bfile:/|(?<![\p{L}\p{N}_])[a-z]:(?:/|\\(?!(?-i:[Nh])(?!"# + pathAfterBreak + #")))[^\s/\\]|\\\\[^\\\s]+\\[^\\\s]"#
+            + #"|(?<![\p{L}\p{N}_/])(?:/(?:Users|Volumes|home|private|tmp|var|opt|usr|mnt|Library|Applications|System)|~)/[^\s]"#
     )
+    private static let pathAfterBreak = #"[^{}\r\n]*(?:\\(?!(?-i:[Nnh]))|"#
+        + #"\.(?:mkv|mp4|m4v|mov|avi|m2ts|ts|vob|ifo|ass|ssa|srt|vtt|sub|idx|sup|wav|flac|mka|m4a|aac|ac3|mp3|ttf|otf|ttc|png|jpe?g|json|txt)(?![\p{L}\p{N}]))"#
     private static let diagnosticKeys: Set<String> = ["scriptInfoLines", "scriptInfo", "lastErrorMessage", "activeStageSummary"]
 
     /// Walk decoded values, including legacy JSON strings inside checkpoints and conflict records.
@@ -99,7 +103,8 @@ extension ProjectArchiveEngine {
                 return text.contains("\\") || text.contains(":") || parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) ? "" : text
             case "sourceFileName", "fileName", "filename", "cropFilename", "destinationPaths", "fontAttachmentPaths":
                 return basename(text)
-            case "fontDependencies" where containsPath(text):
+            // A font is a family name or a file. No family name has a separator, so any folder is a private one.
+            case "fontDependencies" where text.contains(where: { $0 == "/" || $0 == "\\" }):
                 return basename(text)
             default:
                 guard containsPath(text, key: key) else { return text }

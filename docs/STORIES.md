@@ -2345,6 +2345,18 @@ I can install one checked `1.3.0` build whose app, command line tool, README and
 
 Status: done
 
+### S-189 Delta audit P1 fixes (`20q`)
+
+I can share an episode without its folders, keep every line that only looks like one, and trust that what I just typed is what the next window shows.
+
+- The worker makes the output folder of speech recognition and of re-extraction only inside the folders that the app trusts, and checks it before anything is written. A folder that the worker made itself still works.
+- Review comments in `.ass` files keep `Note:\N…`, `/whispers/`, `../..`, `Room:204`, public web addresses and karaoke styles that contain them. They follow the same rules for local folders as an `.stts` archive, and still lose relative folders, file servers, addresses of this Mac or its network, and named secrets.
+- An `.stts` archive also loses `~/Anime/…` and any other folder in the home folder, `C:\NewFolder\…`, `C:\Home\…` and `D:\NAS\…`. Fonts in the export history keep only their file names, wherever they were.
+- **Split Cue** shows the letters that were typed in a row of Classic a moment before.
+- Hover and help come back in a list when AppKit leaves out the end of a scrolling: at once when the window or the app loses focus, otherwise 0.75 s after the last step.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
