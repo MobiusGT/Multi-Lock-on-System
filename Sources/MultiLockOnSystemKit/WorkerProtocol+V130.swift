@@ -137,6 +137,11 @@ public struct WorkerAlignKaraokeSyllablesPayload: Codable, Equatable, Sendable {
     public var wholeSong: Bool?
     public var songStartMs: Int?
     public var songEndMs: Int?
+    /// 22d (S-196): Looks in the sound for the end of the last note of each line. Nil is not written, so the request stays as it was.
+    public var detectHeldNotes: Bool?
+    /// 22d (S-196): After the raw mix, aligns only weak lines again on their voice alone, which this MLX separator takes out.
+    public var retryWeakLinesOnVocals: Bool?
+    public var retryVocalIsolationModel: String?
 
     fileprivate static func sung(_ syllable: String) -> String {
         syllable.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'’"))))

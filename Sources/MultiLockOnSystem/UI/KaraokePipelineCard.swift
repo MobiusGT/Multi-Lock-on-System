@@ -197,6 +197,25 @@ struct KaraokePipelineCard: View {
         ))
         .disabled(!pipeline.isolatesVocals)
         .help(pipeline.isolatesVocals ? "Align each line with both sounds and keep the surer one. Takes twice as long" : "Turn on Vocal Isolation first")
+
+        Toggle("Retry Weak Lines on Isolated Vocals", isOn: Binding(
+            get: { pipeline.activelyRetriesWeakLines },
+            set: { isOn in update("Retry Weak Lines on Isolated Vocals") { $0.retryWeakLinesOnVocals = isOn } }
+        ))
+        // Without a separator it can still be turned off.
+        .disabled(pipeline.isolatesVocals || (readiness.retrySeparator == nil && !pipeline.retryWeakLinesOnVocals))
+        .help(weakLinesHelp(pipeline, separator: readiness.retrySeparator))
+
+        Toggle("Detect Held Note Endings", isOn: setting(\.detectHeldNotes, "Detect Held Note Endings"))
+            .help("Listen for the end of the last note in each line, up to 1.2 seconds later. It never runs past the cue or into the next line")
+    }
+
+    private func weakLinesHelp(_ pipeline: KaraokePipelineConfiguration, separator: KaraokeVocalIsolationModel?) -> String {
+        if pipeline.isolatesVocals { return "Vocal Isolation is on, so every line is already aligned on the isolated voice" }
+        guard let separator else {
+            return "Download a vocal separator in Settings → Dependencies → Karaoke Models first. SubRoformer can’t do this"
+        }
+        return "Try only the weak lines again on vocals from \(separator.title), and keep the better result. Not for pasted lyrics without cues"
     }
 
     @ViewBuilder

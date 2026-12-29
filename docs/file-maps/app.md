@@ -49,6 +49,7 @@
 
 ## Tests: `Tests/MultiLockOnSystemTests/`
 
+`Milestone22dAppTests` covers what is sent for held notes and weak-line retries, the warning without a separator, and their switches in **Karaoke Pipeline**.
 `Milestone22cAppTests` covers partial alignment, preserved flags, cue expansion, locks, undo and Sung Reading requests.
 `Milestone22bAppTests` covers the checkmark and hover of karaoke tiles, Stage 1 drafts in archives, Romaji-only lines, the song a file opens with, and the pause before a sharp film.
 

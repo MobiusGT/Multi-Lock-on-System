@@ -2424,6 +2424,18 @@ I can correct how a syllable sounds or where a line starts and retry just the pa
 
 Status: done
 
+### S-196 Uika model-independent karaoke alignment, wave 2 (`22d`)
+
+Pasted songs are timed more exactly, and I can let the app follow long last notes and try weak lines again on the voice alone.
+
+- A pasted song is aligned as a whole first. Each line is then aligned once more on its own sound. The app keeps that result only when it is better, and lines never overlap.
+- **Detect Held Note Endings** follows the last note of each line until the voice drops or something new starts, for up to 1.2 seconds. It never runs past the cue or into the next line.
+- **Retry Weak Lines on Isolated Vocals** aligns every line on the raw mix first. Only lines with an error, low confidence or collapsed syllables are tried again on their isolated voice, and the better result stays. Without a weak line no separator is loaded.
+- SubRoformer cannot do the retry, because it runs in the app and not in the worker. Without another separator the lines stay on the raw mix, and the app says so.
+- Both switches are in **Karaoke Pipeline** and off by default. With both off, lines with cues get exactly the same times as before.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

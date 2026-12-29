@@ -15,12 +15,13 @@ import math
 from pathlib import Path
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 import unicodedata
 
 import numpy as np
 
+from multi_lock_on_system_worker.bs_roformer import BSRoFormerError, load_bs_roformer
 from multi_lock_on_system_worker.hepburn import SegmentedLine, normalize_ascii_hepburn, romanization_backend, segment_syllables
 from multi_lock_on_system_worker.memory import (
     MemoryReleaseReport,
@@ -31,12 +32,15 @@ from multi_lock_on_system_worker.memory import (
 from multi_lock_on_system_worker.safety import confined_directory, confined_path, read_json, redact, trusted_roots, without_repository_code
 from multi_lock_on_system_worker.vocal_isolation import (
     VocalIsolationError,
+    MLX_STEREO_SAMPLE_RATE,
     PreparedPCM,
+    load_mel_roformer_model,
     prepare_pcm,
     prepare_karaoke_dry_stem,
     read_wav_stereo_f32,
     resolve_local_audio_model_dir,
     validate_wav_input_path,
+    write_wav_stereo_pcm16,
 )
 
 CUT_MODES = ("auto", "tvSize", "fullSize")
@@ -602,6 +606,19 @@ MMS_SHORT_LINE_MS = 2_000
 MMS_RETRY_PAD_MS = 500
 MMS_CONFIDENCE_FLOOR = 0.25
 COMPARE_TIE_EPSILON = 0.02
+MMS_SINGLE_PASS_SAMPLES = 90 * MMS_SAMPLE_RATE  # Longer sound goes through the encoder in windows.
+
+# 22d (S-196): Retry Weak Lines on Isolated Vocals. The same limit as `lowLineConfidenceThreshold` in Swift.
+WEAK_LINE_CONFIDENCE = 0.30
+RETRY_WINDOW_GAP_MS = 5_000
+
+# 22d (S-196): Detect Held Note Endings.
+HELD_NOTE_BAND_HZ = (200.0, 3_400.0)
+HELD_NOTE_MIN_ROOM_SECONDS = 0.06
+HELD_NOTE_MAX_SECONDS = 1.2
+HELD_NOTE_DROP_DB = 14.0
+HELD_NOTE_FLOOR_RMS = 0.002  # About -54 dBFS: nobody sings this quietly.
+HELD_NOTE_ONSET_RATIO = 1.0  # New sound as strong as the last frames together. Steady noise stays near 0.3.
 
 _HAS_JAPANESE_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff々〆ヵヶ]")
 _NON_MMS_CHARS_RE = re.compile(r"[^a-z']")
@@ -1383,6 +1400,88 @@ def _mean_syllable_confidence(spans: Sequence[dict[str, Any]]) -> tuple[float, b
     return mean_conf, non_degenerate
 
 
+def _collapsed_syllables(spans: Sequence[dict[str, Any]]) -> set[int]:
+    """The places of sung syllables that have no length."""
+    return {
+        place for place, span in enumerate(spans)
+        if str(span.get("text") or "").strip() and float(span["endSeconds"]) <= float(span["startSeconds"])
+    }
+
+
+def detect_held_note_release(
+    mono_16k: np.ndarray, slice_start_seconds: float, syllable_start_s: float, syllable_end_s: float, max_end_s: float,
+) -> float:
+    """22d (S-196): Where a held last note is let go, from the sound in the band of the voice.
+
+    Steps in 20 ms frames from the aligned end until the voice is 14 dB below the peak of its syllable for two frames, or
+    until something new starts. Never before the aligned end, and never after `max_end_s` or 1.2 s later.
+    """
+    if max_end_s - syllable_end_s < HELD_NOTE_MIN_ROOM_SECONDS - 1e-9:
+        return syllable_end_s
+    stride, seconds = MMS_FRAME_STRIDE_SAMPLES, MMS_FRAME_DURATION_SECONDS
+    limit = min(max_end_s, syllable_end_s + HELD_NOTE_MAX_SECONDS)
+    first = max(0, math.floor((syllable_start_s - slice_start_seconds) / seconds + 1e-6))
+    begin = max(first + 1, math.ceil((syllable_end_s - slice_start_seconds) / seconds - 1e-6))
+    stop = min(len(mono_16k) // stride, math.ceil((limit - slice_start_seconds) / seconds - 1e-6))
+    if stop <= begin:
+        return syllable_end_s
+
+    window = np.hanning(stride + 2)[1:-1]
+    frames = np.asarray(mono_16k[first * stride : stop * stride], dtype=np.float64).reshape(-1, stride)
+    frequencies = np.fft.rfftfreq(stride, 1.0 / MMS_SAMPLE_RATE)
+    band = (frequencies >= HELD_NOTE_BAND_HZ[0]) & (frequencies <= HELD_NOTE_BAND_HZ[1])
+    magnitudes = np.abs(np.fft.rfft(frames * window, axis=1))[:, band]
+    loudness = np.sqrt(2.0 * np.sum(magnitudes**2, axis=1) / (stride * np.sum(window**2)))
+    totals = np.sum(magnitudes, axis=1)
+
+    peak = float(np.max(loudness[: begin - first]))
+    if peak < HELD_NOTE_FLOOR_RMS:
+        return syllable_end_s
+    threshold = peak * 10.0 ** (-HELD_NOTE_DROP_DB / 20.0)
+    release = min(limit, slice_start_seconds + stop * seconds)
+    quiet = 0
+    for t in range(begin - first, stop - first):
+        if loudness[t] < threshold:
+            quiet += 1
+            if quiet == 2:
+                release = slice_start_seconds + (first + t - 1) * seconds
+                break
+            continue
+        quiet = 0
+        rise = float(np.sum(np.maximum(0.0, magnitudes[t] - magnitudes[t - 1])))
+        if rise > HELD_NOTE_ONSET_RATIO * float(np.mean(totals[max(0, t - 3) : t])):
+            release = slice_start_seconds + (first + t) * seconds
+            break
+    return max(syllable_end_s, min(limit, release))
+
+
+def _hold_last_syllable(
+    spans: list[dict[str, Any]], mono_16k: np.ndarray, slice_start_seconds: float, max_end_s: float,
+) -> list[dict[str, Any]]:
+    """Ends the last sung syllable where its note ends. A syllable that was cut at the edge of its cue stays as it is."""
+    last = len(spans) - 1
+    while last >= 0:
+        span = spans[last]
+        if span.get("boundaryClamped"):
+            return spans
+        if str(span.get("text") or "").strip() and float(span["endSeconds"]) > float(span["startSeconds"]):
+            break
+        last -= 1
+    if last < 0:
+        return spans
+    end = float(spans[last]["endSeconds"])
+    release = round(
+        detect_held_note_release(mono_16k, slice_start_seconds, float(spans[last]["startSeconds"]), end, max_end_s), 4
+    )
+    if release <= end:
+        return spans
+    # Signs without a sound after the note have no length, and stay behind it.
+    return [
+        *spans[:last], dict(spans[last], endSeconds=release),
+        *(dict(span, startSeconds=release, endSeconds=release) for span in spans[last + 1 :]),
+    ]
+
+
 def _classify_aligner_family(model_spec: str) -> str:
     lower = str(model_spec or "").strip().lower()
     if "qwen3" in lower or "qwen" in lower:
@@ -1518,7 +1617,7 @@ def _run_mms_encoder_log_probs(
     reclaim_fn: Callable[[], None] = reclaim_mlx_memory,
 ) -> np.ndarray:
     """Keep one global CTC frame grid even when the encoder needs several windows."""
-    if len(audio_16k) <= 90 * MMS_SAMPLE_RATE:
+    if len(audio_16k) <= MMS_SINGLE_PASS_SAMPLES:
         return _mms_window_log_probs(aligner, audio_16k, reclaim_fn)
 
     # The CNN needs 400 samples for a frame, but advances only 320. Partition by
@@ -1569,6 +1668,53 @@ def _mms_window_log_probs(
     return _log_softmax_np(logits_np.astype(np.float64))
 
 
+def _fit_song_line(
+    raw_spans: Sequence[dict[str, Any]], syllables: Sequence[str], has_tokens: Sequence[bool], low_cs: int, high_cs: int,
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """The start, the end and the spans of one line of a song, in order and inside `[low_cs, high_cs]`."""
+    matched = [
+        s for j, s in enumerate(raw_spans) if has_tokens[j] and float(s["endSeconds"]) > float(s["startSeconds"])
+    ]
+    if not syllables or not matched:
+        raise KaraokeError("Could not locate this line's syllables in the song audio.")
+    start_cs = max(low_cs, int(round(float(matched[0]["startSeconds"]) * 100.0)))
+    end_cs = min(high_cs, int(round(float(matched[-1]["endSeconds"]) * 100.0)))
+    if end_cs <= start_cs:
+        if start_cs >= high_cs:
+            raise KaraokeError("Line timing collapsed at the end of the song span.")
+        end_cs = start_cs + 1
+
+    line_end = end_cs * 10 / 1000.0
+    cursor = start_cs * 10 / 1000.0
+    spans: list[dict[str, Any]] = []
+    for j, s in enumerate(raw_spans):
+        if not has_tokens[j] or float(s["endSeconds"]) <= float(s["startSeconds"]):
+            spans.append(
+                {
+                    **s,  # Preserve optional acoustic bounds for review.
+                    "index": j,
+                    "text": str(syllables[j]),
+                    "startSeconds": round(cursor, 4),
+                    "endSeconds": round(cursor, 4),
+                    "confidence": 0.0,
+                }
+            )
+        else:
+            start = min(line_end, max(cursor, float(s["startSeconds"])))
+            end = min(line_end, max(start, float(s["endSeconds"])))
+            spans.append(
+                {
+                    "index": j,
+                    "text": str(syllables[j]),
+                    "startSeconds": round(start, 4),
+                    "endSeconds": round(end, 4),
+                    "confidence": round(float(s["confidence"]), 4),
+                }
+            )
+            cursor = end
+    return start_cs, end_cs, spans
+
+
 def _align_whole_song_mms(
     payload: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -1581,7 +1727,8 @@ def _align_whole_song_mms(
 
     Joins all lines' syllables in sequence across `[songStartMs, songEndMs]` (falling back to full clip bounds
     when unset), runs the MMS encoder and one global CTC Viterbi alignment, and derives monotonic,
-    non-overlapping per-line `startMs`, `endMs`, and syllable spans.
+    non-overlapping per-line `startMs`, `endMs`, and syllable spans. 22d (S-196): each line is then aligned once more on
+    its own sound, inside the bounds that its neighbors leave.
     """
     if isinstance(loaded, tuple) and len(loaded) == 3:
         aligner, vocab, blank_id = loaded
@@ -1649,115 +1796,98 @@ def _align_whole_song_mms(
         mean_conf, non_degenerate = _mean_syllable_confidence(global_spans)
 
         # Slice global monotonic spans into non-overlapping per-line bounds & spans.
-        span_end_cs = int(round(span_end_s * 100.0))
         prev_end_cs = int(round(span_start_s * 100.0))
+        corridor = (prev_end_cs, int(round(span_end_s * 100.0)))
         per_line: list[dict[str, Any]] = []
         for syls, sl_start, sl_end, has_tokens in row_meta:
-            raw_spans = global_spans[sl_start:sl_end]
-            matched = [
-                (j, s) for j, s in enumerate(raw_spans)
-                if has_tokens[j] and float(s["endSeconds"]) > float(s["startSeconds"])
-            ]
-            if not syls or not matched:
-                per_line.append(
-                    {
-                        "model": model_spec,
-                        "syllables": [],
-                        "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
-                        "error": "Could not locate this line's syllables in the song audio.",
-                    }
+            entry: dict[str, Any] = {
+                "model": model_spec, "syllables": [], "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
+            }
+            try:
+                start_cs, prev_end_cs, spans = _fit_song_line(
+                    global_spans[sl_start:sl_end], syls, has_tokens, prev_end_cs, corridor[1]
                 )
+                entry.update(startMs=start_cs * 10, endMs=prev_end_cs * 10, syllables=spans)
+            except KaraokeError as exc:
+                entry["error"] = str(exc)
+            per_line.append(entry)
+        return per_line, corridor, mean_conf, non_degenerate
+
+    def _corridors(lines: list[dict[str, Any]], bounds: tuple[int, int]):
+        """Each line that was found, with the end of the line before it and the start of the next one."""
+        found = [(line, meta) for line, meta in zip(lines, row_meta) if "error" not in line]
+        for place, (line, meta) in enumerate(found):
+            low = found[place - 1][0]["endMs"] // 10 if place else bounds[0]
+            high = found[place + 1][0]["startMs"] // 10 if place + 1 < len(found) else bounds[1]
+            yield line, meta, low, high
+
+    def _refine_lines(source_wav: PreparedPCM, lines: list[dict[str, Any]], bounds: tuple[int, int]) -> None:
+        """22d (S-196): Aligns each line again on its own sound, and keeps what is better. No line leaves its corridor."""
+        for line, (syls, _, _, has_tokens), low, high in _corridors(lines, bounds):
+            # One line over most of a song would need a forward pass that the global one had to divide.
+            if (line["endMs"] - line["startMs"] + 2 * ALIGN_SLICE_PAD_MS) * MMS_SAMPLE_RATE // 1000 > MMS_SINGLE_PASS_SAMPLES:
                 continue
+            failed = False
+            try:
+                mono_16k, slice_start_s = _read_audio_16k_mono_slice(
+                    source_wav, start_ms=line["startMs"], end_ms=line["endMs"], pad_ms=ALIGN_SLICE_PAD_MS
+                )
+                local, _ = align_slice_with_mms(
+                    aligner, mono_16k, syls, vocab=vocab, blank_id=blank_id, split_morae=split_morae,
+                    slice_start_seconds=slice_start_s, line_start_seconds=low / 100.0, line_end_seconds=high / 100.0,
+                    reclaim_fn=reclaim_fn,
+                )
+                start_cs, end_cs, spans = _fit_song_line(local, syls, has_tokens, low, high)
+            except Exception:
+                failed = True  # The global result is still good.
+            if failed:
+                # Until here the exception itself held on to the tensors of the line that failed.
+                reclaim_fn()
+                continue
+            confidence, _ = _mean_syllable_confidence(spans)
+            known, _ = _mean_syllable_confidence(line["syllables"])
+            fewer = len(_collapsed_syllables(line["syllables"])) - len(_collapsed_syllables(spans))
+            if (fewer > 0 and confidence >= MMS_CONFIDENCE_FLOOR) or (fewer == 0 and confidence > known):
+                line.update(startMs=start_cs * 10, endMs=end_cs * 10, syllables=spans)
 
-            first_s = float(matched[0][1]["startSeconds"])
-            last_s = float(matched[-1][1]["endSeconds"])
-            line_start_cs = max(prev_end_cs, int(round(first_s * 100.0)))
-            line_end_cs = min(span_end_cs, int(round(last_s * 100.0)))
-            if line_end_cs <= line_start_cs:
-                if line_start_cs < span_end_cs:
-                    line_end_cs = line_start_cs + 1
-                else:
-                    per_line.append(
-                        {
-                            "model": model_spec,
-                            "syllables": [],
-                            "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
-                            "error": "Line timing collapsed at the end of the song span.",
-                        }
-                    )
-                    continue
-
-            line_start_ms = line_start_cs * 10
-            line_end_ms = line_end_cs * 10
-            line_start_sec = line_start_ms / 1000.0
-            line_end_sec = line_end_ms / 1000.0
-            prev_end_cs = line_end_cs
-
-            cursor = line_start_sec
-            norm_spans: list[dict[str, Any]] = []
-            for j, s in enumerate(raw_spans):
-                if not has_tokens[j] or float(s["endSeconds"]) <= float(s["startSeconds"]):
-                    norm_spans.append(
-                        {
-                            **s,  # Preserve optional acoustic bounds for review.
-                            "index": j,
-                            "text": str(syls[j]),
-                            "startSeconds": round(cursor, 4),
-                            "endSeconds": round(cursor, 4),
-                            "confidence": 0.0,
-                        }
-                    )
-                else:
-                    cs_s = min(line_end_sec, max(cursor, float(s["startSeconds"])))
-                    cs_e = min(line_end_sec, max(cs_s, float(s["endSeconds"])))
-                    norm_spans.append(
-                        {
-                            "index": j,
-                            "text": str(syls[j]),
-                            "startSeconds": round(cs_s, 4),
-                            "endSeconds": round(cs_e, 4),
-                            "confidence": round(float(s["confidence"]), 4),
-                        }
-                    )
-                    cursor = cs_e
-
-            line_conf, _ = _mean_syllable_confidence(norm_spans)
-            per_line.append(
-                {
-                    "model": model_spec,
-                    "startMs": line_start_ms,
-                    "endMs": line_end_ms,
-                    "syllables": norm_spans,
-                    "warnings": (base_warnings + ctc_warnings)[:MAX_WARNINGS],
-                    "_lineConf": line_conf,
-                }
-            )
-        return per_line, ctc_warnings, mean_conf, non_degenerate
+    def _hold_last_notes(source_wav: PreparedPCM, lines: list[dict[str, Any]], bounds: tuple[int, int]) -> None:
+        for line, _, _, high in _corridors(lines, bounds):
+            end_ms = min(high * 10, line["endMs"] + int(HELD_NOTE_MAX_SECONDS * 1000))
+            mono_16k, slice_start_s = _read_audio_16k_mono_slice(source_wav, start_ms=line["startMs"], end_ms=end_ms)
+            spans = _hold_last_syllable(line["syllables"], mono_16k, slice_start_s, high / 100.0)
+            if spans is not line["syllables"]:
+                end_cs = min(high, math.ceil(float(spans[-1]["endSeconds"]) * 100.0 - 1e-6))
+                line.update(endMs=max(line["endMs"], end_cs * 10), syllables=spans)
 
     raw_conf: float | None = None
     dry_conf: float | None = None
     if dry is None:
-        chosen_lines, _, raw_conf, _ = _align_source(raw)
+        chosen_lines, bounds, raw_conf, _ = _align_source(raw)
         selected_source = "raw"
     elif not compare_raw_and_dry:
-        chosen_lines, _, dry_conf, _ = _align_source(dry)
+        chosen_lines, bounds, dry_conf, _ = _align_source(dry)
         selected_source = "dry"
     else:
-        raw_lines, _, raw_conf, raw_ok = _align_source(raw)
+        raw_lines, raw_bounds, raw_conf, raw_ok = _align_source(raw)
         reclaim_fn()
-        dry_lines, _, dry_conf, dry_ok = _align_source(dry)
+        dry_lines, dry_bounds, dry_conf, dry_ok = _align_source(dry)
         if raw_ok != dry_ok:
             pick_dry = dry_ok
         elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:
             pick_dry = False  # Near-tie: MMS-300M favors raw mix.
         else:
             pick_dry = dry_conf > raw_conf
-        chosen_lines = dry_lines if pick_dry else raw_lines
+        chosen_lines, bounds = (dry_lines, dry_bounds) if pick_dry else (raw_lines, raw_bounds)
         selected_source = "dry" if pick_dry else "raw"
+
+    chosen_source = dry if selected_source == "dry" else raw
+    _refine_lines(chosen_source, chosen_lines, bounds)
+    if payload.get("detectHeldNotes") is True:
+        _hold_last_notes(chosen_source, chosen_lines, bounds)
 
     out: list[dict[str, Any]] = []
     for entry in chosen_lines:
-        item = {k: v for k, v in entry.items() if k != "_lineConf"}
+        item = dict(entry)
         item["selectedSource"] = selected_source
         if raw_conf is not None:
             item["rawConfidence"] = round(raw_conf, 4)
@@ -1810,7 +1940,7 @@ def _align_line(
             pad_ms=pad_ms,
         )
         if aligner_family == "qwen3":
-            return align_slice_with_qwen3(
+            spans, notes = align_slice_with_qwen3(
                 aligner,
                 mono_16k,
                 syllables,
@@ -1820,18 +1950,22 @@ def _align_line(
                 language=str(payload.get("language") or "") or None,
                 reclaim_fn=reclaim_fn,
             )
-        return align_slice_with_mms(
-            aligner,
-            mono_16k,
-            syllables,
-            vocab=vocab,
-            blank_id=blank_id,
-            split_morae=split_morae,
-            slice_start_seconds=slice_start_s,
-            line_start_seconds=line_start_s,
-            line_end_seconds=line_end_s,
-            reclaim_fn=reclaim_fn,
-        )
+        else:
+            spans, notes = align_slice_with_mms(
+                aligner,
+                mono_16k,
+                syllables,
+                vocab=vocab,
+                blank_id=blank_id,
+                split_morae=split_morae,
+                slice_start_seconds=slice_start_s,
+                line_start_seconds=line_start_s,
+                line_end_seconds=line_end_s,
+                reclaim_fn=reclaim_fn,
+            )
+        if payload.get("detectHeldNotes") is True:
+            spans = _hold_last_syllable(spans, mono_16k, slice_start_s, line_end_s)
+        return spans, notes
 
     def _align_one(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str]]:
         primary = _align_slice(source_wav, ALIGN_SLICE_PAD_MS)
@@ -1911,6 +2045,122 @@ def _align_line(
         result["dryConfidence"] = round(dry_conf, 4)
     if sound.saved_stem is not None:
         result["dryStemPath"] = str(sound.saved_stem)
+    return result
+
+
+@dataclass
+class _WeakLine:
+    row: dict[str, Any]
+    options: dict[str, Any]
+    spec: str
+    path: str
+    raw: dict[str, Any]
+    dry: PreparedPCM | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def _is_weak(result: dict[str, Any]) -> bool:
+    return (
+        bool(result.get("error"))
+        or _mean_syllable_confidence(result["syllables"])[0] < WEAK_LINE_CONFIDENCE
+        or bool(_collapsed_syllables(result["syllables"]))
+    )
+
+
+def _dry_is_better(raw: dict[str, Any], dry: dict[str, Any]) -> bool:
+    if dry.get("error"):
+        return False
+    if raw.get("error"):
+        return True
+    raw_gone, dry_gone = _collapsed_syllables(raw["syllables"]), _collapsed_syllables(dry["syllables"])
+    raw_confidence, _ = _mean_syllable_confidence(raw["syllables"])
+    dry_confidence, _ = _mean_syllable_confidence(dry["syllables"])
+    if len(dry_gone) < len(raw_gone) and dry_confidence >= MMS_CONFIDENCE_FLOOR:
+        return True
+    return dry_gone <= raw_gone and dry_confidence > raw_confidence
+
+
+def _load_separator(kind: str, model_dir: Path) -> Any:
+    if kind == "mel_roformer":
+        return load_mel_roformer_model(model_dir)
+    try:
+        return load_bs_roformer(model_dir, strict=True)
+    except BSRoFormerError as exc:
+        raise VocalIsolationError(str(exc)) from exc
+
+
+def _isolate_weak_lines(
+    weak: list[_WeakLine], model: str, sounds: dict[str, _SongSound],
+    separator_loader: Callable[[str, Path], Any] | None, reclaim_fn: Callable[[], None],
+    on_message: Callable[[str], None], on_memory: Callable[[MemoryReleaseReport], None] | None,
+) -> None:
+    """Takes the voice out of the sound around the weak lines only, with one load of the separator."""
+    windows: list[tuple[str, int, int, list[_WeakLine]]] = []
+    for line in sorted(weak, key=lambda line: (line.path, _int(line.row.get("startMs")))):
+        # As wide as the widest slice that `_align_line` reads.
+        start = max(0, _int(line.row.get("startMs")) - MMS_RETRY_PAD_MS)
+        end = _int(line.row.get("endMs")) + MMS_RETRY_PAD_MS
+        if windows and windows[-1][0] == line.path and start - windows[-1][2] <= RETRY_WINDOW_GAP_MS:
+            path, first, last, members = windows[-1]
+            windows[-1] = (path, first, max(last, end), [*members, line])
+        else:
+            windows.append((line.path, start, end, [line]))
+
+    separator: Any = None
+
+    def load_once(kind: str, model_dir: Path) -> Any:
+        nonlocal separator
+        if separator is None:
+            separator = (separator_loader or _load_separator)(kind, model_dir)
+        return separator
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="mlos-karaoke-retry-") as temp:
+            roots = trusted_roots(Path(temp))
+            for number, (path, start, end, members) in enumerate(windows, 1):
+                on_message(f"Isolating vocals for weak lines ({number} of {len(windows)})…")
+                problem = ""
+                try:
+                    raw = sounds[path].raw
+                    folder = confined_directory(Path(temp) / str(number), roots, "vocal_isolated")
+                    cut = write_wav_stereo_pcm16(folder / "cut.wav", raw.stereo(MLX_STEREO_SAMPLE_RATE, start, end))
+                    stem = prepare_karaoke_dry_stem(
+                        cut, vocal_isolation_model=model, vocal_cache_dir=folder, allowed_roots=roots,
+                        model_loader=load_once, reclaim_fn=reclaim_fn, on_memory=on_memory,
+                    )
+                    voice = prepare_pcm(stem.output_wav_path, allowed_roots=roots)
+                    # The cut starts later than the song, and lines keep the time of the song.
+                    voice = PreparedPCM(voice.samples, voice.rate, round((start / 1000.0) * voice.rate), raw.total_ms)
+                    for line in members:
+                        line.dry = voice
+                except Exception as exc:
+                    problem = redact(exc)
+                if problem:
+                    # Until here the exception itself held on to the tensors of the window that failed.
+                    reclaim_fn()
+                    for line in members:
+                        line.notes.append(
+                            f"Weak lines could not be retried on isolated vocals; syllables were aligned on the raw mix instead. {problem}"
+                        )
+    finally:
+        loaded = separator is not None
+        separator = None
+        if loaded:
+            report = release_accelerator_memory("karaoke_weak_line_isolation")
+            if on_memory:
+                on_memory(report)
+
+
+def _finish_weak_line(line: _WeakLine, dry: dict[str, Any] | None) -> dict[str, Any]:
+    """The better one of the two results, with what both of them scored."""
+    pick_dry = dry is not None and _dry_is_better(line.raw, dry)
+    result = dict(dry if pick_dry else line.raw)
+    result["selectedSource"] = "dry" if pick_dry else "raw"
+    result["rawConfidence"] = round(_mean_syllable_confidence(line.raw["syllables"])[0], 4)
+    if dry is not None:
+        result["dryConfidence"] = round(_mean_syllable_confidence(dry["syllables"])[0], 4)
+    if line.notes:
+        result["warnings"] = [*(result.get("warnings") or []), *line.notes][:MAX_WARNINGS]
     return result
 
 
@@ -2011,6 +2261,16 @@ def run_align_karaoke_syllables(
 
     sounds: dict[str, _SongSound] = {}
     errors: dict[str, str] = {}
+    weak: list[_WeakLine] = []
+    retry_model = ""
+    if (payload.get("retryWeakLinesOnVocals") is True
+            and str(payload.get("vocalIsolationModel") or "").strip().lower() in ("", "off")):
+        retry_model = str(payload.get("retryVocalIsolationModel") or "").strip()
+
+    def load_aligner(family: str, spec: str) -> Any:
+        if aligner_loader:
+            return aligner_loader(family, spec)
+        return load_qwen3_aligner_model(spec) if family == "qwen3" else load_mms_aligner_model(spec)
 
     for path, lines in cuts.items():
         options = dict(payload, audioPath=path)
@@ -2032,12 +2292,7 @@ def run_align_karaoke_syllables(
         loaded = None
         try:
             try:
-                if aligner_loader:
-                    loaded = aligner_loader(family, spec)
-                elif family == "qwen3":
-                    loaded = load_qwen3_aligner_model(spec)
-                else:
-                    loaded = load_mms_aligner_model(spec)
+                loaded = load_aligner(family, spec)
             except Exception as exc:
                 if not batch:
                     raise
@@ -2046,26 +2301,80 @@ def run_align_karaoke_syllables(
                 continue
             for row in lines:
                 path = row.get("audioPath") or payload.get("audioPath")
+                options = dict(
+                    row, language=payload.get("language"), splitMorae=payload.get("splitMorae"),
+                    detectHeldNotes=payload.get("detectHeldNotes"),
+                )
                 try:
                     if path in errors:
                         raise KaraokeError(errors[path])
-                    options = dict(row, language=payload.get("language"), splitMorae=payload.get("splitMorae"))
                     result = _align_line(options, sounds[path], spec, loaded, reclaim_fn, progress)
                 except Exception as exc:
-                    if not batch:
+                    if not batch and not retry_model:
                         raise
                     result = dict(model=spec, syllables=[], error=redact(exc))
-                if not batch:
-                    return result
                 if result.get("error"):
                     # Until here the exception itself held on to the tensors of the line that failed.
                     reclaim_fn()
+                if retry_model and path in sounds and _is_weak(result):
+                    weak.append(_WeakLine(row, options, spec, path, result))
+                    continue
+                if not batch:
+                    return result
                 publish(row, result)
         finally:
             del loaded
             report = release_accelerator_memory("karaoke_forced_align")
             if on_memory:
                 on_memory(report)
+
+    # 22d (S-196): The 2nd pass. Without a weak line, neither the separator nor the aligner is loaded again.
+    def tell(message: str) -> None:
+        if on_progress:
+            on_progress(done / len(rows), done, len(rows), message)
+
+    if weak:
+        _isolate_weak_lines(weak, retry_model, sounds, separator_loader, reclaim_fn, tell, on_memory)
+    for spec in dict.fromkeys(line.spec for line in weak):
+        lines = [line for line in weak if line.spec == spec]
+        loaded = None
+        try:
+            if any(line.dry is not None for line in lines):
+                tell("Aligning weak lines on isolated vocals…")
+                problem = ""
+                try:
+                    loaded = load_aligner(_classify_aligner_family(spec), spec)
+                except Exception as exc:
+                    problem = redact(exc)
+                if problem:
+                    for line in lines:
+                        line.dry = None
+                        line.notes.append(f"Weak lines could not be retried on isolated vocals. {problem}")
+            for line in lines:
+                dry = None
+                if line.dry is not None:
+                    try:
+                        dry = _align_line(
+                            line.options, _SongSound(None, line.dry, None, []), spec, loaded, reclaim_fn, None
+                        )
+                    except Exception as exc:
+                        dry = dict(model=spec, syllables=[], error=redact(exc))
+                    if dry.get("error"):
+                        reclaim_fn()
+                    line.dry = None
+                result = _finish_weak_line(line, dry)
+                if not batch:
+                    if result.get("error"):
+                        raise KaraokeError(result["error"])
+                    return result
+                publish(line.row, result)
+        finally:
+            if loaded is not None:
+                del loaded
+                report = release_accelerator_memory("karaoke_forced_align")
+                if on_memory:
+                    on_memory(report)
+
     summary = dict(model=payload.get("model") or MMS_KARAOKE_JA_REPO, syllables=[])
     if collected:
         summary["lines"] = collected

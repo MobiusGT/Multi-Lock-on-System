@@ -675,6 +675,11 @@ extension AppModel {
             fallbackSeparator: installedSeparator,
             isDereverbVerified: isDereverbVerified
         )
+        effectivePipeline.retrySeparator = KaraokePipelineConfiguration.installedRetrySeparator(
+            in: modelCache.statuses, downloadingModelID: modelCache.downloadingModelID
+        )
+        // Retry on Raw Mix means the raw mix, also for a weak line.
+        if retryOverride.isolatesVocals == false { effectivePipeline.retryWeakLinesOnVocals = false }
         var preRunWarnings: [String] = []
         if launchOverride == nil {
             workerSync.syncSourcesOnLaunch()
@@ -804,7 +809,11 @@ extension AppModel {
             return KaraokeSyllableTiming.cuts(for: requests.map { $0.startMs...$0.endMs })
         }()
         let duration = windows.reduce(0.0) { $0 + Double($1.upperBound - $1.lowerBound) / 1_000 }
-        let seconds = AudioTrackExtractor.autoTimeTimeoutSeconds(audioDurationSeconds: max(duration, 10), isolatesVocals: pipeline.isolatesVocals)
+        // 22d (S-196): Whole songs are never retried. For other lines, every one of them may be weak.
+        let retriesWeakLines = !wholeSong && pipeline.activelyRetriesWeakLines
+        let seconds = AudioTrackExtractor.autoTimeTimeoutSeconds(
+            audioDurationSeconds: max(duration, 10), isolatesVocals: pipeline.isolatesVocals || retriesWeakLines
+        )
         let deadline = DispatchTime.now() + .seconds(seconds + 15 * (requests.count - 1))
         let results = SyllableResults()
         let needsCuts = wav == nil || (pipeline.isolatesVocals && !hasVoice)
@@ -866,6 +875,7 @@ extension AppModel {
         let byID = Dictionary(uniqueKeysWithValues: lines.map { ($0.id, $0) })
         if wholeSong {
             payload.wholeSong = true
+            (payload.retryWeakLinesOnVocals, payload.retryVocalIsolationModel) = (nil, nil)
             payload.lines = lines
             if let span = wholeSongSpan, span.upperBound > span.lowerBound {
                 let offset = wholeSongCut?.sound.offsetMs ?? 0
@@ -901,6 +911,7 @@ extension AppModel {
             results.batch.withLock { $0.failure = Task.isCancelled ? nil : error.localizedDescription }
         }
         var batch = results.batch.withLock { $0 }
+        if retriesWeakLines, let warning = pipeline.weakLineRetryWarning { batch.warnings.append(warning) }
         let missed = requests.count - batch.found.count
         if Task.isCancelled || batch.failure != nil || missed > batch.rejected.count {
             let count = "\(missed) \(missed == 1 ? "line was" : "lines were") not timed."

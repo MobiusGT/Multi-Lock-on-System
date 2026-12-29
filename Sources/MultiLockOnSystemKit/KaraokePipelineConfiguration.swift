@@ -15,6 +15,8 @@ public enum KaraokeVocalIsolationModel: String, CaseIterable, Codable, Identifia
     public var id: String { rawValue }
     /// Nil for the raw mix.
     public var repository: String? { self == .rawMix ? nil : rawValue }
+    /// Whether the Python worker can run it. SubRoformer runs in the app, with Core ML.
+    public var runsInWorker: Bool { self != .rawMix && self != .fourStems }
 
     public var title: String {
         switch self {
@@ -66,6 +68,12 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     public var aligner = KaraokeAlignerModel.mmsKaraokeJapanese
     /// Aligns both sounds and keeps the better one for each line.
     public var comparesRawAndDry = false
+    /// Follows the sound of the last note of a line until it ends.
+    public var detectHeldNotes = false
+    /// Aligns only the weak lines again, on their voice alone.
+    public var retryWeakLinesOnVocals = false
+    /// What takes the voice out for that. It depends on the models on this Mac, so it is looked up for each run and never stored.
+    public var retrySeparator: KaraokeVocalIsolationModel?
     /// The waveform and the spectrogram show the voice alone, once there is a file of it.
     public var showsDryStem = false
     public var defaultEffect = KaraokeDefaultEffect.none
@@ -74,6 +82,11 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     public var template = KaraokeTemplatePreset.sparkleTrail
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case vocalIsolation, dereverb, splitsMorae, aligner, comparesRawAndDry, detectHeldNotes, retryWeakLinesOnVocals
+        case showsDryStem, defaultEffect, animationName, template
+    }
 
     /// A value of a newer version falls back to its default, so the other settings still load.
     public init(from decoder: Decoder) throws {
@@ -84,6 +97,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         splitsMorae = value(.splitsMorae, new.splitsMorae)
         aligner = value(.aligner, new.aligner)
         comparesRawAndDry = value(.comparesRawAndDry, new.comparesRawAndDry)
+        detectHeldNotes = value(.detectHeldNotes, new.detectHeldNotes)
+        retryWeakLinesOnVocals = value(.retryWeakLinesOnVocals, new.retryWeakLinesOnVocals)
         showsDryStem = value(.showsDryStem, new.showsDryStem)
         defaultEffect = value(.defaultEffect, new.defaultEffect)
         animationName = value(.animationName, new.animationName)
@@ -96,6 +111,21 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
     /// Only a voice without instruments can lose its echo. The choice stays for the next time that isolation is on.
     public var activeDereverb: KaraokeDereverbModel? { isolatesVocals ? dereverb : nil }
     public var activelyComparesRawAndDry: Bool { isolatesVocals && comparesRawAndDry }
+    /// With Vocal Isolation, every line has the voice alone already.
+    public var activelyRetriesWeakLines: Bool { !isolatesVocals && retryWeakLinesOnVocals }
+
+    /// The separator for weak lines: the first one on this Mac that the worker can run. Never SubRoformer.
+    public static func installedRetrySeparator(
+        in statuses: [LocalModelStatus], downloadingModelID: String? = nil
+    ) -> KaraokeVocalIsolationModel? {
+        installedVocalSeparators(in: statuses, downloadingModelID: downloadingModelID).first(where: \.runsInWorker)
+    }
+
+    /// Why weak lines stay on the raw mix although they should be tried again. Nil when nothing is missing.
+    public var weakLineRetryWarning: String? {
+        guard activelyRetriesWeakLines, retrySeparator?.runsInWorker != true else { return nil }
+        return "Retry Weak Lines on Isolated Vocals needs a vocal separator other than SubRoformer. Download one in Settings → Dependencies → Karaoke Models. Until then, syllables were aligned on the raw mix instead."
+    }
 
     /// MMS 300M Karaoke only knows Japanese, so a song in another language always goes to Qwen3.
     public func aligner(for text: String, language: String?) -> KaraokeAlignerModel {
@@ -125,6 +155,10 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
         payload.splitMorae = splitsMorae
         payload.compareRawAndDry = activelyComparesRawAndDry ? true : nil
         payload.vocalCacheDir = isolatesVocals ? vocalCacheDirectory?.path : nil
+        payload.detectHeldNotes = detectHeldNotes ? true : nil
+        let separator = activelyRetriesWeakLines && retrySeparator?.runsInWorker == true ? retrySeparator : nil
+        payload.retryWeakLinesOnVocals = separator == nil ? nil : true
+        payload.retryVocalIsolationModel = separator?.repository
     }
 
     /// Evaluates every active step in this Karaoke Pipeline against downloaded local models and tools
@@ -276,7 +310,8 @@ public struct KaraokePipelineConfiguration: Codable, Equatable, Sendable {
             aligner: alignerStatus,
             runtime: runtimeStatus,
             missingItems: missing,
-            availableAlternativeAligners: alternativeAligners
+            availableAlternativeAligners: alternativeAligners,
+            retrySeparator: Self.installedRetrySeparator(in: statuses, downloadingModelID: downloadingModelID)
         )
     }
 }
@@ -355,6 +390,8 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
     public var missingItems: [KaraokePipelineMissingItem]
     /// Other aligners that are already downloaded and verified on disk when the chosen aligner is missing.
     public var availableAlternativeAligners: [KaraokeAlignerModel]
+    /// 22d (S-196): What **Retry Weak Lines on Isolated Vocals** can use on this Mac.
+    public var retrySeparator: KaraokeVocalIsolationModel?
 
     public init(
         vocalIsolation: KaraokePipelineStepStatus,
@@ -362,7 +399,8 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
         aligner: KaraokePipelineStepStatus,
         runtime: KaraokePipelineStepStatus,
         missingItems: [KaraokePipelineMissingItem],
-        availableAlternativeAligners: [KaraokeAlignerModel] = []
+        availableAlternativeAligners: [KaraokeAlignerModel] = [],
+        retrySeparator: KaraokeVocalIsolationModel? = nil
     ) {
         self.vocalIsolation = vocalIsolation
         self.dereverb = dereverb
@@ -370,6 +408,7 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
         self.runtime = runtime
         self.missingItems = missingItems
         self.availableAlternativeAligners = availableAlternativeAligners
+        self.retrySeparator = retrySeparator
     }
 
     public var isReady: Bool { missingItems.isEmpty }
@@ -403,10 +442,14 @@ public struct KaraokePipelineReadiness: Equatable, Sendable {
         return "\(names) \(verb) not installed on this Mac; syllables were aligned on the raw mix instead."
     }
 
-    /// Returns a pipeline downgraded to raw mix when a chosen separator or de-reverb model is missing.
+    /// Returns a pipeline downgraded to raw mix when a chosen separator or de-reverb model is missing, with the separator for
+    /// weak lines that is on this Mac.
     public func effectivePipeline(from pipeline: KaraokePipelineConfiguration) -> KaraokePipelineConfiguration {
-        guard !fallbackItems.isEmpty else { return pipeline }
         var effective = pipeline
+        effective.retrySeparator = retrySeparator
+        guard !fallbackItems.isEmpty else { return effective }
+        // The switch is off in Settings while Vocal Isolation is chosen, so a missing model must not turn it on.
+        effective.retryWeakLinesOnVocals = false
         effective.vocalIsolation = .rawMix
         effective.dereverb = nil
         effective.comparesRawAndDry = false

@@ -206,7 +206,7 @@ def test_whole_song_mms_aligns_unlinked_lines_monotonically_with_single_load_res
     assert summary["model"] == MMS_KARAOKE_JA_REPO
     assert len(streamed) == 3
     assert [r["id"] for r in streamed] == ["0", "1", "2"]
-    assert forward_calls == 1, "Whole-song pass must run a single MMS encoder forward pass"
+    assert forward_calls == 1 + 3, "One global pass, and since 22d a local one for each line"
     assert reclaim_calls >= 1, "Must call reclaim_mlx_memory() right after encoder pass"
     assert len(model_refs) == 1 and model_refs[0]() is None, "Model must be loaded once and released on exit"
 

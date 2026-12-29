@@ -237,6 +237,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Convert Frame Rate… | Move karaoke to a video with another speed, such as 25 to 23.976 fps: lines, syllables and the times in tags together | Resync, Stretch, FPS Fix |
 | Import Lyrics (.lrc)… / Export LRC… / Export Enhanced LRC… | Lyrics with a time for each line, or for each word too | Lyrics Sync |
 | Karaoke Pipeline | The steps in **Engines & Pipeline** that prepare the sound of songs for **Auto-Time Syllables**. Each one can be off | Song Mode, 2nd Pipeline |
+| Detect Held Note Endings | Switch in **Karaoke Pipeline**, off by default. Follows the last note of each line in the sound until it ends, for up to 1.2 seconds and never past the cue or into the next line | Sustain Mode, Tail Detection |
+| Retry Weak Lines on Isolated Vocals | Switch in **Karaoke Pipeline**, off by default. Aligns on the raw mix, then tries only weak lines again on their isolated voice and keeps the better result. Needs a vocal separator other than SubRoformer | Hybrid Mode, Blend |
 | Raw mix / Dry vocals | The sound of a song as it is, and its voice alone without instruments and echo | Original, Stem, Acapella |
 | Remove Karaoke Timing | Show the line without karaoke again. Its text stays | Clear Tags |
 | Snap to Frames | Move the start and the end of a line inward to whole frames, so it never shows on a neighboring one. With several lines selected it is one `⌘Z` step | Quantize, Align |
