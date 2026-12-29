@@ -154,25 +154,18 @@ extension AppModel {
     // MARK: Audit
 
     func cancelSeasonConsistencyAudit() {
-        seasonConsistencyTask?.cancel()
-        seasonConsistencyTask = nil
-        seasonConsistencyGeneration &+= 1
-        isAuditingSeason = false
-        cancelSeasonIntelligence()
+        seasonTools.cancelConsistency()
     }
 
     func cancelSeasonIntelligence() {
-        seasonIntelligenceTask?.cancel()
-        seasonIntelligenceTask = nil
-        seasonIntelligenceGeneration &+= 1
-        isComputingSeasonIntelligence = false
+        seasonTools.cancelIntelligence()
     }
 
     /// Snapshots the scope on the main actor, then reads cues and audits off it. A newer request supersedes this one.
     func refreshSeasonConsistency() {
         guard flushPendingCueEdits() else { return }
         cancelSeasonConsistencyAudit()
-        let generation = seasonConsistencyGeneration
+        let generation = seasonTools.seasonConsistencyGeneration
         seasonConsistencyErrorMessage = nil
 
         let jobs = orderedQueueJobs()
@@ -217,10 +210,10 @@ extension AppModel {
         let container = container
         let snapshot = episodes
         let run = activity("Season Consistency", page: .captureQueue, step: "Checking episodes…") { [weak self] in
-            self?.seasonConsistencyGeneration &+= 1
+            self?.seasonTools.seasonConsistencyGeneration &+= 1
             self?.isAuditingSeason = false
         }
-        seasonConsistencyTask = run.task { [weak self] in
+        seasonTools.seasonConsistencyTask = run.task { [weak self] in
             do {
                 let jobCues = try await SeasonCueReader(modelContainer: container).read(jobUIDs: jobUIDs)
                 var episodes = snapshot
@@ -228,18 +221,18 @@ extension AppModel {
                     episodes[index].cues = jobCues[episodes[index].id] ?? []
                 }
                 let report = try await SeasonConsistencyAggregator.audit(episodes)
-                guard let self, self.seasonConsistencyGeneration == generation else { return }
+                guard let self, self.seasonTools.seasonConsistencyGeneration == generation else { return }
                 self.seasonConsistencyReport = report
                 self.isAuditingSeason = false
-                self.seasonConsistencyTask = nil
+                self.seasonTools.seasonConsistencyTask = nil
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, self.seasonConsistencyGeneration == generation else { return }
+                guard let self, self.seasonTools.seasonConsistencyGeneration == generation else { return }
                 run.fail(error)
                 self.seasonConsistencyErrorMessage = error.localizedDescription
                 self.isAuditingSeason = false
-                self.seasonConsistencyTask = nil
+                self.seasonTools.seasonConsistencyTask = nil
             }
         }
         refreshSeasonIntelligence(scope: scope, jobs: jobs, presets: presets)
@@ -253,7 +246,7 @@ extension AppModel {
         presets: [ShowPreset]
     ) {
         cancelSeasonIntelligence()
-        let generation = seasonIntelligenceGeneration
+        let generation = seasonTools.seasonIntelligenceGeneration
         var episodeSnapshots: [SeasonIntelligenceEpisodeSnapshot] = []
         var jobUIDs: [UUID] = []
 
@@ -312,7 +305,7 @@ extension AppModel {
         let run = activity("Season Intelligence", page: .captureQueue, step: "Checking recaps and songs…") { [weak self] in
             self?.cancelSeasonIntelligence()
         }
-        seasonIntelligenceTask = run.task { [weak self] in
+        seasonTools.seasonIntelligenceTask = run.task { [weak self] in
             do {
                 let jobCues = try await SeasonCueReader(modelContainer: container).readIntelligenceCues(jobUIDs: jobUIDs)
                 let computed = try await Self.computeSeasonIntelligence(
@@ -320,22 +313,22 @@ extension AppModel {
                     jobCues: jobCues,
                     rootDirectory: root
                 )
-                guard !Task.isCancelled, let self, self.seasonIntelligenceGeneration == generation else { return }
+                guard !Task.isCancelled, let self, self.seasonTools.seasonIntelligenceGeneration == generation else { return }
                 self.seasonSearchDocuments = computed.documents
                 self.seasonIntelligenceRecaps = computed.recaps
                 self.seasonIntelligenceOPEDReport = computed.opedReport
                 self.isComputingSeasonIntelligence = false
-                self.seasonIntelligenceTask = nil
+                self.seasonTools.seasonIntelligenceTask = nil
                 if !self.seasonSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.runSeasonSemanticSearch()
                 }
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, self.seasonIntelligenceGeneration == generation else { return }
+                guard let self, self.seasonTools.seasonIntelligenceGeneration == generation else { return }
                 run.fail(error)
                 self.isComputingSeasonIntelligence = false
-                self.seasonIntelligenceTask = nil
+                self.seasonTools.seasonIntelligenceTask = nil
             }
         }
     }

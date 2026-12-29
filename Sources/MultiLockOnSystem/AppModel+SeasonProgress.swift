@@ -79,10 +79,7 @@ extension AppModel {
     // MARK: Refresh
 
     func cancelSeasonProgress() {
-        seasonProgressTask?.cancel()
-        seasonProgressTask = nil
-        seasonProgressGeneration &+= 1
-        isComputingSeasonProgress = false
+        seasonTools.cancelProgress()
     }
 
     /// Snapshots every queued job on the main actor, then reads cues, Stage Cache states, Theater QC notes and
@@ -90,7 +87,7 @@ extension AppModel {
     func refreshSeasonProgress(debounce: Bool = false) {
         guard flushPendingCueEdits() else { return }
         cancelSeasonProgress()
-        let generation = seasonProgressGeneration
+        let generation = seasonTools.seasonProgressGeneration
         seasonProgressErrorMessage = nil
 
         let snapshots = seasonProgressSnapshots()
@@ -103,7 +100,7 @@ extension AppModel {
         isComputingSeasonProgress = true
         let container = container
         let root = presetAssetsRootDirectory
-        seasonProgressTask = Task { [weak self] in
+        seasonTools.seasonProgressTask = Task { [weak self] in
             do {
                 if debounce { try await Task.sleep(for: .milliseconds(250)) }
                 await self?.waitForCacheWrites()
@@ -111,20 +108,20 @@ extension AppModel {
                 let digests = try await SeasonProgressCueReader(modelContainer: container)
                     .read(jobUIDs: snapshots.map(\.input.jobID))
                 let summary = try await Self.evaluateSeasonProgress(snapshots, digests: digests, rootDirectory: root)
-                guard let self, self.seasonProgressGeneration == generation else { return }
+                guard let self, self.seasonTools.seasonProgressGeneration == generation else { return }
                 self.seasonProgressSummary = summary
                 if let filter = self.seasonProgressPresetFilter, !summary.presets.contains(where: { $0.id == filter }) {
                     self.seasonProgressPresetFilter = nil
                 }
                 self.isComputingSeasonProgress = false
-                self.seasonProgressTask = nil
+                self.seasonTools.seasonProgressTask = nil
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, self.seasonProgressGeneration == generation else { return }
+                guard let self, self.seasonTools.seasonProgressGeneration == generation else { return }
                 self.seasonProgressErrorMessage = error.localizedDescription
                 self.isComputingSeasonProgress = false
-                self.seasonProgressTask = nil
+                self.seasonTools.seasonProgressTask = nil
             }
         }
     }

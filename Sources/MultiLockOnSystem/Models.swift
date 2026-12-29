@@ -153,10 +153,10 @@ final class AppModel {
     let workerSync = WorkerSyncService()
     let modelCache = ModelCacheManager()
     let engines = EngineManager()
-    var pipelineIssue: EngineCheck? {
-        didSet { showingPipelineIssue = pipelineIssue != nil }
-    }
-    var showingPipelineIssue = false
+    // 22h: what is only shown or running now, and is never saved (`AppModelTransientControllers.swift`).
+    let presentation = WorkspacePresentationController()
+    let seasonTools = SeasonToolsController()
+    let theaterQCRuntime = TheaterQCRuntimeController()
     let frameScrubber = FrameScrubberController()
     let audioOwnership = PlaybackAudioOwnership()
     let audioClipPlayer = AudioClipPlayerService()
@@ -192,15 +192,7 @@ final class AppModel {
     /// 12-21b Native `GameController` service active strictly while Theater QC is open.
     let theaterGameController = TheaterQCGameControllerService()
 
-    // MARK: - 12-21b Multi-Monitor Pop-Out & Context Rail State
-    var popOutMonitorMode: PopOutMonitorMode? = nil
-    var isPopOutMonitorOpen: Bool = false
-    var showReviewContextRail: Bool = false
-    @ObservationIgnored private var popOutGeneration = UUID()
-    @ObservationIgnored var popOutTeardownTask: Task<Void, Never>?
-
-    // MARK: - 12-15a Theater QC State (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
-    var theaterQC: TheaterQCSession? = nil { didSet { syncMenuState() } }
+    // MARK: - 12-15a Theater QC (`AppModel+TheaterQC.swift`, `TheaterQCView.swift`)
     var theaterQCIncludeInReleaseNotes: Bool = Store.isOverridden
         ? true
         : (UserDefaults.standard.object(forKey: AppModel.theaterQCIncludeNotesKey) as? Bool ?? true)
@@ -212,25 +204,8 @@ final class AppModel {
             exportRevision &+= 1
         }
     }
-    @ObservationIgnored var theaterQCOpenTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCTeardownTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCSlotTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCNotesTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCPillTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCSubtitleTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCProgressTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCBaselineTask: Task<Void, Never>?
-    @ObservationIgnored var theaterQCFrameTasks: [UUID: Task<Void, Never>] = [:]
-    /// 12-20a-2 bumped when Theater QC viewing progress updates so Season Progress Matrix refreshes.
-    var theaterQCViewingRevision: UInt64 = 0
-    /// Saved notes whose frame grab is still running, and finished paths kept for redo.
-    @ObservationIgnored var theaterQCPendingFrameNoteIDs = Set<UUID>()
-    @ObservationIgnored var theaterQCFramePaths: [UUID: String] = [:]
 
-    // MARK: - 12-19a Checkpoints & Diff (`AppModel+Checkpoints.swift`, `EpisodeCheckpointsSheetView.swift`)
-    var episodeCheckpoints: EpisodeCheckpointsSession? = nil
-
-    // MARK: - 12-21c-2 Translator Notes, Spreadsheet Round-Trip & Complete Project Archive
+    // MARK: - 12-21c-2 Translator Notes
     var translatorNotesByProject: [UUID: [TranslatorNoteRecord]] = [:]
     var lastBatchSkippedStaleCount = 0
     var translatorNotesRevision: UInt64 = 0
@@ -242,10 +217,6 @@ final class AppModel {
         try await BackgroundIO.run { try store.load() }
     }
     @ObservationIgnored var translatorNotesLoadTasks: [UUID: Task<Void, Never>] = [:]
-    var spreadsheetImportSession: SpreadsheetImportSession? = nil
-    var projectArchiveExportSession: ProjectArchiveExportSession? = nil
-    var projectArchiveRestoreSession: ProjectArchiveRestoreSession? = nil
-    var projectArchiveNotice: ProjectArchiveNotice? = nil
 
     // MARK: - 12-22 Selective Re-Extraction & Engine Shootout (`AppModel+SelectiveReextraction.swift`)
     @ObservationIgnored var selectiveReextractProcessBox = WorkerProcessBox()
@@ -315,18 +286,18 @@ final class AppModel {
     private func transitionPopOut(to mode: PopOutMonitorMode?, open: @escaping (AppModel) -> Void) {
         if mode == .theaterQC, popOutMonitorMode == .theaterQC, theaterQC != nil { return }
         let token = UUID()
-        popOutGeneration = token
-        let prior = popOutTeardownTask
+        presentation.popOutGeneration = token
+        let prior = presentation.popOutTeardownTask
         let departing = popOutMonitorMode
         let video = popOutPlayer
         if departing == .theaterQC && mode != .theaterQC { closeTheaterQC() }
         let theaterTeardown = theaterQCTeardownTask
         popOutMonitorMode = nil
-        popOutTeardownTask = Task { [weak self] in
+        presentation.popOutTeardownTask = Task { [weak self] in
             await prior?.value
             if case .videoPlayer = departing { await video.teardown() }
             await theaterTeardown?.value
-            guard let self, self.popOutGeneration == token else { return }
+            guard let self, self.presentation.popOutGeneration == token else { return }
             self.popOutMonitorMode = mode
             open(self)
         }
@@ -379,60 +350,12 @@ final class AppModel {
             syncMenuState()
         }
     }
-    var showKitGallery: Bool = ProcessInfo.processInfo.environment["APP_KIT_GALLERY"] == "1"
-
-    // S-055 Season Consistency (Capture & Queue panel). Audits run off the main actor.
-    var showSeasonConsistency = false
-    var seasonConsistencyReport: SeasonConsistencyReport?
-    var seasonConsistencyAnchorPresetUID: UUID?
-    var seasonConsistencyErrorMessage: String?
-    var isAuditingSeason = false
-    @ObservationIgnored var seasonConsistencyTask: Task<Void, Never>?
-    @ObservationIgnored var seasonConsistencyGeneration: UInt64 = 0
-    // 12-20a-2 Season Intelligence (Local Semantic Search, Recaps & OP/ED Version Clusters).
-    var seasonIntelligenceRecaps: [RecapMatchSpan] = []
-    var seasonIntelligenceOPEDReport: OPEDVersionReport = .empty
-    var seasonSearchDocuments: [SemanticSearchCueDocument] = []
-    var seasonSearchQuery: String = ""
-    var seasonSearchSpeakerFilter: String = ""
-    var seasonSearchEpisodeFilter: UUID? = nil
-    var seasonSearchApprovedOnly: Bool = false
-    var seasonSearchResults: [SemanticSearchResult] = []
-    var isComputingSeasonIntelligence: Bool = false
-    @ObservationIgnored var seasonIntelligenceTask: Task<Void, Never>?
-    @ObservationIgnored var seasonIntelligenceGeneration: UInt64 = 0
-    /// 12-20a-2 bumped whenever Season Translation Memory or OCR Correction Memory changes (never invalidates Stage Cache or MasteringFingerprint).
-    var seasonMemoryRevision: UInt64 = 0
-    /// 18n reference lyrics for the open preset and episode.
-    var expandedLyricsSlot: ThemeSlot?
-    var themeLyricsSheet: ThemeLyricsRequest?
-    var themeLyricsNotices: [UUID: ThemeLyricsNotice] = [:]
-    /// 18e openings and endings of the season that went into an episode, by episode, until they are undone or dismissed.
-    var seasonThemeNotices: [UUID: SeasonThemeNotice] = [:]
-    /// 19e-2 what **Noise** just did, until it is undone or a moment has passed (`AppModel+ShowNoise.swift`).
-    var noiseNotice: NoiseNotice?
-    /// 19e-2 how many lines of a new episode the show's noise rules hid, by episode, until the note is dismissed.
-    var ignoredNoiseCounts: [UUID: Int] = [:]
     /// 20n-QA8 the episodes whose transcript is outdated, with how many of their cues moved. 0 means an earlier version or other settings.
     var outdatedTranscripts: [UUID: Int] = [:]
     /// The undo manager of the main window, for steps that run after an extraction and not from a view.
     @ObservationIgnored weak var mainUndoManager: UndoManager?
     /// 12-21b count of locked cues skipped by the most recent batch cue mutation (Smart Rewrap, QC Fix-It, Find & Replace, Split, Bulk Shift, Relay/Recap/TM/OCR Apply).
     var lastBatchSkippedLockedCount: Int = 0
-    // 12-19b Season Progress Matrix (`AppModel+SeasonProgress.swift`), evaluated off the main actor.
-    var seasonProgressSummary: SeasonProgressSummary?
-    var seasonProgressPresetFilter: UUID?
-    var seasonProgressErrorMessage: String?
-    var isComputingSeasonProgress = false
-    @ObservationIgnored var seasonProgressTask: Task<Void, Never>?
-    @ObservationIgnored var seasonProgressGeneration: UInt64 = 0
-    // 12-15b-2 Season Auto-Master Queue (`AppModel+AutoMaster.swift`, `SeasonAutoMasterSheetView.swift`).
-    var seasonAutoMasterSession: SeasonAutoMasterSession? = nil
-    // 12-19b Help > Keyboard Shortcuts… (⌘/) HUD (`KeyboardShortcutsHUDView.swift`).
-    var showKeyboardShortcuts = false
-    var isCommandPalettePresented = false
-    var recentCommandPaletteIDs: [CommandPaletteCommandID] = []
-    var workspaceSheet: WorkspaceSheet?
     var reviewFilter: ReviewFilter = .flaggedOnly
     // 18b STT Compare (`AppModel+STTCompare.swift`).
     /// 18m: how STT Compare shows its lines (persisted). What was typed is stored before another mode takes over.
@@ -456,7 +379,6 @@ final class AppModel {
     /// Counted frames of the others, so that a list with every episode looks each of them up once.
     @ObservationIgnored var estimatedFrames: [UUID: EpisodeFrames] = [:]
     @ObservationIgnored let frameTimelineLoader = VideoFrameTimelineLoader()
-    var frameTimingNote: FrameTimingNote?
     /// 18m: where the dividers of **Classic** are. Saved when a drag ends.
     var classicSplits = ClassicWorkspaceLayoutSolver.Splits()
     /// Nil keeps previews and automated runs away from the user's choices.
@@ -1306,6 +1228,7 @@ final class AppModel {
             self?.persistCurrentSubCompareSession()
             self?.refreshTheaterQCSlots()
         }
+        theaterQCRuntime.sessionDidChange = { [weak self] in self?.syncMenuState() }
         syncMenuState()
         retryPendingSpotlightDeletions()
     }
@@ -1341,7 +1264,6 @@ final class AppModel {
         subCompareJudgeTask?.cancel()
         subComparePolishTask?.cancel()
         subCompareWaveformTask?.cancel()
-        seasonConsistencyTask?.cancel()
         subCompareAudioCheckTask?.cancel()
         timingFixerLoadTask?.cancel()
         timingFixerAuditTask?.cancel()
@@ -1356,20 +1278,15 @@ final class AppModel {
         glossaryExtractTask?.cancel()
         dialoguePolisherTask?.cancel()
         smartDropTask?.cancel()
-        theaterQCOpenTask?.cancel()
-        theaterQCSlotTask?.cancel()
-        theaterQCNotesTask?.cancel()
-        theaterQCPillTask?.cancel()
-        theaterQCSubtitleTask?.cancel()
-        for task in theaterQCFrameTasks.values { task.cancel() }
+        presentation.cancelTasks()
+        seasonTools.cancelTasks()
+        theaterQCRuntime.cancelTasks()
         bdmvRemuxTask?.cancel()
         mediaStatusCheckTask?.cancel()
         seasonRelinkScanTask?.cancel()
         nativeBitmapProbeTask?.cancel()
         for task in translatorNotesLoadTasks.values { task.cancel() }
         for task in spotlightTasks.values { task.cancel() }
-        spreadsheetImportSession?.task?.cancel()
-        projectArchiveRestoreSession?.task?.cancel()
     }
 
     func pipelineStages(for job: ExtractionJob?) -> [PipelineStage] {

@@ -1404,6 +1404,23 @@ final class ShowPreset {
     }
 }
 
+// MARK: - Schema versions
+
+/// The store of 1.3.0. The models stay at the top level: nested in the schema they would be other entities, and the
+/// tables of every existing store (`ZEXTRACTIONJOB`, `ZSUBTITLECUE`, `ZSHOWPRESET`) would be lost.
+///
+/// A change that SwiftData cannot make by itself (a rename, a new type, a unique value) needs a second version with
+/// frozen copies of these models and a stage in `MLSMigrationPlan`. A new property with a default value does not.
+nonisolated enum MLSSchemaV1: VersionedSchema {
+    static let versionIdentifier = Schema.Version(1, 3, 0)
+    static var models: [any PersistentModel.Type] { [ExtractionJob.self, SubtitleCue.self, ShowPreset.self] }
+}
+
+nonisolated enum MLSMigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] { [MLSSchemaV1.self] }
+    static var stages: [MigrationStage] { [] }
+}
+
 /// Top-level sidebar pages. Snapshot mode walks through every case.
 enum SidebarItem: String, CaseIterable, Identifiable {
     case captureQueue = "capture-queue"

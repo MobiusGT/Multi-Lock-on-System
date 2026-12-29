@@ -2470,6 +2470,16 @@ I can build an effect for each sung syllable or the whole line, watch it in **De
 
 Status: done
 
+### S-200 The same app on a tidier base (`22h`)
+
+I notice nothing. My episodes, presets, exports and shortcuts are what they were, and later versions can change the store and the Export sheet with less risk.
+
+- The store has a version (`MLSSchemaV1`, 1.3.0) and a migration plan without steps (`MLSMigrationPlan`). A store of 1.2.0, or one of 1.3.0 without a version, opens with every row and table as it was, without recovery, and the build before this one still opens it.
+- What only lasts while the app runs left `AppModel` for three controllers: `WorkspacePresentationController` (sheets, command palette, pop-out monitor), `SeasonToolsController` (consistency, intelligence, progress, search) and `TheaterQCRuntimeController` (Theater QC and its runs). The old names on `AppModel` still work, and a view is drawn again only for the property that it reads. The players, their registry and their teardown stay on `AppModel`.
+- `ExportSession` holds the choices, checks, chapters, results and running tasks of one opening of the Export sheet, so they are tested without a window. `ExportSheetView` only shows them. Closing the sheet cancels everything through `cancelAllTasks()`.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

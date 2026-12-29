@@ -666,11 +666,11 @@ enum Store {
                 backupsDirectory: backupsDirectory,
                 maxBackups: maxBackups
             ) { targetURL in
-                try ModelContainer(
-                    for: ExtractionJob.self,
-                    SubtitleCue.self,
-                    ShowPreset.self,
-                    configurations: ModelConfiguration(url: targetURL)
+                let schema = Schema(versionedSchema: MLSSchemaV1.self)
+                return try ModelContainer(
+                    for: schema,
+                    migrationPlan: MLSMigrationPlan.self,
+                    configurations: ModelConfiguration(schema: schema, url: targetURL)
                 )
             }
             if let recovery = opened.recovery {

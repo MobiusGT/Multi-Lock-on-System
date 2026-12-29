@@ -288,8 +288,8 @@ extension AppModel {
         if isAvailable {
             let fonts = theaterQCFontDirectories(scope: scope, mediaURL: url)
             let seek = initialSeekMs.map { max(0, $0 - Self.theaterQCPreRollMs) }
-            let pendingTeardown = theaterQCTeardownTask
-            theaterQCOpenTask = Task { [weak self, weak session] in
+            let pendingTeardown = theaterQCRuntime.theaterQCTeardownTask
+            theaterQCRuntime.theaterQCOpenTask = Task { [weak self, weak session] in
                 // A quick close → reopen must not let the previous teardown cancel this load.
                 await pendingTeardown?.value
                 guard !Task.isCancelled, let self, let session, self.theaterQC === session else { return }
@@ -314,19 +314,13 @@ extension AppModel {
         if let draft = session.draft { discardTheaterQCDraft(draft, store: session.store) }
         session.draft = nil
         theaterGameController.stop()
-        theaterQCOpenTask?.cancel()
-        theaterQCSlotTask?.cancel()
-        theaterQCNotesTask?.cancel()
-        theaterQCPillTask?.cancel()
-        theaterQCSubtitleTask?.cancel()
-        theaterQCProgressTask?.cancel()
-        theaterQCBaselineTask?.cancel()
+        theaterQCRuntime.cancelSessionTasks()
         theaterQC = nil
         // Without a session the pop-out monitor has nothing to show.
         if popOutMonitorMode == .theaterQC { popOutMonitorMode = nil }
         let player = theaterQCPlayer
-        let previous = theaterQCTeardownTask
-        theaterQCTeardownTask = Task {
+        let previous = theaterQCRuntime.theaterQCTeardownTask
+        theaterQCRuntime.theaterQCTeardownTask = Task {
             await previous?.value
             await player.teardown()
         }
@@ -338,15 +332,7 @@ extension AppModel {
         if let session = theaterQC {
             persistTheaterQCViewingProgressNow(for: session)
         }
-        theaterQCOpenTask?.cancel()
-        theaterQCSlotTask?.cancel()
-        theaterQCNotesTask?.cancel()
-        theaterQCPillTask?.cancel()
-        theaterQCSubtitleTask?.cancel()
-        theaterQCProgressTask?.cancel()
-        theaterQCBaselineTask?.cancel()
-        for task in theaterQCFrameTasks.values { task.cancel() }
-        theaterQCFrameTasks.removeAll()
+        theaterQCRuntime.cancelTasks()
     }
 
     private func theaterQCFontDirectories(scope: TheaterQCScope, mediaURL: URL) -> [URL] {
@@ -384,8 +370,8 @@ extension AppModel {
     private func loadTheaterQCNotes(_ session: TheaterQCSession) {
         let store = session.store
         let queue = cacheFiles
-        theaterQCNotesTask?.cancel()
-        theaterQCNotesTask = Task { [weak self, weak session] in
+        theaterQCRuntime.theaterQCNotesTask?.cancel()
+        theaterQCRuntime.theaterQCNotesTask = Task { [weak self, weak session] in
             let result: Result<[TheaterQCNote], any Error> = await withCheckedContinuation { continuation in
                 queue.async { continuation.resume(returning: Result { try store.load() }) }
             }
@@ -406,8 +392,8 @@ extension AppModel {
     private func loadTheaterQCViewingProgress(_ session: TheaterQCSession) {
         let store = session.store
         let queue = cacheFiles
-        theaterQCProgressTask?.cancel()
-        theaterQCProgressTask = Task { [weak self, weak session] in
+        theaterQCRuntime.theaterQCProgressTask?.cancel()
+        theaterQCRuntime.theaterQCProgressTask = Task { [weak self, weak session] in
             let loaded: TheaterQCViewingProgress? = await withCheckedContinuation { continuation in
                 queue.async { continuation.resume(returning: (try? store.loadViewingProgress()) ?? nil) }
             }
@@ -425,8 +411,8 @@ extension AppModel {
         case .job(let id), .subCompareSession(let id): id
         }
         let root = presetAssetsRootDirectory
-        theaterQCBaselineTask?.cancel()
-        theaterQCBaselineTask = Task { [weak self, weak session] in
+        theaterQCRuntime.theaterQCBaselineTask?.cancel()
+        theaterQCRuntime.theaterQCBaselineTask = Task { [weak self, weak session] in
             let loaded: (cues: [CheckpointCueSnapshot], style: ShowPresetASSStyleProfile?, label: String)? =
                 await BackgroundIO.run {
                     let project = ProjectStorageLayout(baseURL: root).project(projectID)
@@ -612,7 +598,7 @@ extension AppModel {
         }
         session.lastProgressPersistedAtMs = EpisodeCheckpoint.milliseconds(since1970: .now)
         enqueueTheaterQCStoreWork(session.store) { try $0.saveViewingProgress(progress) }
-        theaterQCViewingRevision &+= 1
+        theaterQCRuntime.theaterQCViewingRevision &+= 1
     }
 
     /// Mirrors `enqueueCacheWrite`: serial and off the main actor, synchronous for isolated test stores.
@@ -647,7 +633,7 @@ extension AppModel {
     ) {
         guard hasTheaterQCOwner(scope) else { return }
         var note = original
-        if note.frameSnapshotRelativePath == nil { note.frameSnapshotRelativePath = theaterQCFramePaths[note.id] }
+        if note.frameSnapshotRelativePath == nil { note.frameSnapshotRelativePath = theaterQCRuntime.theaterQCFramePaths[note.id] }
         if let session = theaterQC, session.scope == scope {
             session.notes = TheaterQCNoteStore.ordered(session.notes.filter { $0.id != note.id } + [note])
             rebuildTheaterQCPlaylist(for: session)
@@ -695,7 +681,7 @@ extension AppModel {
     // MARK: Dual Live Slots
 
     func prepareTheaterQCSlots(_ session: TheaterQCSession) {
-        theaterQCSlotTask?.cancel()
+        theaterQCRuntime.theaterQCSlotTask?.cancel()
         let context: ExportContext
         do {
             context = switch session.scope {
@@ -714,7 +700,7 @@ extension AppModel {
         let karaoke = karaokeMergeSnapshot()
         let customRules = context.presetUID.flatMap { uid in fetchPresets().first { $0.uid == uid } }?.customHonorifics ?? []
         let container = container
-        theaterQCSlotTask = Task { [weak self, weak session] in
+        theaterQCRuntime.theaterQCSlotTask = Task { [weak self, weak session] in
             do {
                 let built = try await Self.buildTheaterQCSlots(
                     context: context, container: container, rows: rows, tracks: tracks,
@@ -855,8 +841,8 @@ extension AppModel {
     /// Engine calls run in order, so a quick flip can't land before the scripts it shows.
     private func enqueueTheaterQCSubtitleWork(_ work: @escaping @MainActor (PsychoFrameController) async -> Void) {
         let engine = theaterQCPlayer.engine
-        let previous = theaterQCSubtitleTask
-        theaterQCSubtitleTask = Task {
+        let previous = theaterQCRuntime.theaterQCSubtitleTask
+        theaterQCRuntime.theaterQCSubtitleTask = Task {
             await previous?.value
             guard !Task.isCancelled else { return }
             await work(engine)
@@ -897,8 +883,8 @@ extension AppModel {
     func showTheaterQCPill(_ text: String) {
         guard let session = theaterQC else { return }
         session.transientPill = text
-        theaterQCPillTask?.cancel()
-        theaterQCPillTask = Task { [weak session] in
+        theaterQCRuntime.theaterQCPillTask?.cancel()
+        theaterQCRuntime.theaterQCPillTask = Task { [weak session] in
             try? await Task.sleep(for: Self.theaterQCPillDwell)
             guard !Task.isCancelled, let session, session.transientPill == text else { return }
             session.transientPill = nil
@@ -1029,7 +1015,7 @@ extension AppModel {
             note: "Quick mark",
             activeTrackLabel: slot?.label ?? ""
         )
-        theaterQCPendingFrameNoteIDs.insert(noteID)
+        theaterQCRuntime.theaterQCPendingFrameNoteIDs.insert(noteID)
         flushPendingCueEdits()
         insertTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
         if let cueID = match?.id {
@@ -1078,7 +1064,7 @@ extension AppModel {
         Task { [weak self, weak session] in
             defer { session?.isCapturingSideBySideFrame = false }
             // The grab shows the subtitles as they are drawn, so let a pending change land first.
-            await self?.theaterQCSubtitleTask?.value
+            await self?.theaterQCRuntime.theaterQCSubtitleTask?.value
             var captured: CGImage?
             if compareAlternateTrack, let session, session.canFlip {
                 let altLiveSlot: LiveASSSlot = currentPos.other == .b ? .secondary : .primary
@@ -1147,7 +1133,7 @@ extension AppModel {
     }
 
     private func discardTheaterQCDraft(_ draft: TheaterQCDraft, store: TheaterQCNoteStore) {
-        theaterQCFrameTasks.removeValue(forKey: draft.noteID)?.cancel()
+        theaterQCRuntime.theaterQCFrameTasks.removeValue(forKey: draft.noteID)?.cancel()
         if let path = draft.frameRelativePath {
             enqueueTheaterQCStoreWork(store) { $0.removeFrame(relativePath: path) }
         }
@@ -1163,7 +1149,7 @@ extension AppModel {
             category: draft.category, note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
             activeTrackLabel: draft.trackLabel, frameSnapshotRelativePath: draft.frameRelativePath
         )
-        if draft.frameState == .capturing { theaterQCPendingFrameNoteIDs.insert(note.id) }
+        if draft.frameState == .capturing { theaterQCRuntime.theaterQCPendingFrameNoteIDs.insert(note.id) }
         flushPendingCueEdits()
         insertTheaterQCNote(note, scope: session.scope, store: session.store, undoManager: undoManager)
 
@@ -1248,8 +1234,8 @@ extension AppModel {
         let store = session.store
         let scope = session.scope
         let filename = TheaterQCNoteStore.frameFilename(noteID: noteID, timestampMs: ms)
-        theaterQCFrameTasks[noteID]?.cancel()
-        theaterQCFrameTasks[noteID] = Task { [weak self] in
+        theaterQCRuntime.theaterQCFrameTasks[noteID]?.cancel()
+        theaterQCRuntime.theaterQCFrameTasks[noteID] = Task { [weak self] in
             var image: CGImage?
             do {
                 // Off-clock decode with the visible live subtitles composited.
@@ -1282,9 +1268,9 @@ extension AppModel {
     }
 
     private func finishTheaterQCFrame(noteID: UUID, path: String?, scope: TheaterQCScope, store: TheaterQCNoteStore) {
-        theaterQCFrameTasks[noteID] = nil
+        theaterQCRuntime.theaterQCFrameTasks[noteID] = nil
         guard hasTheaterQCOwner(scope) else {
-            theaterQCPendingFrameNoteIDs.remove(noteID)
+            theaterQCRuntime.theaterQCPendingFrameNoteIDs.remove(noteID)
             return
         }
         if let session = theaterQC, session.draft?.noteID == noteID {
@@ -1292,14 +1278,14 @@ extension AppModel {
             session.draft?.frameState = path == nil ? .unavailable : .ready
             return
         }
-        guard theaterQCPendingFrameNoteIDs.remove(noteID) != nil else {
+        guard theaterQCRuntime.theaterQCPendingFrameNoteIDs.remove(noteID) != nil else {
             // The draft was cancelled while the grab finished.
             if let path { enqueueTheaterQCStoreWork(store) { $0.removeFrame(relativePath: path) } }
             return
         }
         guard let path else { return }
         // Saved before the grab finished: patch the note in memory and on disk. Redo reuses the path.
-        theaterQCFramePaths[noteID] = path
+        theaterQCRuntime.theaterQCFramePaths[noteID] = path
         if let session = theaterQC, session.scope == scope,
            let index = session.notes.firstIndex(where: { $0.id == noteID }) {
             session.notes[index].frameSnapshotRelativePath = path
