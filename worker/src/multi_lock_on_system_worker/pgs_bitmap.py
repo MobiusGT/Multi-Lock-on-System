@@ -10,7 +10,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
-from .safety import output_directory
+from .safety import confined_directory, trusted_roots
 from multi_lock_on_system_worker.dvd_bitmap import (
     BG_RENDER_CANVAS,
     PNG_PADDING_PX,
@@ -568,7 +568,10 @@ def decode_pgs_subtitles(
 ) -> dict[str, Any]:
     """Worker entry point decoding a `.sup` Blu-ray PGS file into crisp PNGs with exact timestamps & placement."""
     source_path = Path(str(payload.get("sourcePath") or ""))
-    output_dir = output_directory(payload.get("outputDir"), "pgs")
+    try:
+        output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "pgs")
+    except ValueError as exc:
+        raise PGSBitmapError(f"Output folder rejected: {exc}") from exc
     forced_only = bool(payload.get("forcedOnly") or False)
     stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0)
 

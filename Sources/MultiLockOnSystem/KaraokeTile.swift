@@ -238,9 +238,10 @@ final class KaraokeTile: NSView, NSViewToolTipOwner {
             check = nil
             return
         }
-        guard check == nil else { return }
+        // A checkmark that is there already gets the accent and appearance of now, too.
         let image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(textStyle: .caption2).applying(.init(paletteColors: [NSColor(Surface.videoCanvas), NSColor(Palette.accent)])))
+        if let check { return check.image = image }
         let view = NSImageView()
         view.image = image
         view.setAccessibilityElement(false)

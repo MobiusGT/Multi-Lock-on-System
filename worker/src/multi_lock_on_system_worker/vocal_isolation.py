@@ -48,7 +48,6 @@ from multi_lock_on_system_worker.safety import (
     confined_directory,
     confined_file,
     local_subprocess_environment,
-    output_directory,
     private_copy,
     redact,
     trusted_roots,
@@ -430,6 +429,14 @@ def _run_neural_separator_cli(
         return _stream_wav(selected, output_wav, [work_path], TARGET_SAMPLE_RATE, spectral=False)
 
 
+def _stem_folder(folder: str | Path | None, internal_roots: Sequence[Path] | None) -> Path:
+    """Where the stems go. `internal_roots` come from the calling worker code, never from a request."""
+    try:
+        return confined_directory(str(folder) if folder else None, trusted_roots(*(internal_roots or ())), "vocal_isolated")
+    except ValueError as exc:
+        raise VocalIsolationError(f"Vocal output folder rejected: {exc}") from exc
+
+
 def isolate_vocals(
     input_wav_path: Path,
     output_dir: Path,
@@ -453,7 +460,7 @@ def isolate_vocals(
             output_wav_path=validated_in,
         )
 
-    confined_out_dir = output_directory(str(output_dir), "vocal_isolated")
+    confined_out_dir = _stem_folder(output_dir, allowed_roots)
     stem = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in validated_in.stem)[:48] or "audio"
 
     warning = None
@@ -822,7 +829,7 @@ def prepare_karaoke_dry_stem(
     - Enforces `release_accelerator_memory()` between Phase A (vocal separation) and Phase B (de-reverb).
     """
     validated_in = validate_wav_input_path(audio_path, allowed_roots=allowed_roots)
-    cache_dir = output_directory(str(vocal_cache_dir) if vocal_cache_dir else None, "vocal_isolated")
+    cache_dir = _stem_folder(vocal_cache_dir, allowed_roots)
 
     dereverb_clean = str(dereverb_model or "").strip() or None
     sep_name = dry_stem_filename(vocal_isolation_model)

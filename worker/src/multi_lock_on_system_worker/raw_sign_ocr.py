@@ -24,7 +24,14 @@ from multi_lock_on_system_worker.memory import MemoryReleaseReport, release_acce
 from multi_lock_on_system_worker.mlx_vlm_session import MLXVLMNotInstalledError, MLXVLMSession, is_paddleocr_vl
 from .rate_limit import execute_with_rate_limit_guard
 from multi_lock_on_system_worker.provider_http import client_args, gemini_client, post, provider_session, safe_close
-from multi_lock_on_system_worker.safety import confined_bytes, bounded_json, output_directory, prompt_field, strip_json_fences
+from multi_lock_on_system_worker.safety import (
+    bounded_json,
+    confined_bytes,
+    confined_directory,
+    prompt_field,
+    strip_json_fences,
+    trusted_roots,
+)
 from multi_lock_on_system_worker.stage2_ocr import normalize_gemini_thinking_level
 from multi_lock_on_system_worker.telemetry import (
     TokenUsageAccumulator,
@@ -849,7 +856,7 @@ def run_raw_sign_ocr(
     batch_size = max(1, min(16, int(payload.get("batchSize") or DEFAULT_BATCH_SIZE)))
 
     try:
-        output_dir = output_directory(payload.get("outputDir"), "raw-sign-ocr")
+        output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "raw-sign-ocr")
     except ValueError as exc:
         raise RawSignOCRError(str(exc), code="unsafe_crop_path") from exc
 

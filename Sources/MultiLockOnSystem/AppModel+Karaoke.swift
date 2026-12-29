@@ -276,7 +276,17 @@ extension AppModel {
         defer { isKaraokePersistenceSuspended = false }
         karaokeCues.trackList = KaraokeTrackList(state)
         subReviewTools.songs.install(state.importedBlocks ?? [], for: karaokeSongEpisode)
-        loadKaraokeTrack(state)
+        var loaded = state
+        // 22b: the songs decide, also when the copy at the top or the ID of the active one in a file does not fit them.
+        if state.tracks?.isEmpty == false {
+            let track = karaokeCues.trackList.active
+            loaded = ZGMFXKaraokeState(
+                rawLyrics: track.rawLyrics, rawTranslation: track.rawTranslation, requestedCutMode: track.requestedCutMode,
+                songStartMs: track.songStartMs, songEndMs: track.songEndMs, renderConfig: track.renderConfig,
+                document: track.document, importedBlocks: state.importedBlocks, beatGrid: track.beatGrid, cueLinks: track.cueLinks
+            )
+        }
+        loadKaraokeTrack(loaded)
         synchronizeKaraokeCues()
         invalidateExportContext()
         refreshKaraokeRender()
@@ -845,9 +855,17 @@ extension AppModel {
         let cleaned = romaji.trimmingCharacters(in: .whitespacesAndNewlines)
         mutateKaraokeLine(index, actionName: "Edit Karaoke Romaji", undoManager: undoManager) { line in
             guard line.syllables.indices.contains(syllable) else { return }
+            let isRomajiOnly = Self.isRomajiOnly(line)
             line.syllables[syllable].romaji = cleaned
             line.romaji = Self.joinedKaraokeRomaji(line.syllables)
+            if isRomajiOnly { line.japanese = line.romaji }
         }
+    }
+
+    /// The Japanese of such a line is its Romaji once more, and `KaraokeEngine.japaneseBlocks` hides it by the same rule.
+    private static func isRomajiOnly(_ line: KaraokeLine) -> Bool {
+        func letters(_ text: String) -> String { text.filter { !$0.isWhitespace }.lowercased() }
+        return !line.japanese.isEmpty && !line.japanese.contains(/[\p{Hiragana}\p{Katakana}\p{Han}]/) && letters(line.japanese) == letters(line.romaji)
     }
 
     /// Moves centiseconds between a syllable and its next timed neighbor (or previous, at the end)

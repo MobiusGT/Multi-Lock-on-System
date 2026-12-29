@@ -449,6 +449,8 @@ public struct SubtitleImportSummary: Equatable, Sendable {
     public var modifiedAnimatedKaraokeCount: Int = 0
     public var unmatchedMetadataCount: Int = 0
     public var companionVideoName: String? = nil
+    /// 22b (S-194): what the reader should know about how the file was read, in whole sentences.
+    public var warnings: [String] = []
 
     public var totalMetadataRestoredCount: Int {
         exactMetadataRestoredCount + fuzzyMetadataRestoredCount
@@ -536,6 +538,7 @@ public struct SubtitleImportSummary: Equatable, Sendable {
         if let video = companionVideoName {
             sentences.append("Bound video “\(video)”.")
         }
+        sentences += warnings
         return sentences.joined(separator: " ")
     }
 
@@ -558,7 +561,8 @@ public struct SubtitleImportSummary: Equatable, Sendable {
         restoredAnimatedKaraokeCount: Int = 0,
         modifiedAnimatedKaraokeCount: Int = 0,
         unmatchedMetadataCount: Int = 0,
-        companionVideoName: String? = nil
+        companionVideoName: String? = nil,
+        warnings: [String] = []
     ) {
         self.sourceFileName = sourceFileName
         self.format = format
@@ -579,6 +583,7 @@ public struct SubtitleImportSummary: Equatable, Sendable {
         self.modifiedAnimatedKaraokeCount = modifiedAnimatedKaraokeCount
         self.unmatchedMetadataCount = unmatchedMetadataCount
         self.companionVideoName = companionVideoName
+        self.warnings = warnings
     }
 }
 
@@ -654,8 +659,10 @@ public enum SubtitleImportEngine: Sendable {
         }
         try Task.checkCancellation()
         guard !data.isEmpty else { throw SubtitleImportError.emptyFile }
-        let content = try decodeText(data, fileName: fileName)
-        return try parse(content: content, fileName: fileName, formatHint: format, limits: limits)
+        let (content, warning) = try decodeText(data, fileName: fileName, format: format)
+        var result = try parse(content: content, fileName: fileName, formatHint: format, limits: limits)
+        if let warning { result.summary.warnings.append(warning) }
+        return result
     }
 
     public static func parse(
@@ -704,11 +711,18 @@ public enum SubtitleImportEngine: Sendable {
         }
     }
 
-    private static func decodeText(_ data: Data, fileName: String) throws -> String {
+    private static func decodeText(_ data: Data, fileName: String, format: SubtitleImportFormat) throws -> (text: String, warning: String?) {
+        // WebVTT is always UTF-8. Any other reading would only guess at the letters.
+        if format == .vtt {
+            guard let utf8 = String(data: data, encoding: .utf8) else {
+                throw SubtitleImportError.malformedFile("WebVTT files must be valid UTF-8, and “\(fileName)” is not.")
+            }
+            return (utf8, nil)
+        }
         // Detect UTF-16 BOM explicitly before checking NUL bytes.
         if data.count >= 2, (data[0] == 0xFF && data[1] == 0xFE) || (data[0] == 0xFE && data[1] == 0xFF) {
             if let utf16 = String(data: data, encoding: .utf16) {
-                return utf16
+                return (utf16, nil)
             }
             throw SubtitleImportError.malformedFile("Unable to decode UTF-16 text in “\(fileName)”.")
         }
@@ -716,10 +730,10 @@ public enum SubtitleImportEngine: Sendable {
             throw SubtitleImportError.malformedFile("“\(fileName)” contains binary NUL bytes and is not a text subtitle file.")
         }
         if let utf8 = String(data: data, encoding: .utf8) {
-            return utf8
+            return (utf8, nil)
         }
         if let latin1 = String(data: data, encoding: .isoLatin1) {
-            return latin1
+            return (latin1, "Decoded as Latin-1 because the file was not valid UTF-8.")
         }
         throw SubtitleImportError.malformedFile("Unsupported text encoding in “\(fileName)”.")
     }
@@ -1786,12 +1800,15 @@ public enum SubtitleImportEngine: Sendable {
                 guard cues.count < limits.maxEventCount else {
                     throw SubtitleImportError.tooManyEvents(count: cues.count + 1, limit: limits.maxEventCount)
                 }
+                guard cleaned.text.utf8.count <= limits.maxCueTextBytes else {
+                    throw SubtitleImportError.lineTooLong(lineNumber: timeIdx + 2, bytes: cleaned.text.utf8.count, limit: limits.maxCueTextBytes)
+                }
                 cues.append(ImportedSubtitleCue(
                     index: cues.count + 1,
                     startMs: startMs,
                     endMs: endMs,
                     zone: cleaned.isTop ? .top : .bottom,
-                    text: boundUTF8(cleaned.text, limit: limits.maxCueTextBytes),
+                    text: cleaned.text,
                     isItalic: cleaned.isItalic,
                     speakerLabel: cleaned.speaker
                 ))
@@ -1878,12 +1895,15 @@ public enum SubtitleImportEngine: Sendable {
                 guard cues.count < limits.maxEventCount else {
                     throw SubtitleImportError.tooManyEvents(count: cues.count + 1, limit: limits.maxEventCount)
                 }
+                guard cleaned.text.utf8.count <= limits.maxCueTextBytes else {
+                    throw SubtitleImportError.lineTooLong(lineNumber: timeIdx + 2, bytes: cleaned.text.utf8.count, limit: limits.maxCueTextBytes)
+                }
                 cues.append(ImportedSubtitleCue(
                     index: cues.count + 1,
                     startMs: startMs,
                     endMs: endMs,
                     zone: (isTopSetting || cleaned.isTop) ? .top : .bottom,
-                    text: boundUTF8(cleaned.text, limit: limits.maxCueTextBytes),
+                    text: cleaned.text,
                     isItalic: cleaned.isItalic,
                     speakerLabel: cleaned.speaker
                 ))

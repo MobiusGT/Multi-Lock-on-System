@@ -115,6 +115,10 @@ final class KaraokeTileGridView: NSView {
     private var titles: [Int: NSTextField] = [:]
     private weak var clip: NSClipView?
     private weak var hovered: KaraokeTile?
+    /// Where the pointer is in the window. Nil while it is somewhere else.
+    private var pointer: CGPoint?
+    /// Tests run in an app that is never in front.
+    var isAppActive: @MainActor () -> Bool = { NSApp.isActive }
     private var settling: Task<Void, Never>?
 
     init(gallery: KaraokeGallery, pins: KaraokePins?) {
@@ -150,11 +154,19 @@ final class KaraokeTileGridView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let clip { NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip) }
+        let center = NotificationCenter.default
+        if let clip { center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip) }
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        center.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        point(at: nil)
+        if let window {
+            center.addObserver(self, selector: #selector(lostFocus), name: NSWindow.didResignKeyNotification, object: window)
+            center.addObserver(self, selector: #selector(lostFocus), name: NSApplication.didResignActiveNotification, object: nil)
+        }
         clip = window == nil ? nil : enclosingScrollView?.contentView
         if let clip {
             clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+            center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
         } else {
             settling?.cancel()
             for tile in tiles.values { tile.rest() }
@@ -184,7 +196,11 @@ final class KaraokeTileGridView: NSView {
             (rows, shown, isStale) = (rows(for: width), nil, true)
         }
         fill()
+        // Nothing is left of the search.
+        if rows.isEmpty { point(at: nil) }
     }
+
+    @objc private func lostFocus() { point(at: nil) }
 
     @objc private func scrolled() {
         fill()
@@ -238,6 +254,8 @@ final class KaraokeTileGridView: NSView {
                 tile.needsLayout = true
             }
         }
+        // The tiles got other items or places below a pointer that rests.
+        if refreshes { point(at: pointer) }
     }
 
     private func makeTile() -> KaraokeTile {
@@ -262,10 +280,11 @@ final class KaraokeTileGridView: NSView {
     override func mouseExited(with event: NSEvent) { point(at: nil) }
 
     private func point(at location: CGPoint?) {
+        pointer = location
         let place = location.map { convert($0, from: nil) }
-        let next = place.flatMap { place in visibleRect.contains(place) && NSApp.isActive ? tiles.values.first { $0.frame.contains(place) } : nil }
-        guard next !== hovered else { return }
-        hovered?.isHovered = false
+        let next = place.flatMap { place in visibleRect.contains(place) && isAppActive() ? tiles.values.first { $0.frame.contains(place) } : nil }
+        if next !== hovered { hovered?.isHovered = false }
+        // Also for the same tile, because one that shows another item starts without a pointer.
         next?.isHovered = true
         hovered = next
     }

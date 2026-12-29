@@ -16,10 +16,11 @@ from .safety import (
     bounded_json,
     strip_json_fences,
     atomic_write_json,
-    output_directory,
+    confined_directory,
     fingerprint_for,
     format_moss_speaker_tag,
     normalize_speaker_label,
+    trusted_roots,
 )
 from .provider_http import gemini_client, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key
@@ -203,7 +204,7 @@ def _call_gemini_qa(
     return resp.text or ""
 
 
-@checkpointed("stage35_qa")
+@checkpointed("stage35_qa", error=Stage35ProviderError)
 def run_stage35_qa(
     payload: dict[str, Any],
     *,
@@ -230,7 +231,7 @@ def run_stage35_qa(
     glossary = list(payload.get("glossary") or [])
     character_sheet_context = str(payload.get("characterSheetContext") or "").strip()
     cues = list(payload.get("cues") or [])
-    output_dir = output_directory(payload.get("outputDir"), "stage35")
+    output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "stage35")
     checkpoint_fp = fingerprint_for(payload)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()

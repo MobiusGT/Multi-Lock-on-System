@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from .diagnostics import capture, request_context
 from .gemini import canonical_model
-from .safety import atomic_write_json, confined_file, directory_fd, fingerprint_for, output_directory, read_json
+from .safety import atomic_write_json, confined_directory, confined_file, directory_fd, fingerprint_for, read_json, trusted_roots
 
 active_run = ContextVar("active_run", default=None)
 
@@ -189,17 +189,26 @@ def _identify_inputs(stage, payload, snapshots):
         payload["_snapshotHashes"] = {k: hashlib.sha256(v).hexdigest() for k, v in snapshots.items()}
 
 
-def checkpointed(stage, version=1):
+def checkpointed(stage, version=1, error=ValueError):
     """Track a stage through final output publication, including post-batch processing.
-    A new `version` drops the checkpoints that an older format left behind."""
+    A new `version` drops the checkpoints that an older format left behind.
+    A folder outside the trusted ones is refused with `error` before anything is made. `internal_roots` of the call are folders
+    of the worker itself."""
     def decorate(func):
         @wraps(func)
         def run(payload, **kwargs):
             directory = payload.get("outputDir") or payload.get("checkpointDir")
+            internal = kwargs.get("internal_roots", ())
             if not directory and stage == "translate_subtitles":
                 with TemporaryDirectory(prefix="mlos-translation-") as scratch:
-                    return run({**payload, "outputDir": scratch}, **kwargs)
-            output = output_directory(directory, stage)
+                    return tracked(payload, scratch, (*internal, Path(scratch)), kwargs)
+            return tracked(payload, directory, internal, kwargs)
+
+        def tracked(payload, directory, internal, kwargs):
+            try:
+                output = confined_directory(directory, trusted_roots(*internal), stage)
+            except ValueError as exc:
+                raise error(f"Output folder rejected: {exc}") from exc
             root = output
             for parent in (output, output.parent, output.parent.parent):
                 if parent.parent.name == "jobs" and parent.name == str(payload.get("jobID")):

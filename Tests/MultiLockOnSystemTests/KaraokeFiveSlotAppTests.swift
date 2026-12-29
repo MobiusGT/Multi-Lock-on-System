@@ -131,7 +131,23 @@ struct KaraokeFiveSlotAppTests {
         #expect(page.describes("Backdrop Shape"))
         model.karaokeAnimationChoice.animation.backdrop?.variant = .equalizerBars
         try await page.wait("No shape to choose") { !page.describes("Backdrop Shape") }
-        let choice = model.karaokeAnimationChoice
+        // 22b (S-194): what the page shows, not only what the model says.
+        func value(_ tab: String) -> String? { page.buttons(tab).lazy.compactMap { $0.ask("accessibilityValue") as? String }.first }
+        let choice = model.karaokeAnimationChoice, count = KaraokeEffectBrowser.activeComponents(in: choice).count
+        #expect(count >= 4)
+        try await page.wait("The number of active effects on the tab") { value("Current Settings") == "\(count) active" }
+        #expect(value("Outline & Beat") == "Active" && value("Backdrop") == "Active")
+        #expect(value("Particles") != "Active" && value("Line Scene") != "Active")
+        #expect(page.describes("Backdrop Size") && page.describes("Pop-Off & Fall Speed") && !page.describes("Multi-Color Gradient"))
+        func isChosen(_ option: String) -> Bool { page.buttons(option).contains { ($0 as AnyObject).isAccessibilitySelected?() == true } }
+        try await page.press("Backdrop") { page.describes("Active selection on Backdrop") && !page.buttons("Equalizer").isEmpty }
+        #expect(isChosen("Equalizer") && !isChosen("Pop & Hold") && !isChosen("Off"))
+        try await page.press("Outline & Beat") { page.describes("Active selection on Outline & Beat") && !page.buttons("Tilt Pop").isEmpty }
+        #expect(isChosen("Tilt Pop") && !isChosen("Squash Pop"))
+        try await page.press("Fine-Tune in Current Settings") { page.describes("Backdrop Size") }
+        // Taking the backdrop away takes its mark and its controls away.
+        model.karaokeAnimationChoice.animation.backdrop = nil
+        try await page.wait("No backdrop any more") { value("Backdrop") != "Active" && value("Current Settings") == "\(count - 1) active" && !page.describes("Backdrop Size") }
         #expect(KaraokeEffectBrowser.hasActiveSelection(on: .backdrop, in: choice))
         #expect(KaraokeEffectBrowser.hasActiveSelection(on: .beatAndOutline, in: choice))
         #expect(KaraokeAnimationEffects.Slot.backdrop.used(in: choice.animation) == ["Equalizer"])

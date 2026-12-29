@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .ass_hygiene import MasteringError, confined_input_path
-from .safety import output_directory
+from .safety import confined_directory, trusted_roots
 
 # Unicode 16 DerivedCoreProperties Default_Ignorable_Code_Point ranges (never rendered, never "missing").
 _DEFAULT_IGNORABLE = (
@@ -155,8 +155,12 @@ def collect_fonts(
     collection = fc.FontCollection(use_system_font=not exclude_system_fonts, use_generated_fonts=False,
                                    additional_fonts=additional)
     strategy = fc.FontSelectionStrategyLibass()
-    target_dir = output_directory(output_dir, "fonts") if output_dir else None
-    synth_dir = output_directory(None, "varfonts")
+    try:
+        roots = trusted_roots()
+        target_dir = confined_directory(output_dir, roots, "fonts") if output_dir else None
+        synth_dir = confined_directory(None, roots, "varfonts")
+    except ValueError as exc:
+        raise FontMasteringError("unsafe_path", f"Output folder rejected: {exc}") from exc
     keep_synth = False
     fonts: list[dict[str, Any]] = []
     styles: list[dict[str, Any]] = []

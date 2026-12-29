@@ -793,12 +793,7 @@ enum SelfTest {
                                         "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
                                     ]
                                 )
-                                // The same folders as `makeLaunchConfiguration`, because Stage 1.5 reads its sound only from those.
-                                do {
-                                    try s2Launch.trust([model.workerSync.cacheRoot(), FileManager.default.temporaryDirectory].compactMap(\.self))
-                                } catch {
-                                    check("The worker trusts the folders of the app", false, error.localizedDescription)
-                                }
+                                trustAppFolders(&s2Launch, model: model)
                                 var mockItems: [[String: Any]] = []
                                 for idx in detected.indices {
                                     let label = String(format: "#%03d", idx + 1)
@@ -1591,7 +1586,7 @@ enum SelfTest {
     ) async {
         let repoWorkerVenvPython = SelfTest.python
         model.workerSync.syncSourcesOnLaunch()
-        let s28Launch = WorkerLaunchConfiguration(
+        var s28Launch = WorkerLaunchConfiguration(
             executablePath: repoWorkerVenvPython,
             arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
             workingDirectory: model.workerSync.runtimeDirectory,
@@ -1599,6 +1594,8 @@ enum SelfTest {
                 "PYTHONPATH": model.workerSync.runtimeDirectory.appending(path: "src").path,
             ]
         )
+
+        trustAppFolders(&s28Launch, model: model)
 
         let dvdTmpDir = batchTmpDir.appending(path: "dvd_fixtures", directoryHint: .isDirectory)
         let videoTSDir = dvdTmpDir.appending(path: "VIDEO_TS", directoryHint: .isDirectory)
@@ -1974,12 +1971,13 @@ enum SelfTest {
                 model.container.mainContext.insert(pgsJob)
                 try? model.container.mainContext.save()
 
-                let workerLaunch = WorkerLaunchConfiguration(
+                var workerLaunch = WorkerLaunchConfiguration(
                     executablePath: repoVenvPython.path,
                     arguments: ["-m", "multi_lock_on_system_worker.main", "--stdio"],
                     workingDirectory: model.workerSync.runtimeDirectory,
                     environmentOverrides: ["PYTHONPATH": runtimeWorkerSrc.path]
                 )
+                trustAppFolders(&workerLaunch, model: model)
                 let allReq = Stage1BitmapRunRequest(
                     jobUID: pgsJob.uid,
                     sourceKind: .pgsSup,
@@ -2327,7 +2325,7 @@ enum SelfTest {
         // S-034: JP CC direct Stage 2.5 enrichment (skipping Whisper!) + live polish_line CJK guard
         let uvPath = model.dependencies.probes[.uv]?.executablePath
         let repoWorkerVenvPython = SelfTest.python
-        let workerLaunch: WorkerLaunchConfiguration? = model.workerSync.makeLaunchConfiguration(uvPath: uvPath)
+        var workerLaunch: WorkerLaunchConfiguration? = model.workerSync.makeLaunchConfiguration(uvPath: uvPath)
             ?? (FileManager.default.isExecutableFile(atPath: repoWorkerVenvPython)
                 ? WorkerLaunchConfiguration(
                     executablePath: repoWorkerVenvPython,
@@ -2338,6 +2336,10 @@ enum SelfTest {
                     ]
                 )
                 : nil)
+        if var launch = workerLaunch {
+            trustAppFolders(&launch, model: model)
+            workerLaunch = launch
+        }
         if let workerLaunch {
             // Stage 2.5 numbers the lines of a batch from 1, and every answer has the number of its line.
             model.loadOriginalCCReference(from: jpCCSRT, label: "JP CC")
@@ -2566,6 +2568,15 @@ enum SelfTest {
         model.deletePreset(uid: seasonPreset.uid)
         model.seasonConsistencyAnchorPresetUID = nil
         model.seasonConsistencyReport = nil
+    }
+
+    /// The same folders as `makeLaunchConfiguration`, because the worker reads sound and writes only in those.
+    private static func trustAppFolders(_ launch: inout WorkerLaunchConfiguration, model: AppModel) {
+        do {
+            try launch.trust([model.workerSync.cacheRoot(), FileManager.default.temporaryDirectory].compactMap(\.self))
+        } catch {
+            check("The worker trusts the folders of the app", false, error.localizedDescription)
+        }
     }
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String = "") {

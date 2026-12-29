@@ -14,7 +14,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image
 
-from .safety import output_directory
+from .safety import confined_directory, trusted_roots
 from multi_lock_on_system_worker.stage15_stt import canonical_iso639_2
 
 # High-contrast fallback 16-color RGB palette when a lone .vob has no companion .ifo or .idx omits palette.
@@ -1145,7 +1145,10 @@ def decode_bitmap_subtitles(
     stream_id = int(payload.get("subtitleStreamID") if payload.get("subtitleStreamID") is not None else 0x20)
     title_number = int(payload.get("titleNumber") or 1)
     forced_only = bool(payload.get("forcedOnly") or False)
-    output_dir = output_directory(payload.get("outputDir"), "bitmap")
+    try:
+        output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "bitmap")
+    except ValueError as exc:
+        raise DVDBitmapError(f"Output folder rejected: {exc}") from exc
 
     if not source_path.exists():
         raise DVDBitmapError(f"Bitmap subtitle source not found: {source_path}")

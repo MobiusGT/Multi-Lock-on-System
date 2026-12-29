@@ -2400,6 +2400,19 @@ I can try presets, colors and lines on the Karaoke page, or play the song, and *
 
 Status: done
 
+### S-194 Nothing is lost or guessed at without a word (`22b`)
+
+I can bring in files, archive a project and work on karaoke, and the app says when it had to guess, cuts no line short and writes only where it may.
+
+- A `.vtt` file has to be valid UTF-8, or it is refused. An `.srt`, `.ass` or `.ssa` file that is not comes in as Latin-1, and the summary of the import says so. An `.srt` or `.vtt` cue with more text than allowed is refused with its line number, not cut.
+- A line that is still a draft of Stage 1 is one again when its project comes back from an archive. Older archives open as before.
+- On the Karaoke page the checkmark of a chosen tile has the current accent. No tile stays highlighted when a search changes the tiles below the pointer, or when the window or the app is no longer in front.
+- A new Romaji syllable in a line with Romaji only changes the whole line, so no second lane comes back. A saved project always opens the song that is chosen in it.
+- **Design Preview** draws another design at once and does not wait for the pause before the sharp film.
+- Every command of the worker that writes files checks its folder first: only the folders of the app and temporary ones, and never through a symbolic link. A private copy that fails leaves no part of a file behind.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

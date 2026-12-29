@@ -510,7 +510,7 @@ def _load_script(entry: dict[str, Any]) -> tuple[AssScript, Path | None]:
 
 def run_hygiene_ass(payload: dict[str, Any]) -> dict[str, Any]:
     """`hygiene_ass`: optional merge, shift, streaming cleanup and sign detection on one primary script."""
-    from .safety import output_directory
+    from .safety import confined_directory, trusted_roots
 
     script, primary_path = _load_script({"path": payload.get("scriptPath"), "text": payload.get("scriptText")})
     input_paths = {p.resolve() for p in [primary_path] if p}
@@ -552,7 +552,10 @@ def run_hygiene_ass(payload: dict[str, Any]) -> dict[str, Any]:
         name = Path(str(output_name)).name
         if name != str(output_name) or Path(name).suffix.lower() != ".ass":
             raise AssHygieneError("unsafe_path", "outputFileName must be a bare .ass file name.")
-        target = output_directory(payload.get("outputDir"), "hygiene") / name
+        try:
+            target = confined_directory(payload.get("outputDir"), trusted_roots(), "hygiene") / name
+        except ValueError as exc:
+            raise AssHygieneError("unsafe_path", f"Output folder rejected: {exc}") from exc
         if target.is_symlink() or target.resolve() in input_paths:
             raise AssHygieneError("unsafe_path", "Refusing to overwrite a source script.")
         tmp = None

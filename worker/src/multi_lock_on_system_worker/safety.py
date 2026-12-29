@@ -152,9 +152,20 @@ def confined_path(path: Path, roots) -> Path:
     return path
 
 
+# New private folders of this process. A stage hands its own on to the next step, also when the app does not list the temporary folder.
+_private_folders: set[Path] = set()
+
+
 def confined_directory(value: Any, roots, label: str) -> Path:
     """An output folder that a request chose, or a new private one."""
-    return output_directory(confined_path(Path(value), roots) if value else None, label)
+    if not value:
+        folder = output_directory(None, label)
+        _private_folders.add(folder)
+        return folder
+    path = _absolute(Path(value))
+    if not any(path.is_relative_to(folder) for folder in _private_folders):
+        path = confined_path(path, roots)
+    return output_directory(path, label)
 
 
 @contextmanager
@@ -181,18 +192,24 @@ def confined_bytes(path: Path, roots, limit: int) -> bytes:
 
 def private_copy(source: Path, roots, folder: Path, limit: int = MAX_AUDIO_BYTES) -> Path:
     """Copies the file behind one open descriptor into a folder of this run, so that every later step reads the same bytes even
-    if somebody replaces the source or a folder above it."""
+    if somebody replaces the source or a folder above it. A copy that fails leaves nothing behind."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     stem = "".join(c if c.isalnum() or c in "-_" else "_" for c in source.stem)[:64] or "audio"
     target = folder / f"{stem}.wav"
     size = 0
     with confined_file(source, roots, limit) as file:
-        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as copy:
-            while block := file.read(4 * 1024**2):
-                size += len(block)
-                if size > limit:
-                    raise OverflowError("File grew beyond its size limit.")
-                copy.write(block)
+        # A file that was there before is not ours, so this fails before anything is deleted.
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as copy:
+                while block := file.read(4 * 1024**2):
+                    size += len(block)
+                    if size > limit:
+                        raise OverflowError("File grew beyond its size limit.")
+                    copy.write(block)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
     return target
 
 

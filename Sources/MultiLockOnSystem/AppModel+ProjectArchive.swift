@@ -589,7 +589,8 @@ extension ArchivedSubtitleCue {
             karaokeRaw: cue.karaokeRaw,
             sttRawSpeakerTag: cue.sttRawSpeakerTag,
             importedASSState: cue.importedASSState,
-            foreignReferenceText: cue.foreignReferenceText
+            foreignReferenceText: cue.foreignReferenceText,
+            visionDraft: cue.visionDraft
         )
     }
 }
@@ -662,6 +663,7 @@ extension SubtitleCue {
         sttRawSpeakerTag = cue.sttRawSpeakerTag ?? ""
         importedASSState = cue.importedASSState
         foreignReferenceText = cue.foreignReferenceText
+        visionDraft = cue.visionDraft ?? false
     }
 }
 

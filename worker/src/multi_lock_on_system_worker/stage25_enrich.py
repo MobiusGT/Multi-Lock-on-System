@@ -17,11 +17,12 @@ from .safety import (
     MAX_BODY,
     bounded_json,
     atomic_write_json,
-    output_directory,
+    confined_directory,
     fingerprint_for,
     format_moss_speaker_tag,
     normalize_speaker_label,
     prompt_field,
+    trusted_roots,
 )
 from .provider_http import gemini_client, post, provider_session
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
@@ -533,7 +534,7 @@ def _call_deepl_batch(
     return mapped
 
 
-@checkpointed("stage25_enrich", version=CHECKPOINT_VERSION)
+@checkpointed("stage25_enrich", version=CHECKPOINT_VERSION, error=Stage25ProviderError)
 def run_stage25_enrich(
     payload: dict[str, Any],
     *,
@@ -563,7 +564,7 @@ def run_stage25_enrich(
     temperature = float(payload.get("temperature") if payload.get("temperature") is not None else 0.1)
     glossary = list(payload.get("glossary") or [])
     raw_segments = list(payload.get("segments") or [])
-    output_dir = output_directory(payload.get("outputDir"), "stage25")
+    output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "stage25")
     checkpoint_fp = fingerprint_for(payload)
     max_wait_s = float(payload.get("maxRateLimitWaitSeconds") or 120.0)
     daily_action = str(payload.get("dailyQuotaAction") or "pause").lower()

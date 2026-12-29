@@ -13,7 +13,7 @@ from typing import Any, Callable, Protocol, Sequence
 
 from .run_manifest import checkpointed
 from .gemini import canonical_model, output_options
-from .safety import bounded_json, strip_json_fences, output_directory, fingerprint_for
+from .safety import bounded_json, confined_directory, fingerprint_for, strip_json_fences, trusted_roots
 from .provider_http import gemini_client, post, client_args, provider_session, safe_close
 from multi_lock_on_system_worker.credentials import optional_base_url, resolve_api_key, validate_base_url
 from multi_lock_on_system_worker.contact_sheet import (
@@ -838,7 +838,7 @@ def _output_row(artifact, item):
             **{key: item[field] for key, field in _OCR_FIELDS.items()}}
 
 
-@checkpointed("stage2_ocr")
+@checkpointed("stage2_ocr", error=Stage2ProviderError)
 def run_stage2_ocr(
     payload: dict[str, Any],
     *,
@@ -864,7 +864,7 @@ def run_stage2_ocr(
     temperature = float(payload.get("temperature", 0.0))
     base_url = optional_base_url(payload.get("baseURL"))
     source_language = str(payload.get("sourceLanguage", "jpn"))
-    output_dir = output_directory(payload.get("outputDir"), "stage2")
+    output_dir = confined_directory(payload.get("outputDir"), trusted_roots(), "stage2")
     fingerprint = fingerprint_for(payload)
     max_wait_seconds = float(payload.get("maxRateLimitWaitSeconds", 120.0))
     daily_quota_action = str(payload.get("dailyQuotaAction") or "pause_and_resume")

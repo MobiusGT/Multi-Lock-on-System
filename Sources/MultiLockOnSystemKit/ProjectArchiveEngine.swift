@@ -342,6 +342,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var importedASSState: ImportedASSCueState?
     /// 21s (S-183): optional matched foreign reference dialogue line (nil for older archives / unguided cues).
     public var foreignReferenceText: String?
+    /// 22b (S-194): the text comes from Stage 1 and still waits for Stage 2. Nil when it does not.
+    public var visionDraft: Bool?
 
     public var cueLocks: CueLockFlags {
         CueLockFlags(intRawValue: cueLocksRawValue)
@@ -409,7 +411,8 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         karaokeRaw: String = "",
         sttRawSpeakerTag: String = "",
         importedASSState: ImportedASSCueState? = nil,
-        foreignReferenceText: String? = nil
+        foreignReferenceText: String? = nil,
+        visionDraft: Bool = false
     ) {
         self.uid = uid
         self.jobUID = jobUID
@@ -473,6 +476,7 @@ public struct ArchivedSubtitleCue: Codable, Equatable, Identifiable, Sendable {
         self.sttRawSpeakerTag = sttRawSpeakerTag.isEmpty ? nil : sttRawSpeakerTag
         self.importedASSState = importedASSState
         self.foreignReferenceText = foreignReferenceText
+        self.visionDraft = visionDraft ? true : nil
     }
 }
 

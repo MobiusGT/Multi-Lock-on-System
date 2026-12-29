@@ -26,6 +26,8 @@ final class KaraokeDesignLoop {
     @ObservationIgnored private let renderer: Renderer
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var sharpening: Task<KaraokeBackdropFilm?, any Error>?
+    /// 22b: the wait before a sharp film. Another design ends it at once.
+    @ObservationIgnored private var resting: Task<Void, any Error>?
     /// 22a: the scene that comes after `wanted` on the video.
     @ObservationIgnored private var ahead: KaraokeBackdropScene?
     @ObservationIgnored private var warming: (scene: KaraokeBackdropScene, task: Task<KaraokeBackdropFilm?, Never>)?
@@ -57,6 +59,7 @@ final class KaraokeDesignLoop {
             // What comes next belongs to the design of before. The film of this very scene may be under way, though.
             ahead = nil
             if let warming, warming.scene != scene { warming.task.cancel() }
+            resting?.cancel()
         }
         wanted = scene
         sharpening?.cancel()
@@ -140,7 +143,13 @@ final class KaraokeDesignLoop {
         var width = 0
         repeat {
             width = sharpest
-            guard await rest(160) else { return false }
+            let pause = Task { try await Task.sleep(for: .milliseconds(160)) }
+            resting = pause
+            let rested = await withTaskCancellationHandler { await pause.result } onCancel: { pause.cancel() }
+            guard !Task.isCancelled else { return false }
+            resting = nil
+            // Someone who comes back to this design meanwhile waits for it once more.
+            guard case .success = rested else { return true }
         } while wanted == scene && width != sharpest
         guard wanted == scene, shown == scene, !isSharp, let film else { return true }
         let quality = KaraokeBackdropFilm.Quality.sharp(after: film, viewportPixelWidth: isZoomed ? nil : viewportPixelWidth)

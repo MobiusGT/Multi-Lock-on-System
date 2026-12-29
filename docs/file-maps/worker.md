@@ -4,7 +4,7 @@
 
 | Area | Files |
 | --- | --- |
-| Requests and safety | `main.py` ⚠ (`handle_request()`), `protocol.py` (`CueBatchTimer`, monotonic progress), `credentials.py`, `provider_http.py`, `safety.py`, `diagnostics.py` (logging), `rate_limit.py`, `telemetry.py`, `run_manifest.py`, `prompts.py` |
+| Requests and safety | `main.py` ⚠ (`handle_request()`), `protocol.py` (`CueBatchTimer`, monotonic progress), `credentials.py`, `provider_http.py`, `safety.py` (`confined_directory()` and `trusted_roots()` for every output folder, `private_copy()`), `diagnostics.py` (logging), `rate_limit.py`, `telemetry.py`, `run_manifest.py` (`checkpointed()` checks the output folder of a stage), `prompts.py` |
 | Models and memory | `mlx_vlm_session.py`, `mlx_lm_session.py` (chat templates, `reply_text`, `log_invalid_answer`), `memory.py` (`configure_mlx_memory_policy()`, `mlx_to_numpy_float32()`), `model_download.py`, `gemini.py` (cached Gemini clients) |
 | Speech | `stage15_stt.py` ⚠, `stt_reconcile.py`, `speaker_stitcher.py` ⚠, `vocal_isolation.py` ⚠, `bs_roformer.py`, `selective_reextract.py` |
 | Pictures and bitmaps | `stage2_ocr.py` ⚠, `raw_sign_ocr.py` ⚠, `contact_sheet.py`, `dvd_bitmap.py` ⚠, `pgs_bitmap.py` |
@@ -13,4 +13,4 @@
 
 ## Tests: `worker/tests/`
 
-`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_milestone21q_whole_song_mms`, `test_milestone21v_confinement_and_safety` (folders, private copies, AI Draft answers, memory after errors), `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_v130_mlx_audio_pipeline`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.
+`test_x.py` checks file `x.py`. These have another name: `test_asr_guardrails`, `test_gemma4_ocr`, `test_milestone21q_whole_song_mms`, `test_milestone21v_confinement_and_safety` (folders, private copies, AI Draft answers, memory after errors), `test_milestone22b_safety` (the output folder of each command, copies that fail), `test_mlx_memory_policy`, `test_mlx_speech_models`, `test_token_optimizations`, `test_v130_mlx_audio_pipeline`, `test_vocal_isolation_and_reextract`, `test_worker_package`, `test_worker_reliability`.
