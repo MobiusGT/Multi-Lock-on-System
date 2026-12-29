@@ -1723,12 +1723,54 @@ def _align_whole_song_mms(
     loaded: Any,
     reclaim_fn: Callable[[], None],
 ) -> list[dict[str, Any]]:
+    """22e (S-197): Aligns every vocal lane of the song on its own, and gives the lines back in the order of `rows`.
+
+    Lines of one lane never overlap, but two singers may sing at the same time. All lanes share the sound, the aligner and
+    what its encoder made of the whole song. A song with one lane is aligned as before.
+    """
+    lanes: dict[str, list[int]] = {}
+    for place, row in enumerate(rows):
+        lanes.setdefault(str(row.get("lane") or "").strip(), []).append(place)
+    log_probs: dict[str, np.ndarray] = {}
+    if len(lanes) < 2:
+        return _align_song_lane_mms(payload, rows, sound, model_spec, loaded, reclaim_fn, log_probs)
+
+    results: list[dict[str, Any]] = [{} for _ in rows]
+    failures: list[KaraokeError] = []
+    for places in lanes.values():
+        try:
+            found = _align_song_lane_mms(
+                payload, [rows[place] for place in places], sound, model_spec, loaded, reclaim_fn, log_probs
+            )
+        except KaraokeError as exc:
+            # A lane that cannot be aligned, such as one without any words, takes no other singer with it.
+            failures.append(exc)
+            found = [
+                dict(model=model_spec, syllables=[], warnings=sound.warnings[:MAX_WARNINGS], error=str(exc)) for _ in places
+            ]
+        for place, result in zip(places, found):
+            results[place] = result
+    if len(failures) == len(lanes):
+        raise failures[0]
+    return results
+
+
+def _align_song_lane_mms(
+    payload: dict[str, Any],
+    rows: list[dict[str, Any]],
+    sound: _SongSound,
+    model_spec: str,
+    loaded: Any,
+    reclaim_fn: Callable[[], None],
+    song_log_probs: dict[str, np.ndarray],
+) -> list[dict[str, Any]]:
     """21q (S-181): Whole-song MMS CTC forced alignment for unlinked pasted lyrics without real cue times.
 
     Joins all lines' syllables in sequence across `[songStartMs, songEndMs]` (falling back to full clip bounds
     when unset), runs the MMS encoder and one global CTC Viterbi alignment, and derives monotonic,
     non-overlapping per-line `startMs`, `endMs`, and syllable spans. 22d (S-196): each line is then aligned once more on
-    its own sound, inside the bounds that its neighbors leave.
+    its own sound, inside the bounds that its neighbors leave. `song_log_probs` keeps the global pass over each sound for the
+    next lane.
     """
     if isinstance(loaded, tuple) and len(loaded) == 3:
         aligner, vocab, blank_id = loaded
@@ -1768,7 +1810,7 @@ def _align_whole_song_mms(
             "MMS-300M whole-song alignment failed: no alignable Romaji or Japanese kana characters were found."
         )
 
-    def _align_source(source_wav: PreparedPCM) -> tuple[list[dict[str, Any]], list[str], float, bool]:
+    def _align_source(source_wav: PreparedPCM, name: str) -> tuple[list[dict[str, Any]], list[str], float, bool]:
         span_start_ms, span_end_ms = _whole_song_span_ms(payload, source_wav.total_ms)
         mono_16k, slice_start_s = _read_audio_16k_mono_slice(
             source_wav,
@@ -1782,7 +1824,9 @@ def _align_whole_song_mms(
         if span_end_s <= span_start_s:
             raise KaraokeError("Audio slice is empty for the requested whole-song span.")
 
-        log_probs = _run_mms_encoder_log_probs(aligner, mono_16k, reclaim_fn=reclaim_fn)
+        log_probs = song_log_probs.get(name)
+        if log_probs is None:
+            log_probs = song_log_probs[name] = _run_mms_encoder_log_probs(aligner, mono_16k, reclaim_fn=reclaim_fn)
         global_spans, ctc_warnings = ctc_forced_align_syllables(
             log_probs,
             all_syllables,
@@ -1862,15 +1906,15 @@ def _align_whole_song_mms(
     raw_conf: float | None = None
     dry_conf: float | None = None
     if dry is None:
-        chosen_lines, bounds, raw_conf, _ = _align_source(raw)
+        chosen_lines, bounds, raw_conf, _ = _align_source(raw, "raw")
         selected_source = "raw"
     elif not compare_raw_and_dry:
-        chosen_lines, bounds, dry_conf, _ = _align_source(dry)
+        chosen_lines, bounds, dry_conf, _ = _align_source(dry, "dry")
         selected_source = "dry"
     else:
-        raw_lines, raw_bounds, raw_conf, raw_ok = _align_source(raw)
+        raw_lines, raw_bounds, raw_conf, raw_ok = _align_source(raw, "raw")
         reclaim_fn()
-        dry_lines, dry_bounds, dry_conf, dry_ok = _align_source(dry)
+        dry_lines, dry_bounds, dry_conf, dry_ok = _align_source(dry, "dry")
         if raw_ok != dry_ok:
             pick_dry = dry_ok
         elif abs(dry_conf - raw_conf) < COMPARE_TIE_EPSILON:

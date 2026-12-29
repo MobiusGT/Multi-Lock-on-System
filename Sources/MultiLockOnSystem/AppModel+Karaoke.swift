@@ -274,7 +274,11 @@ extension AppModel {
     func applyKaraokeState(_ state: ZGMFXKaraokeState) {
         isKaraokePersistenceSuspended = true
         defer { isKaraokePersistenceSuspended = false }
-        karaokeCues.trackList = KaraokeTrackList(state)
+        // 22e: a page with one song is saved without its ID. While nothing is on the page yet, the ID that it shows stays, or everything
+        // that someone opened there since closes again.
+        if state.tracks?.isEmpty == false || !karaokeCues.trackList.isDefault || !karaokeLyricsText.isEmpty || karaokeDocument != nil {
+            karaokeCues.trackList = KaraokeTrackList(state)
+        }
         subReviewTools.songs.install(state.importedBlocks ?? [], for: karaokeSongEpisode)
         var loaded = state
         // 22b: the songs decide, also when the copy at the top or the ID of the active one in a file does not fit them.
@@ -535,6 +539,10 @@ extension AppModel {
                 }
                 // Re-synthesis rebuilds syllables. Carry readings only across identical lyric units.
                 if let previous {
+                    for old in previous.lines where old.vocalLane != nil {
+                        guard let i = document.lines.firstIndex(where: { $0.sourceIndex == old.sourceIndex && $0.text == old.text }) else { continue }
+                        document.lines[i].vocalLane = old.vocalLane
+                    }
                     for old in previous.lines where old.syllables.contains(where: { $0.sungReading != nil }) {
                         guard let i = document.lines.firstIndex(where: { $0.sourceIndex == old.sourceIndex && $0.text == old.text }),
                               document.lines[i].syllables.elementsEqual(old.syllables, by: { $0.text == $1.text }) else { continue }
@@ -841,6 +849,11 @@ extension AppModel {
         mutateKaraokeLine(index, actionName: "Edit Karaoke Translation", undoManager: undoManager) {
             $0.translation = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    /// 22e (S-197): who sings the line. Lines of two lanes may overlap, and get a row each. Nil puts it back in the single lane.
+    func updateKaraokeLineVocalLane(_ index: Int, lane: String?, undoManager: UndoManager?) {
+        mutateKaraokeLine(index, actionName: "Change Vocal Lane", undoManager: undoManager) { $0.vocalLane = lane }
     }
 
     /// Syllable durations act as weights, so `KaraokeEngine` refits them to the new span.

@@ -19,6 +19,8 @@ nonisolated struct SyllableRequest: Sendable {
     let endMs: Int
     var hasCue = true
     var wordGroups: [[Int]] = []
+    /// 22e (S-197): who sings it, in a song with more than one voice.
+    var lane: String? = nil
 
     static func songLine(
         _ line: KaraokeLine, row: KaraokeCueBlock.Row?, bounds: ClosedRange<Int>? = nil
@@ -30,7 +32,7 @@ nonisolated struct SyllableRequest: Sendable {
             target: .line(line.index), text: line.text, syllables: words,
             startMs: bounds?.lowerBound ?? row?.startMs ?? line.startMs,
             endMs: bounds?.upperBound ?? row?.endMs ?? line.endMs, hasCue: row != nil,
-            wordGroups: KaraokeTimingReviewEngine.wordGroups(for: line)
+            wordGroups: KaraokeTimingReviewEngine.wordGroups(for: line), lane: line.vocalLane
         )
     }
 }
@@ -61,7 +63,8 @@ nonisolated struct SyllableBatch: Sendable {
         for request: SyllableRequest,
         line: WorkerKaraokeAlignmentLine,
         offsetMs: Int = 0,
-        wholeSong: Bool = false
+        wholeSong: Bool = false,
+        detectHeldNotes: Bool = false
     ) {
         guard found[request.target] == nil, rejected[request.target] == nil else { return }
         do {
@@ -75,7 +78,8 @@ nonisolated struct SyllableBatch: Sendable {
             if let reason = KaraokeAlignmentQualityPolicy.rejectionReason(for: result, durations: timing.durations) {
                 throw KaraokeSyllableAlignmentError.weakAlignment(reason)
             }
-            let durations = KaraokeSyllableTiming.holdingLastNote(
+            // 22e: an end that the aligner heard is not filled up to the end of the cue.
+            let durations = detectHeldNotes ? timing.durations : KaraokeSyllableTiming.holdingLastNote(
                 timing.durations, leadCs: timing.leadCs, lastEndSeconds: result.syllables.last?.endSeconds ?? 0,
                 startMs: evalStartMs, endMs: evalEndMs, hasCue: request.hasCue
             )
@@ -861,6 +865,7 @@ extension AppModel {
                 id: id, startMs: max(0, request.startMs - offset), endMs: max(0, request.endMs - offset),
                 text: request.text, syllables: request.syllables
             )
+            line.lane = request.lane
             line.audioPath = song?.sound.url.path
             if pipeline.isolatesVocals { line.vocalCacheDir = song?.vocals.path }
             return line
@@ -872,7 +877,7 @@ extension AppModel {
         )
         pipeline.apply(to: &payload, vocalCacheDirectory: first.vocalCacheDir.map { URL(fileURLWithPath: $0) } ?? vocals)
         let offsetsByID = lineOffsets
-        let byID = Dictionary(uniqueKeysWithValues: lines.map { ($0.id, $0) })
+        let byID = Dictionary(uniqueKeysWithValues: lines.map { ($0.id, $0) }), detectsHeldNotes = payload.detectHeldNotes == true
         if wholeSong {
             payload.wholeSong = true
             (payload.retryWeakLinesOnVocals, payload.retryVocalIsolationModel) = (nil, nil)
@@ -899,7 +904,7 @@ extension AppModel {
                 let request = requests[index]
                 let offset = offsetsByID[id] ?? 0
                 let done = results.batch.withLock { batch in
-                    batch.record(result, for: request, line: line, offsetMs: offset, wholeSong: wholeSong)
+                    batch.record(result, for: request, line: line, offsetMs: offset, wholeSong: wholeSong, detectHeldNotes: detectsHeldNotes)
                     return batch.found.count + batch.rejected.count
                 }
                 let fraction = Double(done) / Double(requests.count)

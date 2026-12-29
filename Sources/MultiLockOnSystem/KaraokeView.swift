@@ -813,6 +813,7 @@ struct KaraokePage: View {
                             onExpandBounds: { model.expandBoundsAndRetryKaraokeLine(line.index, undoManager: undoManager) },
                             onAlignFromHere: { model.autoTimeKaraokeLines(fromLineIndex: line.index, undoManager: undoManager) },
                             onFitToVocals: { model.fitKaraokeLineToVocals(line.index, undoManager: undoManager) },
+                            onCommitLane: { model.updateKaraokeLineVocalLane(line.index, lane: $0, undoManager: undoManager) },
                             onCommitTranslation: { value in
                                 guard model.karaokeCues.trackList.selection == trackID else { return }
                                 model.updateKaraokeLineTranslation(line.index, text: value, undoManager: undoManager)
@@ -1476,6 +1477,7 @@ private struct KaraokeLineRow: View {
     let onExpandBounds: () -> Void
     let onAlignFromHere: () -> Void
     let onFitToVocals: () -> Void
+    let onCommitLane: (String?) -> Void
     let onCommitTranslation: (String) -> Void
     let onCommitStart: (Int) -> Void
     let onCommitEnd: (Int) -> Void
@@ -1573,14 +1575,19 @@ private struct KaraokeLineRow: View {
             if let flag = reviewFlag {
                 if flag.isOverlapping {
                     StatusBadge(title: "Overlap", symbol: "rectangle.on.rectangle.angled", tone: .warning)
-                        .help("Overlaps another line in this song")
+                        .help("Overlaps another line in this song. When two singers sing at once, give each line its own Lane")
                 }
                 if let diag = flag.diagnostic, diag.isSuspect {
                     StatusBadge(title: "Suspect", symbol: "exclamationmark.circle.fill", tone: .warning)
                         .help(diag.detail)
                 }
             }
+            if let lane = line.vocalLane {
+                StatusBadge(title: lane, symbol: "music.mic", tone: .neutral)
+                    .help("The Lane of this line. It may overlap a line of another singer")
+            }
             Spacer(minLength: Space.sm)
+            laneMenu
             Menu {
                 KaraokeRetryTimingMenuItems(
                     availability: retryAvailability,
@@ -1615,6 +1622,29 @@ private struct KaraokeLineRow: View {
             .disabled(!hasVideo)
             .help(hasVideo ? "Play this line with 1.5 s pre-roll" : "Attach a video to preview karaoke on video")
         }
+    }
+
+    /// 22e (S-197): the lanes of the menu. One from a file that is not among them is added.
+    private static let lanes = ["Vocalist A", "Vocalist B", "Harmony"]
+
+    private var laneMenu: some View {
+        Menu("Lane", systemImage: "person.2") {
+            Picker("Lane", selection: Binding(get: { line.vocalLane }, set: { onCommitLane($0) })) {
+                Text("Single Lane").tag(String?.none)
+                ForEach(Self.lanes + [line.vocalLane].compactMap(\.self).filter { !Self.lanes.contains($0) }, id: \.self) { lane in
+                    Text(lane).tag(Optional(lane))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .labelStyle(.iconOnly)
+        .menuStyle(.borderlessButton)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(isBusy)
+        .help("Lane: who sings this line. Lines of two singers may overlap, are aligned on their own and get a row each on the video (undo with ⌘Z)")
+        .accessibilityValue(line.vocalLane ?? "Single Lane")
     }
 
     private var rubyChips: some View {

@@ -227,8 +227,13 @@ public struct KaraokeTimedSpan<ID: Hashable & Sendable>: Equatable, Sendable {
     public var startMs: Int
     public var endMs: Int
     public var orderIndex: Int
+    /// 22e (S-197): who sings it. Two spans of different lanes may overlap.
+    public var lane: String? = nil {
+        didSet { lane = KaraokeLine.normalizedLane(lane) }
+    }
 
-    public init(id: ID, startMs: Int, endMs: Int, orderIndex: Int = 0) {
+    public init(id: ID, startMs: Int, endMs: Int, orderIndex: Int = 0, lane: String? = nil) {
+        self.lane = KaraokeLine.normalizedLane(lane)
         self.id = id
         self.startMs = startMs
         self.endMs = endMs
@@ -292,10 +297,20 @@ public enum KaraokeTimingReviewEngine: Sendable {
 
     /// Flags every span that strictly overlaps another positive-duration span (`a.startMs < b.endMs && b.startMs < a.endMs`).
     /// Touching edges (`a.endMs == b.startMs`) and zero-width spans (`startMs == endMs`) are never flagged.
+    /// 22e (S-197): Neither are two spans whose lanes are both set and differ, which are a duet. A span without a lane still
+    /// overlaps every other one, because nobody said that it belongs to another singer.
     public static func overlappingIDs<ID: Hashable & Sendable>(in spans: [KaraokeTimedSpan<ID>]) -> Set<ID> {
         let valid = spans
             .filter { $0.endMs > $0.startMs }
             .sorted { ($0.startMs, $0.endMs, $0.orderIndex) < ($1.startMs, $1.endMs, $1.orderIndex) }
+        let lanes = Set(valid.compactMap(\.lane))
+        guard lanes.count > 1 else { return overlappingIDs(sorted: valid) }
+        return lanes.reduce(into: []) { found, lane in
+            found.formUnion(overlappingIDs(sorted: valid.filter { $0.lane == nil || $0.lane == lane }))
+        }
+    }
+
+    private static func overlappingIDs<ID: Hashable & Sendable>(sorted valid: [KaraokeTimedSpan<ID>]) -> Set<ID> {
         var overlapping: Set<ID> = []
         var maxEnd = Int.min
         var maxEndID: ID?

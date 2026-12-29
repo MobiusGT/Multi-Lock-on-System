@@ -76,7 +76,7 @@ final class KaraokeTimingReviewState {
 
     func karaokeFlags(for lines: [KaraokeLine]) -> [KaraokeTimingReviewFlag<Int>] {
         let spans = lines.enumerated().map { offset, line in
-            KaraokeTimedSpan(id: line.index, startMs: line.startMs, endMs: line.endMs, orderIndex: offset)
+            KaraokeTimedSpan(id: line.index, startMs: line.startMs, endMs: line.endMs, orderIndex: offset, lane: line.vocalLane)
         }
         return KaraokeTimingReviewEngine.orderedFlags(
             spans: spans,

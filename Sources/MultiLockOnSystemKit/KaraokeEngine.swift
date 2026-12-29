@@ -130,6 +130,17 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
     /// Keeps a linked line's `startMs` pinned to its cue while syllables begin when vocals enter.
     public var leadCs: Int?
 
+    /// 22e (S-197): who sings the line, for a song where two voices sing at once. Nil in a song with one lane, and then not in the file.
+    public var vocalLane: String? = nil {
+        didSet { vocalLane = Self.normalizedLane(vocalLane) }
+    }
+
+    /// A lane without spaces around it. An empty one is none.
+    static func normalizedLane(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
     /// Silence before the first syllable in centiseconds (0 when absent).
     public var effectiveLeadCs: Int { max(0, leadCs ?? 0) }
 
@@ -147,7 +158,8 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
         rubySpans: [KaraokeRubySpan] = [],
         timingSource: KaraokeTimingSource = .provided,
         anchorScore: Double? = nil,
-        leadCs: Int? = nil
+        leadCs: Int? = nil,
+        vocalLane: String? = nil
     ) {
         self.index = index
         self.sourceIndex = sourceIndex ?? index
@@ -163,6 +175,26 @@ public struct KaraokeLine: Identifiable, Equatable, Codable, Sendable {
         self.timingSource = timingSource
         self.anchorScore = anchorScore
         self.leadCs = leadCs.flatMap { $0 > 0 ? $0 : nil }
+        self.vocalLane = Self.normalizedLane(vocalLane)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        index = try values.decode(Int.self, forKey: .index)
+        sourceIndex = try values.decode(Int.self, forKey: .sourceIndex)
+        stanza = try values.decode(Int.self, forKey: .stanza)
+        startMs = try values.decode(Int.self, forKey: .startMs)
+        endMs = try values.decode(Int.self, forKey: .endMs)
+        text = try values.decode(String.self, forKey: .text)
+        japanese = try values.decode(String.self, forKey: .japanese)
+        romaji = try values.decode(String.self, forKey: .romaji)
+        translation = try values.decode(String.self, forKey: .translation)
+        syllables = try values.decode([KaraokeSyllable].self, forKey: .syllables)
+        rubySpans = try values.decode([KaraokeRubySpan].self, forKey: .rubySpans)
+        timingSource = try values.decode(KaraokeTimingSource.self, forKey: .timingSource)
+        anchorScore = try values.decodeIfPresent(Double.self, forKey: .anchorScore)
+        leadCs = try values.decodeIfPresent(Int.self, forKey: .leadCs)
+        vocalLane = Self.normalizedLane(try values.decodeIfPresent(String.self, forKey: .vocalLane))
     }
 }
 
@@ -407,6 +439,62 @@ public enum KaraokeEngine: Sendable {
         })
     }
 
+    /// 22e (S-197): the row of each line while singers of different vocal lanes sing at once: 0 for the usual one. Every lane of such a
+    /// passage keeps one row, and the lane that comes first in the song is on the usual one. Without two lanes every line is on row 0.
+    static func duetRows(_ lines: [KaraokeLine]) -> [Int] {
+        var rows = Array(repeating: 0, count: lines.count), order: [String: Int] = [:]
+        let times = lines.map { centiseconds($0.startMs)..<max(centiseconds($0.startMs), centiseconds(eventEnd($0))) }
+        let voices = lines.indices.filter { lines[$0].vocalLane != nil }.sorted { (times[$0].lowerBound, $0) < (times[$1].lowerBound, $1) }
+        for number in voices { if let lane = lines[number].vocalLane, order[lane] == nil { order[lane] = order.count } }
+        guard order.count > 1 else { return rows }
+        /// Lines that are on screen without a break between them.
+        var passage: [Int] = [], end = Int.min
+        func settle() {
+            let lanes = Set(passage.compactMap { lines[$0].vocalLane }).sorted { order[$0, default: 0] < order[$1, default: 0] }
+            for number in passage { rows[number] = lanes.firstIndex { $0 == lines[number].vocalLane } ?? 0 }
+        }
+        for number in voices {
+            if times[number].lowerBound >= end {
+                settle()
+                passage = []
+            }
+            passage.append(number)
+            end = max(end, times[number].upperBound)
+        }
+        settle()
+        return rows
+    }
+
+    /// 22e (S-197): the rows of duet lines, and how far each text is from its usual place there. Nothing moves in a song with one lane.
+    private struct DuetStage {
+        let rows: [Int]
+        let romajiStep: Double
+        let japaneseStep: Double
+        /// One translation with the space above it.
+        let translationStep: Int
+        /// What all translations need together, for the whole song.
+        let translationRoom: Int
+
+        init(_ rows: [Int], translationLines: Int, translates: (Int) -> Bool, romajiLines: (Int) -> Int, rubyLane: Bool, metrics m: Metrics) {
+            self.rows = rows
+            let sharing = rows.contains { $0 > 0 }
+            romajiStep = CueKaraokeStyles.laneStep(Double(m.romajiSize * (sharing ? rows.indices.map(romajiLines).max() ?? 1 : 1)))
+            japaneseStep = CueKaraokeStyles.laneStep(Double(m.japaneseSize + (rubyLane ? m.rubySize : 0)))
+            translationStep = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
+            translationRoom = translationStep * (1 + (rows.indices.filter(translates).map { rows[$0] }.max() ?? 0))
+        }
+
+        /// The lower edge of the Japanese text of a line.
+        func bottom(_ number: Int, metrics m: Metrics) -> Int {
+            m.height - m.marginY - translationRoom - rows[number] * Int(japaneseStep)
+        }
+    }
+
+    /// How many lines Romaji of a duet takes in the picture, when it is too long for one.
+    private static func wrappedLines(_ blocks: [Block], available: Double, metrics m: Metrics) -> Int {
+        max(1, Int((advance(blocks) * Double(m.romajiSize) * m.latinRatio / max(1, available)).rounded(.up)))
+    }
+
     public static func render(_ document: KaraokeDocument, config: KaraokeRenderConfig = KaraokeRenderConfig()) -> KaraokeRender {
         let m = Metrics(config)
         let prepared = document.lines.map { line -> (leadCs: Int, durations: [Int], blocks: [Block]) in
@@ -419,9 +507,12 @@ public enum KaraokeEngine: Sendable {
         // Lanes are document-wide so Romaji and translation never jump between lines.
         var frame: VerticalFrame?
         var region = (left: m.marginX, right: m.marginX)
+        // 22e: the two rows of a choreography go first.
+        let rows = config.animation.choreography?.hasLanes == true && !(drawsJapanese && config.layout.isVertical)
+            ? document.lines.map { _ in 0 } : duetRows(document.lines)
         if drawsJapanese, config.layout.isVertical {
             let columns = prepared.map { columnCount($0.blocks, metrics: m) }.max() ?? 1
-            let built = VerticalFrame(layout: config.layout, columns: columns, rubyLane: rubyLane, metrics: m)
+            let built = VerticalFrame(layout: config.layout, columns: columns, rows: 1 + (rows.max() ?? 0), rubyLane: rubyLane, metrics: m)
             region = built.textRegion
             frame = built
         }
@@ -430,13 +521,17 @@ public enum KaraokeEngine: Sendable {
             let text = config.showTranslation ? assText(line.translation) : ""
             return text.isEmpty ? ("", 0, m.translationSize) : fitTranslation(text, available: available, metrics: m)
         }
-        let translationLines = translations.map(\.lines).max() ?? 0
+        let duet = DuetStage(
+            rows, translationLines: translations.map(\.lines).max() ?? 0, translates: { !translations[$0].text.isEmpty },
+            romajiLines: { config.showRomaji && document.lines[$0].vocalLane != nil ? wrappedLines(romajiBlocks(document.lines[$0], durations: prepared[$0].durations), available: available, metrics: m) : 1 },
+            rubyLane: rubyLane, metrics: m
+        )
         // 19i: a column has no second row to go to.
         let choreography = config.animation.choreography, hasLanes = choreography?.hasLanes == true && frame == nil
         // 19n: Romaji pushes Romaji away, and Japanese pushes Japanese, so each has lengths of its own.
         func places(_ length: (Int) -> Double, text: (Int) -> String) -> [KaraokeLinePlace] {
             choreography == nil ? [] : KaraokeLinePlace.places(of: document.lines.enumerated().map { number, line in
-                KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes, length: length(number), text: text(number), choreography: choreography)
+                KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes || rows[number] > 0, length: length(number), text: text(number), choreography: choreography)
             })
         }
         let touches = choreography?.transition.map { $0.handoffMode != .none } == true
@@ -459,21 +554,23 @@ public enum KaraokeEngine: Sendable {
         for (n, line) in document.lines.enumerated() {
             let start = line.startMs
             let end = eventEnd(line)
-            let (leadCs, durations, blocks) = prepared[n]
-            func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil) {
+            let (leadCs, durations, blocks) = prepared[n], row = Double(rows[n])
+            func emit(_ layer: Int, _ style: String, _ text: String, _ margins: (left: Int, right: Int)? = nil, marginV: Int = 0) {
                 if config.hasGlow, style != translationStyle, !style.hasSuffix(glowSuffix) {
-                    emit(0, style + glowSuffix, m.glowTag + text, margins)
+                    emit(0, style + glowSuffix, m.glowTag + text, margins, marginV: marginV)
                 }
                 let event = ASSNonDialogueEvent(
                     layer: layer, startMs: start, endMs: end, style: style,
-                    marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0), rawText: text
+                    marginL: String(margins?.left ?? 0), marginR: String(margins?.right ?? 0), marginV: String(marginV), rawText: text
                 )
                 events.append((events.count, event))
             }
             var parts: [(part: Part, margins: (left: Int, right: Int)?)] = []
             /// 19d-2: a part of the line that stands still, or its events with the effects of the page.
             func emit(_ part: Part, _ margins: (left: Int, right: Int)? = nil) {
-                guard !config.animation.isEmpty else { return emit(part.layer, part.style, part.text(config.tagStyle), margins) }
+                guard !config.animation.isEmpty else {
+                    return emit(part.layer, part.style, part.text(config.tagStyle), margins, marginV: part.laneShift > 0 ? m.marginY + Int(part.laneShift) : 0)
+                }
                 var part = part
                 if config.animation.needsSound { part.sound = document.sound?.from(centiseconds(start) * 10) }
                 if let choreography {
@@ -489,11 +586,10 @@ public enum KaraokeEngine: Sendable {
 
             if drawsJapanese, !blocks.isEmpty {
                 if let frame {
-                    appendVertical(line, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame,
+                    appendVertical(line, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame, row: rows[n],
                                    config: config, metrics: m, emit: { emit($0) })
                 } else {
-                    let lane = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
-                    appendClassic(line, blocks: blocks, durations: durations, leadCs: leadCs, bottom: m.height - m.marginY - lane,
+                    appendClassic(line, blocks: blocks, durations: durations, leadCs: leadCs, bottom: duet.bottom(n, metrics: m),
                                   config: config, metrics: m, emit: { emit($0) })
                 }
             }
@@ -501,7 +597,9 @@ public enum KaraokeEngine: Sendable {
             if config.showRomaji {
                 let romaji = romajiBlocks(line, durations: durations)
                 if romaji.contains(where: { !$0.display.trimmingCharacters(in: .whitespaces).isEmpty }) {
-                    emit(Part(layer: 1, style: romajiStyle, blocks: romaji, delayCs: leadCs, size: m.romajiSize, place: .top), margins)
+                    emit(Part(
+                        layer: 1, style: romajiStyle, blocks: romaji, delayCs: leadCs, size: m.romajiSize, place: .top, laneShift: row * duet.romajiStep, hasLanes: row > 0
+                    ), margins)
                 }
             }
             let translation = translations[n]
@@ -510,7 +608,8 @@ public enum KaraokeEngine: Sendable {
                 let words = translation.text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
                 emit(Part(
                     layer: 0, style: translationStyle, tags: fs, isSung: false,
-                    blocks: words.enumerated().map { Block(cs: 0, body: $1, trail: $0 < words.count - 1 ? " " : "") }, size: translation.size, place: .bottom
+                    blocks: words.enumerated().map { Block(cs: 0, body: $1, trail: $0 < words.count - 1 ? " " : "") }, size: translation.size, place: .bottom,
+                    laneShift: row * Double(duet.translationStep), hasLanes: row > 0
                 ), margins)
             }
             // 19h: together they stay within what one line may draw.
@@ -597,9 +696,10 @@ public enum KaraokeEngine: Sendable {
 
         var frame: VerticalFrame?
         var region = (left: m.marginX, right: m.marginX)
+        let rows = choreography?.hasLanes == true && !(drawsJapanese && staticConfig.layout.isVertical) ? allLines.map { _ in 0 } : duetRows(allLines)
         if drawsJapanese, staticConfig.layout.isVertical {
             let columns = prepared.map { columnCount($0.blocks, metrics: m) }.max() ?? 1
-            let built = VerticalFrame(layout: staticConfig.layout, columns: columns, rubyLane: rubyLane, metrics: m)
+            let built = VerticalFrame(layout: staticConfig.layout, columns: columns, rows: 1 + (rows.max() ?? 0), rubyLane: rubyLane, metrics: m)
             region = built.textRegion
             frame = built
         }
@@ -608,10 +708,14 @@ public enum KaraokeEngine: Sendable {
             let text = staticConfig.showTranslation ? assText(item.translation) : ""
             return text.isEmpty ? ("", 0, m.translationSize) : fitTranslation(text, available: available, metrics: m)
         }
-        let translationLines = translations.map(\.lines).max() ?? 0
+        let duet = DuetStage(
+            rows, translationLines: translations.map(\.lines).max() ?? 0, translates: { !translations[$0].text.isEmpty },
+            romajiLines: { staticConfig.showRomaji && allLines[$0].vocalLane != nil ? wrappedLines(romajiBlocks(allLines[$0], durations: prepared[$0].durations), available: available, metrics: m) : 1 },
+            rubyLane: rubyLane, metrics: m
+        )
 
         let hasLanes = choreography?.hasLanes == true && frame == nil
-        var romajiLaneShift = 0.0
+        var romajiLaneShift = Double(rows[targetIndex]) * duet.romajiStep
         var japaneseLaneShift = 0.0
         if hasLanes, let choreography {
             let places = KaraokeLinePlace.places(of: allLines.map { item in
@@ -646,13 +750,12 @@ public enum KaraokeEngine: Sendable {
 
         if drawsJapanese, !blocks.isEmpty {
             if let frame {
-                appendVertical(target, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame,
+                appendVertical(target, blocks: blocks, durations: durations, leadCs: leadCs, frame: frame, row: rows[targetIndex],
                                config: staticConfig, metrics: m) { part in
                     emit(part.layer, part.style, part.text(.k))
                 }
             } else {
-                let lane = translationLines == 0 ? 0 : translationLines * m.translationSize + m.gap
-                let bottom = m.height - m.marginY - lane - Int(japaneseLaneShift.rounded())
+                let bottom = duet.bottom(targetIndex, metrics: m) - Int(japaneseLaneShift.rounded())
                 appendClassic(target, blocks: blocks, durations: durations, leadCs: leadCs, bottom: bottom,
                               config: staticConfig, metrics: m) { part in
                     emit(part.layer, part.style, part.text(.k))
@@ -845,22 +948,25 @@ extension KaraokeEngine {
         let pitch: Int
         let columnGap: Int
         let blockWidth: Int
+        /// 22e: from the columns of one singer to those of the next one.
+        let rowPitch: Int
         let metrics: Metrics
 
-        init(layout: KaraokeLayoutMode, columns: Int, rubyLane: Bool, metrics m: Metrics) {
+        init(layout: KaraokeLayoutMode, columns: Int, rows: Int = 1, rubyLane: Bool, metrics m: Metrics) {
             self.layout = layout
             metrics = m
             laneWidth = rubyLane ? m.rubySize + m.gap : 0
             columnGap = Int(Double(m.japaneseSize) * 0.35)
             pitch = m.japaneseSize + laneWidth + columnGap
-            blockWidth = max(1, columns) * pitch - columnGap
+            rowPitch = max(1, columns) * pitch
+            blockWidth = max(1, rows) * rowPitch - columnGap
         }
 
         /// Right edge of a line's first column; left placement hugs the safe edge for short lines.
-        func blockRight(columns: Int) -> Int {
+        func blockRight(columns: Int, row: Int = 0) -> Int {
             layout == .verticalRight
-                ? metrics.width - metrics.marginX
-                : metrics.marginX + max(1, columns) * pitch - columnGap
+                ? metrics.width - metrics.marginX - row * rowPitch
+                : metrics.marginX + max(1, columns) * pitch - columnGap + row * rowPitch
         }
 
         /// Horizontal margins that keep Romaji and translation clear of the widest column block.
@@ -1115,6 +1221,7 @@ extension KaraokeEngine {
         durations: [Int],
         leadCs: Int = 0,
         frame: VerticalFrame,
+        row: Int = 0,
         config: KaraokeRenderConfig,
         metrics m: Metrics,
         emit: (Part) -> Void
@@ -1131,7 +1238,7 @@ extension KaraokeEngine {
         let rubyUnit = m.unit(rubySize)
         let top = Double(m.marginY)
         let bottom = Double(m.height - m.marginY)
-        let blockRight = frame.blockRight(columns: columns.count)
+        let blockRight = frame.blockRight(columns: columns.count, row: row)
 
         var delay = leadCs
         for (c, column) in columns.enumerated() {
@@ -1248,7 +1355,7 @@ extension KaraokeEngine {
         case .top:
             ((layout, point), alignment, isFixed) = (row(8, (left + right) / 2, Double(m.marginY) + lane, left...right, wraps: true), "", part.hasLanes)
         case .bottom:
-            ((layout, point), alignment, isFixed) = (row(2, (left + right) / 2, Double(m.height - m.marginY), left...right, wraps: true), "", false)
+            ((layout, point), alignment, isFixed) = (row(2, (left + right) / 2, Double(m.height - m.marginY) - lane, left...right, wraps: true), "", part.hasLanes)
         case .center(let x, let bottom):
             ((layout, point), alignment) = (row(2, Double(x), Double(bottom) - lane, Double(x)...Double(x), wraps: false), "\\an2")
         case .column(let x, let top):

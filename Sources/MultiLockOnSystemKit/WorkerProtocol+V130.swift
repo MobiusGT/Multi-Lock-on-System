@@ -88,6 +88,8 @@ public struct WorkerKaraokeAlignmentLine: Codable, Equatable, Sendable {
     public var audioPath: String?
     public var vocalCacheDir: String?
     public var model: String?
+    /// 22e (S-197): who sings the line. The lanes of a whole song are aligned one by one, so two singers may overlap. Nil is not written.
+    public var lane: String?
 
     public init(id: String, startMs: Int, endMs: Int, text: String, syllables: [String]) {
         self.id = id

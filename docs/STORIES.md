@@ -2436,6 +2436,20 @@ Pasted songs are timed more exactly, and I can let the app follow long last note
 
 Status: done
 
+### S-197 Karaoke lanes for duets and overlapping vocals (`22e`)
+
+When two singers sing at once, I can say who sings which line, so both lines are timed and shown properly.
+
+- The **Lane** menu in the header of a line offers **Single Lane**, **Vocalist A**, **Vocalist B** and **Harmony**. A small pill shows the lane of a line that has one. A change is one `⌘Z` step.
+- A pasted song with two or more lanes is aligned lane by lane on the same sound with the same loaded model, so the words of one singer never push those of the other. The results come back in the order of the song.
+- Lines in two different lanes may overlap without an **Overlap** flag. Two lines in one lane are flagged as before, and so is a line without a lane that overlaps one with a lane.
+- While lines of different lanes overlap, each lane keeps its own row on the video, or its own columns in the vertical layouts. A choreography that already gives lines two rows stays in charge.
+- With **Detect Held Note Endings** on, the app no longer fills the gap after the end that was found.
+- Songs without lanes get the same times, the same files and the same pictures as before.
+- Karaoke that is restored for a file keeps its page as it is, so an open **Vocalists** section no longer closes on its own.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

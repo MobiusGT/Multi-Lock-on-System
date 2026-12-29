@@ -162,9 +162,12 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
             raise ProtocolError("invalid_karaoke_syllables", "Expected an alignKaraokeSyllables payload object.")
         if not isinstance(payload.get("audioPath"), str) or not payload["audioPath"].strip():
             raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables requires non-empty audioPath.")
-        for bool_key in ("splitMorae", "compareRawAndDry", "wholeSong"):
+        for bool_key in ("splitMorae", "compareRawAndDry", "wholeSong", "detectHeldNotes", "retryWeakLinesOnVocals"):
             if payload.get(bool_key) is not None and not isinstance(payload[bool_key], bool):
                 raise ProtocolError("invalid_karaoke_syllables", f"alignKaraokeSyllables.{bool_key} must be a boolean.")
+        retry_model = payload.get("retryVocalIsolationModel")
+        if retry_model is not None and (not isinstance(retry_model, str) or not retry_model.strip()):
+            raise ProtocolError("invalid_karaoke_syllables", "alignKaraokeSyllables.retryVocalIsolationModel must be a non-empty string.")
         whole_song = bool(payload.get("wholeSong", False))
         for ms_key in ("songStartMs", "songEndMs"):
             val = payload.get(ms_key)
@@ -184,8 +187,8 @@ def parse_request_line(raw_line: str) -> dict[str, Any]:
                 if (not isinstance(line, dict) or not isinstance(line.get("id"), str)
                         or not line["id"] or line["id"] in ids):
                     raise ProtocolError("invalid_karaoke_syllables", "Each line needs a unique string ID.")
-                if any(line.get(key) is not None and not isinstance(line[key], str) for key in ("audioPath", "vocalCacheDir", "model")):
-                    raise ProtocolError("invalid_karaoke_syllables", "The audio, cache and model of a line must be strings.")
+                if any(line.get(key) is not None and not isinstance(line[key], str) for key in ("audioPath", "vocalCacheDir", "model", "lane")):
+                    raise ProtocolError("invalid_karaoke_syllables", "The audio, cache, model and lane of a line must be strings.")
                 ids.add(line["id"])
         else:
             start_ms = payload.get("startMs")

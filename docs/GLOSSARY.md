@@ -239,6 +239,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Karaoke Pipeline | The steps in **Engines & Pipeline** that prepare the sound of songs for **Auto-Time Syllables**. Each one can be off | Song Mode, 2nd Pipeline |
 | Detect Held Note Endings | Switch in **Karaoke Pipeline**, off by default. Follows the last note of each line in the sound until it ends, for up to 1.2 seconds and never past the cue or into the next line | Sustain Mode, Tail Detection |
 | Retry Weak Lines on Isolated Vocals | Switch in **Karaoke Pipeline**, off by default. Aligns on the raw mix, then tries only weak lines again on their isolated voice and keeps the better result. Needs a vocal separator other than SubRoformer | Hybrid Mode, Blend |
+| Lane | Who sings a line of karaoke: **Single Lane**, **Vocalist A**, **Vocalist B** or **Harmony**, picked in the header of the line. Lines in two different lanes may overlap: each lane is aligned on its own and gets its own row on the video | Voice Track, Part, Channel |
 | Raw mix / Dry vocals | The sound of a song as it is, and its voice alone without instruments and echo | Original, Stem, Acapella |
 | Remove Karaoke Timing | Show the line without karaoke again. Its text stays | Clear Tags |
 | Snap to Frames | Move the start and the end of a line inward to whole frames, so it never shows on a neighboring one. With several lines selected it is one `⌘Z` step | Quantize, Align |
