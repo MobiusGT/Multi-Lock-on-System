@@ -293,6 +293,8 @@ struct RowHandle: View {
     }
 
     fileprivate func mouseDown(_ event: NSEvent, in view: HandleView, open: (@MainActor () -> Void)?) {
+        // The row can move while the mouse button is down.
+        let place = view.convert(event.locationInWindow, from: nil).x
         let ids = moving()
         reorder.spacing = spacing
         reorder.animation = KitMotion.snappy.animation(reduceMotion: reduceMotion)
@@ -303,8 +305,15 @@ struct RowHandle: View {
         }
         switch outcome {
         case .click:
+            let isPlain = event.modifierFlags.isDisjoint(with: [.shift, .command])
             // The first click has selected the line already.
-            if let open, event.clickCount == 2, event.modifierFlags.isDisjoint(with: [.shift, .command]) { open() } else { select(event.modifierFlags) }
+            if let open, isPlain, event.clickCount == 2 {
+                open()
+            } else if let column = view.textColumn, isPlain, place >= column.inset {
+                column.click(event.locationInWindow)
+            } else {
+                select(event.modifierFlags)
+            }
         case .moved(let destination): reorder.settle(didMove: move(ids, destination))
         case .cancelled: break
         }
@@ -315,8 +324,8 @@ struct RowHandle: View {
         /// What a double-click does. Only a grip over a whole row has it.
         fileprivate var open: (@MainActor () -> Void)?
         fileprivate var hasHand = true
-        /// 19c: text that the row cuts off to a width, from this distance to the left edge of the row on.
-        fileprivate var cutOff: RowGrip.CutOff?
+        /// 19c: the text of the row, which may be cut off.
+        fileprivate var textColumn: RowGrip.TextColumn?
         var rowID: UUID? { handle?.id }
         /// The events of a drag in tests, where AppKit's own event loop cannot run.
         var events: (() -> NSEvent?)?
@@ -334,12 +343,12 @@ struct RowHandle: View {
         override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)
             removeAllToolTips()
-            if let cutOff, bounds.width > cutOff.inset {
-                addToolTip(CGRect(x: cutOff.inset, y: 0, width: bounds.width - cutOff.inset, height: bounds.height), owner: self, userData: nil)
+            if let textColumn, bounds.width > textColumn.inset {
+                addToolTip(CGRect(x: textColumn.inset, y: 0, width: bounds.width - textColumn.inset, height: bounds.height), owner: self, userData: nil)
             }
         }
         func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-            cutOff.flatMap { $0.text(bounds.width - $0.inset) } ?? ""
+            textColumn.flatMap { $0.cutOff(bounds.width - $0.inset) } ?? ""
         }
         /// The menu belongs to the row below.
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -354,19 +363,22 @@ struct RowGrip: NSViewRepresentable {
     let handle: RowHandle
     /// 18p: whether the pointer turns into a hand over it. Over a symbol inside of a row it does not.
     var hasHand = true
-    /// 19c: the text column of a row. `text` gets its width, and answers with all of the text where the row cuts it off.
-    var cutOff: CutOff? = nil
+    var textColumn: TextColumn? = nil
     /// What a double-click on the row does.
     var open: (@MainActor () -> Void)? = nil
 
-    struct CutOff {
+    /// 19c: the text of a row, from this distance to its left edge on.
+    struct TextColumn {
         let inset: CGFloat
-        let text: @MainActor (_ width: CGFloat) -> String?
+        /// Gets the width of the column, and answers with all of the text where the row cuts it off.
+        let cutOff: @MainActor (_ width: CGFloat) -> String?
+        /// 20s: a click on the text without ⇧ or ⌘, at this point of the window. It is no click when it turns into a drag.
+        let click: @MainActor (NSPoint) -> Void
     }
 
     func makeNSView(context: Context) -> RowHandle.HandleView {
         let view = RowHandle.HandleView()
-        view.cutOff = cutOff
+        view.textColumn = textColumn
         return view
     }
     func updateNSView(_ view: RowHandle.HandleView, context: Context) { (view.handle, view.open, view.hasHand) = (handle, open, hasHand) }

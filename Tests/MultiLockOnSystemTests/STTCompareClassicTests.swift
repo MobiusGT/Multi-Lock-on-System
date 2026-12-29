@@ -38,8 +38,9 @@ struct STTCompareClassicTests {
         .sorted { $0.frame.minY < $1.frame.minY }
     }
 
+    /// Left of the text, where a click only selects.
     private func click(_ line: Int, _ page: Page, _ list: Page.List, _ flags: NSEvent.ModifierFlags = []) throws {
-        page.drag(from: try list.handle(page.cues[line].uid), to: nil, flags: flags)
+        page.drag(from: try list.handle(page.cues[line].uid), at: Space.xl, to: nil, flags: flags)
     }
 
     /// The words of a line in the list. They are texts, not text boxes.
@@ -298,7 +299,7 @@ struct STTCompareClassicTests {
         #expect(QuietKeys.shared.caught == beeps)
     }
 
-    @Test("All of a row can be clicked, dragged and right-clicked, and a double-click opens its text box instead of a sheet")
+    @Test("All of a row can be clicked, dragged and right-clicked, and a double-click left of the text opens its text box instead of a sheet")
     func gripsRow() async throws {
         let page = try await page(lines: 6), list = try await page.list(), uids = page.cues.map(\.uid)
         defer { page.close() }
@@ -313,13 +314,14 @@ struct STTCompareClassicTests {
         let titles = grip.menu(for: click)?.items.map(\.title) ?? []
         #expect(titles.contains("Open Frame & Subtitle") && titles.contains("Delete Line"), "\(titles)")
 
-        page.drag(from: grip, to: nil)
-        #expect(page.model.selectedCueUID == uids[2] && page.window.shownSheet == nil)
+        page.drag(from: grip, at: Space.xl, to: nil)
+        try await page.settle()
+        #expect(page.model.selectedCueUID == uids[2] && page.window.shownSheet == nil && page.editor == nil)
         page.drag(from: grip, to: nil, flags: .command, clicks: 2)
         try await page.settle()
         #expect(page.editor == nil, "Two quick ⌘-clicks only select")
         page.model.lineSelection = LineSelection()
-        page.drag(from: grip, to: nil, clicks: 2)
+        page.drag(from: grip, at: Space.xl, to: nil, clicks: 2)
         try await page.wait("The text box in the row") { page.editor?.isDescendant(of: list.scrollView) == true }
         #expect(page.model.selectedCueUID == uids[2] && page.window.shownSheet == nil)
     }

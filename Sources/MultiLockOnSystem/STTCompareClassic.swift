@@ -440,12 +440,16 @@ struct ClassicRow: View {
             }
         }
         .frame(height: LayoutMetric.classicRowHeight)
-        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its text box. 18p: the grip
-        // is behind the tags, because no help shows through it.
+        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its text box: with a
+        // click on the text, and with a double-click elsewhere. 18p: the grip is behind the tags, because no help shows through it.
         .background {
-            RowGrip(handle: handle, cutOff: .init(inset: LayoutMetric.classicTextInset) { [actions] in actions.cutOffText(in: $0 - Space.xs) }) { [actions] in
-                actions.editInRow()
-            }
+            RowGrip(
+                handle: handle,
+                textColumn: .init(
+                    inset: LayoutMetric.classicTextInset, cutOff: { [actions] in actions.cutOffText(in: $0 - Space.xs) },
+                    click: { [actions] in actions.clickText(at: $0) }
+                )
+            ) { [actions] in actions.editInRow() }
         }
         .background { SteadyPart(line.uid, actions) { _, actions in Ground(isActive: actions.isActive, isSelected: actions.isSelected) } }
         .accessibilityElement(children: .contain)

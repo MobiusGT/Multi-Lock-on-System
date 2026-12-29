@@ -528,8 +528,6 @@ private struct STTCompareWorkspace: View {
                     .accessibilityLabel("Engine Shootout Benchmark")
                 }
 
-                TheaterQCLaunchButton(scope: rewrapJobUID.map(TheaterQCScope.job), isDisabled: activeJobCues.isEmpty)
-
                 EpisodeCheckpointsButton(scope: rewrapJobUID.map(CheckpointScope.job), isDisabled: activeJobCues.isEmpty)
 
                 Button("Export…", systemImage: "square.and.arrow.up") {

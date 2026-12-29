@@ -71,7 +71,20 @@ struct TheaterQCView: View {
     }
 }
 
-/// Toolbar and job-card entry point for ⌃⌘T.
+/// 20s: the toolbar button of every workspace. Like the menu, it opens what `defaultTheaterQCScope` finds.
+struct TheaterQCToolbarButton: View {
+    @Environment(AppModel.self) private var model
+    @ObservedObject private var menu = TheaterQCMenuState.shared
+
+    var body: some View {
+        Button("Theater QC", systemImage: "theatermasks") { model.openTheaterQC() }
+            .disabled(!menu.canOpen)
+            .help(menu.canOpen ? "Watch the episode in Theater QC, with or without subtitles (⌃⌘T)" : "Add a video to open Theater QC (⌃⌘T)")
+            .accessibilityLabel("Open Theater QC Mode")
+    }
+}
+
+/// The entry point of an episode's card in Capture & Queue.
 struct TheaterQCLaunchButton: View {
     @Environment(AppModel.self) private var model
     let scope: TheaterQCScope?
@@ -153,13 +166,16 @@ private struct TheaterQCStage: View {
                     VStack(spacing: Space.md) {
                         VStack(spacing: Space.md) {
                             if let message = session.statusMessage ?? player.statusNote {
-                                Label(message, systemImage: "exclamationmark.triangle")
+                                // 20s: an episode without lines plays like any other, so its note comes and goes with the bars.
+                                let isNote = message == AppModel.theaterQCNoCuesMessage
+                                Label(message, systemImage: isNote ? "captions.bubble" : "exclamationmark.triangle")
                                     .font(.callout)
-                                    .foregroundStyle(Surface.warning)
+                                    .foregroundStyle(isNote ? AnyShapeStyle(.secondary) : AnyShapeStyle(Surface.warning))
                                     .padding(.horizontal, Space.md)
                                     .padding(.vertical, Space.sm)
                                     .kitGlassPill(overMedia: true)
                                     .kitGlassTransition()
+                                    .opacity(isNote && !controls.isVisible ? 0 : 1)
                                     .padding(.top, bandClearance)
                             }
 

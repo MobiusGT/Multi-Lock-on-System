@@ -190,6 +190,15 @@ public struct TheaterQCCueSpan: Equatable, Sendable {
         self.isItalic = isItalic
     }
 
+    /// The cue as its track exports it.
+    public init(_ cue: ExportableSubtitleCue, id: UUID?, offsetMs: Int = 0) {
+        self.init(
+            id: id, startMs: max(0, cue.startMs + offsetMs), endMs: max(0, cue.endMs + offsetMs), text: cue.text,
+            secondaryText: cue.isDualSpeaker && !cue.isTypeset && !cue.text.contains(cue.secondaryText) ? cue.secondaryText : "",
+            placement: TheaterQCCuePlacement(cue), isItalic: cue.isItalic
+        )
+    }
+
     public var lines: [TheaterQCCueLine] {
         [(text, false), (secondaryText, true)].filter { !$0.0.isEmpty }.map { text, isSecondary in
             TheaterQCCueLine(
@@ -371,16 +380,7 @@ public struct TheaterTrackSlotPair: Equatable, Sendable {
     private static func spans(_ cues: [ExportableSubtitleCue], ids: [String], offsetMs: Int) -> [TheaterQCCueSpan] {
         let paired = cues.count == ids.count
         return cues.enumerated().map { offset, cue in
-            TheaterQCCueSpan(
-                id: paired ? UUID(uuidString: ids[offset]) : nil,
-                startMs: max(0, cue.startMs + offsetMs),
-                endMs: max(0, cue.endMs + offsetMs),
-                text: cue.text,
-                secondaryText: cue.isDualSpeaker && !cue.isTypeset && !cue.text.contains(cue.secondaryText)
-                    ? cue.secondaryText : "",
-                placement: TheaterQCCuePlacement(cue),
-                isItalic: cue.isItalic
-            )
+            TheaterQCCueSpan(cue, id: paired ? UUID(uuidString: ids[offset]) : nil, offsetMs: offsetMs)
         }
         .sorted { $0.startMs == $1.startMs ? $0.endMs < $1.endMs : $0.startMs < $1.startMs }
     }

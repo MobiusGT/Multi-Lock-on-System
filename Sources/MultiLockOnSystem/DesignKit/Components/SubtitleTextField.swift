@@ -24,6 +24,8 @@ struct SubtitleTextField: NSViewRepresentable {
     /// The line that has the focus. The box takes it when this becomes `id`, and gives it back when this becomes another one.
     var focus: Binding<UUID?>? = nil
     var id: UUID? = nil
+    /// 20s: the point of the window where the cursor goes when the box takes the focus. Without one, all of the text is selected.
+    var cursor: (@MainActor () -> NSPoint?)? = nil
     /// A click on a box without the focus, with the keys that were held. ⇧ and ⌘ pick lines, so they never start typing.
     var onClick: (@MainActor (NSEvent.ModifierFlags) -> Void)? = nil
     var menu: (@MainActor (SubtitleSquiggle) -> NSMenu?)? = nil
@@ -265,6 +267,8 @@ final class SubtitleField: NSTextField, NSTextViewDelegate, NSTextFieldDelegate,
     private func moveFocus() {
         guard let window, hadFocus == (editor == nil) else { return }
         window.makeFirstResponder(hadFocus ? self : nil)
+        guard let editor, let point = content?.cursor?() else { return }
+        editor.setSelectedRange(NSRange(location: editor.characterIndexForInsertion(at: editor.convert(point, from: nil)), length: 0))
     }
 
     override func viewDidMoveToWindow() {

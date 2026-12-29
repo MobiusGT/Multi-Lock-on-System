@@ -116,6 +116,8 @@ struct LineVideoView: View {
     var size: CGSize?
     let probe: String
     let area: String
+    /// 20s: shows the line in this track above or below the picture, and nothing on it. Nil draws the line on the picture.
+    var bandTrack: HonorificTrack?
     @State private var controls = TheaterQCControls()
     @State private var zoom = VideoZoom()
     @State private var width: CGFloat = 0
@@ -125,36 +127,42 @@ struct LineVideoView: View {
         let isAway = model.isGalleryVideoAway(from: owner)
         let player = model.galleryPlayer, isReady = model.isGalleryVideoReady && !isAway, problem = problem
         let canHide = player.isPlaying && !voiceOverEnabled && (!GridProbes.enabled || TheaterQCControls.hidesInSnapshots)
+        // The picture keeps its identity with and without bands, so switching never opens the video again.
+        let bandTrack = problem == nil ? bandTrack : nil
         VStack(spacing: Space.sm) {
-            ZStack {
-                Surface.videoCanvas
-                if problem != nil {
-                    MissingLineVideo(cue: cue)
-                } else if model.galleryVideo?.state == .opened, !isAway {
-                    PsychoFrameViewport(controller: player.engine)
-                        .accessibilityElement()
-                        .accessibilityLabel("Video at line \(cue.index)")
-                        .accessibilityZoomAction { zoom.magnify(by: $0.direction == .zoomIn ? VideoZoom.step : 1 / VideoZoom.step) }
-                        .onAppear { zoom.attach(to: player.engine) }
-                        .onDisappear { zoom.reset() }
-                    LineSubtitles(cue: cue)
-                    // Until the player is at the line, its picture is the one of another line.
+            LineBandLayout {
+                if let bandTrack { LineBand(cue: cue, track: bandTrack, edge: .top) }
+                ZStack {
                     Surface.videoCanvas
-                        .opacity(isReady && model.galleryVideo?.isAtLine == true ? 0 : 1)
-                        .allowsHitTesting(false)
-                }
-                if problem == nil, !isAway {
-                    if isReady {
-                        VideoZoomSurface(zoom: zoom)
-                    } else {
-                        ProgressView("Opening video…")
-                            .controlSize(.small)
-                            .environment(\.colorScheme, .dark)
+                    if problem != nil {
+                        MissingLineVideo(cue: cue)
+                    } else if model.galleryVideo?.state == .opened, !isAway {
+                        PsychoFrameViewport(controller: player.engine)
+                            .accessibilityElement()
+                            .accessibilityLabel("Video at line \(cue.index)")
+                            .accessibilityZoomAction { zoom.magnify(by: $0.direction == .zoomIn ? VideoZoom.step : 1 / VideoZoom.step) }
+                            .onAppear { zoom.attach(to: player.engine) }
+                            .onDisappear { zoom.reset() }
+                        if bandTrack == nil { LineSubtitles(cue: cue) }
+                        // Until the player is at the line, its picture is the one of another line.
+                        Surface.videoCanvas
+                            .opacity(isReady && model.galleryVideo?.isAtLine == true ? 0 : 1)
+                            .allowsHitTesting(false)
+                    }
+                    if problem == nil, !isAway {
+                        if isReady {
+                            VideoZoomSurface(zoom: zoom)
+                        } else {
+                            ProgressView("Opening video…")
+                                .controlSize(.small)
+                                .environment(\.colorScheme, .dark)
+                        }
                     }
                 }
-            }
-            .overlay(alignment: .topTrailing) {
-                if isReady, problem == nil { VideoZoomReset(zoom: zoom) }
+                .overlay(alignment: .topTrailing) {
+                    if isReady, problem == nil { VideoZoomReset(zoom: zoom) }
+                }
+                if let bandTrack { LineBand(cue: cue, track: bandTrack, edge: .bottom) }
             }
             .frame(width: size?.width, height: size?.height)
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
@@ -188,6 +196,62 @@ struct LineVideoView: View {
         }
         let player = model.galleryPlayer
         return video.state == .opened && !player.isFileLoaded && !player.isLoadingMedia ? player.statusNote : nil
+    }
+}
+
+// MARK: - 20s Bands
+
+/// The picture, or the picture between two bands of the same height. All of it stays as large as before.
+nonisolated struct LineBandLayout: Layout {
+    static func bandHeight(in height: CGFloat) -> CGFloat {
+        min(LayoutMetric.theaterBandMaxHeight, max(LayoutMetric.theaterBandMinHeight, (height * 0.15 / Space.xs).rounded() * Space.xs))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let band = subviews.count == 3 ? min(Self.bandHeight(in: bounds.height), bounds.height / 3) : 0
+        var y = bounds.minY
+        for (place, view) in subviews.enumerated() {
+            let height = subviews.count == 3 && place != 1 ? band : bounds.height - 2 * band
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height
+        }
+    }
+}
+
+/// One band of **Bands**. A line at the top and a sign are in the upper one, like in Theater QC. A view of its own, because it
+/// follows every letter and the video does not have to.
+private struct LineBand: View {
+    @Environment(AppModel.self) private var model
+    let cue: SubtitleCue
+    let track: HonorificTrack
+    let edge: VerticalEdge
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Two speakers have a row each.
+            ForEach(lines) { line in
+                Text(line.visibleText)
+                    .font(.title2.weight(.medium))
+                    .italic(line.isItalic)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.5)
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .padding(.horizontal, Space.lg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Surface.videoCanvas)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var lines: [TheaterQCCueLine] {
+        guard !cue.isNoise else { return [] }
+        let span = TheaterQCCueSpan(model.exportCue(of: cue, in: track), id: cue.uid)
+        let isTop = span.placement != .bottom || span.text.contains(/\\an[789]\b/)
+        return isTop == (edge == .top) ? span.lines : []
     }
 }
 

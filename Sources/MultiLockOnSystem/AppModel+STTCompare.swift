@@ -226,6 +226,15 @@ extension AppModel {
         return HonorificLine(eng: eng, source: source, engine: engine)
     }
 
+    /// 20s: a line as one of its two tracks has it. `enm` is the text of the line, like in its text box.
+    func exportCue(of cue: SubtitleCue, in track: HonorificTrack) -> ExportableSubtitleCue {
+        let line = ExportableSubtitleCue(record: cue)
+        guard track == .eng else { return line }
+        let source = CueHonorificEvidence.exportCue(line, id: cue.uid.uuidString, json: cue.sttHonorificsJSON)
+        let tracks = try? findReplaceEngine(for: .job(cue.jobUID)).analyze([source]).tracks
+        return tracks?.first { $0.language == .eng }?.cues.first ?? line
+    }
+
     /// Types over a line in the gallery or below its full frame. What is typed over `eng` is stored with the honorifics that
     /// track hides, so `enm` keeps them. Refused while the text is locked.
     @discardableResult

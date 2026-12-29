@@ -47,6 +47,8 @@ public struct CommandPaletteContext: Sendable, Hashable {
     public var hasTimingFixerCues = false
     public var hasSignSource = false
     public var isTranslating = false
+    /// 20s: some episode has a video for Theater QC, also one without lines.
+    public var hasTheaterQCVideo = false
 
     public init(
         activeWorkspace: ShortcutScope = .captureQueue, hasActiveJob: Bool = false,
@@ -112,7 +114,7 @@ public enum CommandPaletteEngine {
         case .popOutMonitor: return c.isPopOutMonitorOpen ? .available : video
         case .theaterQC:
             if c.isTheaterQCActive { return .unavailable(reason: "Theater QC is already open") }
-            return video == .available ? cues : video
+            return c.hasTheaterQCVideo ? .available : video
         case .undo: return c.canUndo ? .available : .unavailable(reason: "Nothing to undo")
         case .redo: return c.canRedo ? .available : .unavailable(reason: "Nothing to redo")
         case .splitCue, .textLock, .timingLock, .translatorNote: return selection

@@ -49,8 +49,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
 | Spectral Vocal Focus | Built-in local vocal isolation that lowers background music before Stage 1.5, with no model download | denoise, vocal remover |
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
-| Bands | The Theater QC layout that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
-| Overlay | The Theater QC layout that draws subtitles on the full-frame video as players do | normal mode, burned view |
+| Bands | The layout of Theater QC and **Frame & Subtitle** that shrinks the video slightly and shows subtitles in dark bands above and below it, clear of burned-in text | letterbox mode, black bars |
+| Overlay | The layout of Theater QC and **Frame & Subtitle** that draws subtitles on the full-frame video as players do | normal mode, burned view |
 | Media Offline | Shown in place of a frame when the source video of an episode is not where it was. The line can still be edited | missing file, broken link |
 | Sub Review | The tab (`⌘4`) that compares every line with its audio transcripts and edits it. STT Compare until `18q`, and still `STTCompare…` in the code | STT Compare |
 | Display | The menu above the lines of Sub Review: which transcripts show, **Show Speech on Signs**, **Subtitle on Video**, **Sort by Time** and **Restore … Dismissed** | View Options, Layers |
@@ -134,11 +134,11 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Detailed | The Sub Review view with every cue as a card of four layers | 4-Layer Cards, card view, List |
 | Compact | The Sub Review view with every cue as a table row of two lines | Compact Split Table, split view, List |
 | Gallery | The Sub Review view with the video at one line, its text to edit and a filmstrip of every cue | carousel, slideshow, viewer |
-| Classic | The Sub Review view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged, and `Return` or a double-click edits the text in its row | Aegisub mode, workspace, 3-pane view |
+| Classic | The Sub Review view with the video, the waveform and the editor of one line above a dense list of every cue. Both dividers can be dragged, and `Return` or a click on the text edits it in its row | Aegisub mode, workspace, 3-pane view |
 | Time / Frames | The two ways Sub Review shows and edits when a line is on screen, chosen once for all of its views | Timecode mode, SMPTE |
 | F 2001 → 2064 · 64f | The first and the last frame that show a line, and how many frames that is. Frames count from 0 | end frame excluded, duration in ms |
 | 23.976 CFR / 23.976 VFR | The frame rate of the video: the same for every frame, or an average because it varies | fps mode |
-| Frame & Subtitle | The sheet behind the picture of a line in Sub Review: its video, paused at the line, and its text to edit | lightbox, preview, full frame |
+| Frame & Subtitle | The sheet behind the picture of a line in Sub Review: its video, paused at the line, and its text to edit. **Overlay** or **Bands** says where the subtitle shows | lightbox, preview, full frame |
 | Sign | On-screen text, found by the extraction or tagged with **Mark as Sign** | caption, typeset line |
 | Season OP / ED | An opening or ending range marked in one episode and saved with its Show Preset, with its lyric lines, for the rest of the season | song cluster, intro marker |
 | Songs | The section in **Presets & Glossary** that holds every opening and ending of a show (`OP1`, `ED2`, etc.): title, episode range, Japanese/Romaji/English lyrics, timed lines, saved karaoke timing and effects, Song Blocks, audio signatures, and chapter `.ass` templates | themes library, OP/ED vault |

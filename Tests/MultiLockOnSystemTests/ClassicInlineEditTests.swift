@@ -251,7 +251,7 @@ struct ClassicInlineEditTests {
         let (page, list, undo) = try await page(lines: 300), model = page.model
         defer { page.close() }
         type("One ", in: try await open(1, page, list))
-        page.drag(from: try list.handle(page.cues[3].uid), to: nil)
+        page.drag(from: try list.handle(page.cues[3].uid), at: Space.xl, to: nil)
         try await page.wait("The box is closed") { box(page, list) == nil && page.editor == nil }
         #expect(page.cues[1].editedText == "One Line 2" && model.selectedCueUID == page.cues[3].uid && !page.container.mainContext.hasChanges)
 

@@ -462,10 +462,6 @@ struct SubComparePage: View {
                 .help("Inspect synchronized 7-lane subtitle coverage, Timing Heatmap, Broadcast CC (.scc / ARIB), and on-device SoundAnalysis SDH")
                 .accessibilityLabel("Coverage and SDH Inspector")
 
-                TheaterQCLaunchButton(
-                    scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
-                )
-
                 EpisodeCheckpointsButton(
                     scope: .subCompareSession(model.subCompareSessionID), isDisabled: model.subCompareRows.isEmpty
                 )

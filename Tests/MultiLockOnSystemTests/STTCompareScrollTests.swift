@@ -116,7 +116,7 @@ struct STTCompareScrollTests {
         try await page.wait("The jump arrives") { rows(list, page).contains { $0.line == 40 } }
         try await page.settle()
 
-        page.drag(from: try list.handle(uids[40]), to: nil)
+        page.drag(from: try list.handle(uids[40]), at: Space.sm, to: nil)
         #expect(model.selectedCueUID == uids[40])
         page.drag(from: try list.handle(uids[41]), to: nil, flags: .shift)
         #expect(model.lineSelection.ids == [uids[40], uids[41]])

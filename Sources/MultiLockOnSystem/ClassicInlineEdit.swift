@@ -22,17 +22,26 @@ final class ClassicInlineEdit {
     @ObservationIgnored private var storing: Task<Void, Never>?
     @ObservationIgnored private var original = ""
     @ObservationIgnored private var episode: ExtractionJob?
+    /// 20s: the click that opened the box, in the window. The cursor goes there once.
+    @ObservationIgnored private var click: NSPoint?
 
     /// Opens the text box in the row of a line. Returns false while its text is locked.
     @discardableResult
-    func begin(_ cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?) -> Bool {
+    func begin(_ cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?, at click: NSPoint? = nil) -> Bool {
         if cueUID == cue.uid { return true }
         end(model, undoManager)
         guard cue.cueLocks.canMutateText else { return false }
         model.flushPendingCueEdits()
         (original, episode) = (cue.editedText, model.fetchJob(uid: cue.jobUID))
+        self.click = click
         cueUID = cue.uid
         return true
+    }
+
+    /// Where the cursor goes when the box gets the focus. Without a click, all of the text is selected.
+    func takeClick() -> NSPoint? {
+        defer { click = nil }
+        return click
     }
 
     /// The text of the line with everything that is typed.
@@ -93,10 +102,10 @@ final class ClassicInlineEdit {
 }
 
 extension STTCompareList {
-    /// **Return** and a double-click in **Classic**. A line that a filter hides has no row, so its text is edited above the list.
+    /// **Return**, a click on the text and a double-click elsewhere in a row of **Classic**. A line that a filter hides has no row, so its text is edited above the list.
     /// Returns false when the text is locked.
     @discardableResult
-    func editInRow(_ cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?) -> Bool {
+    func editInRow(_ cue: SubtitleCue, _ model: AppModel, _ undoManager: UndoManager?, at click: NSPoint? = nil) -> Bool {
         focusedCueUID = nil
         // The row comes into sight first if it is not.
         model.stepToCue(cue.uid)
@@ -104,7 +113,7 @@ extension STTCompareList {
             focusedCueUID = cue.uid
             return true
         }
-        return inline.begin(cue, model, undoManager)
+        return inline.begin(cue, model, undoManager, at: click)
     }
 }
 
@@ -123,7 +132,7 @@ struct ClassicInlineField: View {
             style: .callout, isItalic: cue.isItalic, lines: 1...1, squiggles: inline.isTyping ? nil : list.spelling.squiggles(in: cue.editedText, of: cue),
             help: "Return keeps the text, Esc brings back the old one, and ⌥Return starts a new line, shown as \(ClassicInlineEdit.lineBreak)",
             focus: Binding(get: { inline.cueUID }, set: { [uid = cue.uid] in if $0 != uid, inline.cueUID == uid { inline.end(model, undoManager) } }),
-            id: cue.uid, menu: menu, onCommand: perform
+            id: cue.uid, cursor: inline.takeClick, menu: menu, onCommand: perform
         )
     }
 

@@ -94,6 +94,8 @@ struct ContentView: View {
                         .toolbar {
                             ToolbarSpacer(.flexible)
                             ToolbarItemGroup {
+                                TheaterQCToolbarButton()
+
                                 Button {
                                     openSettings()
                                 } label: {

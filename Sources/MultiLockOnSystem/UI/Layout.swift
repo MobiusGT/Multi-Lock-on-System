@@ -126,8 +126,8 @@ enum LayoutMetric {
     static let previewWellHeight: CGFloat = 152
     static let previewSidebarWidth: CGFloat = 128
     /// Theater QC letterbox bands hold two lines at the minimum window size.
-    static let theaterBandMinHeight: CGFloat = 52
-    static let theaterBandMaxHeight: CGFloat = 96
+    nonisolated static let theaterBandMinHeight: CGFloat = 52
+    nonisolated static let theaterBandMaxHeight: CGFloat = 96
     /// First row of the Theater QC top bar when the window has no buttons to line up with.
     static let theaterTitleRowHeight: CGFloat = 32
     static let theaterBarButtonHeight: CGFloat = 28

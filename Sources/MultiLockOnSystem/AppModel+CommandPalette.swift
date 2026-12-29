@@ -74,6 +74,7 @@ extension AppModel {
         context.hasInlinePlayer = hasInlinePlayer
         context.hasSignSource = compare ? subCompareTracks.contains { $0.sourceJobUID != nil } : context.hasCues
         context.isTranslating = relayIsTranslating
+        context.hasTheaterQCVideo = defaultTheaterQCScope != nil
         return Target(job: job, cue: cue, row: row, scope: scope, media: media, context: context)
     }
 
@@ -111,7 +112,7 @@ extension AppModel {
             }
             openMonitor()
         case .theaterQC:
-            openTheaterQC(scope: target.media)
+            openTheaterQC()
             guard theaterQC != nil else { return false }
         case .keyboardShortcuts:
             toggleKeyboardShortcuts()

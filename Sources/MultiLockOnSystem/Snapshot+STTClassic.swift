@@ -173,7 +173,8 @@ extension Snapshot {
         if await makeKey(window) {
             try? await Task.sleep(for: .seconds(0.4))
             if let grip = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == rows[2] }) {
-                await click(at: grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil), in: window)
+                // 20s: left of the text, where a click only selects.
+                await click(at: grip.convert(NSPoint(x: LayoutMetric.classicTagsInset - Space.md, y: grip.bounds.midY), to: nil), in: window)
             }
             let clicked = await wait { model.selectedCueUID == rows[2] }
             press("\u{F701}", 125, in: window)
@@ -182,6 +183,15 @@ extension Snapshot {
             let up = await wait { model.selectedCueUID == rows[2] }
             let follows = if let cue = model.fetchCue(uid: rows[2]) { await isWaiting(at: cue, model) } else { false }
             report("stt-classic-keys-\(mode)", clicked && down && up && follows, "click \(clicked), ↓ \(down), ↑ \(up), video \(follows)")
+            // 20s: one click on the text opens its box, and Esc closes it.
+            if let grip = views(RowHandle.HandleView.self, in: window.contentView).first(where: { $0.rowID == rows[2] }) {
+                await click(at: grip.convert(NSPoint(x: LayoutMetric.classicTextInset + Space.xl, y: grip.bounds.midY), to: nil), in: window)
+                func hasBox() -> Bool { (window.firstResponder as? NSTextView)?.isDescendant(of: grip.enclosingScrollView ?? grip) == true }
+                let opened = await wait { hasBox() }
+                press("\u{1B}", 53, in: window)
+                let closed = await wait { !hasBox() }
+                report("stt-classic-click-\(mode)", opened && closed && model.selectedCueUID == rows[2], "opened \(opened), closed \(closed)")
+            }
         } else {
             report("stt-classic-keys-\(mode)", false, "another app keeps the focus")
             model.stepToCue(rows[2])

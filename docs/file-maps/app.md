@@ -49,6 +49,8 @@
 
 ## Tests: `Tests/MultiLockOnSystemTests/`
 
+`Milestone20sAppTests` covers **Overlay** and **Bands** in **Frame & Subtitle**, a click on the text of a **Classic** row, and Theater QC without lines and from every workspace.
+
 `Milestone20rAppTests` covers edited OP/ED cue links, MMS requests, translation and timing locks, live overlays and merged ASS review comments.
 
 `Milestone21vAppTests` covers runs that end late, partly or wrongly: karaoke estimates and stopped retries, **Fill from Foreign Sub**, song scans and banners, failed or stopped `ffmpeg`, WAV framing, the Stage 2.5 cache, AI Drafts, trusted worker folders, and hover that waits while `ReusedRowList` scrolls and comes back without an end of the scrolling.

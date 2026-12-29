@@ -301,6 +301,13 @@ final class LineActions {
     }
     func openFrame() { perform { $1.openFrameSheet(for: $0, $2) } }
     func editInRow() { perform { $1.editInRow($0, $2, undoManager) } }
+    /// 20s: selects the line and puts the cursor into its text, where the click was. A line with locked text is only selected.
+    func clickText(at point: NSPoint) {
+        // Its box has the cursor already.
+        guard list?.inline.cueUID != uid else { return }
+        click([])
+        perform { if $0.cueLocks.canMutateText { $1.editInRow($0, $2, undoManager, at: point) } }
+    }
     /// Nil where the row shows all of its text.
     func cutOffText(in width: CGFloat) -> String? {
         guard let cue, ClassicText.isCutOff(cue.editedText, isItalic: cue.isItalic, in: width) else { return nil }

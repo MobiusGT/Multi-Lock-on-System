@@ -188,11 +188,7 @@ extension AppModel {
     func theaterQCMediaURL(for scope: TheaterQCScope) -> URL? {
         switch scope {
         case .job(let uid):
-            guard let job = fetchJob(uid: uid) else { return nil }
-            if let desc = job.mediaSourceDescriptor, case .bdmvPlaylist(let rootPath, _, _, _) = desc.kind {
-                return URL(fileURLWithPath: rootPath)
-            }
-            return Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind)
+            return fetchJob(uid: uid).flatMap(theaterQCMediaURL(of:))
         case .subCompareSession(let id):
             guard id == subCompareSessionID, !subCompareRows.isEmpty else { return nil }
             if let desc = subCompareMediaSourceDescriptor, case .bdmvPlaylist(let rootPath, _, _, _) = desc.kind {
@@ -200,6 +196,13 @@ extension AppModel {
             }
             return subCompareVideoURL
         }
+    }
+
+    private func theaterQCMediaURL(of job: ExtractionJob) -> URL? {
+        if let desc = job.mediaSourceDescriptor, case .bdmvPlaylist(let rootPath, _, _, _) = desc.kind {
+            return URL(fileURLWithPath: rootPath)
+        }
+        return Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind)
     }
 
     /// DVD `VIDEO_TS` folders and Blu-ray playlists can't be opened by the embedded player.
@@ -211,16 +214,24 @@ extension AppModel {
         return url
     }
 
-    /// ⌃⌘T target: the Sub Compare session on that page, otherwise the job Export would use.
+    /// What ⌃⌘T, the toolbar and ⌘K open: the Sub Compare session or the song's episode on their pages, then the episode in
+    /// view, the one Export would use, and any other with a video. 20s: none of them needs a line.
     var defaultTheaterQCScope: TheaterQCScope? {
         if sidebar == .subCompare {
             let session = TheaterQCScope.subCompareSession(subCompareSessionID)
             if theaterQCMediaURL(for: session) != nil { return session }
         }
-        guard hasExportableJob, let job = activeExportJob(),
-              Self.theaterQCPlayableURL(path: job.effectiveMediaPath, kind: job.inputSourceKind) != nil
-        else { return nil }
-        return .job(job.uid)
+        func scope(_ job: ExtractionJob?) -> TheaterQCScope? {
+            job.flatMap { theaterQCMediaURL(of: $0) == nil ? nil : .job($0.uid) }
+        }
+        if sidebar == .karaoke, let song = scope(karaokeJobUID.flatMap { fetchJob(uid: $0) }) { return song }
+        let exported = activeExportJob()
+        // Without a selected episode, a review page lists all of them, and the selected line says which one is meant.
+        if let uid = selectedJobUID ?? selectedCueUID.flatMap({ fetchCue(uid: $0) })?.jobUID,
+           let selected = scope(exported?.uid == uid ? exported : fetchJob(uid: uid)) {
+            return selected
+        }
+        return scope(exported) ?? fetchJobs().lazy.compactMap(scope).first
     }
 
     func canOpenTheaterQC(_ scope: TheaterQCScope?) -> Bool {
@@ -714,7 +725,8 @@ extension AppModel {
                 session.honorifics = built.honorifics
                 session.isPreparingSlots = false
                 if built.pair == nil {
-                    session.statusMessage = Self.theaterQCNoCuesMessage
+                    // That the video is away matters more.
+                    if !session.mediaMissing || session.playerOpened { session.statusMessage = Self.theaterQCNoCuesMessage }
                 } else if session.statusMessage == Self.theaterQCNoCuesMessage {
                     session.statusMessage = nil
                 }

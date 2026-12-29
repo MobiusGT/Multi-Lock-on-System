@@ -784,7 +784,7 @@ final class AppModel {
     @ObservationIgnored var relayUndoEpoch: UInt64 = 0
 
     // MARK: - Karaoke State (S-057)
-    var karaokeJobUID: UUID? = nil
+    var karaokeJobUID: UUID? = nil { didSet { if karaokeJobUID != oldValue { syncMenuState() } } }
     var karaokeVideoURL: URL? = nil
     var karaokeMediaTitle: String = ""
     var karaokeVideoWidth: Int = 1920

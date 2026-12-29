@@ -733,11 +733,12 @@ final class Page {
     /// has slid to its place.
     /// The events go to the handle directly. AppKit's event loop must not run here: it ends by stopping the run loop of the
     /// tests, and the run would end early without a failure.
+    /// `x` is the distance to the left edge of the handle. In **Classic** the middle is on the text, where a click opens its box.
     func drag(
-        from handle: RowHandle.HandleView, to point: CGPoint?, ticks: Int = 0, escape: Bool = false, flags: NSEvent.ModifierFlags = [],
+        from handle: RowHandle.HandleView, at x: CGFloat? = nil, to point: CGPoint?, ticks: Int = 0, escape: Bool = false, flags: NSEvent.ModifierFlags = [],
         clicks: Int = 1, held: (() -> Void)? = nil
     ) {
-        let start = handle.middle, end = point ?? start
+        let start = x.map { handle.convert(CGPoint(x: $0, y: handle.bounds.midY), to: nil) } ?? handle.middle, end = point ?? start
         var events: [NSEvent] = []
         if point != nil {
             events = (1...10).map { step in

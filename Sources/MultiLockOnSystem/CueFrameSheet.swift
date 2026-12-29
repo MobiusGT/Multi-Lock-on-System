@@ -24,6 +24,9 @@ struct CueFrameSheet: View {
     /// Hands over the undo history of the sheet, which would otherwise be gone with it.
     let keepHistory: @MainActor (UndoManager?) -> Void
     @State private var focus: UUID?
+    /// 20s: whether the line is on the picture or above and below it. A player that shows it elsewhere always has it on the picture.
+    @AppStorage(Self.layoutKey) private var subtitleLayout = TheaterQCSubtitleLayout.overlay
+    static let layoutKey = "sttCompare.frameSheetSubtitleLayout"
     /// The shape of the video while it is not open. Without one, what is known about the file decides.
     let aspect: Double?
 
@@ -47,7 +50,9 @@ struct CueFrameSheet: View {
                 .stagePart(.header)
             if let cue {
                 let layers = layers.on(cue, model)
-                LineVideoView(cue: cue, probe: "frame-picture", area: "frame-sheet")
+                LineVideoView(
+                    cue: cue, probe: "frame-picture", area: "frame-sheet", bandTrack: subtitleLayout == .bands ? track : nil
+                )
                     .stagePart(.picture)
                 // A new line starts with its own text. Nothing typed over the last one can reach it.
                 ForEach([cue], id: \.uid) { cue in
@@ -86,6 +91,7 @@ struct CueFrameSheet: View {
                 .fixedSize()
             if let cue { CueLineTimes(cue: cue) }
             Spacer(minLength: 0)
+            if cue != nil { layoutPicker }
             if let cue { CueLineSteps(cue: cue, rows: index.visible, step: step) }
             Button("Done", action: close)
                 .keyboardShortcut(.cancelAction)
@@ -93,6 +99,18 @@ struct CueFrameSheet: View {
                 .fixedSize()
                 .help("Close the full frame (Esc). A click outside it does the same")
         }
+    }
+
+    private var layoutPicker: some View {
+        Picker("Subtitle Layout", selection: $subtitleLayout) {
+            ForEach([TheaterQCSubtitleLayout.overlay, .bands]) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(model.galleryVideo?.state == .missing)
+        .help("Overlay: the subtitle on the picture as exported\nBands: the subtitle above or below a smaller picture, clear of burned-in text")
     }
 
     // MARK: Size

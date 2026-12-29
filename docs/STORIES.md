@@ -2367,6 +2367,16 @@ I can correct an opening or ending in Sub Review, align it in Karaoke and see on
 
 Status: done
 
+### S-191 Read, type and watch with fewer steps (`20s`)
+
+I can compare a subtitle with burned-in text, type into a line with one click, and watch any episode in Theater QC.
+
+- **Overlay** or **Bands** in **Frame & Subtitle** is saved. **Bands** shows the line above or below a smaller picture and nothing on the video. The sheet and the picture area keep their sizes.
+- One click on the text of a **Classic** row selects the line and puts the cursor there. A click left of the text, `⌘`, `⇧`, a drag and a line with locked text work as before.
+- **Theater QC** opens every episode with a video, also one without lines, from the toolbar, the View menu and `⌘K` in every workspace. On the Karaoke page it opens the episode of the song.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
