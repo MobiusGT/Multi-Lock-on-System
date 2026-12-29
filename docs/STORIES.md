@@ -2460,6 +2460,16 @@ I can line up a foreign reference with my video and recover isolated dialogue th
 
 Status: done
 
+### S-199 Visual Custom Effect Studio (`22g`)
+
+I can build an effect for each sung syllable or the whole line, watch it in **Design Preview** and share it without writing Lua.
+
+- In **Customize → Custom Studio**, start with a blank recipe or one of four templates. Combine a text transform with up to three particle emitters. Undo a slider drag in one step.
+- Each animation holds up to four recipes. Loose particles stay below the glow and letters. **In Front** lets **Orbit** and **Wave Across** cross the text. Syllable emitters share 12 particles and the line keeps its 5,000-event limit.
+- **Copy JSON**, **Paste JSON** and **Import JSON…** share one recipe at a time, up to 256 KB. Save or share the complete design as a `.gatx` preset. Imports report adjusted settings.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

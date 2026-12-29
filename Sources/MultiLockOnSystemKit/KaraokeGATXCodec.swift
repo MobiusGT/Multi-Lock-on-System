@@ -189,12 +189,18 @@ public enum KaraokeGATXCodec {
         // What is not there again after reading was cut down, or is something of a newer version.
         let raw = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["presets"] as? [Any] ?? []
         let readable = zip(raw, reader.items).filter { $0.1.preset != nil }.map(\.0)
+        var adjustedRecipes = false
         let adjusted = zip(readable, document.presets).filter { source, preset in
             guard var source = source as? [String: Any], let data = try? JSONEncoder().encode(preset), let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return true }
             // Another name for the second one of two is no loss.
             source["name"] = nil
+            if let recipes = (source["animation"] as? [String: Any])?["customRecipes"],
+               !holds((result["animation"] as? [String: Any])?["customRecipes"], recipes) {
+                adjustedRecipes = true
+            }
             return !holds(result, source)
         }.map(\.1.name)
+        if adjustedRecipes { changes.append("Custom recipes were adjusted. Each preset keeps up to four recipes with three emitters each and supported settings.") }
         if !adjusted.isEmpty {
             changes.append("Adjusted to the limits of this version: \(adjusted.prefix(5).joined(separator: ", "))\(adjusted.count > 5 ? " and \(adjusted.count - 5) more" : "").")
         }

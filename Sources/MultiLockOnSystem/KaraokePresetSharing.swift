@@ -102,7 +102,7 @@ extension KaraokeAnimationPreset {
         let rows = (extras?.templates.count ?? 0) + (extras?.vocalists.reduce(0) { $0 + $1.templates.count } ?? 0)
         let effects = KaraokeAnimationEffects.Slot.allCases.reduce(0) { $0 + $1.used(in: animation).count }
         let parts = [
-            count(effects, "effect"), palette == nil ? nil : "Colors", animation.gradient == nil ? nil : "Gradient", extras?.style.map { "Font \($0.fontName)" },
+            count(effects, "effect"), count(animation.customRecipes.count, "custom recipe"), palette == nil ? nil : "Colors", animation.gradient == nil ? nil : "Gradient", extras?.style.map { "Font \($0.fontName)" },
             count(icons.count, "icon"), count(extras?.vocalists.count ?? 0, "vocalist"), rows == 0 ? nil : "Lua template (\(rows) \(rows == 1 ? "row" : "rows"))",
         ].compactMap(\.self)
         return parts.isEmpty ? "Plain fill" : parts.joined(separator: " · ")

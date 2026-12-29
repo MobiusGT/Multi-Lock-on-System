@@ -130,9 +130,11 @@ extension KaraokeLineAnimator {
         left = max(0, left - frame.below.count - frame.above.count)
         let ghosts = ghosts(pieces, rows: layout.rows, look: looks[place], limit: left, escape: escape)
         left = max(0, left - ghosts.below.count - ghosts.above.count)
+        let hasCustom = animation.customRecipes.contains { !$0.emitters.isEmpty }
+        let hasParticles = animation.particles != nil || hasCustom
         var waiting = [
             animation.signatures.contains(where: \.kind.hasShapes), !animation.foodAnimalFX.isEmpty, !animation.thematicFX.isEmpty, landsWithShapes,
-            hasBackdrop, animation.particles != nil, !animation.syllableSungFX.isEmpty,
+            hasBackdrop, hasParticles, !animation.syllableSungFX.isEmpty,
         ].count(where: \.self)
         /// What the next kind of shapes may have. When there is not enough for all of them, each gets the same, and what it leaves goes to the others.
         func share(of isUsed: Bool) -> Int {
@@ -154,8 +156,10 @@ extension KaraokeLineAnimator {
         left -= struck.below.count + struck.above.count
         let behind = backdropEvents(pieces, look: looks[place], limit: share(of: hasBackdrop))
         left -= behind.count
+        let room = share(of: hasParticles)
+        let particles = hasCustom ? recipeParticles(pieces, look: looks[place], limit: room) : particleEvents(pieces, look: looks[place], limit: room)
         events[place] = behind + frame.below + drawn.below + themed.below + thematic.below + sung.below + struck.below + ghosts.below + events[place] + struck.above + ghosts.above + drawn.above + themed.above + thematic.above + sung.above + frame.above
-            + particleEvents(pieces, look: looks[place], limit: share(of: animation.particles != nil))
+            + particles
         return events
     }
 }

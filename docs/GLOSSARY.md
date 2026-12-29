@@ -61,6 +61,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Karaoke Style | The font, colors, outline and glow of sung text. **Save Style** keeps it for other lines and episodes | Theme |
 | Lyrics, Style, Lines | The three sections below the Karaoke stage. Enter words in **Lyrics**, choose effects and edit Song Blocks in **Style**, and adjust timing in **Lines** | Pages, Modes |
 | Design Preview | The loop beside the video that shows the selected line with its current effects and colors. It stays in sight as you scroll or change sections | Live Preview, Demo |
+| Custom Studio | The tab in **Customize** where you can design karaoke effects from scratch or from a template and watch them in **Design Preview** | Effect builder |
+| Custom Effect Recipe | One text transform, up to three particle emitters or both, for each sung syllable or a whole line. Share a recipe as JSON or save up to four together in a karaoke preset | Script |
 | Customize This Preset | Opens **Customize** in **Style** with every setting of the chosen preset: colors, fill, guide, effects, transitions and scene. **Edit Effects** does it for a saved preset | Edit Preset, Fork |
 | Song Track | The opening, ending or insert song being edited. Each keeps its own lyrics, timing and style. Preview and export include all timed songs | Song Block, Lane |
 | Add Song | Create an **Opening**, **Ending** or **Insert Song**. Use **Song Track Actions** to rename, duplicate or delete the selected song | New Lane |

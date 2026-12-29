@@ -78,7 +78,7 @@ struct KaraokeCustomizerGallery: View {
     @ViewBuilder
     private var galleryBody: some View {
         switch tab {
-        case .currentSettings: EmptyView()
+        case .currentSettings, .customStudio: EmptyView()
         case .fillAndGradient: fillAndGradientGallery
         case .beatAndOutline: beatAndOutlineGallery
         case .guideIcon: guideIconGallery

@@ -25,7 +25,7 @@ enum KaraokeLayerOrder {
 extension KaraokeAnimation {
     /// Whether a line with it has particles, at its place among the other lines. All texts of the line then make room for them.
     func drawsParticles(at place: KaraokeLinePlace = .alone) -> Bool {
-        particles != nil || !foodAnimalFX.isEmpty || thematicFX.contains(where: \.kind.isActive) || signatures.contains(where: \.drawsParticles)
+        particles != nil || customRecipes.contains { !$0.emitters.isEmpty } || !foodAnimalFX.isEmpty || thematicFX.contains(where: \.kind.isActive) || signatures.contains(where: \.drawsParticles)
             || syllableSungFX.contains(where: \.kind.drawsParticles) || guideDrawsParticles || choreography?.drawsParticles(at: place) == true
     }
 

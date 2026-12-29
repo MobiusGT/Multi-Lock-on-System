@@ -111,6 +111,7 @@ final class KaraokeEffectBrowser {
         case backdrop = "Backdrop"
         case lineScene = "Line Scene"
         case soundAndVariation = "Sound & Variation"
+        case customStudio = "Custom Studio"
 
         var id: String { rawValue }
 
@@ -132,6 +133,7 @@ final class KaraokeEffectBrowser {
             case .backdrop: "square.on.square"
             case .lineScene: "photo.artframe"
             case .soundAndVariation: "waveform"
+            case .customStudio: "wand.and.rays"
             }
         }
 
@@ -152,11 +154,12 @@ final class KaraokeEffectBrowser {
             case .particles: "Choose particle shapes and motion paths around sung syllables"
             case .backdrop: "Choose behind-syllable backdrop styles and shapes"
             case .lineScene: "Choose a staged Line Scene behind the whole line"
+            case .customStudio: "Design text transforms and particle emitters, or share a recipe as JSON"
             case .soundAndVariation: "Configure Follow the Sound and deterministic silhouette variation"
             }
         }
 
-        static var galleryTabs: [Tab] { allCases.filter { $0 != .currentSettings } }
+        static var galleryTabs: [Tab] { allCases.filter { $0 != .currentSettings && $0 != .customStudio } }
     }
 
     /// Active components whose fine-tuning parameter controls appear on the **Current Settings** tab.
@@ -182,6 +185,7 @@ final class KaraokeEffectBrowser {
         case lineScene = "Line Scene"
         case variation = "Shape Variation"
         case audioReactive = "Follow the Sound"
+        case customRecipes = "Custom Recipes"
 
         var id: String { rawValue }
     }
@@ -211,6 +215,7 @@ final class KaraokeEffectBrowser {
         if a.scene != nil { active.append(.lineScene) }
         if a.canVary { active.append(.variation) }
         if a.audioReactive != nil { active.append(.audioReactive) }
+        if !a.customRecipes.isEmpty { active.append(.customRecipes) }
         return active
     }
 
@@ -237,6 +242,7 @@ final class KaraokeEffectBrowser {
         case .particles: return a.particles != nil
         case .backdrop: return a.backdrop != nil
         case .lineScene: return a.scene != nil
+        case .customStudio: return !a.customRecipes.isEmpty
         case .soundAndVariation: return a.audioReactive != nil || a.variation != nil
         }
     }
@@ -250,9 +256,11 @@ final class KaraokeEffectBrowser {
         if id.hasPrefix("impact.") { return .bounceImpact }
         if id.hasPrefix("handoff.") { return .handoffs }
         if id.hasPrefix("transition.") || id.hasPrefix("beam.") || id.hasPrefix("emitter.") { return .transitions }
+        if entry.value.row == .customStudio { return .customStudio }
         if entry.value.apply == nil { return .currentSettings }
         if entry.value.role == .guide { return .guideMovement }
         switch entry.value.row {
+        case .customStudio: return .customStudio
         case .sound: return .soundAndVariation
         case .bounceImpact: return .bounceImpact
         case .flutterDrop: return .guideMovement
@@ -425,15 +433,25 @@ final class KaraokeEffectBrowser {
         /// 19k: what follows the sound. It is not a slot of its own but changes the others.
         case sound
         /// 19r: parts of the guide, below its other settings.
-        case bounceImpact, flutterDrop
+        case bounceImpact, flutterDrop, customStudio
     }
 
     private(set) var results: [KaraokeSearchResult<Entry>] = []
     @ObservationIgnored private var index: KaraokeSearchIndex<Entry>?
 
+    private static let searchableEntries: [Entry] = {
+        let studio = Tab.customStudio
+        let titles = [studio.rawValue] + KaraokeCustomEffectRecipe.starterTemplates.map(\.name)
+        return entries + titles.map { title in
+            Entry(id: "studio.\(title)", title: title, subtitle: studio.rawValue, groupTitle: studio.rawValue,
+                  themeBucket: .packs, keywords: ["custom effect recipe", "JSON", "particle emitters", "text transform"],
+                  value: Destination(role: .particles, row: .customStudio, group: nil, hasExit: false, apply: nil, clear: nil))
+        }
+    }()
+
     func prepare() async {
         guard index == nil else { return }
-        let loaded = await Self.makeIndex(Self.entries)
+        let loaded = await Self.makeIndex(Self.searchableEntries)
         if !Task.isCancelled { index = loaded }
     }
 
@@ -452,7 +470,7 @@ final class KaraokeEffectBrowser {
             guard search != oldValue else { return }
             folded = []
             guard isSearching else { results = []; return }
-            if index == nil { index = KaraokeSearchIndex(Self.entries) }
+            if index == nil { index = KaraokeSearchIndex(Self.searchableEntries) }
             if let index { results = KaraokeSearchEngine.search(query: search, in: index) }
         }
     }
@@ -564,7 +582,7 @@ extension KaraokeEffectBrowser {
 
     /// Counts the events of a usual line away from the main thread, and only the last time while someone drags a slider.
     func count(_ styling: Styling) async {
-        guard !hidesPlaybackWarning else { return }
+        guard !hidesPlaybackWarning || !styling.animation.customRecipes.isEmpty else { return }
         try? await Task.sleep(for: .milliseconds(120))
         guard !Task.isCancelled else { return }
         let found = await Self.eventCount(of: styling)

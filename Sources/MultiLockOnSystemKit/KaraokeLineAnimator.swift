@@ -437,6 +437,7 @@ struct KaraokeLineAnimator {
         guard durationCs > 0 else { return [] }
         let sung = syllables.filter { $0.endCs > $0.startCs }, singing = sung.first.map { $0.startCs * 10..<(sung.last ?? $0).endCs * 10 }
         var motion = ways.isEmpty ? lineMotion : wholeMotion(sung: singing)
+        addCustomTransforms(to: &motion, piece: nil)
         settleColors(&motion, sweeps: sung.map { ($0.startCs * 10)..<($0.endCs * 10) })
         let warp = bandShift(0, of: nil).slide
         let moves = motion.slide.changes(in: 0..<durationMs) + motion.hop.changes(in: 0..<durationMs) + (warp?.changes(in: 0..<durationMs) ?? [])
@@ -524,6 +525,7 @@ struct KaraokeLineAnimator {
         let cells = cells.map { cell in
             // 19n: a sweep stays in one event, and its colors with it.
             var cell = cell
+            addCustomTransforms(to: &cell.motion, piece: cell.piece)
             settleColors(&cell.motion, sweeps: fill == .kf ? cell.phases.dropFirst().prefix(1).filter { !$0.isEmpty } : [])
             return cell
         }.map { cell in

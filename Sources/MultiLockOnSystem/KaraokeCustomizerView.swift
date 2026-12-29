@@ -30,6 +30,8 @@ struct KaraokeAnimationEffects: View {
                 horizontalTabBar
                 if browser.selectedTab == .currentSettings {
                     KaraokeCurrentSettingsTab(choice: $choice, browser: browser, steps: steps)
+                } else if browser.selectedTab == .customStudio {
+                    KaraokeCustomEffectStudioView(steps: steps, events: browser.events)
                 } else {
                     KaraokeCustomizerGallery(
                         tab: browser.selectedTab,
@@ -236,6 +238,7 @@ struct KaraokeCurrentSettingsTab: View {
                 quickJump(.transitions)
                 quickJump(.particles)
                 quickJump(.lineScene)
+                quickJump(.customStudio)
             }
         }
         .padding(Space.md)
@@ -396,6 +399,8 @@ struct KaraokeCurrentSettingsTab: View {
             KaraokeLineSceneRow(steps: steps)
         case .variation:
             KaraokeVariationRow(steps: steps)
+        case .customRecipes:
+            KaraokeSlotNote(choice.animation.customRecipes.map(\.name).joined(separator: " · "))
         case .audioReactive:
             KaraokeAudioReactiveEditor(steps: steps)
         }
@@ -414,6 +419,7 @@ struct KaraokeCurrentSettingsTab: View {
         case .particles: .particles
         case .backdrop: .backdrop
         case .lineScene: .lineScene
+        case .customRecipes: .customStudio
         case .variation, .audioReactive: .soundAndVariation
         }
     }
@@ -444,6 +450,7 @@ struct KaraokeCurrentSettingsTab: View {
             case .lineScene: choice.animation.setScene(nil)
             case .variation: choice.animation.variation = nil
             case .audioReactive: choice.animation.audioReactive = nil
+            case .customRecipes: choice.animation.customRecipes = []
             }
         }
     }
