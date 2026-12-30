@@ -53,7 +53,9 @@
 
 `Milestone22iAppTests` checks Kugiri endings, the Settings switch, its help, undo and Qwen3 availability.
 
-`Milestone22mAppTests` checks both bundled packs, Movement Mega-Pack code and alias search, disablement, undo and text locks, and private-font libass inspection and rasterization of all 20 curves in both orientations.
+`Milestone22nAppTests` checks all three bundled packs, Trail Mega-Pack search, disablement, undo and text locks, and private-font libass inspection and pixel bounds for all 18 styles in both orientations.
+
+`Milestone22mAppTests` checks the starter and movement packs, Movement Mega-Pack code and alias search, disablement, undo and text locks, and private-font libass inspection and rasterization of all 20 curves in both orientations.
 
 `Milestone22lAppTests` covers pack discovery, state, preview, recipe sharing, the hosted manager, private aliases, undo, text locks and the starter pack in libass in both orientations.
 

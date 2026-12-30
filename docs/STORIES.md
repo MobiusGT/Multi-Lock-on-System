@@ -2534,6 +2534,17 @@ I can browse 1,376 original CC0 guide movements by genre or find one by name, co
 
 Status: done
 
+### S-206 Trail Mega-Pack (`22n`)
+
+I can choose a trail that follows the bouncing guide and find it by name, code, genre or private alias.
+
+- **Trail Mega-Pack** adds 1,361 original CC0 trails from R81–R1444. R434, R1061 and R1130 were merged. The browser keeps 11 genres under nine theme filters and reads only the manifest at discovery.
+- The guide leaves ribbons, stamps and particles in 18 styles with 20 stamp shapes. **Soy Sauce Drops** follows the arc while **Soy Sauce Tears** falls and splashes at each landing. Translucent windows, spinning coins, floating cards and popping bubbles each have their own motion.
+- Search aliases stay out of labels and ASS. Applying a trail takes one undo step and skips text-locked lines. Disabling the pack hides all its trails.
+- Kit checks the catalog, clipping through turns and drops, particle layers and 619 curated presets. App tests inspect and rasterize every style in rows and columns with private fonts.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

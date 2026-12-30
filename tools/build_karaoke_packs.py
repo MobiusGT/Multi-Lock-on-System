@@ -53,8 +53,7 @@ TOOLTIPS = {
 }
 
 
-def metadata(item, tags):
-    group = item["theme_bucket"]
+def movement_help(item):
     description = clean(item["internal_description"]).rstrip(".")
     description = re.sub(r"\bone punch\b", "single strike", description, flags=re.I)
     note = item["differentiation_note"]
@@ -66,6 +65,11 @@ def metadata(item, tags):
         description += ". " + detail[:1].upper() + detail[1:]
     if not description.endswith((".", "!", "?")):
         description += "."
+    return description
+
+
+def metadata(item, tags, description):
+    group = item["theme_bucket"]
     keywords = group.lower().split(" & ") + tags
     return dict(id=item["code"].lower(), title=item["title"], groupTitle=group,
                 help=description[:1].upper() + description[1:],
@@ -259,7 +263,7 @@ def movement(item):
     tags = [words(profile)] + [words(value) for value in (companion, accent) if value not in ("single", "none")]
     tags += [tag for tag, present in (("gentle", gentle), ("powerful", forceful), ("fast", fast),
                                       ("turn", spin), ("fade", fade)) if present]
-    result = metadata(item, tags)
+    result = metadata(item, tags, movement_help(item))
     result.update(curveProfile=profile, companionMode=companion, propAccent=accent,
                   peakLift=round(lift * (1 + vary(1, .14)), 2),
                   lateralDrift=round(direction * (.18 if frames else drift) * (1 + vary(2, .45)), 2),
@@ -288,15 +292,202 @@ def movements(items):
     return "mls.mega.movements", "Movement Mega-Pack", "1,376 original CC0 guide movements (M33–M1412).", moves
 
 
-COMPILERS = {"movement": movements}
+# Ordered by specificity. Match a named motif before generic words such as “line” or
+# “light”. Only stampTrail and landingMarkers let the catalog pick the actual contour.
+TRAIL_STYLES = {
+    "landingMarkers": (None, "marks each landing with {shape}", "footprint handprint print paw step dent crater landing stamp boot hoof heel"),
+    "prismSpectrum": ("diamond", "splits the guide’s path into three bands of light", "rainbow prism prismatic aurora seven-color five-color spectrum"),
+    "bubbleWake": ("ring", "leaves bubbles that swell and fade", "bubble fizz fizzy foam froth"),
+    "braidHelix": ("hexagon", "weaves two strands around the guide’s path", "braid helix dna weave crossing chain twist rope thread vine genome tangled net"),
+    "shardScatter": ("shard", "scatters sharp fragments behind the guide", "shard splinter sliver shattered shatter fragment broken debris rubble shreds scrap husk"),
+    "petalStream": ("petal", "sheds petals that flutter down behind the guide", "petal leaf leaves feather confetti flake peel"),
+    "ringPulses": ("ring", "sends out widening rings along the hop", "ring ripple halo pulse shockwave sonar orbit circle loop swirl wheel"),
+    "stampTrail": (None, "leaves a row of {shape} along the arc",
+                   "butterfly butterflies moth swallowtail bird fish goldfish glowfish shark penguin pigeon dove heart puzzle "
+                   "arrow crosses star blossom flower rose lotus camellia poppy hexagon hex triangle triangular card window "
+                   "coin glyph sigil symbol rune crystal gear cog flag lantern eye casino pentagram shell receipt banknote sticker"),
+    "lightningArc": ("bolt", "traces a jagged arc behind the guide", "lightning electric bolt thunder crackle railgun rail-gun plasma crack rift"),
+    "pixelBlocks": ("square", "breaks the path into little blocks", "pixel cube block grid gridline data digital glitch code square tile panel arcade static bit digit cell"),
+    "sparkleWake": ("spark", "sheds little flashes of light", "spark sparkle sparkler glint shine shimmer flash glitter firework firefly fireflies mote speck stardust"),
+    "flameExhaust": ("flame", "trails tongues of flame behind the guide", "fire fiery flame flaming ember burn burnt hellfire bonfire campfire heat molten magma torch exhaust"),
+    "inkBrush": ("shard", "paints a stroke that narrows to a fine point", "ink brush charcoal chalk paint pen pencil sketch sketched scribble scrawl smudge watercolor crayon stroke slash smear blot script doodle cut cross-hatching"),
+    "dottedBeads": ("disc", "strings beads along the arc", "bead pearl dot drone drop droplet drip tear drool spray splash splat puddle rain raindrop orb dust powder seed crumb grain pellet spore ash soot pebble sweat particle fleck sand snow pollen turf dirt"),
+    "sineWave": ("ring", "draws a wave that curls along the path", "wave tone music rhythm note sound heartbeat wind steam gust noodle curl tendril wisp cable current river smoke mist haze fog plume tentacle whip"),
+    "doubleRibbon": ("square", "draws two parallel bands behind the guide", "rail track lane seam stripe twin pair string lines doubles speed"),
+    "dashedLine": ("triangle", "traces the hop in short dashes", "dash chart tick morse road route skid bar stitch tread row scanline scan"),
+    "ribbon": ("diamond", "draws a flowing band behind the guide", "ribbon line stream streak beam sash scarf tape cloth silk shadow tail path arc trail glow aura light ray blur icing banner curtain fold outline"),
+}
+STYLE_RULES = {style: pattern(spec[-1]) for style, spec in TRAIL_STYLES.items()}
+GENRE_TRAILS = {
+    "Action & Battle": "lightningArc", "Mecha & Sci-Fi": "doubleRibbon", "Nature & Weather": "sineWave",
+    "Festival & Old Japan": "inkBrush", "Comedy & Slice of Life": "stampTrail", "Horror & Supernatural": "inkBrush",
+    "Magical & Fantasy": "sparkleWake", "Animals & Cute": "stampTrail", "Music & Stage": "sineWave",
+    "Gaming & Retro": "pixelBlocks", "Food & Cozy": "dottedBeads",
+}
+STAMP_RULES = {
+    "butterfly": pattern("butterfly butterflies moth swallowtail dragonfly"),
+    "fish": pattern("fish goldfish glowfish shark salmon tadpole"),
+    "bird": pattern("bird crow raven pigeon dove seagull penguin wing owl"),
+    "arrow": pattern("arrow pointer marker flag direction"),
+    "puzzle": pattern("puzzle riddle clue controller"),
+    "heart": pattern("heart love valentine kiss like blush"),
+    "cross": pattern("cross plus medical healing bandage x"),
+    "blossom": pattern("blossom flower rose lotus camellia poppy sakura lily clover bloom"),
+    "bolt": pattern("electric bolt lightning thunder"),
+    "flame": pattern("fire flame burning heat torch"),
+    "petal": pattern("leaf leaves petal feather"),
+    "shard": pattern("shard sword fang claw thorn blade nail shell cartridge"),
+    "hexagon": pattern("hex hexagon honeycomb coin gear cog nut"),
+    "star": pattern("star wish constellation pentagram pentacle"),
+    "triangle": pattern("triangle triangular cone mountain fin roof cat ear"),
+    "square": pattern("square card paper letter window page book sticker tag ticket slip sheet frame box cube plate bill bag file banner receipt banknote coupon flyer"),
+    "ring": pattern("ring wheel bell roll clock loop hole eye button"),
+    "spark": pattern("spark glow flash light shine"),
+    "diamond": pattern("diamond crystal stone gem jewel quartz sigil rune seal charm magic symbol glyph lantern scale"),
+    "disc": pattern("ball seed pearl dot drop bean paw cookie fruit chip"),
+}
+STAMP_NAMES = {"fish": "fish", "cross": "crosses", "butterfly": "butterflies"}
+
+# A named hue takes precedence over material, then the original genre supplies
+# a coordinated fallback. Order within a triad is body, second strand, highlight.
+HUE = pattern("red crimson vermilion blue azure cobalt purple violet lilac green emerald jade pink gold golden "
+              "amber yellow black white silver orange")
+INKS = {
+    "FF6472 B82750 FFC09A": pattern("red crimson vermilion blood rose tomato wine strawberry"),
+    "54B5FF 5864E8 A5F6FF": pattern("blue azure cobalt"),
+    "BE87FF 784BCA F9B8FF": pattern("purple violet lilac"),
+    "66E8AD 249884 C4FF89": pattern("green emerald jade matcha"),
+    "FF96C6 E75DA4 FFE0EB": pattern("pink peach cherry sakura blossom petal"),
+    "FFCB43 F28A24 FFF7AF": pattern("gold golden amber yellow coin honey sun"),
+    "59628C 333355 A38DD3": pattern("black shadow dark charcoal soot"),
+    "F9FDFF B6CEE4 DAFAFF": pattern("white silver snow ice frost frozen chalk"),
+    "FF772D F73536 FFE981": pattern("orange fire fiery burning burn flame ember torch heat magma"),
+    "64ECFF 5488FF F5FEFF": pattern("water ocean sea rain wave bubble foam mist lightning electric bolt"),
+    "B6E669 4AB780 FFF4B5": pattern("leaf leaves forest tree herb grass clover"),
+    "CE8651 894234 FFD293": pattern("coffee chocolate mud bread wood sand dirt"),
+}
+
+# Turn the catalog’s noun phrases and paired notes into plain descriptions of
+# what the vector renderer can show (no actual lettering, objects or UI controls).
+TRAIL_HELP = {
+    138: "Little squares flutter behind the guide like the pages of an old book.",
+    139: "A thin line hangs between syllables like a clothesline.",
+    141: "A coiled line bobs behind the guide like a speaker cable.",
+    144: "Parallel stripes trace the hop like lines on a playing field.",
+    148: "Glowing symbols follow the guide across the sky.",
+    150: "Red blossoms drift away from the guide.",
+    151: "Colored orbs repeat in groups of three along the arc.",
+    152: "Small lights follow the guide in formation.",
+    153: "Two fine lines follow the guide like harp strings.",
+    154: "Soft pen strokes taper along the guide’s path.",
+    156: "Small arrows follow the guide like marks in a sketchbook.",
+    157: "Thin circles of light expand and fade behind the guide.",
+    158: "Twin strands trace the arch of a bridge.",
+    169: "Amber droplets trace the arc of each hop.",
+    463: "Teardrops fall behind the guide and splash at each landing.",
+    682: "Translucent windows glow along the guide’s path.",
+    683: "Golden shrine coins spin behind the guide.",
+    959: "Flat cards float up from the guide’s path.",
+    960: "Round speech bubbles swell and pop as the guide lands.",
+}
+
+# Keep the deliberately paired catalog entries distinct in the rendered geometry.
+# Positive normal drift rises on a left-to-right hop. A spinning coin needs facets.
+TRAIL_PAIRS = {
+    169: ("dottedBeads", "disc", "D78124 A54B16 FFB845", dict(driftVerticalPx=0, waveAmplitudePx=0, driftSpeedPx=0)),
+    463: ("stampTrail", "petal", "A64F1C 72341B E69138", dict(driftVerticalPx=-24, spinDeg=-80, landingBurst=True, usesParticlesLayer=True)),
+    682: ("stampTrail", "square", "87FFF5 5CA8FF DBDFFF", dict(widthPx=7, opacity=.46, blur=1.4, spinDeg=0, taperTail=False)),
+    683: ("stampTrail", "hexagon", "FFC838 ED9229 FFF5A3", dict(spinDeg=320, blur=.2, landingBurst=True)),
+    959: ("stampTrail", "square", "F6E6BF FFA5A5 FFFBF0", dict(spinDeg=0, blur=0, driftVerticalPx=5, taperTail=False)),
+    960: ("bubbleWake", "ring", "76E6FF F897E8 F9F4FF", dict(driftVerticalPx=14, tailScale=1.42, taperTail=True, landingBurst=True)),
+}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--slot", choices=COMPILERS, required=True)
-    slot = parser.parse_args().slot
-    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-    pack_id, name, notes, items = COMPILERS[slot](catalog["items"])
+def trail(item):
+    group = item["theme_bucket"]
+    detail = re.sub(r"^Differentiate from R[0-9]+: ", "", clean(item["differentiation_note"])).rstrip(".")
+    description = clean(item["internal_description"]).rstrip(".")
+    title = item["title"]
+    text = " ".join((title, description, detail)).lower()
+    seed = hashlib.sha256(item["code"].encode("ascii")).digest()
+
+    def between(index, low, high):
+        return round(low + (high - low) * seed[index] / 255, 2)
+
+    style = choose(STYLE_RULES, text, GENRE_TRAILS[group])
+    shape = TRAIL_STYLES[style][0]
+    if shape is None:
+        shape = choose(STAMP_RULES, text, "disc")
+    hue = HUE.search(text)
+    palette = choose(INKS, hue.group() if hue else text, GENRES[group][2])
+    overrides = {}
+    if item["num"] in TRAIL_PAIRS:
+        style, shape, palette, overrides = TRAIL_PAIRS[item["num"]]
+    if item["num"] in TRAIL_HELP:
+        help_text = TRAIL_HELP[item["num"]]
+    elif detail:
+        help_text = "The guide leaves " + detail + "."
+    elif description:
+        help_text = "The guide leaves " + description[:1].lower() + description[1:] + "."
+    else:
+        action = TRAIL_STYLES[style][1]
+        help_text = f"“{title}” " + action.format(shape=STAMP_NAMES.get(shape, shape + "s")) + "."
+
+    loose = style in {"sparkleWake", "petalStream", "flameExhaust", "pixelBlocks", "shardScatter", "bubbleWake"}
+    loose |= bool(pattern("dust rain snow crumb drop droplet drip tear ash soot particle powder confetti spore seed sand "
+                          "fleck spray splash turf dirt pollen sweat debris spark petal shard").search(text))
+    loose |= style == "stampTrail" and bool(pattern("flutter drift blossom flower butterfly moth feather leaf petal fallen").search(text))
+    if style in {"petalStream", "shardScatter"} or pattern("fall fallen rain snow tear drip").search(text):
+        drift = between(6, -16, -5)
+    elif style in {"bubbleWake", "flameExhaust"} or pattern("steam smoke rise float").search(text):
+        drift = between(6, 5, 14)
+    else:
+        drift = between(6, -2, 2)
+    burst = style != "landingMarkers" and bool(pattern("burst hit impact blast spark splash pop crash").search(text))
+    soft = pattern("mist smoke soft ghost cloud fog glow haze").search(text)
+    wide = style in {"stampTrail", "petalStream", "bubbleWake", "shardScatter", "dottedBeads"}
+    primary, secondary, accent = palette.split()
+    tags = [words(style)]
+    if style in {"stampTrail", "landingMarkers"}:
+        tags.append(shape)
+    if burst or overrides.get("landingBurst"):
+        tags.append("landing burst")
+    result = metadata(item, tags, help_text)
+    result.update(renderStyle=style, stampShape=shape, primaryColorHex="#" + primary,
+                  secondaryColorHex="#" + secondary, accentColorHex="#" + accent,
+                  widthPx=between(0, 3.6, 6.4) if wide else between(0, 2.2, 4.3),
+                  blur=between(1, 1.6, 3.2) if soft else between(1, .1, .95),
+                  opacity=between(2, .5, .72) if soft else between(2, .76, .98),
+                  density=(5 if wide else 6) + seed[3] % 4,
+                  tailScale=between(4, 1.1, 1.48) if style == "bubbleWake" else between(4, .45, .88),
+                  driftSpeedPx=between(5, 3, 12) if loose else between(5, 0, 2),
+                  driftVerticalPx=drift,
+                  waveAmplitudePx=between(7, 3, 8) if loose or style in {"sineWave", "lightningArc", "braidHelix"} else between(7, 1, 3),
+                  waveCycles=between(8, 1, 3.5), spinDeg=between(9, -165, 165) if loose else between(9, -24, 24),
+                  taperTail=style in {"inkBrush", "bubbleWake"} or seed[10] % 4 != 0,
+                  landingBurst=burst, usesParticlesLayer=loose)
+    result.update(overrides)
+    return result
+
+
+def trails(items):
+    rows = sorted((i for i in items if i["slot"] == "R"), key=lambda i: i["num"])
+    expected = [n for n in range(81, 1445) if n not in {434, 1061, 1130}]
+    if [(i["num"], i["code"]) for i in rows] != [(n, f"R{n}") for n in expected]:
+        raise ValueError("Missing, duplicated or unexpected trail codes")
+    specs = [trail(row) for row in rows]
+    if {t["renderStyle"] for t in specs} != TRAIL_STYLES.keys():
+        raise ValueError("Incomplete trail style coverage")
+    if {t["stampShape"] for t in specs if t["renderStyle"] in {"stampTrail", "landingMarkers"}} != STAMP_RULES.keys():
+        raise ValueError("Incomplete trail stamp coverage")
+    return "mls.mega.trails", "Trail Mega-Pack", "1,361 original CC0 Flash-style guide trails (R81–R1444).", specs
+
+
+COMPILERS = {"movement": movements, "trail": trails}
+
+
+def compile_pack(slot, items):
+    pack_id, name, notes, items = COMPILERS[slot](items)
     counts = dict(movement=0, trail=0, recipe=0)
     counts[slot] = len(items)
     manifest = dict(id=pack_id, name=name, version="1.0", author="Multi Lock-on System",
@@ -307,8 +498,19 @@ def main():
     if len(data) >= 8 * 1024 * 1024:
         raise ValueError("Pack exceeds the 8 MB limit")
     output = PACKS / f"{slot}-mega-pack.mlspack"
-    output.write_bytes(data)
+    if not output.exists() or output.read_bytes() != data:
+        output.write_bytes(data)
     print(f"{output.name}: {len(items):,} items, {len(data):,} bytes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--slot", choices=[*COMPILERS, "all"], required=True)
+    slot = parser.parse_args().slot
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    slots = COMPILERS if slot == "all" else [slot]
+    for name in slots:
+        compile_pack(name, catalog["items"])
 
 
 if __name__ == "__main__":
