@@ -135,6 +135,7 @@ public enum KaraokeSearchCatalog {
         case packMovement(KaraokePackMovement), packTrail(KaraokePackTrail), packRecipe(KaraokePackRecipeItem)
         case packGuide(KaraokePackGuideItem)
         case packHandoff(KaraokePackHandoff)
+        case packTransition(KaraokePackTransition)
         case packSungFX(KaraokePackSungFX)
     }
 
@@ -170,6 +171,9 @@ public enum KaraokeSearchCatalog {
         if let line = animation.lineTransition {
             for cut in [line.entryTransition, line.exitTransition].compactMap({ $0 }) {
                 tags += [cut.title, cut.searchTheme.rawValue, cut.group.rawValue]
+            }
+            for pack in [line.packEntryTransition, line.packExitTransition].compactMap({ $0 }) {
+                tags += [pack.title, pack.groupTitle, pack.themeBucket.rawValue] + pack.keywords
             }
             if let pack = line.packHandoff { tags.append(pack.title) }
             if line.handoffMode != .none { tags.append(line.handoffMode.title) }
@@ -773,6 +777,7 @@ extension KaraokeSearchCatalog {
         case .recipe(let spec): .packRecipe(spec)
         case .guide(let spec): .packGuide(spec)
         case .handoff(let spec): .packHandoff(spec)
+        case .transition(let spec): .packTransition(spec)
         case .sungFX(let spec): .packSungFX(spec)
         }
     }

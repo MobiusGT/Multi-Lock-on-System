@@ -26,7 +26,7 @@ struct KaraokeCustomizerGallery: View {
     @State private var sungGenre: KaraokeSungFXChooser.GenreFilter = .all
     @State private var sungIndex: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeSungFXKind>>?
 
-    @State private var transitionSideIsExit = false
+    private var transitionSideIsExit: Bool { browser.transitionSideIsExit }
     @State private var transitionGenre: KaraokeTransitionChooser.GenreFilter = .all
     @State private var transitionIndex: KaraokeSearchIndex<KaraokeSearchEntry<KaraokeWholeLineTransition>>?
 
@@ -795,12 +795,13 @@ struct KaraokeCustomizerGallery: View {
     @ViewBuilder
     private var transitionsGallery: some View {
         let current = transitionSideIsExit ? choice.animation.lineTransition?.exitTransition : choice.animation.lineTransition?.entryTransition
+        let pack = transitionSideIsExit ? choice.animation.lineTransition?.packExitTransition : choice.animation.lineTransition?.packEntryTransition
         let filtering = !KaraokeSearchEngine.tokens(browser.transitionSearch).isEmpty
         let matches = filtering ? transitionIndex.map { KaraokeTransitionChooser.filtered(query: browser.transitionSearch, genre: transitionGenre, in: $0) } : nil
 
         VStack(alignment: .leading, spacing: Space.sm) {
             WrappingRow(spacing: Space.sm) {
-                Picker("End", selection: $transitionSideIsExit) {
+                Picker("End", selection: Bindable(browser).transitionSideIsExit) {
                     Text("Enters With").tag(false)
                     Text("Leaves With").tag(true)
                 }
@@ -814,7 +815,9 @@ struct KaraokeCustomizerGallery: View {
                     .fixedSize()
                     .disabled(filtering)
                 KaraokeSearchBar(title: "Search Transitions", text: Bindable(browser).transitionSearch, count: matches?.count)
+                KaraokePackButton(slot: .transition, steps: steps)
             }
+            if let pack { KaraokeTransitionEditor(steps: steps).packRow(pack, exit: transitionSideIsExit) }
             if let matches {
                 if matches.isEmpty {
                     Label("No matching transitions", systemImage: "magnifyingglass").foregroundStyle(.secondary)
@@ -829,7 +832,7 @@ struct KaraokeCustomizerGallery: View {
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
                     KaraokeGalleryTile(
                         title: "None",
-                        isOn: current == nil,
+                        isOn: current == nil && pack == nil,
                         help: transitionSideIsExit ? "No exit transition" : "No entry transition",
                         look: steps.look("None", transitionSideIsExit ? .exit : .entrance) { _ in }
                     ) {
@@ -874,11 +877,7 @@ struct KaraokeCustomizerGallery: View {
     }
 
     private func selectTransition(_ kind: KaraokeWholeLineTransition?) {
-        steps.change { c in
-            var config = c.animation.lineTransition ?? KaraokeLineTransitionConfig()
-            if transitionSideIsExit { config.exitTransition = kind } else { config.entryTransition = kind }
-            c.animation.lineTransition = config
-        }
+        KaraokeTransitionEditor(steps: steps).select(kind, exit: transitionSideIsExit)
     }
 
     // MARK: 11. Handoffs & Pairs

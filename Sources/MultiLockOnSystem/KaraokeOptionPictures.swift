@@ -268,7 +268,7 @@ extension KaraokeEffectBrowser {
         case .exit: return .exit
         case .transition:
             guard let line = animation.lineTransition else { return .entrance }
-            return line.entryTransition != nil ? .entrance : line.exitTransition != nil ? .exit : .handoff
+            return line.hasEntryTransition ? .entrance : line.hasExitTransition ? .exit : .handoff
         default: return .sung
         }
     }

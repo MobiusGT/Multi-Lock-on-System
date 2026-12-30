@@ -1,7 +1,7 @@
 import Foundation
 
 public enum KaraokePackSlot: String, CodingKeyRepresentable, Codable, CaseIterable, Sendable {
-    case movement, trail, recipe, guide, handoff, sungFX
+    case movement, trail, recipe, guide, handoff, sungFX, transition
 }
 
 extension KaraokeSearchTheme: Codable {}
@@ -114,16 +114,19 @@ public struct KaraokePackDocument: Equatable, Sendable {
     public var trails: [KaraokePackTrail]
     public var recipes: [KaraokePackRecipeItem]
     public var sungFX: [KaraokePackSungFX] = []
+    public var transitions: [KaraokePackTransition] = []
     public var handoffs: [KaraokePackHandoff] = []
     public var guides: [KaraokePackGuideItem] = []
     public var changes: [String] = []
 
     public init(manifest: KaraokePackManifest, movements: [KaraokePackMovement] = [],
                 trails: [KaraokePackTrail] = [], recipes: [KaraokePackRecipeItem] = [],
-                guides: [KaraokePackGuideItem] = [], handoffs: [KaraokePackHandoff] = [], sungFX: [KaraokePackSungFX] = []) {
+                guides: [KaraokePackGuideItem] = [], handoffs: [KaraokePackHandoff] = [], sungFX: [KaraokePackSungFX] = [],
+                transitions: [KaraokePackTransition] = []) {
         (self.manifest, self.movements, self.trails, self.recipes) = (manifest, movements, trails, recipes)
         self.guides = guides
         self.handoffs = handoffs
+        self.transitions = transitions
         self.sungFX = sungFX
         self.manifest.slotCounts = counts
     }
@@ -132,6 +135,7 @@ public struct KaraokePackDocument: Equatable, Sendable {
         var counts: [KaraokePackSlot: Int] = [.movement: movements.count, .trail: trails.count, .recipe: recipes.count]
         // Optional slots are absent from earlier v1 manifests.
         if !sungFX.isEmpty { counts[.sungFX] = sungFX.count }
+        if !transitions.isEmpty { counts[.transition] = transitions.count }
         if !handoffs.isEmpty { counts[.handoff] = handoffs.count }
         if !guides.isEmpty { counts[.guide] = guides.count }
         return counts
@@ -184,7 +188,7 @@ public enum KaraokePackCodec {
         return try header.manifest.cleaned(bundled: isBundled)
     }
 
-    private enum Keys: CodingKey { case format, schemaVersion, manifest, movements, trails, recipes, guides, handoffs, sungFX }
+    private enum Keys: CodingKey { case format, schemaVersion, manifest, movements, trails, recipes, guides, handoffs, sungFX, transitions }
 
     /// Count even unrecognizable items before allocating model arrays. A scan stops here.
     private struct Header: Decodable {
@@ -199,8 +203,8 @@ public enum KaraokePackCodec {
             guard declaredCounts.values.allSatisfy({ (0...maxItemsPerPack).contains($0) }),
                   declaredCounts.values.reduce(0, +) <= maxItemsPerPack else { throw KaraokePackError.tooManyItems }
             // A stale manifest must not hide valid items from a lazy slot search.
-            for (key, slot) in [(Keys.movements, KaraokePackSlot.movement), (.trails, .trail), (.recipes, .recipe), (.guides, .guide), (.handoffs, .handoff), (.sungFX, .sungFX)] {
-                if (slot == .guide || slot == .handoff || slot == .sungFX) && !c.contains(key) && declaredCounts[slot] == nil { continue }
+            for (key, slot) in [(Keys.movements, KaraokePackSlot.movement), (.trails, .trail), (.recipes, .recipe), (.guides, .guide), (.handoffs, .handoff), (.sungFX, .sungFX), (.transitions, .transition)] {
+                if (slot == .guide || slot == .handoff || slot == .sungFX || slot == .transition) && !c.contains(key) && declaredCounts[slot] == nil { continue }
                 let count = c.contains(key) ? try c.nestedUnkeyedContainer(forKey: key).count : 0
                 guard let count else { throw KaraokePackError.invalid }
                 manifest.slotCounts[slot] = count
@@ -241,7 +245,7 @@ public enum KaraokePackCodec {
             document = try KaraokePackDocument(manifest: manifest, movements: items(.movements, .movement),
                                               trails: items(.trails, .trail), recipes: items(.recipes, .recipe),
                                               guides: items(.guides, .guide), handoffs: items(.handoffs, .handoff),
-                                              sungFX: items(.sungFX, .sungFX))
+                                              sungFX: items(.sungFX, .sungFX), transitions: items(.transitions, .transition))
             if document.manifest != header.manifest || document.manifest.slotCounts != header.declaredCounts { changes.append("Updated pack details and item counts.") }
             document.changes = changes
         }
@@ -270,6 +274,7 @@ public enum KaraokePackCodec {
         let guides: [KaraokePackGuideItem]?
         let handoffs: [KaraokePackHandoff]?
         let sungFX: [KaraokePackSungFX]?
+        let transitions: [KaraokePackTransition]?
     }
 
     public static func encode(_ document: KaraokePackDocument) throws -> Data {
@@ -289,7 +294,8 @@ public enum KaraokePackCodec {
                                 trails: items(document.trails), recipes: items(document.recipes),
                                 guides: document.guides.isEmpty ? nil : items(document.guides),
                                 handoffs: document.handoffs.isEmpty ? nil : items(document.handoffs),
-                                sungFX: document.sungFX.isEmpty ? nil : items(document.sungFX))
+                                sungFX: document.sungFX.isEmpty ? nil : items(document.sungFX),
+                                transitions: document.transitions.isEmpty ? nil : items(document.transitions))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(writer)

@@ -266,9 +266,13 @@ extension KaraokeLineAnimator {
     /// 20n: whether a syllable is sung while its drawings come or go, as in a line without time around it. Its sweep cannot start anew then, so
     /// the letters get a layer of their own instead.
     func singsOverPack(_ pieces: [KaraokeLineLayout.Piece], rows: [CGRect]) -> Bool {
+        // A shared pack prop spans every staggered unit. Even with free lead time, its
+        // exit can start after the text event, so it always needs the lower layer.
+        let active = stages
+        if active.contains(where: { if case .packTransition(let pack) = $0.kind { pack.drawsBehind } else { false } }) { return true }
         let sung = pieces.filter { $0.endCs > $0.startCs }
         guard let first = sung.map(\.startCs).min(), let last = sung.map(\.endCs).max(),
-              stages.contains(where: { if case .transition(let kind) = $0.kind { kind.drawsBehind } else { false } }) else { return false }
+              active.contains(where: { if case .transition(let kind) = $0.kind { kind.drawsBehind } else { false } }) else { return false }
         return (isSplit ? passages(pieces, rows: rows) : wholeStages(sung: first * 10..<last * 10)).contains { passage in
             guard case .transition(let kind) = passage.stage?.kind, kind.drawsBehind else { return false }
             return zip(passage.units, passage.starts).contains { unit, start in

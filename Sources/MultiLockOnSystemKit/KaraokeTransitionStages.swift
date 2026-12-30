@@ -8,7 +8,16 @@ extension KaraokeLineAnimator {
     struct Stage: Equatable {
         enum Kind: Equatable {
             case transition(KaraokeWholeLineTransition)
+            case packTransition(KaraokePackTransition)
             case handoff(KaraokeLineHandoff)
+
+            var pacedUnit: CascadeUnit? {
+                switch self {
+                case .transition(let kind): kind.pacedUnit
+                case .packTransition(let pack): pack.ownUnit
+                case .handoff: nil
+                }
+            }
         }
 
         var kind: Kind
@@ -28,8 +37,16 @@ extension KaraokeLineAnimator {
                 if let own = handoff.config.handoffUnit { spec.unit = own }
                 return Stage(kind: .handoff(handoff), isArrival: isArrival, spec: spec)
             }
-            guard let transition = choreography.transition, let kind = isArrival ? transition.entryTransition : transition.exitTransition else { return nil }
+            guard let transition = choreography.transition else { return nil }
             var spec = LineTransitionSpec(.fade, durationMs: transition.durationMs, easing: .linear, staggerMs: LineTransitionSpec.staggerRange.lowerBound)
+            if let pack = isArrival ? transition.packEntryTransition : transition.packExitTransition {
+                if let own = pack.ownUnit {
+                    spec.unit = own
+                    spec.staggerMs = own == .perWord ? 70 : own == .perSyllable ? 45 : 24
+                }
+                return Stage(kind: .packTransition(pack), isArrival: isArrival, spec: spec)
+            }
+            guard let kind = isArrival ? transition.entryTransition : transition.exitTransition else { return nil }
             if kind == .cycloneFunnel { spec.unit = .perSyllable }
             if kind == .shatterReassembly { (spec.unit, spec.order) = (.perCharacter, .seededRandom) }
             // 19u: one after the other from the start of the line, or all balloons at once.
@@ -91,6 +108,8 @@ extension KaraokeLineAnimator {
         }
 
         switch stage.kind {
+        case .packTransition(let pack):
+            addPackTransition(pack, stage, passage, place, at: time, isClear: isClear, to: &motion)
         case .transition(.conveyorRibbon):
             // In from the end of the row, and out over its start.
             let far = isArrival ? (isVertical ? canvas.height - frame.minY : canvas.width - frame.minX) + 8 * px : -((isVertical ? frame.maxY : frame.maxX) + 8 * px)
@@ -403,6 +422,12 @@ extension KaraokeLineAnimator {
                 let room = min(limit, particleLimit) / max(1, passages.count)
                 guard room > 0 else { continue }
                 for event in handoffShapes(handoff, passage: passage, isArrival: isArrival, window: window, frame: frame, layout: layout, look: look, limit: room) {
+                    if event.layer <= look.layer { below.append(event) } else { above.append(event) }
+                }
+            case .packTransition(let pack):
+                let room = min(limit, particleLimit) / max(1, passages.count)
+                let span = first..<((passage.starts.max() ?? first) + length)
+                for event in packTransitionShapes(pack, arrival: isArrival, window: span, frame: frame, look: look, limit: room) {
                     if event.layer <= look.layer { below.append(event) } else { above.append(event) }
                 }
             case .transition(let kind) where kind.isPack:

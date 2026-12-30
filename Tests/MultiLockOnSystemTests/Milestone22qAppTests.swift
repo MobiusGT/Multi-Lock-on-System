@@ -21,7 +21,7 @@ struct Milestone22qAppTests {
         let clock = ContinuousClock(), start = clock.now
         let manifests = try await store.discover()
         let discovery = start.duration(to: clock.now)
-        #expect(manifests.count == 6 && manifests.allSatisfy(\.isBundled))
+        #expect(manifests.count == 7 && manifests.allSatisfy(\.isBundled))
         #expect(await store.loadedPackCount == 0)
         let decodeStart = clock.now
         let pack = try await store.document(for: Self.packID)
@@ -43,7 +43,7 @@ struct Milestone22qAppTests {
         defer { studio.close() }
         let shelf = KaraokePackShelf(layout: .init(baseURL: studio.folder), bundledDirectory: Self.bundle)
         await shelf.refresh()
-        #expect(shelf.manifests.count == 6 && shelf.enabledCount(for: .sungFX) == 1687)
+        #expect(shelf.manifests.count == 7 && shelf.enabledCount(for: .sungFX) == 1687)
         let syllables = await shelf.search("", in: .sungFX, scope: .perSyllable)
         let scenes = await shelf.search("", in: .sungFX, scope: .wholeLine)
         #expect(syllables.count == 1481 && scenes.count == 206)

@@ -6,6 +6,7 @@ public enum KaraokePackSearchValue: Hashable, Sendable {
     case recipe(KaraokePackRecipeItem)
     case guide(KaraokePackGuideItem)
     case handoff(KaraokePackHandoff)
+    case transition(KaraokePackTransition)
     case sungFX(KaraokePackSungFX)
 }
 
@@ -157,6 +158,7 @@ public actor KaraokePackStore {
         if slot == nil || slot == .guide { items += document.guides.map { item($0, .guide, .guide($0)) } }
         if slot == nil || slot == .sungFX { items += document.sungFX.map { item($0, .sungFX, .sungFX($0)) } }
         if slot == nil || slot == .handoff { items += document.handoffs.map { item($0, .handoff, .handoff($0)) } }
+        if slot == nil || slot == .transition { items += document.transitions.map { item($0, .transition, .transition($0)) } }
         return items
     }
 

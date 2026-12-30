@@ -68,7 +68,8 @@ extension KaraokeAnimationEffects {
             case .thematic: animation.thematicFX.map(\.kind.title)
             case .transition:
                 animation.lineTransition.map { transition in
-                    let ways = [transition.entryTransition, transition.exitTransition].map { $0?.title ?? "None" }
+                    let ways = [transition.packEntryTransition?.title ?? transition.entryTransition?.title ?? "None",
+                                transition.packExitTransition?.title ?? transition.exitTransition?.title ?? "None"]
                     return (ways == ["None", "None"] ? [] : [ways[0] == ways[1] ? ways[0] : ways.joined(separator: " → ")])
                         + (transition.packHandoff.map { [$0.title] } ?? [])
                         + (transition.handoffMode == .none ? [] : [transition.handoffMode == .knockOff ? "\(transition.handoffMode.title) \(transition.knockOffDirection.title)" : transition.handoffMode.title])
@@ -239,7 +240,7 @@ final class KaraokeEffectBrowser {
         case .signatureAndPacks: return !a.signatures.isEmpty || !a.foodAnimalFX.isEmpty || !a.thematicFX.isEmpty
         case .entranceAndExit:
             return !a.entrances.isEmpty || !a.exits.isEmpty || !KaraokeAnimationEffects.Slot.choreography.used(in: a).isEmpty
-        case .transitions: return a.lineTransition?.entryTransition != nil || a.lineTransition?.exitTransition != nil
+        case .transitions: return a.lineTransition?.hasEntryTransition == true || a.lineTransition?.hasExitTransition == true
         case .handoffs: return a.lineTransition?.hasHandoff == true || a.pairedTrackFX != nil
         case .particles: return a.particles != nil
         case .backdrop: return a.backdrop != nil
@@ -252,7 +253,7 @@ final class KaraokeEffectBrowser {
     /// Maps a search entry's destination to its matching horizontal tab.
     static func tab(for entry: Entry) -> Tab {
         let id = entry.id
-        if id.hasPrefix("pack."), entry.value.row == .part(.transition) { return .handoffs }
+        if id.hasPrefix("pack."), entry.value.row == .part(.transition) { return entry.value.hasExit ? .transitions : .handoffs }
         if id.hasPrefix("pack.") { return entry.value.addsRecipe ? .customStudio : .currentSettings }
         if id.hasPrefix("icon.") || id == "guide.classicBall" { return .guideIcon }
         if id.hasPrefix("movement.") { return .guideMovement }
@@ -492,6 +493,7 @@ final class KaraokeEffectBrowser {
     var iconSearch = ""
     var trailSearch = ""
     var sungSearch = ""
+    var transitionSideIsExit = false
     var transitionSearch = ""
 
     var search = "" {
@@ -539,6 +541,7 @@ final class KaraokeEffectBrowser {
         set(destination.row, isOpen: true, for: steps.now)
         if let group = destination.group { set(.group(group), isOpen: true, for: steps.now) }
         jump = destination.group.map(Row.group) ?? destination.row
+        if destination.hasExit { transitionSideIsExit = exit }
         selectedTab = Self.tab(for: entry)
     }
 

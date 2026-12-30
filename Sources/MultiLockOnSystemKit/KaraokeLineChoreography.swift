@@ -453,6 +453,7 @@ extension KaraokeLineChoreography {
     var handsOver: Bool { transition?.hasHandoff == true }
     private func hasOwnUnits(_ fits: (CascadeUnit) -> Bool) -> Bool {
         [transition?.entryTransition, transition?.exitTransition].contains { $0?.ownUnit.map(fits) == true }
+            || [transition?.packEntryTransition, transition?.packExitTransition].contains { $0?.ownUnit.map(fits) == true }
             || (transition?.handoffUnit.map(fits) == true)
     }
 }

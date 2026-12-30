@@ -211,32 +211,52 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
     public static let usualDurationMs = 450
 
     /// Nil leaves the side to the entrance and the exit of the choreography.
-    public var entryTransition: KaraokeWholeLineTransition?
-    public var exitTransition: KaraokeWholeLineTransition?
+    public var entryTransition: KaraokeWholeLineTransition? {
+        didSet { if entryTransition != nil { embeddedEntry = nil } }
+    }
+    public var exitTransition: KaraokeWholeLineTransition? {
+        didSet { if exitTransition != nil { embeddedExit = nil } }
+    }
     /// Between two lines that both have one, and in place of the transitions above.
     public var handoffMode: KaraokeLineHandoffMode {
         didSet { if handoffMode != .none { packHandoff = nil } }
     }
     // Keep the full pack payload out of the stack frame of every preset, including the 619 without one.
     // Indirection preserves value semantics and encodes just the spec under the original key.
-    private indirect enum EmbeddedHandoff: Encodable, Hashable, Sendable {
-        case spec(KaraokePackHandoff)
+    private indirect enum Embedded<Spec: Encodable & Hashable & Sendable>: Encodable, Hashable, Sendable {
+        case spec(Spec)
+        var value: Spec { switch self { case .spec(let value): value } }
         func encode(to encoder: Encoder) throws {
-            switch self { case .spec(let value): try value.encode(to: encoder) }
+            try value.encode(to: encoder)
         }
     }
-    private var embeddedHandoff: EmbeddedHandoff?
+    private var embeddedHandoff: Embedded<KaraokePackHandoff>?
+    private var embeddedEntry, embeddedExit: Embedded<KaraokePackTransition>?
     private enum CodingKeys: String, CodingKey {
         case entryTransition, exitTransition, handoffMode, knockOffDirection, knockOffPhysics, slashBandCount
         case handoffWindowMs, durationMs, beamPalette, emitter, sweep, saberColor, mirrorSeamFlip, cockpitHorizon
         case balloonsPopTogether, balloonStrings, cardFace, stageShow, encoreConfetti
+        case embeddedEntry = "packEntryTransition", embeddedExit = "packExitTransition"
         case embeddedHandoff = "packHandoff"
     }
-    public var packHandoff: KaraokePackHandoff? {
-        get {
-            guard case .spec(let value) = embeddedHandoff else { return nil }
-            return value
+    public var packEntryTransition: KaraokePackTransition? {
+        get { embeddedEntry?.value }
+        set {
+            if newValue != nil { entryTransition = nil }
+            embeddedEntry = newValue.map { .spec($0.clamped()) }
         }
+    }
+    public var packExitTransition: KaraokePackTransition? {
+        get { embeddedExit?.value }
+        set {
+            if newValue != nil { exitTransition = nil }
+            embeddedExit = newValue.map { .spec($0.clamped()) }
+        }
+    }
+    public var hasEntryTransition: Bool { entryTransition != nil || embeddedEntry != nil }
+    public var hasExitTransition: Bool { exitTransition != nil || embeddedExit != nil }
+    public var packHandoff: KaraokePackHandoff? {
+        get { embeddedHandoff?.value }
         set {
             if newValue != nil { handoffMode = .none }
             embeddedHandoff = newValue.map { .spec($0.clamped()) }
@@ -270,6 +290,7 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
 
     public init(
         entry: KaraokeWholeLineTransition? = nil, exit: KaraokeWholeLineTransition? = nil, handoff: KaraokeLineHandoffMode = .none,
+        packEntryTransition: KaraokePackTransition? = nil, packExitTransition: KaraokePackTransition? = nil,
         packHandoff: KaraokePackHandoff? = nil, direction: KaraokeKnockOffDirection = .left,
         physics: KaraokeKnockOffPhysics = .billiardBump, bands: Int = 3, windowMs: Int = usualWindowMs, durationMs: Int = usualDurationMs,
         beamPalette: KaraokeBeamPalette? = nil, emitter: KaraokeBeamEmitter? = nil, sweep: KaraokeBeamSweep? = nil,
@@ -284,9 +305,11 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
         (entryTransition, exitTransition, handoffMode, knockOffDirection, knockOffPhysics) = (entry, exit, packHandoff == nil ? handoff : .none, direction, physics)
         embeddedHandoff = packHandoff.map { .spec($0.clamped()) }
         (slashBandCount, handoffWindowMs, self.durationMs) = (clamped(bands, Self.bandRange), clamped(windowMs, Self.windowRange), clamped(durationMs, Self.durationRange))
+        self.packEntryTransition = packEntryTransition
+        self.packExitTransition = packExitTransition
     }
 
-    public var isEmpty: Bool { entryTransition == nil && exitTransition == nil && !hasHandoff }
+    public var isEmpty: Bool { !hasEntryTransition && !hasExitTransition && !hasHandoff }
 
     /// What this version does not know is left out, and numbers are put into their ranges.
     public init(from decoder: Decoder) throws {
@@ -294,7 +317,8 @@ public struct KaraokeLineTransitionConfig: Codable, Equatable, Hashable, Sendabl
         func read<Value: Decodable>(_ key: CodingKeys, _ usual: Value) -> Value { (try? c.decodeIfPresent(Value.self, forKey: key)) ?? usual }
         self.init(
             entry: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .entryTransition), exit: try? c.decodeIfPresent(KaraokeWholeLineTransition.self, forKey: .exitTransition),
-            handoff: read(.handoffMode, .none), packHandoff: read(.embeddedHandoff, nil), direction: read(.knockOffDirection, usual.knockOffDirection), physics: read(.knockOffPhysics, usual.knockOffPhysics),
+            handoff: read(.handoffMode, .none), packEntryTransition: read(.embeddedEntry, nil), packExitTransition: read(.embeddedExit, nil),
+            packHandoff: read(.embeddedHandoff, nil), direction: read(.knockOffDirection, usual.knockOffDirection), physics: read(.knockOffPhysics, usual.knockOffPhysics),
             bands: read(.slashBandCount, usual.slashBandCount), windowMs: read(.handoffWindowMs, usual.handoffWindowMs), durationMs: read(.durationMs, usual.durationMs),
             beamPalette: read(.beamPalette, nil), emitter: read(.emitter, nil), sweep: read(.sweep, nil),
             saberColor: read(.saberColor, nil), mirrorSeamFlip: read(.mirrorSeamFlip, nil), cockpitHorizon: read(.cockpitHorizon, nil),

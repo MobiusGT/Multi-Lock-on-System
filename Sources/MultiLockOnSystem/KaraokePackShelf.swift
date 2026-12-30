@@ -153,6 +153,10 @@ private extension KaraokePackStore {
     }
 }
 
+nonisolated extension KaraokePackSlot {
+    var usesGenres: Bool { self == .handoff || self == .sungFX || self == .transition }
+}
+
 nonisolated enum KaraokePackSungScope: String, CaseIterable, Hashable, Sendable {
     case all = "All", perSyllable = "Per Syllable", wholeLine = "Whole Line"
 

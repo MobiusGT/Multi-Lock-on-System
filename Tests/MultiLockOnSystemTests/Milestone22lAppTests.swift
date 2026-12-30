@@ -259,6 +259,7 @@ extension Milestone22lAppTests {
             case .trail(let spec): animation.setGuidePackTrail(spec)
             case .recipe(let spec): animation.customRecipes = [spec.recipe]
             case .guide: Issue.record("Unexpected guide in the starter pack"); return
+            case .transition: Issue.record("Unexpected transition in the starter pack"); return
             case .handoff: Issue.record("Unexpected handoff in the starter pack"); return
             case .sungFX: Issue.record("Unexpected Sung FX in the starter pack"); return
             }

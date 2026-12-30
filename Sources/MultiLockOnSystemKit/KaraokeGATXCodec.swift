@@ -206,15 +206,20 @@ public enum KaraokeGATXCodec {
             func guide(_ object: [String: Any]) -> [String: Any]? {
                 (object["animation"] as? [String: Any])?["guideMotion"] as? [String: Any]
             }
-            func handoff(_ object: [String: Any]) -> [String: Any]? {
+            func transition(_ object: [String: Any]) -> [String: Any]? {
                 let animation = object["animation"] as? [String: Any]
                 let choreography = animation?["choreography"] as? [String: Any]
-                return (choreography?["transition"] as? [String: Any])?["packHandoff"] as? [String: Any]
+                return choreography?["transition"] as? [String: Any]
             }
-            if let spec = handoff(source) {
-                let safe = handoff(result)
+            for slot in ["packHandoff", "packEntryTransition", "packExitTransition"] {
+                guard let raw = transition(source)?[slot] else { continue }
+                let safe = transition(result)?[slot] as? [String: Any]
+                guard let spec = raw as? [String: Any], !spec.isEmpty else {
+                    packFields.insert(slot)
+                    continue
+                }
                 for (key, value) in spec where !holds(safe?[key], value) {
-                    packFields.insert("packHandoff.\(cleaned(key, 48))")
+                    packFields.insert("\(slot).\(cleaned(key, 48))")
                 }
             }
             for slot in ["packMovement", "packTrail"] {
@@ -325,8 +330,12 @@ public enum KaraokeGATXCodec {
             (layer.primaryHex, layer.accentHex) = (color(layer.primaryHex), color(layer.accentHex))
             copy.backdrop = layer
         }
-        if let handoff = copy.choreography?.transition?.packHandoff {
-            copy.choreography?.transition?.packHandoff = handoff.clamped()
+        if var line = copy.choreography?.transition {
+            // Reassign through the clamping setters used for decoding and live edits.
+            if let entry = line.packEntryTransition { line.packEntryTransition = entry }
+            if let exit = line.packExitTransition { line.packExitTransition = exit }
+            if let handoff = line.packHandoff { line.packHandoff = handoff }
+            copy.choreography?.transition = line
         }
         if var guide = copy.guideMotion {
             guide.packMovement = guide.packMovement?.clamped()

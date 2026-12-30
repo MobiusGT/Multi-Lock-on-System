@@ -81,6 +81,7 @@ private extension KaraokePackSlot {
         case .trail: "Trails"
         case .recipe: "Recipes"
         case .guide: "Guides"
+        case .transition: "Transitions"
         case .handoff: "Handoffs"
         case .sungFX: "Sung FX"
         }
@@ -180,6 +181,7 @@ struct KaraokePackButton: View {
         case .trail: "Pack Trails…"
         case .recipe: "Add from Pack…"
         case .guide: "Pack Guides…"
+        case .transition: "Pack Transitions…"
         case .handoff: "Pack Handoffs…"
         case .sungFX: scope == .wholeLine ? "Pack Scenes…" : "Pack Sung FX…"
         }
@@ -189,9 +191,11 @@ struct KaraokePackButton: View {
             .controlSize(.small)
             .help(full ? "Remove a pack effect in Current Settings to add another" : "Choose from enabled packs in Presets → Manage Packs")
             .popover(isPresented: $showing) {
-                KaraokePackBrowserPopover(shelf: model.subReviewTools.animations.packShelf, slot: slot, scope: scope) { item in
+                let shelf = model.subReviewTools.animations
+                KaraokePackBrowserPopover(shelf: shelf.packShelf, slot: slot, scope: scope,
+                                          isExit: shelf.gallery.effects.transitionSideIsExit) { item, exit in
                     showing = false
-                    model.subReviewTools.animations.gallery.effects.select(KaraokeEffectBrowser.packEntry(item), steps: steps)
+                    shelf.gallery.effects.select(KaraokeEffectBrowser.packEntry(item), steps: steps, exit: exit)
                 }
             }
     }
@@ -200,9 +204,25 @@ struct KaraokePackButton: View {
 struct KaraokePackBrowserPopover: View {
     let shelf: KaraokePackShelf
     let slot: KaraokePackSlot
-    @State var scope: KaraokePackSungScope = .all
-    let choose: (KaraokePackSearchItem) -> Void
-    private var usesGenres: Bool { slot == .handoff || slot == .sungFX }
+    @State private var scope: KaraokePackSungScope
+    @State private var isExit: Bool
+    let choose: (KaraokePackSearchItem, Bool) -> Void
+
+    init(shelf: KaraokePackShelf, slot: KaraokePackSlot, scope: KaraokePackSungScope = .all, isExit: Bool,
+         choose: @escaping (KaraokePackSearchItem, Bool) -> Void) {
+        self.shelf = shelf
+        self.slot = slot
+        self.choose = choose
+        _scope = State(initialValue: scope)
+        _isExit = State(initialValue: isExit)
+    }
+
+    init(shelf: KaraokePackShelf, slot: KaraokePackSlot, scope: KaraokePackSungScope = .all,
+         choose: @escaping (KaraokePackSearchItem) -> Void) {
+        self.init(shelf: shelf, slot: slot, scope: scope, isExit: false) { item, _ in choose(item) }
+    }
+
+    private var usesGenres: Bool { slot.usesGenres }
     @State private var query = ""
     @State private var theme: String?
     @State private var groups: [String: [KaraokePackSearchItem]]?
@@ -221,6 +241,16 @@ struct KaraokePackBrowserPopover: View {
                 ForEach(filters, id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.menu).help("Show effects from one theme")
+            if slot == .transition {
+                Picker("Apply to", selection: $isExit) {
+                    Text("Enters With").tag(false)
+                    Text("Leaves With").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .help("Choose which end of the line to change")
+            }
             if slot == .sungFX {
                 AdaptiveOptionPicker("Scope", options: KaraokePackSungScope.allCases, selection: $scope,
                                      help: "Show effects for each syllable or the whole line") { $0.rawValue }
@@ -236,7 +266,7 @@ struct KaraokePackBrowserPopover: View {
                         ForEach(themes, id: \.self) { bucket in
                             Text(bucket).font(.headline).accessibilityAddTraits(.isHeader)
                             ForEach(groups[bucket] ?? []) { item in
-                                Button { choose(item) } label: {
+                                Button { choose(item, slot == .transition && isExit) } label: {
                                     HStack(spacing: Space.sm) {
                                         if case .guide(let guide) = item.value {
                                             KaraokeIconPicture(icon: guide.icon)
@@ -256,10 +286,10 @@ struct KaraokePackBrowserPopover: View {
                                                 Text(pack.help).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             Spacer(minLength: 0)
-                                        } else if case .handoff(let pack) = item.value {
+                                        } else if let help = transitionHelp(item) {
                                             VStack(alignment: .leading, spacing: Space.xs) {
                                                 Text(item.title).lineLimit(1)
-                                                Text(pack.help).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                                Text(help).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             Spacer(minLength: 0)
                                         } else {
@@ -295,6 +325,14 @@ struct KaraokePackBrowserPopover: View {
         }
     }
 
+    private func transitionHelp(_ item: KaraokePackSearchItem) -> String? {
+        switch item.value {
+        case .transition(let pack): pack.help
+        case .handoff(let pack): pack.help
+        default: nil
+        }
+    }
+
     private var filters: [String] {
         usesGenres ? (genres.isEmpty ? groups?.keys.sorted() ?? [] : genres) : KaraokeSearchTheme.allCases.map(\.rawValue)
     }
@@ -302,7 +340,7 @@ struct KaraokePackBrowserPopover: View {
     @concurrent nonisolated private static func group(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>], slot: KaraokePackSlot) async
         -> [String: [KaraokePackSearchItem]] {
         Dictionary(grouping: hits.map(\.item)) { item in
-            (slot == .handoff || slot == .sungFX) && !item.groupTitle.isEmpty ? item.groupTitle : item.themeBucket.rawValue
+            slot.usesGenres && !item.groupTitle.isEmpty ? item.groupTitle : item.themeBucket.rawValue
         }
     }
 }

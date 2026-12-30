@@ -32,7 +32,7 @@ extension KaraokeWholeLineTransition {
 extension KaraokeLineTransitionConfig {
     /// Whether it deals drawings that take turns.
     var dealsDrawings: Bool {
-        [entryTransition, exitTransition].contains { kind in
+        packEntryTransition != nil || packExitTransition != nil || [entryTransition, exitTransition].contains { kind in
             switch kind {
             case .balloonFloatPop, .cardFlip: true
             case .velvetCurtain: encoreConfetti == true

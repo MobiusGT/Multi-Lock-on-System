@@ -1522,14 +1522,123 @@ def sungfx(items):
             "1,481 per-syllable effects and 206 whole-line scenes with original CC0 vector art.", specs)
 
 
-COMPILERS = {"movement": movements, "trail": trails, "guide": guides, "handoff": handoffs, "sungfx": sungfx}
+# Motion, natural accent, travel, lift and turn at 720p. Concrete actions take
+# precedence over genre, which fills in descriptions that only name a setting.
+TRANSITIONS = {
+    "bladeSlash": ("slashBeam", 120, 30, 9, "blade sword cut slice slash claw tear spear arrow"),
+    "shatterGather": ("prismShards", 180, 84, 60, "shatter fragment shard break crack explode glass scatter"),
+    "spiralVortex": ("sealRing", 105, 70, 95, "spiral twist spin vortex swirl tornado orbit whirl"),
+    "glitchSnap": ("frameBracket", 68, 10, 4, "glitch pixel static flicker snap screen data code reset"),
+    "portalEmerge": ("sealRing", 98, 26, 36, "portal gate warp tunnel summon emerge teleport dimension"),
+    "flipCard3D": ("paperFold", 88, 14, 4, "card flip page book photo tile turn"),
+    "curtainWipe": ("curtainPanel", 100, 15, 3, "curtain door window wipe close open split"),
+    "filmBurnFade": ("smokeCloud", 62, 20, 5, "burn flame fire smoke fade dissolve film sepia ash"),
+    "irisReveal": ("frameBracket", 80, 12, 0, "iris lens eye moon eclipse circle blink camera"),
+    "beamWash": ("slashBeam", 122, 40, 4, "beam ray laser flash gleam lightning glow shine"),
+    "spotlightPan": ("spotlightCone", 190, 18, 0, "spotlight stage sing dance pan concert light"),
+    "dropRoll": ("rainStreaks", 165, 36, 68, "drop rain roll fall tumble plunge sink dive"),
+    "slamBounce": ("sparkTrail", 186, 64, 14, "slam hit bounce punch crash kick impact jump land smash"),
+    "accordionScale": ("none", 90, 15, 0, "squeeze bounce stretch shrink grow expand squash pop spring"),
+    "ribbonUnfurl": ("paperFold", 118, 65, 12, "ribbon cloth wrap scroll unfold unfurl wave flag wind"),
+    "glideSweep": ("speedLines", 220, 40, 6, "glide slide rush race sweep run speed pass fly train"),
+}
+TRANSITION_GENRES = {
+    "Action & Battle": "bladeSlash slamBounce shatterGather",
+    "Mecha & Sci-Fi": "beamWash glitchSnap glideSweep",
+    "Nature & Weather": "dropRoll ribbonUnfurl glideSweep",
+    "Festival & Old Japan": "curtainWipe flipCard3D ribbonUnfurl",
+    "Comedy & Slice of Life": "accordionScale dropRoll flipCard3D",
+    "Horror & Supernatural": "filmBurnFade irisReveal portalEmerge",
+    "Magical & Fantasy": "portalEmerge spiralVortex irisReveal",
+    "Animals & Cute": "slamBounce accordionScale glideSweep",
+    "Music & Stage": "spotlightPan curtainWipe beamWash",
+    "Gaming & Retro": "glitchSnap flipCard3D spiralVortex",
+    "Food & Cozy": "accordionScale irisReveal filmBurnFade",
+}
+TRANSITION_ACCENTS = {
+    "rainStreaks": "rain storm drizzle shower", "waterSplash": "water sea river pool ocean splash wave lake",
+    "petalGust": "flower petal bloom cherry leaf leaves rose blossom", "cogFrame": "gear cog robot engine machine clock",
+    "starBurst": "star fireworks sky galaxy space", "prismShards": "glass shard ice crystal mirror diamond",
+    "paperFold": "paper letter book fan page scroll", "frameBracket": "screen frame monitor display target camera",
+    "smokeCloud": "smoke steam fog dust mist cloud ash", "sealRing": "seal magic spell ring moon rune",
+    "slashBeam": "sword slash laser blade beam", "speedLines": "rush speed train race fast dash",
+    "curtainPanel": "curtain door wall panel", "spotlightCone": "stage spotlight concert lamp",
+    "sparkTrail": "spark fire flash bolt lightning", "none": "silence still quiet freeze",
+}
+TRANSITION_RULES = {key: pattern(value[-1]) for key, value in TRANSITIONS.items()}
+TRANSITION_ART = {key: pattern(value) for key, value in TRANSITION_ACCENTS.items()}
+TRANSITION_COPY = {
+    351: "Dark rain falls as a stolen crate drops into the trench.",
+    352: "Spades rise from opposing trench lines as smoke trails a passing train.",
+    465: "A moonlit cat and a shadow silhouette sweep past.",
+    538: "A sweet cafe bursts into flame.",
+}
+
+
+def transition(item):
+    group, number = item["theme_bucket"], item["num"]
+    description = TRANSITION_COPY.get(number, clean(item["internal_description"]).rstrip(".") + ".")
+    text = (item["title"] + " " + description).lower()
+    seed = hashlib.sha256(item["code"].encode("ascii")).digest()
+    defaults = TRANSITION_GENRES[group].split()
+    motion = choose(TRANSITION_RULES, text, defaults[seed[0] % len(defaults)])
+    accent = choose(TRANSITION_ART, text, TRANSITIONS[motion][0])
+    palette = choose(INKS, text, GENRES[group][2])
+    if number == 351:
+        motion, accent, palette = "dropRoll", "rainStreaks", "446085 82AFD1 D7EDFF"
+    elif number == 352:
+        motion, accent, palette = "glideSweep", "smokeCloud", "806446 D6AB73 FAE5BC"
+    _, travel, lift, tilt, _ = TRANSITIONS[motion]
+    directions = ("right", "left", "topRight", "topLeft", "bottomLeft", "bottomRight", "top", "bottom")
+    direction = choose({"top": pattern("up rise sky lift"), "bottom": pattern("fall drop sink down"),
+                        "left": pattern("left back reverse"), "right": pattern("right ahead")}, text, directions[seed[2] % 8])
+    if motion in ("shatterGather", "glitchSnap"):
+        scope = "perCharacter"
+    elif motion in ("accordionScale", "slamBounce", "flipCard3D"):
+        scope = "perSyllable" if seed[1] % 2 else "perWord"
+    else:
+        scope = "wholeLine"
+    tags = ["transition", "entry", "exit", words(motion), words(scope)]
+    if accent != "none":
+        tags.append(words(accent))
+    result = metadata(item, tags, description)
+    primary, secondary, highlight = ["#" + color for color in palette.split()]
+    loose = accent in ("sparkTrail", "prismShards", "petalGust", "rainStreaks", "smokeCloud", "starBurst", "waterSplash")
+    soft = motion in ("filmBurnFade", "spiralVortex", "portalEmerge")
+    result.update(id="pack.transition." + result["id"], archetype=motion, accent=accent, unitScope=scope,
+                  direction=direction, travelPx=travel + seed[3] % 61 - 30, arcLiftPx=lift + seed[4] % 45 - 22,
+                  tiltDegrees=(tilt + seed[5] % 10) * (-1 if seed[6] % 2 else 1),
+                  scaleFactor=((34 if soft else 82) + seed[7] % 45) / 100,
+                  blurPx=((20 if soft else 2) + seed[8] % 20) / 10,
+                  flashIntensity=((55 if motion in ("beamWash", "filmBurnFade") else 12) + seed[9] % 41) / 100,
+                  accentCount=0 if accent == "none" else 4 + seed[10] % 5 if loose else 2 + seed[10] % 2,
+                  drawsBehind=accent not in ("none", "slashBeam", "curtainPanel", "paperFold"),
+                  primaryHex=primary, secondaryHex=secondary, accentHex=highlight, seedOffset=number)
+    return result
+
+
+def transitions(items):
+    rows = sorted((i for i in items if i["slot"] == "T"), key=lambda i: i["num"])
+    if [(i["num"], i["code"]) for i in rows] != [(n, f"T{n}") for n in range(102, 1520) if n not in (266, 517)]:
+        raise ValueError("Missing, duplicated or unexpected transition codes")
+    specs = [transition(row) for row in rows]
+    if ({s["archetype"] for s in specs} != TRANSITIONS.keys() or {s["accent"] for s in specs} != TRANSITION_ACCENTS.keys()
+            or {s["groupTitle"] for s in specs} != TRANSITION_GENRES.keys()):
+        raise ValueError("Incomplete transition coverage")
+    check_public_fields(specs)
+    return ("mls.bundled.transition-mega-pack", "Whole-Line Transitions Mega-Pack",
+            "1,416 whole-line entrances and exits across 11 genres with original CC0 vector accents.", specs)
+
+
+COMPILERS = {"movement": movements, "trail": trails, "guide": guides, "handoff": handoffs, "sungfx": sungfx,
+             "transition": transitions}
 
 
 def compile_pack(slot, items):
     pack_id, name, notes, items = COMPILERS[slot](items)
     counts = dict(movement=0, trail=0, recipe=0)
     counts["sungFX" if slot == "sungfx" else slot] = len(items)
-    manifest = dict(id=pack_id, name=name, version="1.0.0" if slot in ("handoff", "sungfx") else "1.0", author="Multi Lock-on System",
+    manifest = dict(id=pack_id, name=name, version="1.0.0" if slot in ("handoff", "sungfx", "transition") else "1.0", author="Multi Lock-on System",
                     notes=notes, slotCounts=counts)
     pack = dict(format="mls-pack", schemaVersion=1, manifest=manifest, movements=[], recipes=[], trails=[])
     pack["sungFX" if slot == "sungfx" else slot + "s"] = items

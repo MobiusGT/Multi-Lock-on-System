@@ -33,6 +33,7 @@ struct KaraokeTransitionEditor: View {
                         isBrowsing = false
                     }
                 }
+            KaraokePackButton(slot: .transition, steps: steps)
         }
         let active = [shown.entryTransition, shown.exitTransition].compactMap { $0 }
         if !Set(active).isDisjoint(with: [.hyperBeamSweep, .saberCrossCut, .mirrorShatter, .lockOnHUD, .balloonFloatPop, .cardFlip, .velvetCurtain]) {
@@ -41,9 +42,11 @@ struct KaraokeTransitionEditor: View {
             }
         }
         // 20n-QA2: with their settings, such as the color of a beam.
-        if let entry = shown.entryTransition { described("Enters: \(entry.help(isExit: false)).", .entrance, shown) { $0.exitTransition = nil } }
-        if let exit = shown.exitTransition { described("Leaves: \(exit.help(isExit: true)).", .exit, shown) { $0.entryTransition = nil } }
-        if shown.entryTransition != nil || shown.exitTransition != nil {
+        if let entry = shown.entryTransition { described("Enters: \(entry.help(isExit: false)).", .entrance, shown) { $0.exitTransition = nil; $0.packExitTransition = nil } }
+        if let exit = shown.exitTransition { described("Leaves: \(exit.help(isExit: true)).", .exit, shown) { $0.entryTransition = nil; $0.packEntryTransition = nil } }
+        if let entry = shown.packEntryTransition { packRow(entry, exit: false) }
+        if let exit = shown.packExitTransition { packRow(exit, exit: true) }
+        if shown.hasEntryTransition || shown.hasExitTransition {
             sliders { slider("Duration", shown.durationMs, KaraokeLineTransitionConfig.durationRange, help: "How long the line is on its way", \.durationMs) }
             KaraokeSlotNote("It takes the place of the effect under Whole Line, in the time that the line has before and after it is sung.")
         }
@@ -113,6 +116,30 @@ struct KaraokeTransitionEditor: View {
         }
     }
 
+    func packRow(_ pack: KaraokePackTransition, exit: Bool) -> some View {
+        let title = (exit ? "Leaves With " : "Enters With ") + pack.title
+        let duration = config.durationMs
+        return HStack(spacing: Space.sm) {
+            KaraokeOptionPicture(look: steps.look(title, exit ? .exit : .entrance) {
+                $0.animation.lineTransition = .init(packEntryTransition: exit ? nil : pack,
+                                                    packExitTransition: exit ? pack : nil, durationMs: duration)
+            })
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(title).font(.headline).lineLimit(1).help(title)
+                KaraokeSlotNote(pack.help)
+            }
+            Spacer(minLength: 0)
+            Button("Swap Entry and Exit", systemImage: "arrow.left.arrow.right") { swapSides() }
+                .labelStyle(.iconOnly)
+                .controlSize(.small)
+                .help("Swap the entry and exit transitions")
+            Button("Clear") { select(nil, exit: exit) }
+                .controlSize(.small)
+                .help(exit ? "Clear the exit transition" : "Clear the entry transition")
+                .accessibilityHint(title)
+        }
+    }
+
     private func described(
         _ text: String, _ moment: KaraokeOptionLook.Moment, _ shown: KaraokeLineTransitionConfig, _ make: (inout KaraokeLineTransitionConfig) -> Void
     ) -> some View {
@@ -177,10 +204,28 @@ struct KaraokeTransitionEditor: View {
 
     private var config: KaraokeLineTransitionConfig { steps.now.animation.lineTransition ?? KaraokeLineTransitionConfig() }
 
+    func swapSides() {
+        steps.change { choice in
+            Self.change(&choice, isInSong) { line in
+                let before = line
+                line.entryTransition = before.exitTransition
+                line.exitTransition = before.entryTransition
+                line.packEntryTransition = before.packExitTransition
+                line.packExitTransition = before.packEntryTransition
+            }
+        }
+    }
+
     func select(_ kind: KaraokeWholeLineTransition?, exit: Bool) {
         steps.change { choice in
             Self.change(&choice, isInSong) {
-                if exit { $0.exitTransition = kind } else { $0.entryTransition = kind }
+                if exit {
+                    $0.packExitTransition = nil
+                    $0.exitTransition = kind
+                } else {
+                    $0.packEntryTransition = nil
+                    $0.entryTransition = kind
+                }
             }
         }
     }
@@ -188,7 +233,8 @@ struct KaraokeTransitionEditor: View {
     private func transitionMenu(_ title: String, exit: Bool) -> some View {
         let selected = Binding(get: { exit ? config.exitTransition : config.entryTransition }, set: { select($0, exit: exit) })
         return Picker(title, selection: selected) {
-            Text("None").tag(KaraokeWholeLineTransition?.none)
+            let pack = exit ? config.packExitTransition : config.packEntryTransition
+            Text(pack == nil ? "None" : "From Pack").tag(KaraokeWholeLineTransition?.none).disabled(pack != nil)
             ForEach(KaraokeWholeLineTransition.Group.allCases, id: \.self) { group in
                 Section(group.rawValue) {
                     ForEach(group.kinds, id: \.self) { kind in Text(kind.title).tag(Optional.some(kind)) }

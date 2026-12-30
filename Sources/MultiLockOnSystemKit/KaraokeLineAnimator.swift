@@ -171,6 +171,8 @@ struct KaraokeLineAnimator {
         /// From 0 to 1, how much the letters have of another color: ice or warm light.
         var tint = KaraokeTrack.constant(0)
         var tintColor = "&HFFFFFF&"
+        // Independently colored ends of the same text may share one ASS event.
+        var transitionTints: [(color: String, amount: KaraokeTrack)] = []
         /// Around what a text turns when it is not its own middle.
         var origin: CGPoint?
         /// Whether the text may leave the curtain.
@@ -822,9 +824,12 @@ struct KaraokeLineAnimator {
         let glow = motion.rim ?? (animation.gradient == nil ? colors.flashOutline : animation.gradient?.target.hasOutline == true ? ink.outline : ink.sung)
         // Before a syllable of a whole line is sung, a player shows its second color.
         // 19n: so does the rest of a syllable, when the gradient is for it.
-        let hasSecond = !isSplit && motion.tint.peak > 0 || !isNext && ink.next != nil
+        let hasSecond = !isSplit && (motion.tint.peak > 0 || !motion.transitionTints.isEmpty) || !isNext && ink.next != nil
         let middle = motion.blend.peak > 0 ? animation.gradient.map { self.ink($0, at: 0.5, colors) } : nil, start = ink
-        return ([motion.flash, motion.hue, motion.faded, motion.tint, motion.whiteEdge, motion.glowEdge, motion.blackEdge, motion.flow, motion.blend], { values in
+        var tracks = [motion.flash, motion.hue, motion.faded, motion.tint, motion.whiteEdge, motion.glowEdge, motion.blackEdge, motion.flow, motion.blend]
+        let firstTint = tracks.count
+        for tint in motion.transitionTints { tracks.append(tint.amount) }
+        return (tracks, { values in
             func mixed(_ color: String, _ other: String, _ part: Double) -> String { part > 0 ? Self.mix(color, other, part) : color }
             var ink = flowing(start, values[7], colors)
             if let middle, values[8] > 0 {
@@ -834,8 +839,15 @@ struct KaraokeLineAnimator {
             let stop = min(3, Int(values[1])), next = ink.next ?? colors.next
             let base = isNext ? next : hues.isEmpty ? Self.mix(ink.sung, next, values[2]) : Self.mix(hues[stop], hues[stop + 1], values[1] - Double(stop))
             let edge = mixed(mixed(Self.mix(ink.outline, colors.flashOutline, values[0]), glow, values[5]), "&HFFFFFF&", values[4])
-            return "\\1c\(mixed(Self.mix(base, colors.flash, values[0]), motion.tintColor, values[3]))"
-                + (hasSecond ? "\\2c\(mixed(next, motion.tintColor, values[3]))" : "") + "\\3c\(mixed(edge, "&H000000&", values[6]))"
+            func tinted(_ color: String) -> String {
+                var result = mixed(color, motion.tintColor, values[3])
+                for index in motion.transitionTints.indices {
+                    result = mixed(result, motion.transitionTints[index].color, values[firstTint + index])
+                }
+                return result
+            }
+            return "\\1c\(tinted(Self.mix(base, colors.flash, values[0])))"
+                + (hasSecond ? "\\2c\(tinted(next))" : "") + "\\3c\(mixed(edge, "&H000000&", values[6]))"
         })
     }
 

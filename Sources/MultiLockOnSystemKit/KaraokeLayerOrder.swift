@@ -81,6 +81,7 @@ extension KaraokeLineChoreography {
         guard let transition else { return false }
         return [(place.handoffBefore, transition.entryTransition, true), (place.handoffAfter, transition.exitTransition, false)].contains { handoff, own, isArrival in
             if handsOver, let handoff { return handoff.config.handoffMode.drawsParticles || handoff.config.packHandoff?.drawsParticles == true }
+            if let pack = isArrival ? transition.packEntryTransition : transition.packExitTransition { return pack.drawsParticles }
             return own.map { transition.drawsParticles($0, isArrival: isArrival) } == true
         }
     }

@@ -191,6 +191,7 @@ extension KaraokeEffectBrowser {
         let effect = KaraokeSearchCatalog.effect(for: item)
         switch item.value {
         case .sungFX(let spec): return packDestination(item, effect, .sung, "Pack Sung FX", sungPackID: spec.id)
+        case .transition: return packDestination(item, effect, .transition, "Pack Transition")
         case .handoff: return packDestination(item, effect, .transition, "Pack Handoff")
         case .guide: return packDestination(item, effect, .guide, "Pack Guide")
         case .movement: return packDestination(item, effect, .guide, "Pack Movement")
@@ -202,9 +203,10 @@ extension KaraokeEffectBrowser {
     nonisolated private static func packDestination(_ item: some KaraokeSearchableItem, _ effect: KaraokeSearchCatalog.Effect,
                                                     _ role: Role, _ label: String, addsRecipe: Bool = false, sungPackID: String? = nil) -> Entry {
         let row: Row = sungPackID != nil ? .part(.sung) : addsRecipe ? .customStudio : .part(role == .transition ? .transition : .fill)
-        let target = Destination(role: role, row: row, group: nil, hasExit: false, apply: { choice, _ in
-            choice.selectEffect(effect, exit: false)
-        }, clear: { choice, _ in choice.clearEffect(effect, exit: false) }, addsRecipe: addsRecipe, sungPackID: sungPackID)
+        let hasExit = if case .packTransition = effect { true } else { false }
+        let target = Destination(role: role, row: row, group: nil, hasExit: hasExit, apply: { choice, exit in
+            choice.selectEffect(effect, exit: exit)
+        }, clear: { choice, exit in choice.clearEffect(effect, exit: exit) }, addsRecipe: addsRecipe, sungPackID: sungPackID)
         return Entry(id: "pack." + item.id, title: item.title, subtitle: item.groupTitle.isEmpty ? label : item.groupTitle,
                      groupTitle: label, themeBucket: item.themeBucket, value: target)
     }
@@ -224,6 +226,7 @@ extension KaraokeEffectBrowser {
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
         case .packSungFX(let spec): return packDestination(item, item.value, .sung, "Pack Sung FX", sungPackID: spec.id)
+        case .packTransition: return packDestination(item, item.value, .transition, "Pack Transition")
         case .packHandoff: return packDestination(item, item.value, .transition, "Pack Handoff")
         case .packGuide: return packDestination(item, item.value, .guide, "Pack Guide")
         case .packMovement: return packDestination(item, item.value, .guide, "Pack Movement")
@@ -295,11 +298,13 @@ extension KaraokeAnimationChoice {
         case .packGuide: animation.setGuideEnabled(false)
         case .packRecipe: break
         case .impact: animation.setBounceImpact(.none)
-        case .handoff, .packHandoff, .transition, .beam, .emitter:
+        case .handoff, .packHandoff, .packTransition, .transition, .beam, .emitter:
             guard var line = animation.lineTransition else { return }
             switch effect {
             case .handoff: line.handoffMode = .none
             case .packHandoff: line.packHandoff = nil
+            case .packTransition:
+                if exit { line.packExitTransition = nil } else { line.packEntryTransition = nil }
             case .beam: line.beamPalette = nil
             case .emitter: line.emitter = nil
             default: if exit { line.exitTransition = nil } else { line.entryTransition = nil }
@@ -342,6 +347,10 @@ extension KaraokeAnimationChoice {
         case .impact(let impact):
             animation.setGuideEnabled(true)
             if animation.guideMotion?.impact.kind != impact { animation.setBounceImpact(impact) }
+        case .packTransition(let pack):
+            var line = animation.lineTransition ?? .init()
+            if exit { line.packExitTransition = pack } else { line.packEntryTransition = pack }
+            animation.lineTransition = line
         case .packHandoff(let pack):
             var line = animation.lineTransition ?? .init()
             line.packHandoff = pack

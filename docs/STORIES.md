@@ -2578,6 +2578,17 @@ I can choose effects for each syllable or a single scene for a whole line and sh
 
 Status: done
 
+### S-210 Whole-Line Transitions Mega-Pack (`22r`)
+
+I can choose separate entrances and exits for a karaoke line and share both in a `.gatx` preset. The line keeps its effects if the pack is disabled or removed.
+
+- **Pack Transitions…** offers 1,416 transitions across 11 genres. I can choose **Enters With** or **Leaves With**, search by code, name or private alias, and preview, swap or clear my choices in **Current Settings**. Each edit is one undo step and respects text locks.
+- The seven bundled packs load their manifests first. Private aliases stay out of labels, match tags and ASS. Built-in transitions and pack transitions replace each other on the selected side. An active handoff takes precedence on its side.
+- Sixteen motion families and sixteen accent options work in rows and columns. Words, syllables and letters can arrive in sequence. Loose shapes stay below the text and all drawings share the line’s event budget.
+- Tests cover strict private-font rendering of each entrance and exit family, sharing, search, the six earlier packs and all 619 curated JSON and ASS fingerprints.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.
