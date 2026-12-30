@@ -463,7 +463,7 @@ extension KaraokeAnimation {
         set { sungFX = Self.orderedSung(sungFX.filter { $0.kind != kind } + [newValue].compactMap(\.self).filter { $0.kind == kind }) }
     }
 
-    public mutating func clearSungFX() { sungFX = [] }
+    public mutating func clearSungFX() { sungFX = []; packSungFX = [] }
 
     static func orderedSung(_ effects: [KaraokeSungFX]) -> [KaraokeSungFX] {
         effects.isEmpty ? [] : KaraokeSungFXKind.allCases.compactMap { kind in effects.last { $0.kind == kind } }
@@ -487,7 +487,7 @@ extension KaraokeAnimation {
     public var isStaged: Bool { staged != nil }
 
     /// The scene of a line and its line-wide effects. Both have the same stage, the same room and the same way from line to line.
-    var staged: KaraokeStagedScene? { KaraokeStagedScene(scene: scene, effects: sungFX.filter(\.kind.isLineWide)) }
+    var staged: KaraokeStagedScene? { KaraokeStagedScene(scene: scene, effects: sungFX.filter(\.kind.isLineWide), packEffects: lineWidePackSungFX) }
 }
 
 /// Everything that is drawn once behind a whole line.
@@ -495,9 +495,10 @@ struct KaraokeStagedScene: Equatable, Hashable, Sendable {
     let scene: KaraokeLineScene?
     let effects: [KaraokeSungFX]
 
-    /// Nil without anything to draw, so one of the two is always there.
-    init?(scene: KaraokeLineScene?, effects: [KaraokeSungFX] = []) {
-        guard scene != nil || !effects.isEmpty else { return nil }
+    let packEffects: [KaraokePackSungFX]
+    init?(scene: KaraokeLineScene?, effects: [KaraokeSungFX] = [], packEffects: [KaraokePackSungFX] = []) {
+        guard scene != nil || !effects.isEmpty || !packEffects.isEmpty else { return nil }
+        self.packEffects = packEffects
         (self.scene, self.effects) = (scene?.safe, effects.map(\.safe))
     }
 

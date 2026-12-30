@@ -576,7 +576,8 @@ struct KaraokeCustomizerGallery: View {
                     .disabled(filtering)
                 KaraokeSearchBar(title: "Search Sung FX", text: Bindable(browser).sungSearch, count: matches?.count)
                     .layoutPriority(1)
-                if !choice.animation.sungFX.isEmpty {
+                KaraokePackButton(slot: .sungFX, steps: steps)
+                if !choice.animation.sungFX.isEmpty || !choice.animation.packSungFX.isEmpty {
                     Button("Clear All", systemImage: "xmark.circle") {
                         steps.change { $0.animation.clearSungFX() }
                     }
@@ -1066,6 +1067,7 @@ struct KaraokeCustomizerGallery: View {
 
     @ViewBuilder
     private var lineSceneGallery: some View {
+        KaraokePackSceneButton(steps: steps)
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             KaraokeGalleryTile(
                 title: "None",

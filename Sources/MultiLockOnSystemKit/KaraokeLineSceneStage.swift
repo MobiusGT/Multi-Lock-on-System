@@ -47,6 +47,12 @@ struct KaraokeSceneStage {
             engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("scene.\(key)"), userSeed: 0)
         }
 
+        init(_ effect: KaraokePackSungFX) {
+            key = "\(effect.id).\(effect.seedOffset)"
+            (intensity, density, drawsForeground) = (effect.intensity, effect.density, effect.foregroundEnabled)
+            engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("sung.\(key)"), userSeed: 0)
+        }
+
         init(_ effect: KaraokeSungFX) {
             (key, intensity, density) = (effect.kind.rawValue, effect.intensity, effect.density)
             engine = KaraokeEffectVariationEngine(lineID: KaraokeDice.seed("sung.\(key)"), userSeed: 0)
@@ -54,6 +60,12 @@ struct KaraokeSceneStage {
     }
 
     /// The same stage for one of its effects.
+    func with(_ effect: KaraokePackSungFX) -> Self {
+        var copy = self
+        copy.part = Part(effect)
+        return copy
+    }
+
     func with(_ effect: KaraokeSungFX) -> Self {
         var copy = self
         copy.part = Part(effect)
@@ -68,7 +80,7 @@ struct KaraokeSceneStage {
     ) {
         let turn = isVertical ? KaraokeQuarterTurn(middle: CGPoint(x: box.midX, y: box.midY)) : nil, screen = CGRect(origin: .zero, size: canvas)
         (self.staged, self.turn, self.durationMs, self.plan) = (staged, turn, durationMs, plan)
-        part = staged.scene.map(Part.init) ?? Part(staged.effects[0])
+        part = staged.scene.map(Part.init) ?? staged.effects.first.map(Part.init) ?? Part(staged.packEffects[0])
         (self.screen, line) = (turn?.line(screen) ?? screen, turn?.line(box) ?? box)
         self.texts = texts.filter { !$0.isNull }.map { turn?.line($0) ?? $0 }
         (unit, size) = (canvas.height / 720, max(canvas.height / 1_440, fontSize / 40))
@@ -202,6 +214,11 @@ struct KaraokeScenePass {
     init(_ stage: KaraokeSceneStage, detail: Detail) { (self.stage, self.detail) = (stage, detail) }
 
     /// 20j: what is drawn from here on belongs to one of the line-wide effects.
+    mutating func begin(_ effect: KaraokePackSungFX) -> KaraokeSceneStage {
+        stage = stage.with(effect)
+        return stage
+    }
+
     mutating func begin(_ effect: KaraokeSungFX) -> KaraokeSceneStage {
         stage = stage.with(effect)
         return stage
@@ -351,6 +368,7 @@ extension KaraokeSceneStage {
             var pass = KaraokeScenePass(self, detail: detail)
             if let scene = staged.scene { scene.kind.draw(self, &pass) }
             for effect in staged.effects { effect.kind.drawStage(pass.begin(effect), effect.inks, &pass) }
+            for effect in staged.packEffects { effect.drawPackScene(pass.begin(effect), &pass) }
             let placed = pass.placed()
             guard placed.count <= limit else { continue }
             return (placed.filter { !$0.isAccent }.compactMap { pass.event($0, top: top) }, placed.filter(\.isAccent).compactMap { pass.event($0, top: top) })

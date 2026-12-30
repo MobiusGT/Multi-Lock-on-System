@@ -356,6 +356,9 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     public var scene: KaraokeLineScene?
     /// 20j: each kind once, around a syllable or along the whole line. Empty in everything that was saved before.
     public internal(set) var sungFX: [KaraokeSungFX]
+    public var packSungFX: [KaraokePackSungFX] {
+        didSet { packSungFX = KaraokePackSungFX.clamped(packSungFX) }
+    }
     public var customRecipes: [KaraokeCustomEffectRecipe] {
         didSet { customRecipes = KaraokeCustomEffectRecipe.clamped(customRecipes) }
     }
@@ -367,7 +370,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         popOff: PopOffFallConfig? = nil, backdrop: BehindSyllableBackdrop? = nil, choreography: KaraokeLineChoreography? = nil,
         hasGuide: Bool? = nil, guideIcon: CompositeVectorIcon? = nil, audioReactive: KaraokeAudioReactiveConfig? = nil, guideMotion: KaraokeGuideMotion? = nil,
         signatures: [KaraokeSignatureFX] = [], foodAnimalFX: [KaraokeFoodAnimalFX] = [], thematicFX: [KaraokeThematicFX] = [], variation: KaraokeEffectVariation? = nil,
-        scene: KaraokeLineScene? = nil, sungFX: [KaraokeSungFX] = [], customRecipes: [KaraokeCustomEffectRecipe] = []
+        scene: KaraokeLineScene? = nil, sungFX: [KaraokeSungFX] = [], packSungFX: [KaraokePackSungFX] = [], customRecipes: [KaraokeCustomEffectRecipe] = []
     ) {
         (self.entrances, self.exits, self.beats, self.particles) = (entrances, exits, beats, particles)
         if fillEffect == .bouncingBallGuide {
@@ -384,12 +387,13 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         self.thematicFX = Self.orderedThematic(thematicFX)
         (self.variation, self.scene) = (variation, scene)
         self.sungFX = Self.orderedSung(sungFX)
+        self.packSungFX = KaraokePackSungFX.clamped(packSungFX)
         self.customRecipes = KaraokeCustomEffectRecipe.clamped(customRecipes)
     }
 
     /// 19k: a sound to follow does nothing without an effect. 19q: and neither does an order for shapes that are not there.
     public var isEmpty: Bool {
-        guard customRecipes.isEmpty else { return false }
+        guard customRecipes.isEmpty, packSungFX.isEmpty else { return false }
         guard audioReactive != nil || variation != nil else { return self == .none }
         var own = self
         (own.audioReactive, own.variation) = (nil, nil)
@@ -402,13 +406,13 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         !beats.isEmpty || pushesDown || fillEffect?.splitsSyllables == true || popReturn != nil || glowOutline != nil || detachesSyllables
             || entrances.keys.contains(where: \.splitsLine) || exits.keys.contains(where: \.splitsLine) || choreography?.splitsLine == true
             || signatures.contains(where: \.kind.splitsSyllables)
-            || thematicFX.contains(where: \.kind.splitsSyllables) || sungFX.contains(where: \.kind.movesText)
+            || thematicFX.contains(where: \.kind.splitsSyllables) || hasSungMotion
             || customRecipes.contains { $0.target == .syllable && $0.textTransform != nil }
     }
 
     public var effectCount: Int {
         let single: [Bool] = [fillEffect != nil, hasGuide, particles != nil, gradient != nil, popReturn != nil, glowOutline != nil, popOff != nil, backdrop != nil, choreography != nil, scene != nil]
-        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count + foodAnimalFX.count + thematicFX.count + sungFX.count + customRecipes.count
+        return Set(entrances.keys).union(exits.keys).count + beats.count + single.count(where: \.self) + signatures.count + foodAnimalFX.count + thematicFX.count + sungFX.count + packSungFX.count + customRecipes.count
     }
 
     /// Whether the places of single letters count.
@@ -435,7 +439,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
     // MARK: Storage
 
     private enum CodingKeys: String, CodingKey {
-        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, hasGuide, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation, thematicFX, scene, sungFX, customRecipes
+        case entrances, exits, beats, fillEffect, particles, gradient, popReturn, glowOutline, popOff, backdrop, choreography, hasGuide, guideIcon, audioReactive, guideMotion, signatures, foodAnimalFX, variation, thematicFX, scene, sungFX, packSungFX, customRecipes
     }
 
     /// Effects that this version does not know are left out, and the others stay.
@@ -460,6 +464,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
             foodAnimalFX: one(.foodAnimalFX).map { (stored: StoredFoodAnimalFX) in stored.effects } ?? [],
             thematicFX: one(.thematicFX).map { (stored: StoredThematicFX) in stored.effects } ?? [],
             variation: one(.variation), scene: one(.scene), sungFX: one(.sungFX).map { (stored: StoredSungFX) in stored.effects } ?? [],
+            packSungFX: one(.packSungFX).map { (stored: StoredPackSungFX) in stored.effects } ?? [],
             customRecipes: one(.customRecipes).map { (stored: KaraokeCustomEffectRecipe.StoredRecipes) in stored.recipes } ?? []
         )
     }
@@ -494,6 +499,7 @@ public struct KaraokeAnimation: Codable, Equatable, Hashable, Sendable {
         if !thematicFX.isEmpty { try c.encode(thematicFX, forKey: .thematicFX) }
         try c.encodeIfPresent(variation, forKey: .variation)
         try c.encodeIfPresent(scene, forKey: .scene)
+        if !packSungFX.isEmpty { try c.encode(packSungFX, forKey: .packSungFX) }
         if !sungFX.isEmpty { try c.encode(sungFX, forKey: .sungFX) }
         if !customRecipes.isEmpty { try c.encode(customRecipes, forKey: .customRecipes) }
     }

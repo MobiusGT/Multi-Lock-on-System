@@ -20,7 +20,7 @@ struct Milestone22nAppTests {
         await browser.prepare()
         await shelf.refresh()
         let ids = Set(shelf.manifests.filter(\.isBundled).map(\.id))
-        #expect(ids == [Self.packID, "mls.mega.movements", "mls.mega.guides", "mls.starter", "mls.bundled.handoff-mega-pack"])
+        #expect(ids == [Self.packID, "mls.mega.movements", "mls.mega.guides", "mls.starter", "mls.bundled.handoff-mega-pack", "mls.bundled.sungfx-mega-pack"])
         let all = await shelf.search("", in: .trail)
         let mega = Set(all.map(\.id).filter { $0.contains(":\(Self.packID):") })
         #expect(mega.count == 1_361)

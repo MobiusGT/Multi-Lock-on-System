@@ -22,9 +22,17 @@ extension KaraokeEffectBrowser {
         let clear: Apply?
         var resetTo: String? = nil
         var addsRecipe = false
+        var sungPackID: String?
+
+        @MainActor func atCapacity(in choice: KaraokeAnimationChoice) -> Bool {
+            guard let sungPackID else { return addsRecipe && choice.animation.customRecipes.count >= KaraokeCustomEffectRecipe.maxRecipes }
+            let effects = choice.animation.packSungFX
+            return effects.count >= KaraokePackSungFX.maxPerAnimation && !effects.contains { $0.id == sungPackID }
+        }
 
         /// Whether a choice has it already, so using it would change nothing.
         @MainActor func isOn(in choice: KaraokeAnimationChoice, exit: Bool = false) -> Bool {
+            if let sungPackID { return choice.animation.packSungFX.contains { $0.id == sungPackID } }
             guard !addsRecipe, let apply else { return false }
             var copy = choice
             apply(&copy, exit)
@@ -182,6 +190,7 @@ extension KaraokeEffectBrowser {
     nonisolated static func packEntry(_ item: KaraokePackSearchItem) -> Entry {
         let effect = KaraokeSearchCatalog.effect(for: item)
         switch item.value {
+        case .sungFX(let spec): return packDestination(item, effect, .sung, "Pack Sung FX", sungPackID: spec.id)
         case .handoff: return packDestination(item, effect, .transition, "Pack Handoff")
         case .guide: return packDestination(item, effect, .guide, "Pack Guide")
         case .movement: return packDestination(item, effect, .guide, "Pack Movement")
@@ -191,11 +200,11 @@ extension KaraokeEffectBrowser {
     }
 
     nonisolated private static func packDestination(_ item: some KaraokeSearchableItem, _ effect: KaraokeSearchCatalog.Effect,
-                                                    _ role: Role, _ label: String, addsRecipe: Bool = false) -> Entry {
-        let row: Row = addsRecipe ? .customStudio : .part(role == .transition ? .transition : .fill)
+                                                    _ role: Role, _ label: String, addsRecipe: Bool = false, sungPackID: String? = nil) -> Entry {
+        let row: Row = sungPackID != nil ? .part(.sung) : addsRecipe ? .customStudio : .part(role == .transition ? .transition : .fill)
         let target = Destination(role: role, row: row, group: nil, hasExit: false, apply: { choice, _ in
             choice.selectEffect(effect, exit: false)
-        }, clear: { choice, _ in choice.clearEffect(effect, exit: false) }, addsRecipe: addsRecipe)
+        }, clear: { choice, _ in choice.clearEffect(effect, exit: false) }, addsRecipe: addsRecipe, sungPackID: sungPackID)
         return Entry(id: "pack." + item.id, title: item.title, subtitle: item.groupTitle.isEmpty ? label : item.groupTitle,
                      groupTitle: label, themeBucket: item.themeBucket, value: target)
     }
@@ -214,6 +223,7 @@ extension KaraokeEffectBrowser {
             (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
+        case .packSungFX(let spec): return packDestination(item, item.value, .sung, "Pack Sung FX", sungPackID: spec.id)
         case .packHandoff: return packDestination(item, item.value, .transition, "Pack Handoff")
         case .packGuide: return packDestination(item, item.value, .guide, "Pack Guide")
         case .packMovement: return packDestination(item, item.value, .guide, "Pack Movement")
@@ -279,6 +289,7 @@ extension KaraokeAnimationChoice {
         case .thematic(let kind): animation[thematic: kind] = nil
         case .scene: animation.setScene(nil)
         case .sung(let kind): animation[sung: kind] = nil
+        case .packSungFX(let spec): animation.removePackSungFX(id: spec.id)
         case .movement, .packMovement: animation.setGuide(\.movement, .classicHop)
         case .track, .packTrail: animation.setGuideTrack(.none)
         case .packGuide: animation.setGuideEnabled(false)
@@ -312,6 +323,8 @@ extension KaraokeAnimationChoice {
         case .scene(let kind): animation.setScene(kind)
         case .sung(let kind):
             if animation[sung: kind] == nil { animation[sung: kind] = .init(kind) }
+        case .packSungFX(let spec):
+            if !animation.packSungFX.contains(where: { $0.id == spec.id }) { animation.togglePackSungFX(spec) }
         case .packGuide(let guide):
             animation.setGuideEnabled(true)
             if animation.guideIcon != guide.icon { animation.setGuideIcon(guide.icon) }

@@ -36,6 +36,7 @@ struct KaraokeLineSceneRow: View {
                     name: { $0?.title ?? "None" }, help: { $0?.help ?? Self.help }
                 ) { kind in steps.look(kind?.title ?? "None") { $0.animation.setScene(kind) } }
             }
+            KaraokePackSceneButton(steps: steps)
             if let scene = steps.now.animation.scene {
                 KaraokeSlotNote(scene.kind.help)
                 if scene.kind.hasForeground {
@@ -56,6 +57,19 @@ struct KaraokeLineSceneRow: View {
     private func slider(_ name: String, _ value: Double, _ range: ClosedRange<Double>, help: String, _ part: WritableKeyPath<KaraokeLineScene, Double>) -> some View {
         KaraokeSliderRow(name: name, title: "Line Scene", value: value, range: range, help: help, format: .percent, steps: steps) {
             steps.choice.wrappedValue.animation.scene?[keyPath: part] = $0
+        }
+    }
+}
+
+struct KaraokePackSceneButton: View {
+    let steps: KaraokeChoiceSteps
+
+    var body: some View {
+        WrappingRow(spacing: Space.sm) {
+            KaraokePackButton(slot: .sungFX, steps: steps, scope: .wholeLine)
+            if !steps.now.animation.lineWidePackSungFX.isEmpty {
+                KaraokeSlotNote("Edit whole-line pack effects under Sung FX in Current Settings.")
+            }
         }
     }
 }

@@ -82,6 +82,7 @@ private extension KaraokePackSlot {
         case .recipe: "Recipes"
         case .guide: "Guides"
         case .handoff: "Handoffs"
+        case .sungFX: "Sung FX"
         }
     }
 }
@@ -170,6 +171,7 @@ struct KaraokePackButton: View {
     @Environment(AppModel.self) private var model
     let slot: KaraokePackSlot
     let steps: KaraokeChoiceSteps
+    var scope: KaraokePackSungScope = .all
     @State private var showing = false
 
     var body: some View {
@@ -179,12 +181,15 @@ struct KaraokePackButton: View {
         case .recipe: "Add from Pack…"
         case .guide: "Pack Guides…"
         case .handoff: "Pack Handoffs…"
+        case .sungFX: scope == .wholeLine ? "Pack Scenes…" : "Pack Sung FX…"
         }
+        let full = slot == .sungFX && steps.now.animation.packSungFX.count >= KaraokePackSungFX.maxPerAnimation
         Button(title) { showing = true }
+            .disabled(full)
             .controlSize(.small)
-            .help("Choose from enabled packs in Presets → Manage Packs")
+            .help(full ? "Remove a pack effect in Current Settings to add another" : "Choose from enabled packs in Presets → Manage Packs")
             .popover(isPresented: $showing) {
-                KaraokePackBrowserPopover(shelf: model.subReviewTools.animations.packShelf, slot: slot) { item in
+                KaraokePackBrowserPopover(shelf: model.subReviewTools.animations.packShelf, slot: slot, scope: scope) { item in
                     showing = false
                     model.subReviewTools.animations.gallery.effects.select(KaraokeEffectBrowser.packEntry(item), steps: steps)
                 }
@@ -195,7 +200,9 @@ struct KaraokePackButton: View {
 struct KaraokePackBrowserPopover: View {
     let shelf: KaraokePackShelf
     let slot: KaraokePackSlot
+    @State var scope: KaraokePackSungScope = .all
     let choose: (KaraokePackSearchItem) -> Void
+    private var usesGenres: Bool { slot == .handoff || slot == .sungFX }
     @State private var query = ""
     @State private var theme: String?
     @State private var groups: [String: [KaraokePackSearchItem]]?
@@ -203,16 +210,22 @@ struct KaraokePackBrowserPopover: View {
     private struct Request: Equatable {
         let query: String
         let revision: Int
+        let scope: KaraokePackSungScope
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             KaraokeSearchBar(title: "Search Packs", text: $query, count: nil)
-            Picker(slot == .handoff ? "Genre" : "Theme", selection: $theme) {
-                Text(slot == .handoff ? "All Genres" : "All Themes").tag(nil as String?)
+            Picker(usesGenres ? "Genre" : "Theme", selection: $theme) {
+                Text(usesGenres ? "All Genres" : "All Themes").tag(nil as String?)
                 ForEach(filters, id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.menu).help("Show effects from one theme")
+            if slot == .sungFX {
+                AdaptiveOptionPicker("Scope", options: KaraokePackSungScope.allCases, selection: $scope,
+                                     help: "Show effects for each syllable or the whole line") { $0.rawValue }
+                    .controlSize(.small)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.sm) {
                     if let groups {
@@ -232,6 +245,15 @@ struct KaraokePackBrowserPopover: View {
                                             VStack(alignment: .leading, spacing: 0) {
                                                 Text(item.title).lineLimit(1)
                                                 Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                            Spacer(minLength: 0)
+                                        } else if case .sungFX(let pack) = item.value {
+                                            VStack(alignment: .leading, spacing: Space.xs) {
+                                                HStack(spacing: Space.sm) {
+                                                    Text(item.title).lineLimit(1)
+                                                    if pack.isLineWide { KaraokeSungScopeBadge(effect: pack) }
+                                                }
+                                                Text(pack.help).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             Spacer(minLength: 0)
                                         } else if case .handoff(let pack) = item.value {
@@ -260,12 +282,12 @@ struct KaraokePackBrowserPopover: View {
         }
         .padding(Space.lg)
         .frame(width: LayoutMetric.sheetCompact)
-        .task(id: Request(query: query, revision: shelf.revision)) {
+        .task(id: Request(query: query, revision: shelf.revision, scope: scope)) {
             groups = nil
-            let hits = await shelf.search(query, in: slot)
+            let hits = await shelf.search(query, in: slot, scope: scope)
             let found = await Self.group(hits, slot: slot)
             guard !Task.isCancelled else { return }
-            if slot == .handoff, query.isEmpty {
+            if usesGenres, query.isEmpty {
                 genres = found.keys.sorted()
                 if let theme, found[theme] == nil { self.theme = nil }
             }
@@ -274,13 +296,13 @@ struct KaraokePackBrowserPopover: View {
     }
 
     private var filters: [String] {
-        slot == .handoff ? (genres.isEmpty ? groups?.keys.sorted() ?? [] : genres) : KaraokeSearchTheme.allCases.map(\.rawValue)
+        usesGenres ? (genres.isEmpty ? groups?.keys.sorted() ?? [] : genres) : KaraokeSearchTheme.allCases.map(\.rawValue)
     }
 
     @concurrent nonisolated private static func group(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>], slot: KaraokePackSlot) async
         -> [String: [KaraokePackSearchItem]] {
         Dictionary(grouping: hits.map(\.item)) { item in
-            slot == .handoff && !item.groupTitle.isEmpty ? item.groupTitle : item.themeBucket.rawValue
+            (slot == .handoff || slot == .sungFX) && !item.groupTitle.isEmpty ? item.groupTitle : item.themeBucket.rawValue
         }
     }
 }

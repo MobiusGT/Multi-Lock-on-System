@@ -135,6 +135,7 @@ public enum KaraokeSearchCatalog {
         case packMovement(KaraokePackMovement), packTrail(KaraokePackTrail), packRecipe(KaraokePackRecipeItem)
         case packGuide(KaraokePackGuideItem)
         case packHandoff(KaraokePackHandoff)
+        case packSungFX(KaraokePackSungFX)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -164,6 +165,7 @@ public enum KaraokeSearchCatalog {
             if motion.flutterDrop != nil { tags.append("Butterfly Flutter-Drop") }
         }
         if let scene = animation.scene { tags += ["Line Scene", scene.kind.title] + scene.kind.tags }
+        for fx in animation.packSungFX { tags += [fx.title, fx.groupTitle, fx.themeBucket.rawValue] + fx.keywords }
         for fx in animation.sungFX { tags += [fx.kind.title, fx.kind.family.title, fx.kind.searchTheme.rawValue, fx.kind.searchGroup, fx.kind.tags] }
         if let line = animation.lineTransition {
             for cut in [line.entryTransition, line.exitTransition].compactMap({ $0 }) {
@@ -771,6 +773,7 @@ extension KaraokeSearchCatalog {
         case .recipe(let spec): .packRecipe(spec)
         case .guide(let spec): .packGuide(spec)
         case .handoff(let spec): .packHandoff(spec)
+        case .sungFX(let spec): .packSungFX(spec)
         }
     }
 }

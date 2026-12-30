@@ -256,7 +256,7 @@ extension KaraokeAnimation {
         let variedSignature = signatures.contains { fx in
             KaraokeSilhouetteDeck(fx) != nil || fx.kind == .seraphPlume || fx.kind == .powerAura || fx.option == .asymmetricSurge || fx.kind.dealsDrawings
         }
-        return !foodAnimalFX.isEmpty || !thematicFX.isEmpty || !syllableSungFX.isEmpty || variedSignature || lineTransition?.dealsDrawings == true || choreography?.transition?.handoffMode == .slashIntoPieces || choreography?.transition?.handoffMode.dealsDrawings == true
+        return !foodAnimalFX.isEmpty || !thematicFX.isEmpty || hasSyllableSungFX || variedSignature || lineTransition?.dealsDrawings == true || choreography?.transition?.handoffMode == .slashIntoPieces || choreography?.transition?.handoffMode.dealsDrawings == true
             || choreography?.transition?.packHandoff != nil
     }
 

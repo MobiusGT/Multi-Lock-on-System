@@ -2567,6 +2567,17 @@ I can choose how one sung line hands over to the next and keep the same animatio
 
 Status: done
 
+### S-209 Sung FX & Line Scenes Mega-Pack (`22q`)
+
+I can choose effects for each syllable or a single scene for a whole line and share the result even when the recipient has no packs installed.
+
+- **Pack Sung FX…** offers 1,481 per-syllable effects and 206 whole-line scenes across 11 genres. **Pack Scenes…** opens the same browser with **Whole Line** selected. Six bundled packs load their manifests first. Private aliases stay out of labels, match tags and ASS.
+- **Current Settings** lets me tune up to four embedded effects, preview each one, change colors and control foreground accents. Each change is one undo step and respects text locks. Shared `.gatx` presets keep the drawings and settings.
+- The 16 syllable styles share 12 shapes with built-in Sung FX. Eight letter motions preserve sweeps. Twelve scene styles use the shared Line Scene budget, paired-line staging and handoffs. Twelve decks supply original CC0 vector art.
+- Tests cover private-font rendering in both orientations, seams and crossfades, the five earlier packs and 619 curated JSON and ASS fingerprints.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

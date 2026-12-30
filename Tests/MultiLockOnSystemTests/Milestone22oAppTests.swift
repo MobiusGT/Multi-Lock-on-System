@@ -21,7 +21,7 @@ struct Milestone22oAppTests {
         await browser.prepare()
         await shelf.refresh()
         let ids = Set(shelf.manifests.filter(\.isBundled).map(\.id))
-        #expect(ids == [Self.packID, "mls.mega.movements", "mls.mega.trails", "mls.starter", "mls.bundled.handoff-mega-pack"])
+        #expect(ids == [Self.packID, "mls.mega.movements", "mls.mega.trails", "mls.starter", "mls.bundled.handoff-mega-pack", "mls.bundled.sungfx-mega-pack"])
         let all = await shelf.items(for: .guide)
         #expect(all.count == 1_441)
         for (query, code) in [("g1631", "g1631"), ("soul eater", "g188"), ("haibane", "g187")] {

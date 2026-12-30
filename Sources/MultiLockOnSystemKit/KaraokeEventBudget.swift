@@ -88,7 +88,7 @@ extension KaraokeLineAnimator {
         if animation.choreography != nil || (Array(animation.entrances.keys) + Array(animation.exits.keys)).contains(where: \.isPassage) { animator.takeWays() }
         // 19n: what the line does on each syllable, and which one comes when.
         // 20j: a syllable that leans away from the one beside it has to know when that is.
-        if !animation.signatures.isEmpty || animation.sungFX.contains(where: \.kind.movesText) { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
+        if !animation.signatures.isEmpty || animation.hasSungMotion { animator.pulses = layout.pieces.filter { $0.endCs > $0.startCs } }
         if animator.usesClips { animator.curtainFrame = curtain ?? curtainBox(looks: looks, pieces: layout.pieces) }
         // The shapes behind the syllables have the lowest layer for themselves.
         // 20e: and so does a scene, also for the texts that it is not drawn with.
@@ -145,7 +145,7 @@ extension KaraokeLineAnimator {
         let hasParticles = animation.particles != nil || hasCustom
         var waiting = [
             animation.signatures.contains(where: \.kind.hasShapes), !animation.foodAnimalFX.isEmpty, !animation.thematicFX.isEmpty, landsWithShapes,
-            hasBackdrop, hasParticles, !animation.syllableSungFX.isEmpty,
+            hasBackdrop, hasParticles, animation.hasSyllableSungFX,
         ].count(where: \.self)
         /// What the next kind of shapes may have. When there is not enough for all of them, each gets the same, and what it leaves goes to the others.
         func share(of isUsed: Bool) -> Int {
@@ -160,7 +160,7 @@ extension KaraokeLineAnimator {
         let thematic = thematicFXEvents(pieces, rows: layout.rows, look: looks[place], limit: share(of: !animation.thematicFX.isEmpty))
         left -= thematic.below.count + thematic.above.count
         // 20j
-        let sung = sungFXEvents(pieces, look: looks[place], limit: share(of: !animation.syllableSungFX.isEmpty), escape: escape)
+        let sung = sungFXEvents(pieces, look: looks[place], limit: share(of: animation.hasSyllableSungFX), escape: escape)
         left -= sung.below.count + sung.above.count
         // 19r: what the guide sets off as it lands.
         let struck = landingEvents(pieces, look: looks[place], limit: share(of: landsWithShapes))

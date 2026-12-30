@@ -199,6 +199,10 @@ public enum KaraokeGATXCodec {
                !holds((result["animation"] as? [String: Any])?["customRecipes"], recipes) {
                 adjustedRecipes = true
             }
+            if let effects = (source["animation"] as? [String: Any])?["packSungFX"],
+               !holds((result["animation"] as? [String: Any])?["packSungFX"], effects) {
+                packFields.insert("packSungFX")
+            }
             func guide(_ object: [String: Any]) -> [String: Any]? {
                 (object["animation"] as? [String: Any])?["guideMotion"] as? [String: Any]
             }
@@ -332,6 +336,7 @@ public enum KaraokeGATXCodec {
             copy.guideMotion = guide
         }
         copy.scene = copy.scene?.safe
+        copy.packSungFX = KaraokePackSungFX.clamped(copy.packSungFX)
         copy.sungFX = copy.sungFX.map(\.safe)
         if !copy.foodAnimalFX.isEmpty {
             copy.foodAnimalFX = copy.foodAnimalFX.map { fx in

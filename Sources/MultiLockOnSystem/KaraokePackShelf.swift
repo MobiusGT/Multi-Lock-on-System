@@ -99,13 +99,14 @@ final class KaraokePackShelf {
         }
     }
 
-    func search(_ query: String, in slot: KaraokePackSlot) async -> [KaraokeSearchResult<KaraokePackSearchItem>] {
+    func search(_ query: String, in slot: KaraokePackSlot, scope: KaraokePackSungScope = .all) async -> [KaraokeSearchResult<KaraokePackSearchItem>] {
         let requestedRevision = revision
         do {
             try Task.checkCancellation()
             let results = try await store.search(query, in: slot)
+            let filtered = slot == .sungFX && scope != .all ? await scope.filter(results) : results
             guard revision == requestedRevision, !Task.isCancelled else { return [] }
-            return results
+            return filtered
         } catch {
             if !Task.isCancelled { message = error.localizedDescription }
             return []
@@ -149,5 +150,16 @@ private extension KaraokePackStore {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         try data.write(to: url, options: .atomic)
+    }
+}
+
+nonisolated enum KaraokePackSungScope: String, CaseIterable, Hashable, Sendable {
+    case all = "All", perSyllable = "Per Syllable", wholeLine = "Whole Line"
+
+    @concurrent func filter(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>]) async -> [KaraokeSearchResult<KaraokePackSearchItem>] {
+        hits.filter { hit in
+            guard case .sungFX(let effect) = hit.item.value else { return false }
+            return self == .all || effect.isLineWide == (self == .wholeLine)
+        }
     }
 }

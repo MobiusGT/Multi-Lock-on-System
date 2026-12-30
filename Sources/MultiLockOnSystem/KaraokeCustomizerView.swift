@@ -175,7 +175,7 @@ struct KaraokeAnimationEffects: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .disabled(target.addsRecipe && choice.animation.customRecipes.count >= KaraokeCustomEffectRecipe.maxRecipes)
+            .disabled(target.atCapacity(in: choice))
             if target.hasExit {
                 KaraokeChoiceButton(
                     title: "Exit with \(entry.title)", isOn: isExit, help: "Use for line exit", resetTo: target.resetTo,
@@ -345,6 +345,7 @@ struct KaraokeCurrentSettingsTab: View {
                 )
             }
         case .sungFX:
+            KaraokeSungFXBar(steps: steps)
             ForEach(choice.animation.sungFX.map(\.kind), id: \.self) { kind in
                 KaraokeSungFXRow(kind: kind, steps: steps)
             }

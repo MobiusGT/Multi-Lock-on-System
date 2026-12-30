@@ -19,14 +19,19 @@ struct KaraokeSungFXBar: View {
                     .popover(isPresented: $isBrowsing, arrowEdge: .bottom) {
                         KaraokeSungFXChooser(chosen: Set(steps.now.animation.sungFX.map(\.kind)), colors: steps.now.palette, toggle: toggle, clear: clear)
                     }
-                if !chosen.isEmpty {
+                KaraokePackButton(slot: .sungFX, steps: steps)
+                if !chosen.isEmpty || !steps.now.animation.packSungFX.isEmpty {
                     Button("Clear All", systemImage: "xmark.circle", action: clear)
+                        .accessibilityLabel("Clear All")
                         .help("Turn all sung effects off (undo with ⌘Z)")
                 }
                 InfoPopoverButton(
                     title: "Sung Effects",
                     message: "Most of them play around each syllable while it is sung, with at most 12 shapes for a syllable. The ones marked Whole Line are drawn once behind all texts of a line, together with its Line Scene, and pass over to the next line. A line that has too many events loses shapes first and never a letter."
                 )
+            }
+            ForEach(steps.now.animation.packSungFX) { effect in
+                KaraokePackSungFXRow(effect: effect, steps: steps)
             }
             if !chosen.isEmpty { KaraokeSlotNote(chosen.map(\.title).joined(separator: ", ")) }
         }
@@ -244,6 +249,78 @@ struct KaraokeSungFXRow: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             KaraokeShadeWell(title: "\(kind.title) \(label)", help: "\(label) color for \(kind.title)", hex: hex, steps: steps, set: set)
+        }
+    }
+}
+
+struct KaraokeSungScopeBadge: View {
+    let effect: KaraokePackSungFX
+
+    var body: some View {
+        Text(effect.isLineWide ? "Whole Line" : "Per Syllable")
+            .font(.caption).fixedSize()
+            .padding(.horizontal, Space.sm).padding(.vertical, Space.xs)
+            .background(Surface.card, in: Capsule())
+    }
+}
+
+struct KaraokePackSungFXRow: View {
+    let effect: KaraokePackSungFX
+    let steps: KaraokeChoiceSteps
+
+    /// Slider and shade controls settle the whole gesture. Always edit the latest value by ID.
+    func set<Value>(_ key: WritableKeyPath<KaraokePackSungFX, Value>, _ value: Value) {
+        guard var current = steps.now.animation.packSungFX.first(where: { $0.id == effect.id }) else { return }
+        current[keyPath: key] = value
+        steps.choice.wrappedValue.animation.updatePackSungFX(current)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: Space.sm) {
+                KaraokeOptionPicture(look: steps.look(effect.title) { $0.animation.packSungFX = [effect] })
+                Text(effect.title).lineLimit(1).help(effect.help)
+                KaraokeSungScopeBadge(effect: effect)
+                Spacer(minLength: 0)
+                Button("Remove", systemImage: "minus.circle") {
+                    steps.change { $0.animation.removePackSungFX(id: effect.id) }
+                }
+                .accessibilityLabel("Remove")
+                .accessibilityValue(effect.title)
+                .help("Remove \(effect.title) (undo with ⌘Z)")
+            }
+            KaraokeSlotNote(effect.help)
+            Grid(alignment: .leading, horizontalSpacing: Space.sm, verticalSpacing: Space.xs) {
+                KaraokeSliderRow(name: "Intensity", title: effect.title, value: effect.intensity, range: 0.25...2,
+                                 help: "Adjust the strength of the effect", format: .percent, steps: steps) { set(\.intensity, $0) }
+                KaraokeSliderRow(name: "Density", title: effect.title, value: effect.density, range: 0.5...2,
+                                 help: "Adjust the number of shapes", format: .percent, steps: steps) { set(\.density, $0) }
+            }
+            .font(.caption)
+            WrappingRow(spacing: Space.sm) {
+                color("Primary", \.primaryHex)
+                color("Accent", \.accentHex)
+                if effect.isLineWide {
+                    Toggle("Foreground Accents", isOn: steps.binding({ choice in
+                        choice.animation.packSungFX.first { $0.id == effect.id }?.foregroundEnabled ?? false
+                    }, { choice, enabled in
+                        if let index = choice.animation.packSungFX.firstIndex(where: { $0.id == effect.id }) {
+                            choice.animation.packSungFX[index].foregroundEnabled = enabled
+                        }
+                    }))
+                    .toggleStyle(.checkbox)
+                    .help("Show accents near the edges, clear of the text")
+                }
+            }
+            .font(.caption)
+        }
+    }
+
+    private func color(_ label: String, _ key: WritableKeyPath<KaraokePackSungFX, String>) -> some View {
+        HStack(spacing: Space.xs) {
+            Text(label).foregroundStyle(.secondary).accessibilityHidden(true)
+            KaraokeShadeWell(title: "\(effect.title) \(label)", help: "\(label) color for \(effect.title)",
+                             hex: effect[keyPath: key], steps: steps) { set(key, $0) }
         }
     }
 }

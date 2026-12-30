@@ -1388,6 +1388,12 @@ def handoffs(items):
     specs = [handoff(row) for row in rows]
     if {s["archetype"] for s in specs} != HANDOFFS.keys() or {s["accent"] for s in specs} != HANDOFF_ACCENTS.keys():
         raise ValueError("Incomplete handoff coverage")
+    check_public_fields(specs)
+    return ("mls.bundled.handoff-mega-pack", "Two-Line Handoff Mega-Pack",
+            "1,367 two-line handoffs with original CC0 vector accents. Choose one for both lines on the same row.", specs)
+
+
+def check_public_fields(specs, ascii_only=False):
     # Use the same policy as the app tests, including punctuation-sensitive phrases.
     source = (ROOT / "Tests/MultiLockOnSystemKitTests/KaraokeBouncingGuideTests.swift").read_text(encoding="utf-8")
     owned = re.findall(r'"([^"]+)"', source.split("enum OwnedWords {")[1].split("]")[0])
@@ -1395,25 +1401,138 @@ def handoffs(items):
         raise ValueError("Missing OwnedWords policy")
     for spec in specs:
         for field in [spec["title"], spec["help"], spec["groupTitle"], *spec["keywords"]]:
+            if ascii_only and not field.isascii():
+                raise ValueError(f"Non-ASCII copy in {spec['id']}: {field}")
             exact = field.lower()
             tokens = (" " + re.sub(r"[\W_]", " ", exact) + " ").replace(" please stand by ", " ")
             if any(f" {term} " in tokens or (not term.isalpha() and term in exact) for term in owned):
                 raise ValueError(f"Private reference in {spec['id']}: {field}")
-    return ("mls.bundled.handoff-mega-pack", "Two-Line Handoff Mega-Pack",
-            "1,367 two-line handoffs with original CC0 vector accents. Choose one for both lines on the same row.", specs)
 
 
-COMPILERS = {"movement": movements, "trail": trails, "guide": guides, "handoff": handoffs}
+# The word rules choose the main gesture. When a description is figurative,
+# use the genre's vocabulary and the stable catalog code to break ties.
+SYLLABLES = {
+    "vectorCounter": "counter number score digit count timer clock level meter point",
+    "lightningArc": "lightning bolt electric thunder zap shock voltage circuit",
+    "petalScatter": "petal blossom flower rose cherry leaf leaves feather butterfly",
+    "dropletSplash": "drop rain tear sweat splash water bubble ocean sea flood liquid",
+    "prismShard": "shard prism glass mirror crystal ice diamond shatter fragment",
+    "frameLock": "lock target scan camera frame lens box screen focus grid",
+    "ribbonTether": "ribbon string thread tie rope chain wire knot line bind",
+    "sealGlyph": "seal glyph rune writing stamp sign symbol mark charm spell circle",
+    "slashCross": "blade strike sword cut cross slash slice knife claw spear",
+    "orbitalRing": "ring moon orbit planet spin halo star sun ball eye wheel",
+    "shockwavePulse": "pulse ripple wave quake shake beat sound echo boom",
+    "risingSparks": "spark light shine glow flash glint particle dust rise gold",
+    "shadowTendril": "shadow dark black haunt ghost hand tentacle spirit smoke",
+    "elementalSwirl": "fire flame wind cloud storm swirl twist magic fly wing",
+    "comicMark": "comic heart love smile face laugh shout surprise food pop",
+    "impactBurst": "hit impact burst explode punch kick smash crash crack blast",
+}
+SCENES = {
+    "festivalLanterns": "lantern lamp festival paper parade firework candle shrine",
+    "clockworkGears": "clock gear wheel time machine engine cog train car",
+    "retroGrid": "grid game digital screen pixel neon city street map data",
+    "gateCorridor": "gate door portal hall arch wall tunnel room corridor bridge",
+    "bloomField": "flower bloom petal blossom garden forest field tree grass rose leaf",
+    "celestialOrbit": "star planet orbit sun moon sky space galaxy comet eclipse",
+    "weaponArmory": "sword blade weapon shield gun strike arrow spear battle arm",
+    "cloudScroll": "cloud fog rain storm sea wind ocean water smoke wave snow",
+    "arenaSpotlights": "light stage concert arena song beam dance show spotlight",
+    "spiritProcession": "spirit ghost crowd army people shadow march walk monster",
+    "energyConvergence": "energy power magic fire blast gather converge glow",
+    "horizonPillars": "tower horizon pillar column mountain rise building castle",
+}
+# Syllable gestures, stage settings and silhouette deck by genre.
+SUNG_GENRES = {
+    "Action & Battle": ("impactBurst slashCross shockwavePulse", "weaponArmory energyConvergence", "blades"),
+    "Mecha & Sci-Fi": ("frameLock lightningArc prismShard", "gateCorridor clockworkGears", "instruments"),
+    "Nature & Weather": ("dropletSplash elementalSwirl", "cloudScroll horizonPillars", "weather"),
+    "Festival & Old Japan": ("sealGlyph ribbonTether", "festivalLanterns gateCorridor", "crests"),
+    "Comedy & Slice of Life": ("comicMark impactBurst", "spiritProcession arenaSpotlights", "comics"),
+    "Horror & Supernatural": ("shadowTendril sealGlyph", "spiritProcession gateCorridor", "phantoms"),
+    "Magical & Fantasy": ("orbitalRing petalScatter elementalSwirl", "celestialOrbit energyConvergence", "stars"),
+    "Animals & Cute": ("comicMark petalScatter", "bloomField spiritProcession", "blooms"),
+    "Music & Stage": ("risingSparks ribbonTether", "arenaSpotlights festivalLanterns", "ribbons"),
+    "Gaming & Retro": ("vectorCounter frameLock", "retroGrid clockworkGears", "gems"),
+    "Food & Cozy": ("comicMark dropletSplash", "bloomField cloudScroll", "bubbles"),
+}
+DECKS = {
+    "flames": "fire flame heat burn explosion", "blades": "sword knife blade slash",
+    "blooms": "flower leaf rose blossom", "weather": "ice wind snow storm",
+    "instruments": "machine camera scan", "crests": "seal rune symbol",
+    "comics": "comic laugh heart", "phantoms": "shadow ghost spirit",
+    "stars": "star sun shine", "ribbons": "string ribbon thread",
+    "gems": "glass gem crystal diamond", "bubbles": "bubble drop water",
+}
+MOTIONS = {
+    "recoilShake": "shake crack lightning hit quake", "impactSquash": "smash squash crush fall",
+    "liftPop": "rise fly jump pop lift", "flashRim": "flash spark light shine",
+    "hollowPhase": "fade ghost vanish shadow", "tintPulse": "color paint pulse glow",
+    "tiltSwing": "tilt swing spin turn", "none": "still stop freeze wait",
+}
+SUNG_RULES = [{key: pattern(value) for key, value in rules.items()}
+              for rules in (SYLLABLES, SCENES, DECKS, MOTIONS)]
+
+
+def sung_effect(item):
+    group = item["theme_bucket"]
+    wide = item["requires_scene_slot"]
+    description = clean(item["internal_description"])
+    for original, safe in [("One punch", "A single strike"), ("one punch", "a single strike"),
+                           ("stand still", "freeze still"), ("stand equal", "face equal"),
+                           ("ざわ… ざわ…", "rustling murmurs"), ("é", "e"), ("…", "...")]:
+        description = description.replace(original, safe)
+    text = (item["title"] + " " + description).lower()
+    seed = hashlib.sha256(item["code"].encode("ascii")).digest()
+    gestures, stages, default_deck = SUNG_GENRES[group]
+    def select(index, defaults):
+        options = defaults.split()
+        return choose(SUNG_RULES[index], text, options[seed[index] % len(options)])
+    gesture = select(0, gestures)
+    scene = select(1, stages)
+    deck = select(2, default_deck)
+    motion = "none" if wide else select(3, " ".join(MOTIONS))
+    tags = ["sung fx", "whole line" if wide else "per syllable", words(scene if wide else gesture), deck]
+    result = metadata(item, tags, description.rstrip(".") + ".")
+    result["title"] = clean(result["title"]).replace("é", "e")
+    primary, secondary, accent = ["#" + color for color in choose(INKS, text, GENRES[group][2]).split()]
+    result.update(id="pack.sungfx." + result["id"], isLineWide=wide, syllableStyle=gesture,
+                  sceneStyle=scene, textMotion=motion, shapeDeck=deck, intensity=(80 + seed[4] % 61) / 100,
+                  density=(80 + seed[5] % 51) / 100, blurPx=(seed[6] % 15) / 10,
+                  shapeCount=4 + seed[7] % 7, primaryHex=primary, secondaryHex=secondary,
+                  accentHex=accent, foregroundEnabled=wide and seed[8] % 2 == 0, seedOffset=item["num"])
+    return result
+
+
+def sungfx(items):
+    rows = sorted((i for i in items if i["slot"] == "E"), key=lambda i: i["num"])
+    if [(i["num"], i["code"]) for i in rows] != [(n, f"E{n}") for n in range(129, 1817) if n != 1814]:
+        raise ValueError("Missing, duplicated or unexpected Sung FX codes")
+    specs = [sung_effect(row) for row in rows]
+    scenes = [s for s in specs if s["isLineWide"]]
+    syllables = [s for s in specs if not s["isLineWide"]]
+    if (len(scenes) != 206 or {s["sceneStyle"] for s in scenes} != SCENES.keys()
+            or {s["syllableStyle"] for s in syllables} != SYLLABLES.keys()
+            or {s["textMotion"] for s in syllables} != MOTIONS.keys()
+            or {s["shapeDeck"] for s in specs} != DECKS.keys()):
+        raise ValueError("Incomplete Sung FX coverage")
+    check_public_fields(specs, ascii_only=True)
+    return ("mls.bundled.sungfx-mega-pack", "Sung FX & Line Scenes Mega-Pack",
+            "1,481 per-syllable effects and 206 whole-line scenes with original CC0 vector art.", specs)
+
+
+COMPILERS = {"movement": movements, "trail": trails, "guide": guides, "handoff": handoffs, "sungfx": sungfx}
 
 
 def compile_pack(slot, items):
     pack_id, name, notes, items = COMPILERS[slot](items)
     counts = dict(movement=0, trail=0, recipe=0)
-    counts[slot] = len(items)
-    manifest = dict(id=pack_id, name=name, version="1.0.0" if slot == "handoff" else "1.0", author="Multi Lock-on System",
+    counts["sungFX" if slot == "sungfx" else slot] = len(items)
+    manifest = dict(id=pack_id, name=name, version="1.0.0" if slot in ("handoff", "sungfx") else "1.0", author="Multi Lock-on System",
                     notes=notes, slotCounts=counts)
     pack = dict(format="mls-pack", schemaVersion=1, manifest=manifest, movements=[], recipes=[], trails=[])
-    pack[slot + "s"] = items
+    pack["sungFX" if slot == "sungfx" else slot + "s"] = items
     data = json.dumps(pack, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
     if len(data) >= 8 * 1024 * 1024:
         raise ValueError("Pack exceeds the 8 MB limit")

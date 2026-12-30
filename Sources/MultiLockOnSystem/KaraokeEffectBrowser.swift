@@ -76,7 +76,7 @@ extension KaraokeAnimationEffects {
             case .paired:
                 animation.pairedTrackFX.map { paired in (paired.opposingColorInversion ? ["Swapped Colors"] : []) + (paired.counterPanDeltaPx > 0 ? ["Counter-Pan"] : []) } ?? []
             case .scene: animation.scene.map { [$0.kind.title] } ?? []
-            case .sung: animation.sungFX.map(\.kind.title)
+            case .sung: animation.sungFX.map(\.kind.title) + animation.packSungFX.map(\.title)
             }
         }
 
@@ -203,7 +203,7 @@ final class KaraokeEffectBrowser {
         if a.popReturn != nil { active.append(.popReturn) }
         if a.popOff != nil { active.append(.popOff) }
         if !a.beats.isEmpty { active.append(.beats) }
-        if !a.sungFX.isEmpty { active.append(.sungFX) }
+        if !a.sungFX.isEmpty || !a.packSungFX.isEmpty { active.append(.sungFX) }
         if !a.signatures.isEmpty { active.append(.signatures) }
         if !a.foodAnimalFX.isEmpty { active.append(.foodAnimalFX) }
         if !a.thematicFX.isEmpty { active.append(.thematicFX) }
@@ -235,7 +235,7 @@ final class KaraokeEffectBrowser {
             return m.packMovement != nil || m.movement != .classicHop || m.pushesDown || m.squashes || m.spins || m.flashes || m.wobbles || m.flutterDrop != nil
         case .guideTrail: return a.hasGuide && (a.guideMotion?.packTrail != nil || a.guideMotion?.trackKind.isActive == true)
         case .bounceImpact: return a.hasGuide && a.guideMotion?.impact.isActive == true
-        case .sungFX: return !a.sungFX.isEmpty
+        case .sungFX: return !a.sungFX.isEmpty || !a.packSungFX.isEmpty
         case .signatureAndPacks: return !a.signatures.isEmpty || !a.foodAnimalFX.isEmpty || !a.thematicFX.isEmpty
         case .entranceAndExit:
             return !a.entrances.isEmpty || !a.exits.isEmpty || !KaraokeAnimationEffects.Slot.choreography.used(in: a).isEmpty

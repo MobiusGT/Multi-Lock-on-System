@@ -216,12 +216,12 @@ struct KaraokeSungPass {
 // MARK: - Around the syllables
 
 extension KaraokeLineAnimator {
-    var hasSungShapes: Bool { particleLimit > 0 && !animation.syllableSungFX.isEmpty }
+    var hasSungShapes: Bool { particleLimit > 0 && animation.hasSyllableSungFX }
 
     /// The shapes below and above the text: at most 12 for a syllable, however many effects it has.
     func sungFXEvents(_ pieces: [KaraokeLineLayout.Piece], look: Look, limit: Int, escape: (String) -> String = { $0 }) -> (below: [KaraokeAnimatedEvent], above: [KaraokeAnimatedEvent]) {
         let effects = animation.syllableSungFX, sung = pieces.filter { $0.endCs > $0.startCs }
-        guard !effects.isEmpty, look.colors != nil, limit > 0, !sung.isEmpty else { return ([], []) }
+        guard animation.hasSyllableSungFX, look.colors != nil, limit > 0, !sung.isEmpty else { return ([], []) }
         let turn = columnTurn, engine = variety ?? KaraokeEffectVariationEngine(lineID: seed, userSeed: 0), text = fontSize / 40
         let lengths = sung.map { ($0.endCs - $0.startCs) * 10 }, usual = lengths.sorted()[lengths.count / 2], longest = lengths.max() ?? 0
         let centers = sung.map { turn?.line($0.center) ?? $0.center }
@@ -230,27 +230,51 @@ extension KaraokeLineAnimator {
         let groups = sung.indices.map { place -> [(event: KaraokeAnimatedEvent, isAbove: Bool)] in
             let piece = sung[place], length = lengths[place], isHeld = length >= 400 && length * 5 >= usual * 8
             let isLoud = animation.audioReactive != nil ? level(of: piece).loudness > 0.62 : isHeld || place == sung.count - 1 || length == longest && length * 4 >= usual * 5
-            return KaraokeEventBudget.fairly(reacting(to: piece).animation.syllableSungFX.map { effect in
-                let effect = effect.safe, unit = text * min(1.6, 0.4 + 0.6 * effect.intensity)
+            let active = reacting(to: piece).animation
+            func makeStage(key: String, intensity: Double, density: Double, lyric: String = "") -> KaraokeSungStage {
+                let unit = text * min(1.6, 0.4 + 0.6 * intensity)
                 func neighbor(_ other: Int) -> CGPoint? {
                     guard centers.indices.contains(other), abs(centers[other].y - centers[place].y) < fontSize / 2 else { return nil }
                     return CGPoint(x: (centers[other].x - centers[place].x) / unit, y: 0)
                 }
                 var stage = KaraokeSungStage(
-                    index: place, key: effect.kind.rawValue, engine: engine, center: centers[place], unit: unit, half: max(piece.length / 2, 10 * text) / unit, high: 17 * text / unit,
+                    index: place, key: key, engine: engine, center: centers[place], unit: unit, half: max(piece.length / 2, 10 * text) / unit, high: 17 * text / unit,
                     start: piece.startCs * 10, length: length, lineEnd: durationMs, before: neighbor(place - 1), after: neighbor(place + 1), isLast: place == sung.count - 1, isHeld: isHeld,
-                    isLoud: isLoud, density: effect.density * (detail.isThin ? 0.6 : 1), sweeps: fill == .kf
+                    isLoud: isLoud, density: density * (detail.isThin ? 0.6 : 1), sweeps: fill == .kf
                 )
-                switch effect.kind {
-                case .cloneCrowd, .skippedSecond, .vanishingCamouflage, .outOfStepReflection, .socialMeltdown:
-                    stage.lyric = escape(piece.text)
-                default: break
-                }
+                stage.lyric = lyric
                 stage.bloomMs = bloom
+                return stage
+            }
+            var drawings = active.syllableSungFX.map { effect in
+                let effect = effect.safe
+                let lyric = switch effect.kind {
+                case .cloneCrowd, .skippedSecond, .vanishingCamouflage, .outOfStepReflection, .socialMeltdown: escape(piece.text)
+                default: ""
+                }
+                let stage = makeStage(key: effect.kind.rawValue, intensity: effect.intensity, density: effect.density, lyric: lyric)
                 var pass = KaraokeSungPass(stage, turn: turn, layers: (drawsOverParticles ? KaraokeLayerOrder.stage : look.layer - 1, look.layer + 2), pixel: self.unit)
                 effect.kind.drawSyllable(stage, effect.inks, &pass)
                 return pass.shapes
-            })
+            }
+            for effect in active.syllablePackSungFX {
+                let stage = makeStage(key: "\(effect.id).\(effect.seedOffset)", intensity: effect.intensity, density: effect.density)
+                // A base text may itself have a nonzero layer. Reserve layer 1 exclusively for loose shapes.
+                var pass = KaraokeSungPass(stage, turn: turn, layers: (KaraokeLayerOrder.stage, look.layer + 2), pixel: self.unit)
+                effect.drawPackSyllable(&pass)
+                drawings.append(pass.shapes)
+            }
+            // fairly gives every nonempty effect at least one shape. When there are more
+            // effects than places, rotate the first place so a pack cannot starve.
+            let capacity = KaraokeParticleLayer.maxPerSyllable
+            if !active.packSungFX.isEmpty, drawings.count > capacity {
+                drawings.removeAll(where: \.isEmpty)
+                if drawings.count > capacity {
+                    let first = place * capacity % drawings.count
+                    drawings = (0..<capacity).map { drawings[(first + $0) % drawings.count] }
+                }
+            }
+            return KaraokeEventBudget.fairly(drawings)
         }
         let shown = Self.fitting(groups, limit: min(limit, particleLimit))
         return (shown.filter { !$0.isAbove }.map(\.event), shown.filter(\.isAbove).map(\.event))
@@ -275,7 +299,7 @@ extension KaraokeLineAnimator {
 
     /// 20j: what the letters do with the sung effects.
     func addSungMotion(_ syllable: Range<Int>, _ piece: KaraokeLineLayout.Piece, on line: Motion, _ motion: inout Motion) {
-        guard !syllable.isEmpty, animation.sungFX.contains(where: \.kind.movesText) else { return }
+        guard !syllable.isEmpty, animation.hasSungMotion else { return }
         let start = syllable.lowerBound / 10 * 10, end = syllable.upperBound / 10 * 10, span = max(40, end - start), struck = min(end, start + max(20, min(60, span / 50 * 10)))
         let own = pulses.firstIndex { $0.startCs == piece.startCs && $0.center == piece.center } ?? piece.syllable, isOdd = !own.isMultiple(of: 2), turn = columnTurn
         /// Up or down in one move, and back only after the syllable, so a sweep stays whole.
@@ -289,6 +313,32 @@ extension KaraokeLineAnimator {
         func pivot(_ up: Double) -> CGPoint {
             let center = turn?.line(piece.center) ?? piece.center, point = CGPoint(x: center.x, y: center.y - up)
             return turn?.column(point) ?? point
+        }
+        for effect in animation.packSungFX where effect.movesText {
+            let force = effect.intensity
+            func pulse(_ peak: Double, base: Double = 0) -> KaraokeTrack {
+                course([(start, base), (struck, peak), (max(end, struck + 10), base)])
+            }
+            switch effect.textMotion {
+            case .none: break
+            case .recoilShake: motion.add(\.angle, shake([6 * force, -4 * force, 0], over: min(180, span)))
+            case .impactSquash: motion.stretch(pulse(1 + 0.15 * force, base: 1), pulse(1 - 0.2 * force, base: 1))
+            case .liftPop:
+                motion.add(\.hop, lift(6 * fontSize / 40 * force))
+                motion.grow(pulse(1 + 0.12 * force, base: 1))
+            case .flashRim:
+                motion.rim = ASSExporter.assColorCode(fromHex: effect.accentHex)
+                motion.glowEdge = motion.glowEdge.merged(with: pulse(1), max)
+                motion.add(\.outline, pulse(force * unit * 2))
+            case .hollowPhase:
+                motion.isOpen = true
+                motion.leastOutline = max(motion.leastOutline, 1.2 * unit)
+                motion.hollow = motion.hollow.merged(with: pulse(min(1, force)), max)
+            case .tintPulse:
+                motion.tintColor = ASSExporter.assColorCode(fromHex: effect.primaryHex) ?? "&HFFFFFF&"
+                motion.tint = pulse(min(1, force))
+            case .tiltSwing: motion.add(\.angle, pulse((isOdd ? -12 : 12) * force))
+            }
         }
         for effect in animation.sungFX where effect.kind.movesText {
             let size = min(1.6, 0.4 + 0.6 * effect.safe.intensity), px = fontSize / 40 * size
