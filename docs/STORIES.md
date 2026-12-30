@@ -2589,6 +2589,18 @@ I can choose separate entrances and exits for a karaoke line and share both in a
 
 Status: done
 
+### S-211 Pre-release verification for v1.4.0 (`22s`)
+
+I can use all seven karaoke packs together offline and share the result as a preset.
+
+- The bundle check verifies that every expected pack is a regular, non-empty file within the 8 MiB limit and contains a valid UTF-8 version 1 pack document.
+- The offline self-test checks lazy discovery, private alias search, recipe limits, sharing and rendering alongside store health, foreign sync offsets and the Kugiri and Qwen3 settings.
+- Tests check 8,656 unique item IDs, public wording and unchanged presets. All ten near-duplicate pairs and eight cross-slot pairs produce distinct ASS events.
+- A two-line song combines both transitions, a handoff, a moving guide and trail, syllable effects, a scene and a custom recipe. Private-font libass inspection and rasterization cover both rows and columns.
+- The pack suites share window access for accessibility checks while other tests run in parallel.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

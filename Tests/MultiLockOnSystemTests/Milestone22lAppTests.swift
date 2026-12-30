@@ -142,7 +142,7 @@ struct Milestone22lAppTests {
         #expect(settled == start + 2 && Set(choice.animation.customRecipes.map(\.id)).count == 4)
     }
 
-    @MainActor @Test func compactCustomizer() async throws {
+    @MainActor @Test(.onScreen) func compactCustomizer() async throws {
         let page = try Page(lines: 1, mode: .compact)
         defer { page.close() }
         let animations = page.model.subReviewTools.animations
@@ -182,7 +182,7 @@ struct Milestone22lAppTests {
         try await page.wait("Studio pack actions") { !page.buttons("Add from Pack…").isEmpty && !page.buttons("Export Pack…").isEmpty }
     }
 
-    @MainActor @Test func manager() async throws {
+    @MainActor @Test(.onScreen) func manager() async throws {
         let root = try scratch(), page = try Page(lines: 1, mode: .compact)
         defer { page.close(); try? FileManager.default.removeItem(at: root) }
         let shelf = KaraokePackShelf(layout: .init(baseURL: root), bundledDirectory: bundle)

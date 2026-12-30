@@ -119,7 +119,7 @@ struct Milestone22qAppTests {
         }
     }
 
-    @MainActor @Test func hostedControls() async throws {
+    @MainActor @Test(.onScreen) func hostedControls() async throws {
         let page = try Page(lines: 1, mode: .compact)
         defer { page.close() }
         let scratch = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)

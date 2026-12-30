@@ -20,6 +20,35 @@ for text in LICENSE THIRD_PARTY_NOTICES.md \
     exit 1
   }
 done
+packs="$app/Contents/Resources/karaoke_packs"
+files=("$packs"/{starter-pack,movement-mega-pack,trail-mega-pack,guide-mega-pack,handoff-mega-pack,sungfx-mega-pack,transition-mega-pack}.mlspack)
+for f in "${files[@]}"; do
+  [[ -f "$f" && ! -L "$f" && -s "$f" ]] || {
+    echo "error: missing, linked or empty karaoke pack $f" >&2
+    exit 1
+  }
+done
+/usr/bin/python3 - "${files[@]}" <<'PY'
+import json
+import sys
+
+def invalid_number(value):
+    raise ValueError(f"invalid JSON number {value}")
+
+for path in sys.argv[1:]:
+    try:
+        with open(path, "rb") as source:
+            data = source.read(8388608 + 1)
+        if len(data) > 8388608:
+            raise ValueError("exceeds 8388608 bytes")
+        pack = json.loads(data.decode("utf-8"), parse_constant=invalid_number)
+        if not isinstance(pack, dict) or pack.get("format") != "mls-pack":
+            raise ValueError("expected mls-pack format")
+        if type(pack.get("schemaVersion")) is not int or pack["schemaVersion"] != 1:
+            raise ValueError("expected schemaVersion 1")
+    except (OSError, ValueError, RecursionError) as error:
+        sys.exit(f"error: invalid karaoke pack {path}: {error}")
+PY
 codesign --verify --strict --verbose=2 "$cli"
 codesign --verify --deep --strict --verbose=2 "$app"
-echo "PASS — arm64 GUI and mls-cli, Metadata.appintents, license texts, nested CLI and bundle signatures"
+echo "PASS — arm64 GUI and mls-cli, Metadata.appintents, license texts, seven bundled karaoke packs, nested CLI and bundle signatures"

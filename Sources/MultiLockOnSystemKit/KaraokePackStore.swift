@@ -24,7 +24,7 @@ public actor KaraokePackStore {
     private var disabled = Set<String>()
     private var documents = [String: KaraokePackDocument]()
     private var indexes = [KaraokePackSlot: KaraokeSearchIndex<KaraokePackSearchItem>]()
-    var loadedPackCount: Int { documents.count }
+    package var loadedPackCount: Int { documents.count }
 
     public init(layout: ProjectStorageLayout = .init(),
                 bundledDirectory: URL? = Bundle.main.resourceURL?.appending(path: "karaoke_packs")) {

@@ -45,6 +45,8 @@
 
 ## Tests: `Tests/MultiLockOnSystemKitTests/`
 
+`Milestone22sKitTests` checks all seven bundled packs together, global item IDs and public wording, 18 distinct pairs, 619 preset fingerprints and simultaneous effects in rows and columns with private-font libass.
+
 `Milestone22rKitTests` checks the transition catalog, sharing, clamping, both sides and layouts, layer order, event limits, six earlier packs and all 619 preset fingerprints.
 `Milestone22qKitTests` checks the Sung FX catalog, earlier pack hashes, curated fingerprints, sharing, shape limits, sweeps and scene staging.
 

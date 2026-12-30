@@ -1384,9 +1384,110 @@ enum SelfTest {
             try? await Task.sleep(for: .seconds(0.2))
             check("Settings tab switches to Appearance", model.settingsTab == .appearance)
 
+            // 25. v1.4.0 — offline checks in the isolated store, without playback or a worker.
+            await runV140Checks(model: model)
+
             print(failures == 0 ? "SELFTEST PASS \(count) checks" : "SELFTEST FAIL \(failures) of \(count) checks")
             finish(code: failures == 0 ? 0 : 1)
         }
+    }
+
+    private static func runV140Checks(model: AppModel) async {
+        check("MLSSchemaV1 opened with MLSMigrationPlan without recovery",
+              model.container.schema.version == MLSSchemaV1.versionIdentifier &&
+              model.container.migrationPlan == MLSMigrationPlan.self && Store.lastRecoveryOutcome == nil)
+
+        let sweep = ForeignSyncOffsetSweepPlan(currentOffsetMs: 0)
+        check("Foreign sync covers ±15 s in one-second steps",
+              sweep.coarseOffsetsMs.sorted() == Array(stride(from: -15_000, through: 15_000, by: 1_000)))
+        check("Foreign sync refines ±750 ms around the peak",
+              sweep.fineOffsetsMs(around: [2_000]) == Array(stride(from: 1_250, through: 2_750, by: 250)))
+        let pin = KaraokeRefinerModel.kugiri
+        check("Kugiri has a pinned revision and checkpoint SHA-256",
+              pin.pinnedRevision.wholeMatch(of: /[0-9a-f]{40}/) != nil &&
+              pin.checkpointSHA256.wholeMatch(of: /[0-9a-f]{64}/) != nil)
+        var pipeline = KaraokePipelineConfiguration()
+        pipeline.refineWithKugiri = true
+        let refinesMMS = pipeline.usesKugiri
+        pipeline.aligner = .qwen3
+        check("Kugiri refines MMS and excludes Qwen3", refinesMMS && !pipeline.usesKugiri)
+
+        do {
+            try await checkBundledPacks(in: Store.url.deletingLastPathComponent())
+        } catch {
+            check("Offline karaoke pack verification", false, error.localizedDescription)
+        }
+    }
+
+    @concurrent private static func checkBundledPacks(in storeDirectory: URL) async throws {
+        // An installed app must stand on its own even on a development machine.
+        let resources = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL :
+            URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "Resources")
+        guard let directory = resources?.appending(path: "karaoke_packs"),
+              try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let scratch = storeDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let store = KaraokePackStore(layout: .init(baseURL: scratch), bundledDirectory: directory)
+        let manifests = try await store.discover()
+        await check("Seven bundled karaoke manifests", manifests.count == 7 && manifests.allSatisfy(\.isBundled))
+        await check("Discovery decoded no packs", await store.loadedPackCount == 0)
+        let counts = manifests.reduce(into: [KaraokePackSlot: Int]()) { $0.merge($1.slotCounts, uniquingKeysWith: +) }
+        await check("8,656 items across all seven slots", counts.values.reduce(0, +) == 8_656 &&
+                    counts == [.movement: 1_379, .trail: 1_364, .recipe: 2, .guide: 1_441,
+                               .handoff: 1_367, .sungFX: 1_687, .transition: 1_416])
+
+        // The original starter-pack.mlspack still declares mls.starter.
+        guard let starterID = manifests.first(where: { $0.id == "mls.bundled.starter-pack" || $0.id == "mls.starter" })?.id
+        else { throw KaraokePackError.unavailable }
+        let starter = try await store.document(for: starterID)
+        let loaded = await store.loadedPackCount
+        await check("Only the starter pack decoded on demand", loaded == 1 && starter.changes.isEmpty &&
+                    starter.manifest.slotCounts == [.movement: 3, .trail: 3, .recipe: 2])
+        let alias = "briny"
+        let hits = try await store.search(alias, in: .recipe)
+        await check("Private alias finds Salt Crystals without a public tag",
+                    hits.contains { $0.item.title == "Salt Crystals" && $0.id.hasSuffix(":recipe:salt") } &&
+                    hits.allSatisfy { $0.matchedTag?.localizedCaseInsensitiveContains(alias) != true })
+
+        let effects = try await store.document(for: "mls.bundled.sungfx-mega-pack").sungFX
+        let transitions = try await store.document(for: "mls.bundled.transition-mega-pack").transitions
+        guard let guide = try await store.document(for: "mls.mega.guides").guides.first,
+              let movement = try await store.document(for: "mls.mega.movements").movements.first,
+              let trail = try await store.document(for: "mls.mega.trails").trails.first,
+              let handoff = try await store.document(for: "mls.bundled.handoff-mega-pack").handoffs.first,
+              let entry = transitions.first, let exit = transitions.dropFirst().first,
+              let syllable = effects.first(where: { !$0.isLineWide }), let scene = effects.first(where: \.isLineWide),
+              var recipe = starter.recipes.first(where: { !$0.recipe.emitters.isEmpty })?.recipe
+        else { throw KaraokePackError.empty }
+        recipe.emitters[0].count = 999
+        var animation = KaraokeAnimation(guideIcon: guide.icon, packSungFX: [syllable, scene], customRecipes: [recipe])
+        animation.setGuidePackMovement(movement)
+        animation.setGuidePackTrail(trail)
+        animation.lineTransition = .init(packEntryTransition: entry, packExitTransition: exit, packHandoff: handoff)
+        await check("Custom line recipe clamps to 24 particles", animation.customRecipes.first?.emitters.first?.count == 24)
+        let shared = KaraokeGATXCodec.Document(.init(name: "Seven slots", fill: .kf, animation: animation))
+        let restored = try KaraokeGATXCodec.decode(KaraokeGATXCodec.encode(shared))
+        await check("All seven slots survive .gatx sharing without adjustments", restored == shared)
+
+        let song = KaraokeDocument(lines: ["TAIL", "ALIT"].enumerated().map { index, text in
+            let start = 1_000 + index * 2_000
+            return KaraokeLine(index: index, startMs: start, endMs: start + 1_800, text: text, romaji: "",
+                               syllables: text.map { .init(text: String($0), romaji: "", durationCs: 45) })
+        })
+        var config = KaraokeRenderConfig()
+        config.showRomaji = false
+        config.tagStyle = .kf
+        config.animation = animation
+        let script = KaraokeEngine.script(song, config: config)
+        let events = script.split(separator: "\n").count { $0.hasPrefix("Dialogue:") }
+        await check("Combined karaoke draws within the event ceiling",
+                    script.contains(#"\p1}"#) && (1...KaraokeEventBudget.hardEventCeiling).contains(events), "\(events) events")
+        try Task.checkCancellation()
+        await check("Combined karaoke repeats byte for byte", script.utf8.elementsEqual(KaraokeEngine.script(song, config: config).utf8))
     }
 
     private static func runMilestone6BChecks(model: AppModel) async {

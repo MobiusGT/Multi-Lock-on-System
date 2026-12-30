@@ -412,8 +412,8 @@ struct STTCompareInteractionTests {
 
 // MARK: - A page to click on
 
-/// Windows on screen take the focus from each other, so suites that open them run one after the other.
-struct OnScreenTrait: SuiteTrait, TestScoping {
+/// Hosted windows share focus and AXEnhancedUserInterface. Scope just the window tests in mixed suites.
+struct OnScreenTrait: SuiteTrait, TestTrait, TestScoping {
     @MainActor private static var isBusy = false
 
     @MainActor

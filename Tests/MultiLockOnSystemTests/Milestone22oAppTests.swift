@@ -72,7 +72,7 @@ struct Milestone22oAppTests {
         #expect(shelf.message == nil)
     }
 
-    @MainActor @Test func hostedControls() async throws {
+    @MainActor @Test(.onScreen) func hostedControls() async throws {
         let page = try Page(lines: 1, mode: .compact)
         defer { page.close() }
         let animations = page.model.subReviewTools.animations

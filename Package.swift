@@ -41,7 +41,10 @@ let package = Package(
         ),
         .testTarget(
             name: "MultiLockOnSystemKitTests",
-            dependencies: ["MultiLockOnSystemKit"],
+            dependencies: [
+                "MultiLockOnSystemKit",
+                .product(name: "PsychoFrame", package: "Psycho-Frame"),
+            ],
             exclude: ["Fixtures"]
         ),
         .testTarget(

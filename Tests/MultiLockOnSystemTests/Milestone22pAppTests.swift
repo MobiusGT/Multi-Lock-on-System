@@ -86,7 +86,7 @@ struct Milestone22pAppTests {
         #expect(studio.cues.map(\.karaokeRaw) == original && !studio.undo.canUndo)
     }
 
-    @MainActor @Test func hostedControls() async throws {
+    @MainActor @Test(.onScreen) func hostedControls() async throws {
         let page = try Page(lines: 1, mode: .compact)
         defer { page.close() }
         let animations = page.model.subReviewTools.animations, browser = animations.gallery.effects
