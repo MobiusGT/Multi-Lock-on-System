@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -483,7 +484,758 @@ def trails(items):
     return "mls.mega.trails", "Trail Mega-Pack", "1,361 original CC0 Flash-style guide trails (R81–R1444).", specs
 
 
-COMPILERS = {"movement": movements, "trail": trails}
+# Guide art is drawn at a nominal radius of 100. A contour is a flat list of x,y
+# pairs. Compound paths allow e.g. both lenses to be repainted with one swatch.
+def oval(x, y, w, h=None, sides=16):
+    h = w if h is None else h
+    return [v for i in range(sides) for v in
+            (x + w * math.cos(math.tau * i / sides), y + h * math.sin(math.tau * i / sides))]
+
+
+def box(x, y, w, h):
+    return [x-w, y-h, x+w, y-h, x+w, y+h, x-w, y+h]
+
+
+def star(x, y, r, tips=4, inset=.38):
+    points = oval(0, 0, r, sides=2*tips)
+    return [c + v * (1 if i // 2 % 2 == 0 else inset)
+            for i, (c, v) in enumerate(zip([x, y] * (2*tips), points))]
+
+
+def mirror(path):
+    return [v if i % 2 else -v for i, v in enumerate(path)]
+
+
+def pair(path):
+    return path, mirror(path)
+
+
+def band(x, y, w, h):
+    # Opposite winding cuts out the centre, including on a transparent canvas.
+    return oval(x, y, w, h), oval(x, y, 8-w, h-8)
+
+
+def mix(a, b, share):
+    return "".join(f"{round(int(a[i:i+2], 16)*(1-share) + int(b[i:i+2], 16)*share):02X}" for i in (0, 2, 4))
+
+
+GUIDE_INKS = {
+    "red": "EF3449", "crimson": "BD1640", "scarlet": "FA392A", "vermilion": "EB4523",
+    "blue": "328DF7", "azure": "1DA8FA", "navy": "223B77", "cobalt": "2456D0", "cyan": "22E0F4",
+    "gold": "FFC53B", "golden": "FFC53B", "silver": "BECFDF", "metal": "91A5BE", "iron": "77869E",
+    "steel": "819AB8", "bronze": "C48247", "brass": "E6AC41", "copper": "D88055",
+    "black": "222434", "obsidian": "29223D", "white": "F7F9FF", "ivory": "FFF2CB", "bone": "F8E5BD",
+    "green": "49C568", "jade": "17BC95", "emerald": "18B57D", "teal": "1BB9AE", "lime": "B3E840",
+    "purple": "9955DE", "violet": "8546DF", "lavender": "BAA0FA", "pink": "FE82B8",
+    "orange": "FF8135", "amber": "F89A20", "yellow": "FFE04A", "brown": "98542D", "wooden": "BF804D",
+    "bamboo": "D4AE53", "gray": "818798", "grey": "818798", "rainbow": "FF659B",
+}
+
+# Prefer the object noun over a modifier ("cat bell", "bell cat"). A less
+# specific object can still inherit an earlier subject ("cat in a box").
+SUBJECTS = {
+    "scythe": "scythe",
+    "hourglass": "hourglass",
+    "lock": "lock padlock",
+    "blade": "blade sword greatsword knife knives gunblade katana dagger lance arrow spear tooth cleaver saber longsword scabbard rapier halberd razor harpoon tanto weapon claw sheath dart hilt",
+    "blaster": "gun blaster cannon revolver pistol rifle musket sidearm launcher magnum sniper",
+    "shield": "shield emblem crest badge mark sigil seal plaque logo glyph rune guard patch clan",
+    "eyewear": "goggles glasses sunglasses visor eyewear eyepatch",
+    "crown": "crown tiara circlet",
+    "hat": "fedora pompadour ponytail curls hat cap beret hood bandanna bandana headband wig topknot hairpiece veil clip",
+    "mask": "mask faceplate balaclava skull",
+    "helmet": "helmet helm armor",
+    "orb": "yo pill drops grape button pebble sphere marble orb ball planet bubble core balloon pearl egg slime capsule globe",
+    "radar": "radar clock watch wristwatch compass dial",
+    "halo": "halo loop",
+    "moon": "moon crescent",
+    "star": "star spark firework comet",
+    "animal": "turtle snake mummy yokai bee tanuki spider moth puffball animal wolf cat housecat kitten kitty dog puppy pup fox squirrel hamster rabbit bunny cub goat panda bear horse racehorse boar pig piglet dinosaur dino triceratops lion hound tiger dragon reindeer cow alpaca raccoon monster demon pet beast plush teddy familiar mascot puppet pal spirit ghost friend creature fairy buddy imp microbe frog bug beetle monkey lizard unicorn hatchling serval ears tail head jaguar gorilla walrus snail mouse",
+    "fish": "fish goldfish shark squid crab whale dolphin",
+    "bird": "bird duck goose penguin crow rooster auk falcon",
+    "bowl": "mortar ladle bowl pan plate pot dish lunch dinner curry rice porridge sushi soup skillet stew breakfast ramen gyoza bento tray toppings",
+    "treat": "lollipop dango slice potato cob chips watermelon cake cupcake apple bread tomato candy pie bun puff dessert pastry snack fruit sweet loaf tart mushroom jelly doughnut sandwich pizza sandwich banana seed bar chocolate plum pumpkin potatoes cabbage nut acorn",
+    "drink": "drink cup coffee tea mug glass beer soda juice cocktail milk water",
+    "bottle": "thermos tin bottle jar potion flask vial elixir canister can shaker poison ink sanitizer",
+    "book": "grimoire manga book notebook diary binder tome paperback journal playbook volume magazine",
+    "scroll": "scroll talisman contract parchment tapestry",
+    "card": "bookmark forgery notice resume card sign tag letter paper ticket pass note page fortune deck file poster photo envelope license sticker slip score nametag stamp signboard",
+    "bell": "bell",
+    "whistle": "cigarette kiseru whistle horn trumpet euphonium saxophone harmonica pipe",
+    "strings": "lute guitar cello biwa violin bass harp koto banjo",
+    "headphones": "earphones headphones headset",
+    "speaker": "speaker amp drum mic microphone mixer theremin radio cassette resonator bagpipes",
+    "key": "key keychain",
+    "light": "lamp lantern light flashlight bulb candle lighter torch",
+    "camera": "mirror camera lens telescope projector finder",
+    "device": "recorder installer gadget usb tape phone tablet laptop handheld computer terminal tv display screen console game calculator device panel remote app controller machine typewriter",
+    "ribbon": "ribbon tie bow scarf belt neckerchief strap flag banner braid cord",
+    "clothing": "carpet cushion bed clothes dress uniform hoodie coat suit shirt jersey cloak shawl cape vest jacket apron parka costume skirt blanket overalls tracksuit bib tee",
+    "glove": "hand glove mitt fist gauntlet mitten thumb knuckles palm bracer",
+    "jewel": "heart moonstone scale stud plectrum gem pendant necklace charm amulet earring stone jewel brooch relic shard prism crystal pin clasp ornament medal diamond",
+    "ring": "tire magnet torque ring armband band bracelet bangle collar choker cuff armlet horseshoe",
+    "flower": "bellflower lily flower bloom rose blossom bouquet lotus clover",
+    "feather": "root broom pinwheel wing feather leaf branch quill wheat leek sprout petal",
+    "flame": "fire flame blaze burning",
+    "snow": "snow snowflake frost ice",
+    "pen": "rod bat club crop clothespin swab stake skewer comb pen pencil brush nib needle baton staff wand stick cane pointer syringe",
+    "rod": "pole fishing",
+    "fan": "fan umbrella parasol",
+    "hammer": "hammer sledgehammer gavel axe tool wrench",
+    "doll": "king chef pierrot samurai doll figure figurine statue idol girl boy child baby puppet",
+    "die": "dice die cube block puzzle eraser",
+    "robot": "cockpit robot bot mecha mech droid unit android ai",
+    "vehicle": "car racer bike bicycle racer taxi coupe rover moped motorcycle cart train tank track locomotive sidecar skateboard hoverboard",
+    "flight": "jetpack missile plane seaplane glider fighter jet rocket starship ship boat rowboat warship craft shuttle pod flyer",
+    "gear": "coin token disk reel top shell fossil gear cog wheel sprocket",
+    "arm": "limb arm prosthetic leg shoulder knee",
+    "case": "bucket desk birdcage stapler coffin bag purse box chest backpack case pack suitcase satchel pouch toolbox tote randoseru basket sack trunk gift",
+    "shoe": "slippers shoe skate boot sneaker sandal cleat",
+    "eye": "eye iris grin mouth",
+    "house": "house home hut tent room café castle roof tower village booth",
+}
+NOUN = {word: family for family, nouns in SUBJECTS.items() for word in nouns.split()}
+PREFERRED = {187: "halo", 188: "moon", 189: "radar", 191: "doll", 192: "die", 193: "feather",
+             199: "eyewear", 239: "eyewear", 274: "rod", 516: "arm", 675: "arm", 729: "flame", 914: "rod"}
+PAIR_HELP = {
+    199: "Round aviator lenses sit in a thick leather strap.",
+    239: "Low racing lenses taper into a split blue swim strap.",
+    274: "A red bobber hangs from a jointed bamboo pole.",
+    914: "A silk bow and a gold finial dress a royal fishing rod.",
+    516: "Dark metal plates lock around a luminous wrist hinge.",
+    675: "Carved wooden fingers pivot on round brass joints.",
+}
+
+
+def guide_subject(item, tokens):
+    if item["num"] in PREFERRED:
+        return PREFERRED[item["num"]]
+    # Keep a trailing owner or setting from replacing the subject of the title.
+    for i, word in enumerate(tokens):
+        if word in {"of", "with", "from", "for", "on"} and any(t in NOUN for t in tokens[:i]):
+            tokens = tokens[:i]
+            break
+    for word in reversed(tokens):
+        for form in (word, word.removesuffix("s"), word.removesuffix("es")):
+            if form in NOUN:
+                return NOUN[form]
+    return {"Animals & Cute": "animal", "Mecha & Sci-Fi": "device", "Food & Cozy": "treat",
+            "Nature & Weather": "feather", "Music & Stage": "speaker", "Gaming & Retro": "die",
+            "Horror & Supernatural": "mask", "Magical & Fantasy": "jewel",
+            "Festival & Old Japan": "fan", "Action & Battle": "shield"}.get(item["theme_bucket"], "doll")
+
+
+NIGHT, ICE, GOLD = "222239", "F8FCFF", "FFD464"
+
+
+class GuideArt:
+    def __init__(self, item):
+        self.number = item["num"]
+        self.tokens = re.findall(r"[a-z]+", item["title"].lower())
+        self.kind = guide_subject(item, self.tokens)
+        self.layers = []
+        self.seed = hashlib.sha256(item["code"].encode("ascii")).digest()
+        palette = GENRES[item["theme_bucket"]][2].split()
+        hues = [GUIDE_INKS[t] for t in self.tokens if t in GUIDE_INKS]
+        self.body = hues[0] if hues else palette[self.seed[0] % 3]
+        self.trim = hues[1] if len(hues) > 1 else palette[(self.seed[0]+1) % 3]
+        if self.trim == self.body:
+            self.trim = GOLD
+        self.shade = mix(self.body, NIGHT, .49)
+        self.shine = mix(self.body, ICE, .6)
+
+    def add(self, label, color, *paths, opacity=1):
+        self.layers.append((label, color, paths, opacity))
+
+    def finish(self):
+        # Keep outlines crisp in a 24 pt swatch. Vary proportions, including
+        # those of the inner details, before fitting the common drawing box.
+        sx = .88 + self.seed[2] / 1024
+        points = [path for _, _, paths, _ in self.layers for path in paths]
+        xs = [x*sx for p in points for x in p[::2]]
+        ys = [y for p in points for y in p[1::2]]
+        cx, cy = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
+        scale = 196 / max(max(xs)-min(xs), max(ys)-min(ys))
+        layers = []
+        for label, color, paths, opacity in self.layers:
+            contours = []
+            for path in paths:
+                coords = [(round((x*sx-cx)*scale), round((y-cy)*scale)) for x, y in zip(path[::2], path[1::2])]
+                if len(path) % 2 or len(set(coords)) < 3 or any(a == b for a, b in zip(coords, coords[1:]+coords[:1])):
+                    raise ValueError(f"G{self.number} degenerate contour in {label}")
+                xy = [f"{x} {y}" for x, y in coords]
+                contours.append(f"m {xy[0]} l " + " ".join(xy[1:]))
+            if not (0 < len(label) <= 40 and re.fullmatch("[0-9A-F]{6}", color) and .2 <= opacity <= 1):
+                raise ValueError(f"G{self.number} invalid layer {label}")
+            layers.append(dict(partLabel=label, colorHex="#" + color, drawing=" ".join(contours), opacity=opacity))
+        if not 3 <= len(layers) <= 12 or sum(map(len, points)) > 800 or len(set(x["partLabel"] for x in layers)) != len(layers):
+            raise ValueError(f"G{self.number} invalid vector budget or parts")
+        return layers
+
+    def draw(self):
+        k, n, add = self.kind, self.number, self.add
+        body, trim, dark, light = self.body, self.trim, self.shade, self.shine
+        a, b = self.seed[3] % 14, self.seed[4] % 10
+        if k == "eyewear":
+            swim = n == 239 or "swim" in self.tokens
+            if "eyepatch" in self.tokens:
+                add("Strap", dark, [-99,23, 97,-77, 99,-61, -96,39])
+                add("Patch", body, [-68,-40, 58,-40, 62,25, 31,61, -16,63, -54,37])
+                add("Binding", light, box(-4,-28,58,6))
+            elif swim:
+                add("Split strap", "2169CB", *pair([52,-16, 102,-30, 102,-21, 63,0, 102,17, 102,26, 52,13]))
+                add("Nose bridge", "115392", [-24,-6, 0,-15, 24,-6, 24,9, 0,0, -24,9])
+                add("Silicone seals", "56EDFC", *pair([6,-11, 40,-30, 85,-22, 70,16, 28,29, 8,15]))
+                add("Racing lenses", "253983", *pair([15,-7, 43,-22, 74,-16, 62,10, 30,21, 15,10]))
+                add("Water glint", ICE, *pair([23,-6, 45,-16, 55,-14, 25,3]))
+            else:
+                aviator = n == 199
+                rx, ry = (44, 45) if aviator else (42, 22+a)
+                add("Leather strap" if aviator else "Frame", "733D29" if aviator else dark, box(0,0,104,24 if aviator else 9))
+                add("Bridge", GOLD if aviator else trim, box(0,-3,25,9))
+                add("Rims", "DF9F56" if aviator else body, *pair(oval(48,0,rx,ry)))
+                add("Lenses", "244468" if aviator else NIGHT, *pair(oval(48,0,rx-9,ry-9)))
+                add("Reflection", "85DFF5" if aviator else light, *pair([25,-3, 40,-ry+12, 62,-ry+15, 32,11]))
+        elif k == "rod":
+            royal = n == 914
+            add("Line", ICE, [58,-79, 64,-79, 64,44, 58,44])
+            if royal:
+                add("Gilded shaft", GOLD, [-94,80, -54,-19, 8,-73, 73,-86, 65,-72, 13,-59, -41,-10, -73,86])
+                add("Finial", "F366A4", star(62,-81,20))
+                add("Silk tails", "AB2963", [-49,-9, -25,40, -47,29, -63,55, -60,-9])
+                add("Royal bow", "FD7EAC", [-47,-12, -91,-42, -87,3, -47,0, -9,11, -3,-34])
+                add("Knot", GOLD, oval(-47,-8,12))
+            else:
+                add("Bamboo", "D9AD5C", [-90,77, -18,-62, 63,-86, 66,-77, -6,-50, -68,89])
+                add("Nodes", "867439", *[box(-68+i*25,59-i*49,14,5) for i in range(3)])
+                add("Grip", "7D4227", [-96,76, -74,32, -51,43, -72,91])
+            add("Float", "FC4C50" if not royal else "AB66E7", oval(61,44,16,22))
+            add("Waterline", ICE, box(61,44,16,5))
+        elif k == "arm":
+            wood = n == 675 or "wooden" in self.tokens
+            if wood:
+                add("Carved forearm", "B76530", [-86,75, -69,11, -15,-28, 20,1, -9,69, -56,92])
+                add("Wood grain", "F8BB70", [-70,65, -54,19, -18,-12, -39,28, -46,58])
+                add("Jointed fingers", "E99C56", *[oval(9+24*i,-56,11,31-i*4) for i in range(4)])
+                add("Palm", "A9572A", oval(39,-25,46,32))
+                add("Hinge", GOLD, oval(1,-4,23), oval(48,-27,12))
+                add("Pins", "673828", oval(1,-4,10), oval(48,-27,5))
+            else:
+                add("Arm plates", body, [-97,57, -54,-11, -4,-39, 36,2, 8,56, -57,96])
+                add("Bevel", "64718E", [-97,57, -54,-11, -4,-39, -22,-10, -72,70])
+                add("Gauntlet", dark, [-9,-25, 2,-75, 56,-94, 96,-56, 77,-9, 23,7])
+                add("Knuckles", "8A99AB", *[box(15+i*21,-59-i*3,8,17) for i in range(4)])
+                add("Wrist hinge", "47F3EB" if n == 516 else trim, oval(7,-9,20,20,8))
+                add("Axle", NIGHT, oval(7,-9,10,10,8))
+                add("Inlay", light, [-69,47, -35,1, -43,42])
+        elif k == "halo":
+            add("Wire", "A4BCD6", [-38,72, -21,63, -44,-8, -36,-8, -11,66, -35,83],
+                [38,72, 21,63, 44,-8, 36,-8, 11,66, 35,83])
+            add("Lower rim", "CD8338", *band(0,-20,95,42))
+            add("Halo", "FFE676" if n == 187 else body, *band(0,-31,96,43))
+            add("Glimmer", ICE, star(64,-60,21))
+        elif k == "moon":
+            add("Moon", "FFE073" if n == 188 else body, oval(0,0,91))
+            add("Craters", "F3B043", oval(-51,-48,18), oval(53,-34,12), oval(29,-65,8))
+            add("Eyes", NIGHT, [-59,-12, -12,-2, -21,10, -40,7], [14,-7, 46,-30, 37,-4, 22,3])
+            add("Grin", NIGHT, [-73,12, -25,29, 22,23, 71,-5, 48,45, 9,66, -36,58])
+            add("Teeth", ICE, [-48,29, 0,37, 53,14, 30,42, -10,54, -34,45])
+        elif k in ("radar", "gear", "ring", "orb", "eye", "star", "snow", "flower"):
+            self.round_art(a, b)
+        elif k in ("animal", "fish", "bird", "doll", "robot", "helmet", "hat", "mask", "crown"):
+            self.faces(a, b)
+        else:
+            self.objects(a, b)
+        self.decorate()
+        return self.finish()
+
+    def round_art(self, a, b):
+        k, add = self.kind, self.add
+        body, trim, dark, light = self.body, self.trim, self.shade, self.shine
+        if k == "radar":
+            radar = "radar" in self.tokens
+            add("Bezel", body, oval(0,0,95))
+            add("Dial", NIGHT, oval(0,0,79))
+            add("Markers", light, box(0,-62,5,10), box(0,62,5,10), *pair(box(62,0,10,5)))
+            if radar:
+                add("Range", "29B985", *band(0,0,45,45))
+                add("Sweep", "64FFB1", [0,0, 18,-72, 51,-54, 69,-27], opacity=.75)
+                add("Signals", GOLD, oval(32,-36,12), oval(-39,24,8))
+            else:
+                add("Hands", ICE, [-6,6, -36,-24-a, -28,-32-a, 0,-8, 43,-53+b, 51,-45+b, 5,6])
+                add("Pivot", trim, oval(0,0,12))
+        elif k == "gear":
+            add("Teeth", dark, star(0,0,98,8+b%4,.74))
+            add("Rim", body, oval(0,0,73))
+            add("Spokes", NIGHT, *pair(oval(45,0,16)), *pair(oval(23,39,16)), *pair(oval(23,-39,16)))
+            add("Hub", trim, oval(0,0,27,27,8))
+            add("Axle", dark, oval(0,0,12,12,8))
+        elif k == "ring":
+            add("Band", dark, *band(0,9,80,69))
+            add("Metal", body, *band(0,0,82,69))
+            add("Setting", light, [-44,-67, 0,-96, 44,-67, 0,-29])
+            add("Stone", trim, [0,-89, 30,-67, 0,-40, -25,-65])
+            add("Facet", ICE, [-23,-66, 0,-88, -4,-65])
+        elif k == "orb":
+            add("Edge", dark, oval(0,0,92))
+            add("Sphere", body, oval(-5,-7,83))
+            add("Refraction", light, oval(-25,-29,43,36), opacity=.64)
+            if "ball" in self.tokens:
+                add("Panels", dark, oval(0,0,29,29,6), *pair(oval(62,28,16,20,6)), oval(0,-68,19,14,6))
+            elif "planet" in self.tokens:
+                add("Orbit", trim, [-118,38, -70,4, -86,31, 6,11, 110,-42, 76,-5, -28,37, -99,51])
+            else:
+                add("Core", trim, star(15,14,36+b,4+a%4))
+            add("Specular", ICE, oval(-41,-47,17,12), oval(-11,-59,7))
+        elif k == "eye":
+            add("Eyelid", dark, [-104,0, -44,-51, 14,-66, 55,-48, 104,1, 39,53, -27,55, -70,32])
+            add("White", ICE, [-85,0, -32,-40, 20,-47, 81,2, 25,39, -36,34])
+            add("Iris", body, oval(a-6,-1,40))
+            add("Pupil", NIGHT, oval(a-6,-1,14+b,28))
+            add("Catchlight", ICE, oval(-9,-14,11))
+        elif k == "flower":
+            count = 5+b%4
+            petals = [(53*math.cos(i*math.tau/count), 53*math.sin(i*math.tau/count)) for i in range(count)]
+            add("Petals", body, *[oval(x,y,37,37,12) for x,y in petals])
+            add("Inner bloom", dark, star(0,0,64,count,.52))
+            add("Pollen", GOLD, oval(0,0,29+a))
+            add("Dew", ICE, oval(-13,-14,9))
+        elif k == "snow":
+            add("Ice arms", body, star(0,0,99,6,.19))
+            add("Frost", light, star(0,0,68,6,.5))
+            add("Centre", trim, oval(0,0,30,30,6))
+            add("Spark", ICE, star(0,0,21))
+        else:
+            tips = 5+a%4
+            add("Points", dark, star(0,0,99,tips,.57))
+            add("Star", body, star(0,-4,84,tips,.53))
+            add("Heart", trim, star(0,-5,51,tips,.68))
+            add("Flare", ICE, star(-9,-18,27))
+
+    def faces(self, a, b):
+        k, add = self.kind, self.add
+        body, trim, dark, light = self.body, self.trim, self.shade, self.shine
+        if k == "fish":
+            add("Tail", trim, [-44,0, -104,-58, -87,0, -104,54])
+            add("Dorsal fin", dark, [-40,-24, -10,-77-a, 26,-37])
+            add("Scales", body, oval(17,0,81,47+b))
+            add("Fin", dark, [-1,3, -40,-9, -21,29])
+            add("Belly", light, [-48,25, 21,33, 80,23, 38,44, -3,45])
+            add("Eye", NIGHT, oval(58,-9,12))
+            add("Glint", ICE, oval(62,-13,5))
+        elif k == "crown":
+            add("Tines", body, [-95,-58, -45,-14, 0,-90, 45,-14, 95,-58, 70,51, -70,51])
+            add("Band", dark, box(0,48,78,15))
+            add("Filigree", light, box(0,43,79,5), *pair(oval(95,-58,10)))
+            add("Jewel", trim, [0,-40, 23,0, 0,26, -23,0])
+        elif k == "hat":
+            if "witch" in self.tokens or "pointed" in self.tokens:
+                add("Peak", body, [-67,28, -13,-82, 63,-99, 14,-63, 66,29])
+            else:
+                add("Crown", body, [-67,28, -60,-44-a, -30,-67, 35,-63, 64,-41, 72,28])
+            add("Ribbon", dark, box(1,10,66,14))
+            add("Brim", trim, oval(0,34,102,18+b))
+            add("Pin", GOLD, star(29,10,22,5,.6))
+        elif k in ("helmet", "robot"):
+            if k == "robot":
+                add("Antenna", dark, box(a,-66,6,28), *pair(box(83,4,15,31)))
+                add("Signal", trim, oval(a,-91,13))
+                add("Housing", body, box(0,4,79,65))
+            else:
+                add("Shell", body, [-83,42, -83,-41, -43,-89, 42,-89, 83,-41, 83,42, 29,85, -29,85])
+                add("Crest", trim, [-24,-89, 24,-89, 8,-30, -8,-30])
+            add("Visor", NIGHT, [-68,-28, 68,-28, 52,20, -52,20])
+            add("Optics", "69FFF5", *pair([10,-2, 57,-18, 45,4, 12,10]))
+            add("Vents", dark, *[box(i*18,44,5,11) for i in (-1,0,1)])
+        elif k == "mask":
+            add("Lacquer", body, [-94,-84, -43,-57, 0,-70, 43,-57, 94,-84, 71,33, 31,79, 0,91, -31,79, -71,33])
+            add("Cheeks", dark, *pair([25,29, 73,6, 57,42, 20,63]))
+            add("Eyes", NIGHT, *pair([12,-4, 73,-37, 52,1, 18,13]))
+            add("Brow", trim, [0,-54, 18,-31, 0,-8, -18,-31])
+            add("Mouth", NIGHT, [-24,52, 0,42, 24,52, 0,67])
+        elif k == "doll":
+            add("Tunic", body, [-43,8, 44,8, 79,66, 47,60, 54,96, -54,96, -47,60, -79,66])
+            add("Hair", dark, oval(0,-31,71,62))
+            add("Face", "FFDCB9", oval(0,-21,54,47))
+            add("Fringe", dark, [-57,-35, -22,-73, 47,-65, 60,-28, 19,-42, 1,-25, -16,-42])
+            add("Eyes", NIGHT, *pair(oval(22,-15,7,12)))
+            add("Sash", trim, box(0,60,46,9))
+            add("Button", GOLD, oval(0,37,8))
+        else:
+            bird = k == "bird"
+            if not bird:
+                if {"bear","panda","teddy","hamster","monkey","pig","piglet","mouse"} & set(self.tokens):
+                    ears = oval(60,-51,32+a)
+                elif {"bunny","rabbit","hare"} & set(self.tokens):
+                    ears = oval(35,-69,24,75)
+                elif {"dog","puppy","hound","pup"} & set(self.tokens):
+                    ears = oval(75,-5,28,66)
+                else:
+                    ears = [18,-44, 77,-92-a, 72,6]
+                add("Ears", dark, *pair(ears))
+                add("Inner ears", trim, *pair([.81*x if i%2 else .91*x for i,x in enumerate(ears)]))
+            else:
+                add("Tuft", trim, [-27,-46, -36,-100, 0,-79, 31,-95, 13,-43])
+            add("Head", body, oval(0,7,82,66+b))
+            add("Muzzle" if not bird else "Bib", light, oval(0,33,47,32))
+            add("Eyes", NIGHT, *pair(oval(31+a,-3,10,14)))
+            add("Catchlights", ICE, *pair(oval(28+a,-8,4)))
+            if bird:
+                add("Beak", "FF993C", [-31,21, 0,12, 31,21, 0,46])
+            else:
+                add("Nose", dark, [-16,20, 16,20, 0,37])
+                add("Smile", NIGHT, [-24,39, 0,44, 24,39, 10,52, -10,52])
+
+    def objects(self, a, b):
+        k, add = self.kind, self.add
+        body, trim, dark, light = self.body, self.trim, self.shade, self.shine
+        words = set(self.tokens)
+        if k == "blade" and words & {"spear", "lance", "arrow", "harpoon", "dart"}:
+            add("Shaft", dark, [-90,78, 34,-47, 49,-32, -75,93])
+            add("Point", body, [-8,-49, 92,-95, 49,5, 33,-31])
+            add("Edge", light, [92,-95, 49,5, 33,-31])
+            add("Binding", trim, [1,-36, 36,-1, 22,12, -12,-22])
+            add("Fletching", body, [-91,97, -96,50, -58,12, -54,57, -12,62, -49,98])
+        elif k == "blade" and words & {"claws", "claw", "tooth"}:
+            add("Knuckle", dark, [-94,44, -23,96, 42,37, -39,-12])
+            add("Talons", body, *[[x-20,y+39, x-11,y-22, x+28,y-55, x+10,y-12, x+7,y+45]
+                                 for x,y in [(-49,-34),(0,-17),(46,3)]])
+            add("Rivets", trim, *[oval(-55+i*32,33+i*16,9) for i in range(3)])
+        elif k == "blade":
+            if "halberd" in self.tokens:
+                add("Axe head", trim, [-29,-72, 40,-72, 81,-33, 90,29, 56,2, 22,-12, 3,-48])
+            add("Grip", dark, [-99,79, -40,20, -20,40, -78,99])
+            add("Blade", body, [-53,20, 50,-73, 98,-98, 69,-36, -18,50])
+            add("Edge", ICE, [-36,31, 98,-98, 69,-36, -18,50], opacity=.67)
+            add("Guard", trim, [-82,0, -67,-14, 10,64, -5,78])
+            add("Rivet", GOLD, oval(-36,32,12,12,8))
+        elif k == "blaster":
+            add("Grip", dark, [-68,0, -12,0, -34,80, -89,80])
+            add("Barrel", body, [-93,-46, -70,-66, 96,-66, 96,-10, -20,-10, -30,11, -90,11])
+            add("Muzzle", dark, box(81,-37,10,33))
+            add("Sight", trim, box(-41,-72,15,8))
+            add("Rail", light, box(-5,-40,51+a,6))
+        elif k == "shield":
+            add("Border", trim, [-88,-59, 0,-91, 88,-59, 69,41, 0,98, -69,41])
+            add("Shield", body, [-73,-49, 0,-75, 73,-49, 55,33, 0,79, -55,33])
+            add("Shadow", dark, [0,-75, 73,-49, 55,33, 0,79])
+            add("Insignia", light, star(0,-6,52,4+b%4,.51))
+            add("Stud", trim, oval(0,-6,12,12,6))
+        elif k in ("book", "card", "scroll"):
+            if k == "book":
+                add("Cover", body, box(0,0,74,92))
+                add("Pages", ICE, box(8,77,66,8))
+                add("Spine", dark, box(-57,-2,10,90))
+                add("Bookmark", trim, [23,72, 46,72, 46,107, 34,95, 23,107])
+            elif k == "scroll":
+                add("Paper", light, box(0,0,56,87))
+                add("Rollers", dark, box(0,-84,80,13), box(0,84,80,13))
+                add("Bindings", body, box(0,-84,59,13), box(0,84,59,13))
+            else:
+                add("Border", dark, box(0,0,66,92))
+                add("Card", body, box(0,0,58,84))
+                add("Top stripe", light, box(0,-68,50,6))
+            add("Seal", trim, star(6,-16,41,4+b%5,.72))
+            add("Lettering", NIGHT, box(6,37,35+a,4), box(0,51,28,4))
+        elif k == "bowl":
+            add("Foot", dark, box(0,66,43,9))
+            add("Bowl", body, [-95,-11, 95,-11, 73,37, 43,63, -43,63, -73,37])
+            add("Rim", dark, oval(0,-10,97,27))
+            add("Filling", "FFF2D7", oval(0,-22,82,29))
+            add("Garnish", "62B769", *[oval(-51+i*41,-25+i*3,15,9,8) for i in range(3)])
+            add("Topping", "FF9E3D", oval(7,-39,24,19))
+            add("Stripe", trim, [-91,6, -51,23, 51,23, 91,6, 82,24, 47,39, -47,39, -82,24])
+        elif k == "treat" and words & {"doughnut", "ring", "baumkuchen"}:
+            add("Dough", "C6773B", oval(0,0,94), oval(0,0,-31,31))
+            add("Frosting", body, oval(0,-7,89,84), oval(0,0,-36,36))
+            add("Sugar", ICE, box(-45,-39,13,5), box(8,60,12,5), box(54,-29,5,10))
+            add("Sprinkles", trim, oval(-48,27,10), oval(8,-63,9), oval(49,29,11))
+        elif k == "treat" and words & {"apple", "tomato", "pumpkin", "fruit", "cabbage", "acorn", "seed"}:
+            add("Skin", body, oval(0,16,88,77))
+            add("Shading", dark, [-72,54, 3,73, 71,46, 36,84, -16,91])
+            add("Stem", "88552F", [-9,-38, -20,-91, -3,-95, 6,-45])
+            add("Leaf", "63C762", [0,-53, 29,-88, 76,-90, 49,-54])
+            add("Shine", ICE, oval(-47,-12,13,18))
+        elif k == "treat" and words & {"bread", "bun", "loaf", "puff", "sandwich", "pie"}:
+            add("Crust", "B66732", [-95,2, -74,-44, -29,-62, 36,-62, 79,-43, 97,5, 66,58, -65,58])
+            add("Top", body, oval(0,-10,93,54))
+            add("Scoring", light, *[[x,-50, x+17,-50, x-1,-4, x-20,-4] for x in (-39,0,39)])
+            add("Filling", trim, box(0,25,81,7))
+        elif k == "treat":
+            add("Wrapper", dark, [-83,-4, 83,-4, 57,70, -56,70])
+            add("Pleats", trim, *[box(i*22,34,6,31) for i in range(-2,3)])
+            add("Top", body, oval(0,-17,93,49+b))
+            add("Icing", light, [-83,-30, -57,-51, -22,-26, 18,-53, 47,-29, 79,-40, 59,-5, 18,-22, -17,-3, -54,-24])
+            add("Cherry", "EF4563", oval(a,-65,19))
+        elif k == "drink":
+            add("Handle", dark, *band(55,0,44,46))
+            add("Cup", body, [-86,-49, 59,-49, 49,56, 25,79, -46,79, -73,55])
+            add("Lip", light, oval(-14,-47,74,22))
+            add("Drink", "8C4C34", oval(-14,-46,62,15))
+            add("Pattern", trim, star(-14,22,35,5))
+        elif k == "bottle":
+            add("Glass", light, [-30,-79, 30,-79, 30,-37, 67,-9, 67,72, 49,90, -49,90, -67,72, -67,-9, -30,-37])
+            add("Cap", dark, box(0,-80,37,14))
+            add("Liquid", body, [-57,-4, -26,7, 26,-7, 57,1, 57,68, 44,80, -44,80, -57,68])
+            add("Label", trim, oval(0,42,31,31,8))
+            add("Highlight", ICE, box(-41,23,6,26), oval(30,21,6))
+        elif k == "bell":
+            add("Loop", trim, *band(0,-72,24,24))
+            add("Clapper", dark, oval(0,61,27))
+            add("Bell", body, [-86,55, -59,17, -50,-40, -25,-62, 25,-62, 50,-40, 59,17, 86,55])
+            add("Lip", trim, box(0,52,88,11))
+            add("Shine", light, [-40,10, -33,-33, -15,-45, -23,10])
+        elif k == "whistle" and words & {"horn", "horns", "trumpet", "euphonium", "saxophone"}:
+            add("Tube", dark, [-95,-21, -29,-20, 25,-33, 25,33, -21,12, -95,1])
+            add("Flare", body, [-5,-27, 83,-79, 83,79, -5,21])
+            add("Bell", light, oval(81,0,16,79))
+            add("Opening", dark, oval(81,0,9,58))
+            add("Mouthpiece", trim, box(-92,-9,8,21))
+        elif k == "whistle":
+            add("Mouthpiece", dark, box(-54,-22,48,22))
+            add("Lip", trim, box(-95,-22,7,25))
+            add("Chamber", body, oval(29,0,64,60))
+            add("Hole", NIGHT, oval(29,0,30,29))
+            add("Ridge", light, [0,-37, 26,-51, 57,-39, 23,-34])
+        elif k == "strings":
+            add("Body", body, oval(-39,40,57,54), oval(-4,3,42,42))
+            add("Sound hole", dark, oval(-23,25,25))
+            add("Neck", "8A4F3A", [-20,3, 67,-84, 84,-67, -3,20])
+            add("Headstock", trim, [43,-70, 75,-102, 102,-75, 70,-43])
+            add("Bridge", dark, [-76,39, -65,29, -28,66, -38,76])
+            add("Strings", ICE, [-54,47, 76,-83, 83,-76, -47,54])
+        elif k == "headphones":
+            add("Band", dark, [-95,27, -90,-40, -61,-79, -21,-92, 21,-92, 61,-79, 90,-40, 95,27,
+                               73,27, 68,-29, 48,-57, 16,-69, -16,-69, -48,-57, -68,-29, -73,27])
+            add("Cups", body, *pair(oval(74,34,31,48)))
+            add("Pads", NIGHT, *pair(box(51,35,12,48)))
+            add("Accents", trim, *pair(oval(82,32,11,23)))
+        elif k == "speaker":
+            add("Cabinet", dark, box(0,0,70,96))
+            add("Cone", body, oval(0,25,59))
+            add("Driver", NIGHT, oval(0,25,43))
+            add("Centre", trim, oval(0,25,21))
+            add("Lights", light, *[box(i*21,-61,7,8+b) for i in range(-2,3)])
+        elif k == "key":
+            add("Shaft", body, [-78,53, 26,-51, 49,-28, -55,76])
+            add("Teeth", dark, [-78,53, -40,91, -26,77, -42,61, -29,48, -10,64, 5,49, -34,10])
+            add("Bow", trim, *band(42,-42,51,51), *band(42,-42,43,43))
+            add("Shine", ICE, star(63,-78,17))
+        elif k == "light":
+            add("Handle", dark, *band(0,-60,38,39))
+            add("Top", body, [-72,-35, -41,-69, 41,-69, 72,-35])
+            add("Frame", dark, [-65,-37, 65,-37, 48,67, -48,67])
+            add("Glass", GOLD, [-46,-26, 46,-26, 33,56, -33,56])
+            add("Flame", ICE, [0,45, -22,21, 7,-20, 4,8, 21,21])
+            add("Base", body, box(0,76,61,15))
+        elif k == "camera":
+            add("Housing", dark, box(0,5,96,64), box(-15,-63,39,16))
+            add("Body", body, box(0,14,96,39))
+            add("Rim", light, oval(13,7,52))
+            add("Lens", NIGHT, oval(13,7,41))
+            add("Glass", trim, oval(13,7,26))
+            add("Flash", ICE, box(-67,-36,15,9), oval(4,-3,9))
+        elif k == "device":
+            w, h = (57,96) if {"phone","tablet","app"} & set(self.tokens) else (94,69)
+            add("Housing", body, box(0,0,w,h))
+            add("Screen", NIGHT, box(0,-10,w-12,h-23))
+            add("Display", trim, box(-11,-17,w-30,h-41))
+            add("Reflection", ICE, [-w+20,-h+21, -w+44,-h+21, -w+20,-h+48])
+            add("Controls", dark, *pair(oval(w-20,h-16,9,9,8)), box(0,h-16,18,6))
+        else:
+            self.accessories(a, b)
+
+    def accessories(self, a, b):
+        k, add = self.kind, self.add
+        body, trim, dark, light = self.body, self.trim, self.shade, self.shine
+        if k == "ribbon":
+            if {"flag","banner"} & set(self.tokens):
+                add("Pole", dark, box(-76,0,7,94))
+                add("Cloth", body, [-71,-76, 92,-76, 59,-23, 92,34, -71,34])
+                add("Crest", trim, star(0,-21,40,5))
+                add("Finial", GOLD, oval(-76,-92,12))
+            else:
+                add("Tails", dark, *pair([4,0, 38,0, 67,91, 28,68, 17,86]))
+                add("Loops", body, *pair([0,-12, 74,-61, 91,-42, 84,37, 64,45, 0,14]))
+                add("Pleats", light, *pair([13,-8, 66,-29, 52,-7, 20,3]))
+                add("Knot", trim, oval(0,0,25,26,8))
+        elif k == "clothing":
+            add("Fabric", body, [-31,-91, -90,-48, -67,1, -46,-12, -68,90, 68,90, 46,-12, 67,1, 90,-48, 31,-91])
+            add("Collar", dark, [-31,-91, 31,-91, 0,-42])
+            add("Lapel", light, *pair([0,-42, 30,-91, 46,-57, 26,-62, 0,-28]))
+            add("Hem", trim, box(0,74,65,7))
+            add("Buttons", GOLD, *[oval(0,i*25-14,6,6,8) for i in range(3)])
+        elif k == "glove":
+            add("Fingers", body, *[box(-58+32*i,-28,14,45+10*(i%3)) for i in range(4)])
+            add("Palm", body, [-72,-21, 54,-21, 54,0, 84,-30, 95,-3, 42,64, -45,64, -72,31])
+            add("Cuff", dark, box(-1,71,55,20))
+            add("Seam", light, box(0,61,53,6))
+            add("Patch", trim, star(0,9,32,5,.59))
+        elif k == "jewel":
+            add("Setting", dark, [0,-98, 76,-22, 55,54, 0,98, -55,54, -76,-22])
+            add("Gem", body, [0,-83, 62,-18, 44,47, 0,82, -44,47, -62,-18])
+            add("Facet", light, [0,-83, -62,-18, -24,-8, 0,82])
+            add("Cut", trim, [0,-83, 62,-18, 18,-10])
+            add("Glint", ICE, star(-20,-27,23+b))
+        elif k == "feather":
+            add("Vane", body, [-61,64, -71,-9, -22,-62, 86,-91, 75,-31, 39,-15, 66,-13, 14,42, -9,37, -4,54])
+            add("Barbs", dark, [-52,54, 67,-72, 39,-15, 66,-13, 14,42, -9,37, -4,54])
+            add("Quill", trim, [-92,86, 55,-54, -75,94])
+            add("Vein", light, [-49,14, -47,-20, -8,-52])
+        elif k == "flame":
+            add("Lantern frame", dark, box(0,90,91,9), box(0,-98,91,8), *pair(box(84,-4,7,96)))
+            add("Fire", body, [-70,32, -65,-43, -37,-17, 7,-97, 48,-2, 65,-31, 76,35, 37,87, -24,92])
+            add("Embers", "FF773A", [-49,44, -17,-21, -6,15, 27,-31, 47,39, 16,85, -21,82])
+            add("Heart", GOLD, [-23,55, 8,19, 19,63, 0,87])
+        elif k == "pen" and {"wand", "staff", "rod", "cane"} & set(self.tokens):
+            add("Shaft", body, [-92,82, 33,-58, 49,-42, -74,98])
+            add("Collar", dark, [-3,-48, 46,-2, 30,14, -18,-31])
+            add("Finial", trim, star(47,-46,57,5,.62))
+            add("Crystal", light, oval(47,-46,22,22,6))
+        elif k == "pen":
+            add("Barrel", body, [-70,25, 46,-91, 91,-46, -25,70])
+            add("Clip", light, [-13,-24, 37,-74, 48,-63, -2,-13])
+            add("Ferrule", dark, [-75,26, -56,7, -8,55, -27,74])
+            add("Nib", trim, [-68,33, -32,69, -96,97])
+            add("Point", NIGHT, [-85,70, -69,86, -96,97])
+        elif k == "fan":
+            umbrella = "umbrella" in self.tokens or "parasol" in self.tokens
+            if umbrella:
+                add("Handle", dark, [-7,-86, 7,-86, 7,73, -13,96, -42,78, -36,65, -15,77, -7,69])
+                add("Canopy", body, [-99,0, -73,-53, 0,-80, 73,-53, 99,0, 40,-11, 0,3, -40,-11])
+                add("Panels", trim, *pair([0,-80, 74,-53, 40,-11]))
+            else:
+                add("Paper", body, [0,73, -101,-17, -66,-60, 0,-85, 66,-60, 101,-17])
+                add("Folds", dark, *pair([0,73, 40,-68, 66,-60]))
+                add("Spokes", light, *pair([0,73, 77,-46, 87,-33]))
+            add("Hub", GOLD, oval(0,69,14))
+        elif k == "hammer":
+            add("Handle", dark, [-75,85, 22,-56, 47,-35, -49,99])
+            add("Head", body, [-50,-58, -15,-100, 99,-15, 65,35])
+            add("Cap", trim, [-50,-58, -15,-100, 6,-84, -29,-41])
+            add("Reflection", light, [13,-67, 78,-17, 70,-8, 6,-58])
+        elif k == "die":
+            add("Left", body, [-84,-48, 0,-2, 0,95, -84,48])
+            add("Right", dark, [0,-2, 84,-48, 84,48, 0,95])
+            add("Top", light, [-84,-48, 0,-93, 84,-48, 0,-2])
+            add("Pips", NIGHT, oval(0,-47,15,9), oval(-59,-7,9), oval(-25,52,9))
+            add("Spots", ICE, *[oval(22+i*21,55-i*31,9,10,8) for i in range(3)])
+        elif k == "vehicle" and {"bike", "bicycle", "moped", "handlebar"} & set(self.tokens):
+            add("Tyres", dark, *band(-61,33,40,40), *band(61,33,40,40))
+            add("Frame", body, [-71,37, -30,-33, 42,-33, 9,40, -66,40, -53,27, -4,27, 23,-21, -25,-21, -57,37])
+            add("Forks", trim, [26,-73, 39,-73, 69,37, 56,37], [-46,-51, -32,-51, 7,36, -6,36])
+            add("Saddle", NIGHT, box(-39,-51,23,8))
+            add("Handlebars", light, box(49,-70,24,7))
+        elif k == "vehicle":
+            add("Cabin", dark, [-69,3, -41,-55, 26,-55, 66,3])
+            add("Windows", light, [-50,-6, -32,-45, -11,-45, -11,-6], [0,-45, 19,-45, 47,-6, 0,-6])
+            add("Body", body, [-99,2, 62,-13, 99,5, 95,42, -99,42])
+            add("Wheels", NIGHT, *pair(oval(57,42,27)))
+            add("Hubs", trim, *pair(oval(57,42,13)))
+            add("Headlight", ICE, box(84,11,12,7))
+        elif k == "flight":
+            if {"ship","boat","warship","rowboat"} & set(self.tokens):
+                add("Mast", dark, box(0,-28,6,71))
+                add("Sail", body, [-10,-86, -10,15, -82,15], [10,-56, 10,15, 70,15])
+                add("Hull", trim, [-100,26, 100,26, 52,78, -64,78])
+                add("Keel", dark, [-77,59, 69,59, 52,78, -64,78])
+            else:
+                add("Wings", dark, [-94,-18, -27,-16, 13,-44, 48,-11, 23,36, 17,94])
+                add("Fuselage", body, [-59,42, 31,-61, 94,-93, 70,-27, -39,65])
+                add("Cockpit", trim, [9,-19, 49,-59, 67,-42, 24,-6])
+                add("Exhaust", GOLD, [-62,55, -45,70, -93,96])
+        elif k == "case":
+            add("Handle", dark, box(0,-69,48,27))
+            add("Opening", NIGHT, box(0,-68,32,13))
+            add("Case", body, box(0,8,88,70))
+            add("Flap", light, [-88,-62, 88,-62, 73,-1, 0,24, -73,-1])
+            add("Seams", dark, *pair(box(57,9,7,68)))
+            add("Clasp", trim, box(0,16,16,20))
+        elif k == "shoe":
+            add("Upper", body, [-86,-66, -9,-66, 13,-6, 80,12, 96,44, -91,44])
+            add("Sole", light, box(2,51,95,13))
+            add("Heel", dark, box(-74,12,16,32))
+            add("Laces", trim, *[box(-16+i*11,-32+i*18,22,5) for i in range(3)])
+        elif k == "house":
+            add("Walls", body, box(0,24,75,59))
+            add("Roof", dark, [-99,-22, 0,-96, 99,-22])
+            add("Door", trim, box(0,47,18,36))
+            add("Windows", GOLD, *pair(box(48,17,13,22)))
+        elif k == "hourglass":
+            add("Glass", light, [-64,-83, 64,-83, 9,0, 64,83, -64,83, -9,0])
+            add("Sand", GOLD, [-33,-45, 33,-45, 0,0], [-46,74, 0,29, 46,74])
+            add("Frame", body, box(0,-84,79,12), box(0,84,79,12))
+            add("Trickle", dark, box(0,17,4,22))
+        elif k == "lock":
+            add("Shackle", light, *band(0,-38,56,61), *band(0,-38,48,53))
+            add("Lock", body, box(0,32,75,58))
+            add("Keyhole", dark, oval(0,18,21), [-7,26, 7,26, 15,67, -15,67])
+        elif k == "scythe":
+            add("Shaft", dark, [-99,89, 16,-96, 31,-87, -83,99])
+            add("Blade", body, [-24,-79, 45,-69, 92,-19, 99,61, 59,0, 11,-35])
+            add("Edge", light, [0,-59, 61,-24, 99,61, 59,0, 11,-35])
+            add("Pivot", trim, oval(8,-58,14))
+        else:
+            raise ValueError(k)
+
+    def decorate(self):
+        # Secondary, independently paintable motifs. Preserve the six paired
+        # designs and let the named central subject read first at preview size.
+        if self.number == 191:
+            self.add("Nail", "7B91B2", [-42,23, -8,44, -34,16, -28,9, -44,3, -54,20])
+        if self.number == 192:
+            self.add("Iris", self.trim, oval(0,-47,10,8))
+            self.add("Pupil", NIGHT, oval(0,-47,4,7))
+        if self.number in PREFERRED:
+            return
+        words = set(self.tokens)
+        a, b = self.seed[6] % 32, self.seed[7] % 19
+        if "winged" in words:
+            self.add("Wing tips", ICE, *pair([52,6, 117,-55, 106,-15, 121,-17, 88,17, 52,25]))
+        elif words & {"heart", "love", "sweetheart"}:
+            self.add("Heart", "FF6082", [0,-9, 15,-22, 31,-17, 33,0, 0,32, -33,0, -31,-17, -15,-22])
+        elif words & {"cross", "medical", "healing"}:
+            self.add("Cross", "FF505D", box(0,0,8,30), box(0,0,30,8))
+        elif words & {"spiked", "horned", "devil"}:
+            self.add("Horns", self.trim, *pair([39,-53, 96,-105, 70,-23]))
+        elif words & {"cracked", "broken", "shattered"}:
+            self.add("Crack", NIGHT, [-22,-70, 18,-17, -6,-14, 15,50, -22,-21, 1,-23])
+        elif words & {"striped", "taped", "bandaged"}:
+            self.add("Bands", ICE, [-52,1, 39,31, 36,42, -55,12], [-42,30, 42,-15, 45,-5, -38,41])
+        elif words & {"flower", "floral", "rose", "lily"} and self.kind != "flower":
+            self.add("Blossom", self.trim, star(43,-39,29,6,.68))
+        elif words & {"magic", "magical", "enchanted", "fairy", "witch"}:
+            self.add("Stardust", GOLD, star(-69,42,19), star(65,-61,26))
+        elif words & {"spotted", "dotted"}:
+            self.add("Spots", self.shade, oval(-25,-21,12), oval(10,-33,9), oval(38,-13,15))
+        else:
+            self.add("Sparkle", ICE, star(41+a,-32-b,10+b/2), opacity=.88)
+
+
+def guide(item):
+    art = GuideArt(item)
+    layers = art.draw()
+    description = PAIR_HELP.get(item["num"], f'{item["title"]} bounces on each sung syllable. '
+                                f'Adjust the {layers[0]["partLabel"].lower()} and {layers[1]["partLabel"].lower()} separately.')
+    result = metadata(item, ["bounce guide", art.kind], description)
+    result["icon"] = dict(name=item["title"], layers=layers)
+    return result
+
+
+def guides(items):
+    rows = sorted((i for i in items if i["slot"] == "G"), key=lambda i: i["num"])
+    expected = [n for n in range(187, 1632) if n not in {819, 1134, 1176, 1404}]
+    if [(i["num"], i["code"]) for i in rows] != [(n, f"G{n}") for n in expected]:
+        raise ValueError("Missing, duplicated or unexpected guide codes")
+    specs = [guide(row) for row in rows]
+    if {g["keywords"][-1] for g in specs} != SUBJECTS.keys():
+        raise ValueError("Incomplete guide silhouette coverage")
+    if len({tuple(l["drawing"] for l in g["icon"]["layers"]) for g in specs}) != len(specs):
+        raise ValueError("Repeated guide geometry")
+    return "mls.mega.guides", "Bounce Guide Mega-Pack", "1,441 original CC0 multi-layer vector bounce guides (G187–G1631).", specs
+
+
+COMPILERS = {"movement": movements, "trail": trails, "guide": guides}
 
 
 def compile_pack(slot, items):

@@ -128,7 +128,7 @@ struct Milestone22lAppTests {
         studio.step { movement.selection.wrappedValue = .skateboard }
         studio.step { trail.selection.wrappedValue = .glowingCometRibbon }
         #expect(choice.animation.guideMotion?.packMovement == nil && choice.animation.guideMotion?.packTrail == nil)
-        for slot in KaraokePackSlot.allCases {
+        for slot in [KaraokePackSlot.movement, .trail, .recipe] {
             let item = try #require(await shelf.items(for: slot).first)
             studio.step { steps.change { $0.selectEffect(KaraokeSearchCatalog.effect(for: item), exit: false) } }
         }
@@ -258,6 +258,7 @@ extension Milestone22lAppTests {
             case .movement(let spec): animation.setGuidePackMovement(spec)
             case .trail(let spec): animation.setGuidePackTrail(spec)
             case .recipe(let spec): animation.customRecipes = [spec.recipe]
+            case .guide: Issue.record("Unexpected guide in the starter pack"); return
             }
             let ass = script(animation, vertical: vertical)
             let lines = ass.split(separator: "\n", omittingEmptySubsequences: false)

@@ -44,6 +44,7 @@ struct KaraokeIconRow: View {
                             change(chosen)
                         }
                     }
+                if hasPartColors { KaraokePackButton(slot: .guide, steps: steps) }
                 Button("Import…", systemImage: "square.and.arrow.down") { if let url = KaraokeIconShelf.pickFile() { Task { await read(url) } } }
                     .help("Draw \(use) as a PNG, WebP, JPEG or SVG picture, in up to \(CompositeVectorIcon.maxLayers) colors. You can also drop the file here")
                 if icon != nil {

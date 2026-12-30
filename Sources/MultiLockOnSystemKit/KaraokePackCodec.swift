@@ -1,7 +1,7 @@
 import Foundation
 
 public enum KaraokePackSlot: String, CodingKeyRepresentable, Codable, CaseIterable, Sendable {
-    case movement, trail, recipe
+    case movement, trail, recipe, guide
 }
 
 extension KaraokeSearchTheme: Codable {}
@@ -74,17 +74,61 @@ public struct KaraokePackRecipeItem: Identifiable, PackItem {
     }
 }
 
+public struct KaraokePackGuideItem: Identifiable, PackItem {
+    public var id, title, help, groupTitle: String
+    public var themeBucket: KaraokeSearchTheme
+    public var keywords, searchAliases: [String]
+    public var icon: CompositeVectorIcon
+
+    public init(id: String, title: String, help: String = "", themeBucket: KaraokeSearchTheme = .packs, groupTitle: String = "",
+                keywords: [String] = [], searchAliases: [String] = [], icon: CompositeVectorIcon) {
+        (self.id, self.title, self.help, self.themeBucket, self.groupTitle) = (id, title, help, themeBucket, groupTitle)
+        (self.keywords, self.searchAliases, self.icon) = (keywords, searchAliases, icon)
+    }
+
+    public func clamped() -> Self {
+        var copy = cleanedMetadata()
+        copy.help = KaraokePackCodec.clean(help, 320)
+        // CompositeVectorIcon already bounds paths and rejects empty drawings. Keep the
+        // title within its name limit so the icon also survives a preset round trip.
+        copy.title = KaraokePackCodec.clean(copy.title, 80)
+        copy.icon.name = copy.title
+        var repaired: [CompositeVectorIcon.Layer]?
+        for (index, layer) in icon.layers.enumerated() {
+            let label = KaraokePackCodec.clean(layer.partLabel ?? "", CompositeVectorIcon.maxPartLabel)
+            let color = layer.colorHex.isEmpty ? "#FFFFFF" : layer.colorHex
+            let opacity = max(0.2, layer.opacity)
+            guard label.isEmpty || label != layer.partLabel || color != layer.colorHex || opacity != layer.opacity else { continue }
+            if repaired == nil { repaired = icon.layers }
+            repaired?[index] = CompositeVectorIcon.Layer(drawing: layer.drawing, colorHex: color, opacity: opacity,
+                partLabel: label.isEmpty ? "Layer \(index + 1)" : label) ?? layer
+        }
+        if let repaired, let icon = CompositeVectorIcon(name: copy.title, layers: repaired) { copy.icon = icon }
+        return copy
+    }
+}
+
 public struct KaraokePackDocument: Equatable, Sendable {
     public var manifest: KaraokePackManifest
     public var movements: [KaraokePackMovement]
     public var trails: [KaraokePackTrail]
     public var recipes: [KaraokePackRecipeItem]
+    public var guides: [KaraokePackGuideItem] = []
     public var changes: [String] = []
 
     public init(manifest: KaraokePackManifest, movements: [KaraokePackMovement] = [],
-                trails: [KaraokePackTrail] = [], recipes: [KaraokePackRecipeItem] = []) {
+                trails: [KaraokePackTrail] = [], recipes: [KaraokePackRecipeItem] = [],
+                guides: [KaraokePackGuideItem] = []) {
         (self.manifest, self.movements, self.trails, self.recipes) = (manifest, movements, trails, recipes)
-        self.manifest.slotCounts = [.movement: movements.count, .trail: trails.count, .recipe: recipes.count]
+        self.guides = guides
+        self.manifest.slotCounts = counts
+    }
+
+    fileprivate var counts: [KaraokePackSlot: Int] {
+        var counts: [KaraokePackSlot: Int] = [.movement: movements.count, .trail: trails.count, .recipe: recipes.count]
+        // Version 1 packs without guides keep their original three-key manifest.
+        if !guides.isEmpty { counts[.guide] = guides.count }
+        return counts
     }
 }
 
@@ -134,7 +178,7 @@ public enum KaraokePackCodec {
         return try header.manifest.cleaned(bundled: isBundled)
     }
 
-    private enum Keys: CodingKey { case format, schemaVersion, manifest, movements, trails, recipes }
+    private enum Keys: CodingKey { case format, schemaVersion, manifest, movements, trails, recipes, guides }
 
     /// Count even unrecognizable items before allocating model arrays. A scan stops here.
     private struct Header: Decodable {
@@ -149,7 +193,8 @@ public enum KaraokePackCodec {
             guard declaredCounts.values.allSatisfy({ (0...maxItemsPerPack).contains($0) }),
                   declaredCounts.values.reduce(0, +) <= maxItemsPerPack else { throw KaraokePackError.tooManyItems }
             // A stale manifest must not hide valid items from a lazy slot search.
-            for (key, slot) in [(Keys.movements, KaraokePackSlot.movement), (.trails, .trail), (.recipes, .recipe)] {
+            for (key, slot) in [(Keys.movements, KaraokePackSlot.movement), (.trails, .trail), (.recipes, .recipe), (.guides, .guide)] {
+                if slot == .guide && !c.contains(key) && declaredCounts[slot] == nil { continue }
                 let count = c.contains(key) ? try c.nestedUnkeyedContainer(forKey: key).count : 0
                 guard let count else { throw KaraokePackError.invalid }
                 manifest.slotCounts[slot] = count
@@ -188,7 +233,8 @@ public enum KaraokePackCodec {
             }
             let manifest = try header.manifest.cleaned(bundled: false)
             document = try KaraokePackDocument(manifest: manifest, movements: items(.movements, .movement),
-                                              trails: items(.trails, .trail), recipes: items(.recipes, .recipe))
+                                              trails: items(.trails, .trail), recipes: items(.recipes, .recipe),
+                                              guides: items(.guides, .guide))
             if document.manifest != header.manifest || document.manifest.slotCounts != header.declaredCounts { changes.append("Updated pack details and item counts.") }
             document.changes = changes
         }
@@ -214,10 +260,11 @@ public enum KaraokePackCodec {
         let movements: [KaraokePackMovement]
         let trails: [KaraokePackTrail]
         let recipes: [KaraokePackRecipeItem]
+        let guides: [KaraokePackGuideItem]?
     }
 
     public static func encode(_ document: KaraokePackDocument) throws -> Data {
-        let counts: [KaraokePackSlot: Int] = [.movement: document.movements.count, .trail: document.trails.count, .recipe: document.recipes.count]
+        let counts = document.counts
         guard counts.values.reduce(0, +) <= maxItemsPerPack else { throw KaraokePackError.tooManyItems }
         var manifest = try document.manifest.cleaned(bundled: false)
         manifest.slotCounts = counts
@@ -230,7 +277,8 @@ public enum KaraokePackCodec {
             }
         }
         let writer = try Writer(manifest: manifest, movements: items(document.movements),
-                                trails: items(document.trails), recipes: items(document.recipes))
+                                trails: items(document.trails), recipes: items(document.recipes),
+                                guides: document.guides.isEmpty ? nil : items(document.guides))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(writer)

@@ -450,7 +450,7 @@ final class KaraokeEffectBrowser {
         let query = search, revision = shelf.revision
         var hits = [KaraokeSearchResult<KaraokePackSearchItem>]()
         for slot in KaraokePackSlot.allCases {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, search == query, revision == shelf.revision else { return }
             hits += await shelf.search(query, in: slot)
         }
         let matches = await Self.merge(builtInResults, hits)

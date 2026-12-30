@@ -182,6 +182,7 @@ extension KaraokeEffectBrowser {
     nonisolated static func packEntry(_ item: KaraokePackSearchItem) -> Entry {
         let effect = KaraokeSearchCatalog.effect(for: item)
         switch item.value {
+        case .guide: return packDestination(item, effect, .guide, "Pack Guide")
         case .movement: return packDestination(item, effect, .guide, "Pack Movement")
         case .trail: return packDestination(item, effect, .tracks, "Pack Trail")
         case .recipe: return packDestination(item, effect, .particles, "Pack Recipe", addsRecipe: true)
@@ -212,6 +213,7 @@ extension KaraokeEffectBrowser {
             (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
+        case .packGuide: return packDestination(item, item.value, .guide, "Pack Guide")
         case .packMovement: return packDestination(item, item.value, .guide, "Pack Movement")
         case .packTrail: return packDestination(item, item.value, .tracks, "Pack Trail")
         case .packRecipe: return packDestination(item, item.value, .particles, "Pack Recipe", addsRecipe: true)
@@ -277,6 +279,7 @@ extension KaraokeAnimationChoice {
         case .sung(let kind): animation[sung: kind] = nil
         case .movement, .packMovement: animation.setGuide(\.movement, .classicHop)
         case .track, .packTrail: animation.setGuideTrack(.none)
+        case .packGuide: animation.setGuideEnabled(false)
         case .packRecipe: break
         case .impact: animation.setBounceImpact(.none)
         case .handoff, .transition, .beam, .emitter:
@@ -306,6 +309,9 @@ extension KaraokeAnimationChoice {
         case .scene(let kind): animation.setScene(kind)
         case .sung(let kind):
             if animation[sung: kind] == nil { animation[sung: kind] = .init(kind) }
+        case .packGuide(let guide):
+            animation.setGuideEnabled(true)
+            if animation.guideIcon != guide.icon { animation.setGuideIcon(guide.icon) }
         case .packMovement(let spec): animation.setGuidePackMovement(spec)
         case .packTrail(let spec): animation.setGuidePackTrail(spec)
         case .packRecipe(let item):

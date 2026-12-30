@@ -4,6 +4,7 @@ public enum KaraokePackSearchValue: Hashable, Sendable {
     case movement(KaraokePackMovement)
     case trail(KaraokePackTrail)
     case recipe(KaraokePackRecipeItem)
+    case guide(KaraokePackGuideItem)
 }
 
 public typealias KaraokePackSearchItem = KaraokeSearchEntry<KaraokePackSearchValue>
@@ -151,6 +152,7 @@ public actor KaraokePackStore {
         if slot == nil || slot == .movement { items += document.movements.map { item($0, .movement, .movement($0)) } }
         if slot == nil || slot == .trail { items += document.trails.map { item($0, .trail, .trail($0)) } }
         if slot == nil || slot == .recipe { items += document.recipes.map { item($0, .recipe, .recipe($0)) } }
+        if slot == nil || slot == .guide { items += document.guides.map { item($0, .guide, .guide($0)) } }
         return items
     }
 
@@ -170,6 +172,7 @@ public actor KaraokePackStore {
         let items = try searchItems(for: slot)
         // Opening the unfiltered browser needs catalog order only. Build postings on the first query.
         if query.isEmpty { return items.map { .init(item: $0, score: 0, matchedTag: nil) } }
+        try Task.checkCancellation()
         let index = KaraokeSearchIndex(items)
         indexes[slot] = index
         return KaraokeSearchEngine.search(query: query, in: index)

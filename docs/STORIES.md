@@ -2545,6 +2545,17 @@ I can choose a trail that follows the bouncing guide and find it by name, code, 
 
 Status: done
 
+### S-207 Bounce Guide Mega-Pack (`22o`)
+
+I can pick a bouncing guide from a pack, adjust its colors by part and see the result in Design Preview.
+
+- **Pack Guides…** in the Guide Icon row shows thumbnails from enabled packs. **Bounce Guide Mega-Pack** includes 1,441 original CC0 icons from G187–G1631. G819, G1134, G1176 and G1404 were merged.
+- The four bundled packs load their manifests first. Customize finds guides by code, title, group, keyword or private alias. Aliases stay out of labels, presets and ASS. Disabling a pack hides its guides and leaves existing lines intact.
+- Choosing a guide turns it on and sets its icon in one undo step. Text-locked lines stay unchanged. The aviator and racing goggles, bamboo and royal fishing rods, and metal and wooden arms each have distinct parts.
+- Kit checks every drawing, the three pairs, preset sharing and 619 curated presets. App tests cover the compact Customizer, pack manager and optical contact in libass with private fonts in rows and columns.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

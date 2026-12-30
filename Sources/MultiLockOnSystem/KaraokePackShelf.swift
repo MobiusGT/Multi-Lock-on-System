@@ -93,8 +93,13 @@ final class KaraokePackShelf {
     }
 
     func search(_ query: String, in slot: KaraokePackSlot) async -> [KaraokeSearchResult<KaraokePackSearchItem>] {
-        do { return try await store.search(query, in: slot) }
-        catch {
+        let requestedRevision = revision
+        do {
+            try Task.checkCancellation()
+            let results = try await store.search(query, in: slot)
+            guard revision == requestedRevision, !Task.isCancelled else { return [] }
+            return results
+        } catch {
             if !Task.isCancelled { message = error.localizedDescription }
             return []
         }

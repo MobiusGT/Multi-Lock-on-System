@@ -113,7 +113,8 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Preset (Karaoke) | A finished look in the **Library** of a Karaoke Animation: effects and colors under one name, such as **Crystal Halo**. **Theme** groups the categories and **Mood** narrows the results. **Custom** has your own | Effect Pack, Theme |
 | Pack | Some of your own presets with one name for all of them. A pack has a shelf of its own under **Custom** and goes into one file | Collection, Bundle |
 | Manage Packs… | In **Presets**, turn bundled or user packs on or off, review a file before installing it or delete a user pack. Existing lines keep their effects. | Pack store |
-| `.mlspack` file | Guide movements, trails and Custom Studio recipes you can share. **Export Pack…** uses the filename as the pack name. | Preset archive |
+| `.mlspack` file | Bounce guides, guide movements, trails and Custom Studio recipes you can share. **Export Pack…** uses the filename as the pack name. | Preset archive |
+| Pack Guides… | In the Guide Icon row, browse thumbnails from enabled packs. Choose an icon to turn on the bouncing guide, then change the color of each named part. | External icons |
 | Pack Movements…, Pack Trails…, Add from Pack… | Find effects in enabled packs by name, code or theme. **Add from Pack…** adds an editable recipe in **Custom Studio**. | External effects |
 | `.gatx` file | One karaoke preset or a pack for other people, from **Export as .gatx…**. **Import .gatx…** shows what is in it before anything is kept | Preset JSON, Theme File |
 | Favorites, Recently Applied | **Favorites** shows presets you starred. **Recently Applied** filters to the last twelve presets applied to lines or songs, also listed under **Recently Used** | Pinned, History |

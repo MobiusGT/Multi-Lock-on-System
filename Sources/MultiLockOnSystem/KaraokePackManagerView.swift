@@ -74,6 +74,17 @@ struct KaraokePackManagerSheet: View {
     }
 }
 
+private extension KaraokePackSlot {
+    var summaryTitle: String {
+        switch self {
+        case .movement: "Movements"
+        case .trail: "Trails"
+        case .recipe: "Recipes"
+        case .guide: "Guides"
+        }
+    }
+}
+
 private struct KaraokePackDetails: View {
     let pack: KaraokePackManifest
 
@@ -86,8 +97,14 @@ private struct KaraokePackDetails: View {
             }
             Text(["Version " + pack.version, pack.author].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
-            Text("Movements \(pack.slotCounts[.movement, default: 0]) · Trails \(pack.slotCounts[.trail, default: 0]) · Recipes \(pack.slotCounts[.recipe, default: 0])")
-                .monospacedDigit()
+            WrappingRow(spacing: Space.xs) {
+                ForEach(KaraokePackSlot.allCases, id: \.self) { slot in
+                    Text("\(slot.summaryTitle) \(pack.slotCounts[slot, default: 0])")
+                        .font(.caption).monospacedDigit().fixedSize()
+                        .padding(.horizontal, Space.sm).padding(.vertical, Space.xs)
+                        .background(Surface.sheet, in: Capsule())
+                }
+            }
             if !pack.notes.isEmpty { KaraokeSlotNote(pack.notes) }
         }
     }
@@ -159,6 +176,7 @@ struct KaraokePackButton: View {
         case .movement: "Pack Movements…"
         case .trail: "Pack Trails…"
         case .recipe: "Add from Pack…"
+        case .guide: "Pack Guides…"
         }
         Button(title) { showing = true }
             .controlSize(.small)
@@ -204,12 +222,25 @@ struct KaraokePackBrowserPopover: View {
                             ForEach(groups[bucket] ?? []) { item in
                                 Button { choose(item) } label: {
                                     HStack(spacing: Space.sm) {
-                                        Text(item.title).lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        if case .guide(let guide) = item.value {
+                                            KaraokeIconPicture(icon: guide.icon)
+                                                .frame(width: Space.xxl, height: Space.xxl)
+                                                .accessibilityHidden(true)
+                                            VStack(alignment: .leading, spacing: 0) {
+                                                Text(item.title).lineLimit(1)
+                                                Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                            Spacer(minLength: 0)
+                                        } else {
+                                            Text(item.title).lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
                                     }
                                     .contentShape(.rect)
                                 }
+                                .accessibilityLabel(item.title)
+                                .accessibilityValue(item.groupTitle)
                                 .buttonStyle(.plain).help("Apply \(item.title) (undo with ⌘Z)")
                             }
                         }

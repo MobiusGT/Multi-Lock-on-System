@@ -133,6 +133,7 @@ public enum KaraokeSearchCatalog {
         case movement(KaraokeGuideMovement), scene(KaraokeLineSceneKind)
         case sung(KaraokeSungFXKind)
         case packMovement(KaraokePackMovement), packTrail(KaraokePackTrail), packRecipe(KaraokePackRecipeItem)
+        case packGuide(KaraokePackGuideItem)
     }
 
     public static let presets = KaraokePresetCategory.allCases.flatMap { category in
@@ -766,6 +767,7 @@ extension KaraokeSearchCatalog {
         case .movement(let spec): .packMovement(spec)
         case .trail(let spec): .packTrail(spec)
         case .recipe(let spec): .packRecipe(spec)
+        case .guide(let spec): .packGuide(spec)
         }
     }
 }

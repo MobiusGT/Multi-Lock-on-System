@@ -60,7 +60,7 @@ struct Milestone22nKitTests {
         let start = clock.now
         let manifests = try await store.discover()
         let scan = start.duration(to: clock.now)
-        #expect(Set(manifests.filter(\.isBundled).map(\.id)) == [Self.id, "mls.mega.movements", "mls.starter"])
+        #expect(Set(manifests.filter(\.isBundled).map(\.id)) == [Self.id, "mls.mega.movements", "mls.mega.guides", "mls.starter"])
         #expect(await store.loadedPackCount == 0)
         let decodeStart = clock.now
         let pack = try await store.document(for: Self.id)
