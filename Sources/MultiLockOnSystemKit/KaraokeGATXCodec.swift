@@ -202,6 +202,17 @@ public enum KaraokeGATXCodec {
             func guide(_ object: [String: Any]) -> [String: Any]? {
                 (object["animation"] as? [String: Any])?["guideMotion"] as? [String: Any]
             }
+            func handoff(_ object: [String: Any]) -> [String: Any]? {
+                let animation = object["animation"] as? [String: Any]
+                let choreography = animation?["choreography"] as? [String: Any]
+                return (choreography?["transition"] as? [String: Any])?["packHandoff"] as? [String: Any]
+            }
+            if let spec = handoff(source) {
+                let safe = handoff(result)
+                for (key, value) in spec where !holds(safe?[key], value) {
+                    packFields.insert("packHandoff.\(cleaned(key, 48))")
+                }
+            }
             for slot in ["packMovement", "packTrail"] {
                 guard let spec = guide(source)?[slot] as? [String: Any] else { continue }
                 let safe = guide(result)?[slot] as? [String: Any]
@@ -211,7 +222,7 @@ public enum KaraokeGATXCodec {
             }
             return !holds(result, source)
         }.map(\.1.name)
-        if !packFields.isEmpty { changes.append("Adjusted guide settings for \(packFields.sorted().prefix(12).joined(separator: ", ")).") }
+        if !packFields.isEmpty { changes.append("Adjusted pack settings for \(packFields.sorted().prefix(12).joined(separator: ", ")).") }
         if adjustedRecipes { changes.append("Custom recipes were adjusted. Each preset keeps up to four recipes with three emitters each and supported settings.") }
         if !adjusted.isEmpty {
             changes.append("Adjusted to the limits of this version: \(adjusted.prefix(5).joined(separator: ", "))\(adjusted.count > 5 ? " and \(adjusted.count - 5) more" : "").")
@@ -309,6 +320,9 @@ public enum KaraokeGATXCodec {
         if var layer = copy.backdrop {
             (layer.primaryHex, layer.accentHex) = (color(layer.primaryHex), color(layer.accentHex))
             copy.backdrop = layer
+        }
+        if let handoff = copy.choreography?.transition?.packHandoff {
+            copy.choreography?.transition?.packHandoff = handoff.clamped()
         }
         if var guide = copy.guideMotion {
             guide.packMovement = guide.packMovement?.clamped()

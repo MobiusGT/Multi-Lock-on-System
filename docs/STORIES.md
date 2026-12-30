@@ -2556,6 +2556,17 @@ I can pick a bouncing guide from a pack, adjust its colors by part and see the r
 
 Status: done
 
+### S-208 Two-Line Handoff Mega-Pack (`22p`)
+
+I can choose how one sung line hands over to the next and keep the same animation when I share a preset or disable its pack.
+
+- **Pack Handoffs…** offers 1,367 choices from H23–H1390 across 11 genres. H1374 was merged. The five bundled packs load their manifests first. Search understands private aliases and keeps them out of labels and ASS.
+- Choosing a pack handoff replaces the built-in handoff and vice versa. **Current Settings** shows the picture, name, help, **Clear** and **Longest Gap**. Each edit takes one undo step and respects text locks.
+- Both lines must request a handoff on one row within the gap. The embedded settings travel with the line and its shared presets. Loose accents stay below text and glow, and a Line Scene shares one stage across the overlap.
+- Kit checks all 16 motion families and 16 accents, sharing, QC, the H356/H742 pair and byte parity for 619 curated presets. App checks cover the 880×560 controls and strict private-font libass rendering in rows and columns.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

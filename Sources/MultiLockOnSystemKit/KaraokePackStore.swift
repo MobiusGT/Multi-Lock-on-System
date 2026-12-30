@@ -5,6 +5,7 @@ public enum KaraokePackSearchValue: Hashable, Sendable {
     case trail(KaraokePackTrail)
     case recipe(KaraokePackRecipeItem)
     case guide(KaraokePackGuideItem)
+    case handoff(KaraokePackHandoff)
 }
 
 public typealias KaraokePackSearchItem = KaraokeSearchEntry<KaraokePackSearchValue>
@@ -153,6 +154,7 @@ public actor KaraokePackStore {
         if slot == nil || slot == .trail { items += document.trails.map { item($0, .trail, .trail($0)) } }
         if slot == nil || slot == .recipe { items += document.recipes.map { item($0, .recipe, .recipe($0)) } }
         if slot == nil || slot == .guide { items += document.guides.map { item($0, .guide, .guide($0)) } }
+        if slot == nil || slot == .handoff { items += document.handoffs.map { item($0, .handoff, .handoff($0)) } }
         return items
     }
 

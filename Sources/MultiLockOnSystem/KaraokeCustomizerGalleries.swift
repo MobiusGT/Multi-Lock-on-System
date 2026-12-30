@@ -906,10 +906,16 @@ struct KaraokeCustomizerGallery: View {
         }
 
         sectionHeader("Two-Line Handoffs")
+        HStack(spacing: Space.sm) {
+            KaraokePackButton(slot: .handoff, steps: steps)
+            if let pack = choice.animation.lineTransition?.packHandoff {
+                Text(pack.title).lineLimit(1).help(pack.help)
+            }
+        }
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Space.sm) {
             KaraokeGalleryTile(
                 title: "None",
-                isOn: current == .none,
+                isOn: choice.animation.lineTransition?.hasHandoff != true,
                 help: "Lines enter and leave independently",
                 look: steps.look("None", .handoff) { _ in }
             ) { selectHandoff(.none) }
@@ -941,6 +947,7 @@ struct KaraokeCustomizerGallery: View {
     private func selectHandoff(_ mode: KaraokeLineHandoffMode) {
         steps.change { c in
             var config = c.animation.lineTransition ?? KaraokeLineTransitionConfig()
+            config.packHandoff = nil
             config.handoffMode = mode
             c.animation.lineTransition = config
         }

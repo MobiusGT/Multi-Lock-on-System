@@ -257,6 +257,7 @@ extension KaraokeAnimation {
             KaraokeSilhouetteDeck(fx) != nil || fx.kind == .seraphPlume || fx.kind == .powerAura || fx.option == .asymmetricSurge || fx.kind.dealsDrawings
         }
         return !foodAnimalFX.isEmpty || !thematicFX.isEmpty || !syllableSungFX.isEmpty || variedSignature || lineTransition?.dealsDrawings == true || choreography?.transition?.handoffMode == .slashIntoPieces || choreography?.transition?.handoffMode.dealsDrawings == true
+            || choreography?.transition?.packHandoff != nil
     }
 
     /// The usual look of an animation that was just put together: with shapes that take turns, if it has any.

@@ -130,7 +130,7 @@ extension ImportedKaraokeBlockEngine {
                     : -(line.lane.lane * 1_000_000 + Int(line.look.margins.vertical) * 10 + line.look.alignment),
                 // 19n: Romaji and Japanese have styles of their own.
                 track: tracks[line.line.event.style] ?? 0, length: line.length,
-                text: line.isTimed && choreography(for: line.line)?.transition?.handoffMode == .sharedLetters ? line.karaoke.syllables.map(\.text).joined() : "",
+                text: line.isTimed && choreography(for: line.line)?.transition?.sharesLetters == true ? line.karaoke.syllables.map(\.text).joined() : "",
                 choreography: line.isTimed ? choreography(for: line.line) : nil
             )
         }

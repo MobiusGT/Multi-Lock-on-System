@@ -256,7 +256,12 @@ extension KaraokeLineAnimator {
     }
 
     /// 20n: whether a handoff of the line draws behind the letters, its own or those of the other line.
-    var handsOverBehind: Bool { stages.contains { if case .handoff(let handoff) = $0.kind { handoff.config.handoffMode.drawsBehind } else { false } } }
+    var handsOverBehind: Bool {
+        stages.contains { stage in
+            guard case .handoff(let handoff) = stage.kind else { return false }
+            return handoff.config.handoffMode.drawsBehind || handoff.config.packHandoff?.drawsBehind == true
+        }
+    }
 
     /// 20n: whether a syllable is sung while its drawings come or go, as in a line without time around it. Its sweep cannot start anew then, so
     /// the letters get a layer of their own instead.

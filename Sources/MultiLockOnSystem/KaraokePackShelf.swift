@@ -84,6 +84,13 @@ final class KaraokePackShelf {
         }
     }
 
+    /// Counts come from the header even when no pack content has been requested.
+    func enabledCount(for slot: KaraokePackSlot) -> Int {
+        manifests.reduce(0) { count, pack in
+            disabledPackIDs.contains(pack.id) ? count : count + pack.slotCounts[slot, default: 0]
+        }
+    }
+
     func items(for slot: KaraokePackSlot) async -> [KaraokePackSearchItem] {
         do { return try await store.searchItems(for: slot) }
         catch {

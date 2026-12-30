@@ -348,7 +348,7 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
     /// 19n: every line that hands over to the next one of its track. Both of them need a handoff of their own, so no line moves that
     /// nobody chose one for. Lines on two rows never meet.
     private static func handoffs(_ spans: [Span], _ order: [Int]) -> [Int: (before: KaraokeLineHandoff?, after: KaraokeLineHandoff?)] {
-        func hands(_ span: Span) -> Bool { span.isSung && !span.hasLanes && span.transition.map { $0.handoffMode != .none } == true }
+        func hands(_ span: Span) -> Bool { span.isSung && !span.hasLanes && span.transition?.hasHandoff == true }
         var result: [Int: (before: KaraokeLineHandoff?, after: KaraokeLineHandoff?)] = [:]
         for (number, place) in order.enumerated() where hands(spans[place]) {
             let own = spans[place], later = order[(number + 1)...].filter { spans[$0].isSung && spans[$0].zone == own.zone && !isPaired(own, spans[$0]) && spans[$0].endMs > own.endMs }
@@ -356,7 +356,7 @@ public struct KaraokeLinePlace: Equatable, Hashable, Sendable {
                   hands(spans[next]), result[next]?.before == nil else { continue }
             let gap = spans[next].startMs - own.endMs
             guard (0...config.handoffWindowMs).contains(gap) else { continue }
-            let sharesLetters = config.handoffMode == .sharedLetters
+            let sharesLetters = config.sharesLetters
             result[place, default: (nil, nil)].after = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: spans[next].length, partnerText: sharesLetters ? spans[next].text : "")
             result[next, default: (nil, nil)].before = KaraokeLineHandoff(config: config, gapMs: gap, partnerLength: own.length, partnerText: sharesLetters ? own.text : "")
         }
@@ -450,10 +450,10 @@ extension KaraokeLineChoreography {
     /// Whether the places of single letters count.
     var needsLetters: Bool { [entrance, shownExit].contains { $0?.shownUnit == .perCharacter } || hasOwnUnits { $0 == .perCharacter } }
     /// 19n: whether it has something to do with a line that is close.
-    var handsOver: Bool { transition.map { $0.handoffMode != .none } == true }
+    var handsOver: Bool { transition?.hasHandoff == true }
     private func hasOwnUnits(_ fits: (CascadeUnit) -> Bool) -> Bool {
         [transition?.entryTransition, transition?.exitTransition].contains { $0?.ownUnit.map(fits) == true }
-            || (transition?.handoffMode.ownUnit.map(fits) == true)
+            || (transition?.handoffUnit.map(fits) == true)
     }
 }
 

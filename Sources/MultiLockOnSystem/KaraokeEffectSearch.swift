@@ -182,6 +182,7 @@ extension KaraokeEffectBrowser {
     nonisolated static func packEntry(_ item: KaraokePackSearchItem) -> Entry {
         let effect = KaraokeSearchCatalog.effect(for: item)
         switch item.value {
+        case .handoff: return packDestination(item, effect, .transition, "Pack Handoff")
         case .guide: return packDestination(item, effect, .guide, "Pack Guide")
         case .movement: return packDestination(item, effect, .guide, "Pack Movement")
         case .trail: return packDestination(item, effect, .tracks, "Pack Trail")
@@ -191,7 +192,7 @@ extension KaraokeEffectBrowser {
 
     nonisolated private static func packDestination(_ item: some KaraokeSearchableItem, _ effect: KaraokeSearchCatalog.Effect,
                                                     _ role: Role, _ label: String, addsRecipe: Bool = false) -> Entry {
-        let row: Row = addsRecipe ? .customStudio : .part(.fill)
+        let row: Row = addsRecipe ? .customStudio : .part(role == .transition ? .transition : .fill)
         let target = Destination(role: role, row: row, group: nil, hasExit: false, apply: { choice, _ in
             choice.selectEffect(effect, exit: false)
         }, clear: { choice, _ in choice.clearEffect(effect, exit: false) }, addsRecipe: addsRecipe)
@@ -213,6 +214,7 @@ extension KaraokeEffectBrowser {
             (role, part, group) = (.elements, .signature, .signature(.creative))
         case .foodAnimal(let kind): (role, part, group) = (.sung, .foodAnimal, .foodAnimal(kind.category))
         case .thematic(let kind): (role, part, group) = (.sung, .thematic, kind.category.map(Group.thematic))
+        case .packHandoff: return packDestination(item, item.value, .transition, "Pack Handoff")
         case .packGuide: return packDestination(item, item.value, .guide, "Pack Guide")
         case .packMovement: return packDestination(item, item.value, .guide, "Pack Movement")
         case .packTrail: return packDestination(item, item.value, .tracks, "Pack Trail")
@@ -282,10 +284,11 @@ extension KaraokeAnimationChoice {
         case .packGuide: animation.setGuideEnabled(false)
         case .packRecipe: break
         case .impact: animation.setBounceImpact(.none)
-        case .handoff, .transition, .beam, .emitter:
+        case .handoff, .packHandoff, .transition, .beam, .emitter:
             guard var line = animation.lineTransition else { return }
             switch effect {
             case .handoff: line.handoffMode = .none
+            case .packHandoff: line.packHandoff = nil
             case .beam: line.beamPalette = nil
             case .emitter: line.emitter = nil
             default: if exit { line.exitTransition = nil } else { line.entryTransition = nil }
@@ -326,6 +329,10 @@ extension KaraokeAnimationChoice {
         case .impact(let impact):
             animation.setGuideEnabled(true)
             if animation.guideMotion?.impact.kind != impact { animation.setBounceImpact(impact) }
+        case .packHandoff(let pack):
+            var line = animation.lineTransition ?? .init()
+            line.packHandoff = pack
+            animation.lineTransition = line
         case .handoff(let mode):
             var line = animation.lineTransition ?? .init()
             line.handoffMode = mode

@@ -150,16 +150,18 @@ extension KaraokeLineAnimator {
                 if case .transition(let kind) = stage.kind, kind.pacedUnit != nil {
                     let room = min(durationCs / 2 * 10, max(100, spare(pieces, isArrival: stage.isArrival)))
                     spec.staggerMs = min(spec.staggerMs, 6 * room / 10 / max(1, parts.units.count - 1))
-                } else if case .handoff(let handoff) = stage.kind, stage.isArrival, handoff.config.handoffMode.ownUnit != nil {
+                } else if case .handoff(let handoff) = stage.kind, stage.isArrival, handoff.config.handoffUnit != nil {
                     let room = spare(pieces, isArrival: true)
                     if room >= 40 { spec.durationMs = min(spec.durationMs, room) }
                 }
                 var passage = passage(spec, isArrival: stage.isArrival, parts, pieces, isPatient: stage.isHandoff)
                 passage?.stage = stage
-                if case .handoff(let handoff) = stage.kind, handoff.config.handoffMode == .sharedLetters {
+                if case .handoff(let handoff) = stage.kind, handoff.config.sharesLetters {
                     let frame = frameBox, own = isVertical ? frame.height : frame.width
+                    // Pack columns compare the same full-width forms that the layout gave the units.
+                    let partner = isVertical && handoff.config.packHandoff != nil ? KaraokeEngine.verticalForms(handoff.partnerText) : handoff.partnerText
                     passage?.letterDeltas = KaraokeSharedLettersMatcher.alongDeltas(
-                        ownUnits: parts.units, partnerText: handoff.partnerText, ownLength: own, partnerLength: handoff.partnerLength > 1 ? handoff.partnerLength : own,
+                        ownUnits: parts.units, partnerText: partner, ownLength: own, partnerLength: handoff.partnerLength > 1 ? handoff.partnerLength : own,
                         frame: frame, isVertical: isVertical, isArrival: stage.isArrival
                     )
                 }

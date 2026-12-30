@@ -95,7 +95,7 @@ struct Milestone22oKitTests {
         let clock = ContinuousClock(), start = clock.now
         let manifests = try await store.discover()
         let scan = start.duration(to: clock.now)
-        #expect(Set(manifests.filter(\.isBundled).map(\.id)) == [Self.id, "mls.mega.movements", "mls.mega.trails", "mls.starter"])
+        #expect(Set(manifests.filter(\.isBundled).map(\.id)) == [Self.id, "mls.mega.movements", "mls.mega.trails", "mls.starter", "mls.bundled.handoff-mega-pack"])
         #expect(await store.loadedPackCount == 0)
         let decodeStart = clock.now
         let document = try await store.document(for: Self.id)

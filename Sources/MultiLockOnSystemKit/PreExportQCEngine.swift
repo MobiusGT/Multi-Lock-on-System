@@ -481,7 +481,7 @@ public enum PreExportQCEngine: Sendable {
                 let prevTransition = prev.karaoke?.animation.choreography?.transition ?? prev.karaoke?.animation.lineTransition
                 let currTransition = curr.karaoke?.animation.choreography?.transition ?? curr.karaoke?.animation.lineTransition
                 if let pTrans = prevTransition, let cTrans = currTransition,
-                   pTrans.handoffMode != .none, cTrans.handoffMode != .none
+                   pTrans.hasHandoff, cTrans.hasHandoff
                 {
                     let handoff = KaraokeLineHandoff(config: pTrans, gapMs: 0)
                     if overlapMs <= handoff.lengthMs { continue }
@@ -528,7 +528,7 @@ public enum PreExportQCEngine: Sendable {
 
                 let overlapMs = prev.endMs - curr.startMs
                 if let pTrans = prevChoreo?.transition, let cTrans = currChoreo?.transition,
-                   pTrans.handoffMode != .none, cTrans.handoffMode != .none
+                   pTrans.hasHandoff, cTrans.hasHandoff
                 {
                     let handoff = KaraokeLineHandoff(config: pTrans, gapMs: 0)
                     if overlapMs <= handoff.lengthMs { continue }

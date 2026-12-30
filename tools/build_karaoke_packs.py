@@ -1235,14 +1235,182 @@ def guides(items):
     return "mls.mega.guides", "Bounce Guide Mega-Pack", "1,441 original CC0 multi-layer vector bounce guides (G187–G1631).", specs
 
 
-COMPILERS = {"movement": movements, "trail": trails, "guide": guides}
+# Titles and editorial descriptions guide the choreography. Generate help from
+# what is actually drawn, keeping story references in the private index only.
+HANDOFFS = {
+    # Default accent, travel, lift, turn, public description, action roots
+    "beamTransfer": ("beamSweep", 195, 12, 4, "Stretch into a streak of light",
+                     "beam laser thunder lightning energy ray electricity signal shoot fired gun blast cannon"),
+    "zipperSeam": ("cogMesh", 86, 12, 8, "Interlock alternating pieces along a seam",
+                   "zip seam gear teeth sew stitch zipper machine engine metal robot weave braid"),
+    "liquidMeltPool": ("dropletSplash", 64, 38, 4, "Melt into a pool as the next line rises",
+                       "melt pool liquid drip splash swim rain sea ocean river tear water drink cup puddle wave soup"),
+    "origamiFold": ("prismShard", 68, 32, 18, "Fold the pieces over like paper",
+                    "fold paper page book letter origami card envelope note diary fan wing"),
+    "mirrorConverge": ("hexSeal", 58, 8, 6, "Draw the pieces together at the center",
+                       "mirror twin identical reflection match same double merge shared copy halves split fuse together"),
+    "orbitExchange": ("portalRing", 116, 38, 52, "Circle past the incoming line",
+                      "spin orbit planet turn round circle spiral wheel rotate dance waltz star moon world loop"),
+    "hingeSwing": ("vectorDial", 95, 20, 34, "Swing around the leading edge",
+                   "hinge door gate swing pendulum clock time bell knock opening flip"),
+    "seesawLaunch": ("wingSpread", 126, 74, 28, "Dip and spring up into the air",
+                     "launch jump leap lift sky rocket throw bounce spring rise fly toss flip climb wing high"),
+    "magneticRepel": ("shockRing", 128, 18, 12, "Draw close and snap apart",
+                      "push repel magnet opposite reject refuse bounce separate leave break force away"),
+    "eclipseVeil": ("crescentHalo", 84, 16, 18, "Narrow to a sliver behind the next line",
+                    "eclipse sun mask cover hide hidden shadow dark black night veil blind sleep curtain"),
+    "tugPull": ("ribbonTether", 124, 20, 9, "Pull back once before stretching away",
+                "tug pull drag rope tie string thread scarf link chain hook ribbon rescue hold hand reach grab"),
+    "phantomPhase": ("smokePuff", 96, 36, 10, "Fade, shimmer back and drift away",
+                     "phantom phase ghost illusion spirit soul fade memory lost dream mist disappear vanish demon dead death curse"),
+    "instantSwap": ("sparkBurst", 58, 0, 3, "Switch places in a quick flash",
+                    "swap instant blink flash change trade teleport flicker transform replace switch speed quick"),
+    "crossClash": ("slashArc", 162, 54, 25, "Cross on a sharp diagonal",
+                   "cross slash clash sword blade knife fight duel rival cut battle attack strike slice block shield"),
+    "collisionKnock": ("shockRing", 170, 28, 38, "Recoil and knock the old line away",
+                       "smash collision crash slam punch kick hit fist beat bite bump impact fall explode bang"),
+    "relayPass": ("sparkBurst", 110, 42, 12, "Pass the line along a gentle arc",
+                  "relay pass carry share give handoff offer gift send catch run next deliver exchange friend"),
+}
+HANDOFF_RULES = {key: pattern(value[-1]) for key, value in HANDOFFS.items()}
+HANDOFF_GENRES = {
+    "Action & Battle": ("crossClash", "collisionKnock", "magneticRepel"),
+    "Mecha & Sci-Fi": ("beamTransfer", "zipperSeam", "orbitExchange"),
+    "Nature & Weather": ("liquidMeltPool", "orbitExchange", "seesawLaunch"),
+    "Festival & Old Japan": ("origamiFold", "hingeSwing", "tugPull"),
+    "Comedy & Slice of Life": ("instantSwap", "relayPass", "seesawLaunch"),
+    "Horror & Supernatural": ("phantomPhase", "eclipseVeil", "mirrorConverge"),
+    "Magical & Fantasy": ("eclipseVeil", "orbitExchange", "mirrorConverge"),
+    "Animals & Cute": ("seesawLaunch", "tugPull", "relayPass"),
+    "Music & Stage": ("orbitExchange", "hingeSwing", "relayPass"),
+    "Gaming & Retro": ("instantSwap", "zipperSeam", "beamTransfer"),
+    "Food & Cozy": ("liquidMeltPool", "relayPass", "hingeSwing"),
+}
+HANDOFF_ACCENTS = {
+    "none": "silent quiet plain still empty nothing alone",
+    "petalScatter": "petal flower bloom blossom rose love kiss pink cherry garden spring bride heart",
+    "dropletSplash": "rain water drink sea lake splash tear wave pool",
+    "prismShard": "ice glass mirror shard split broken jewel crystal diamond",
+    "smokePuff": "smoke cloud dust steam fire burn cook food mist fog",
+    "wingSpread": "wing bird fly feather sky angel dragon",
+    "ribbonTether": "tie ribbon string thread rope chain link scarf bind",
+    "vectorDial": "clock dial watch hour minute count score timer",
+    "hexSeal": "seal spell magic circle sign ritual witch summon",
+    "crescentHalo": "moon night halo lunar eclipse",
+    "portalRing": "portal world space gate window door",
+    "cogMesh": "gear metal machine motor robot tool engine",
+    "beamSweep": "beam laser ray light lightning sword",
+    "slashArc": "cut slash blade knife sword",
+    "shockRing": "punch hit impact slam crash loud shout sound echo",
+    "sparkBurst": "spark star flash burst shine gold sun",
+}
+HANDOFF_INK = {key: pattern(value) for key, value in HANDOFF_ACCENTS.items()}
+HANDOFF_DETAILS = {
+    "sparkBurst": "Sparks burst behind the letters.",
+    "shockRing": "A bright ring expands at contact.",
+    "slashArc": "Curved blades sweep across the letters.",
+    "ribbonTether": "Ribbons stretch between the lines.",
+    "portalRing": "The ends of the line glow with oval rings.",
+    "cogMesh": "Gears turn in opposite directions.",
+    "dropletSplash": "Droplets scatter behind the letters.",
+    "petalScatter": "Petals turn behind the letters.",
+    "wingSpread": "Wings open at both ends.",
+    "beamSweep": "Light streaks across the line.",
+    "hexSeal": "A six-pointed seal turns behind the line.",
+    "prismShard": "Bright shards catch the light.",
+    "smokePuff": "Soft puffs expand behind the letters.",
+    "crescentHalo": "Crescents turn behind the letters.",
+    "vectorDial": "A dial turns at the center.",
+}
+HANDOFF_PAIRS = {
+    356: ("mirrorConverge", "hexSeal", "65C7FF B29CFF A1F8F1", "Instinct, memory and logic converge in a blue seal."),
+    742: ("crossClash", "prismShard", "FF756E EF5DAB FFD992", "Seven bright shards scatter as the two lines cross."),
+}
+
+
+def handoff(item):
+    group = item["theme_bucket"]
+    text = (item["title"] + " " + item["internal_description"]).lower()
+    seed = hashlib.sha256(item["code"].encode("ascii")).digest()
+    defaults = HANDOFF_GENRES[group]
+    motion = choose(HANDOFF_RULES, text, defaults[seed[0] % len(defaults)])
+    accent = choose(HANDOFF_INK, text, HANDOFFS[motion][0])
+    palette = choose(INKS, text, GENRES[group][2])
+    if item["num"] in HANDOFF_PAIRS:
+        motion, accent, palette, help_text = HANDOFF_PAIRS[item["num"]]
+    else:
+        help_text = HANDOFFS[motion][4] + "."
+        if accent != "none":
+            help_text += " " + HANDOFF_DETAILS[accent]
+        if item["num"] == 731:
+            help_text = "Two friends wait ahead. " + help_text
+    _, travel, lift, turn, _, _ = HANDOFFS[motion]
+    shared = bool(re.search(r"\b(same|shared|match|letters|name|twin|copy|identical|echo)\b", text))
+    scope = "wholeLine"
+    if shared or motion in ("mirrorConverge", "zipperSeam"):
+        scope = "perCharacter"
+    elif motion in ("origamiFold", "liquidMeltPool") or seed[1] % 4 == 0:
+        scope = "perSyllable"
+    if shared:
+        help_text += " Matching letters glide into place."
+    tags = ["handoff", words(motion), words(scope)]
+    if accent != "none":
+        tags.append(words(accent))
+    if shared:
+        tags.append("shared letters")
+    result = metadata(item, tags, help_text)
+    result["id"] = "pack.handoff." + result["id"]
+    directions = ("right", "left", "topRight", "topLeft", "bottomLeft", "bottomRight", "top", "bottom")
+    direction = choose({"top": pattern("up rise sky lift"), "bottom": pattern("fall sink down"),
+                        "left": pattern("left back reverse"), "right": pattern("right ahead")}, text, directions[seed[2] % 8])
+    soft = motion in ("phantomPhase", "liquidMeltPool", "eclipseVeil")
+    loose = accent in ("sparkBurst", "dropletSplash", "petalScatter", "prismShard", "smokePuff")
+    count = 3 + seed[3] % 6 if loose else 2 + seed[3] % 2
+    if accent == "none":
+        count = 0
+    behind = loose or accent in ("portalRing", "cogMesh", "wingSpread", "hexSeal", "crescentHalo", "vectorDial", "ribbonTether")
+    primary, secondary, highlight = ["#" + color for color in palette.split()]
+    result.update(archetype=motion, accent=accent, unitScope=scope, usesSharedLetters=shared, direction=direction,
+                  motionDistancePx=travel + seed[4] % 61 - 30, arcLiftPx=lift + seed[5] % 29 - 14,
+                  spinDegrees=(turn + seed[6] % 11) * (-1 if seed[7] % 2 else 1),
+                  scalePulse=round((.8 if soft else 1.04) + seed[8] % 23 / 100, 2),
+                  blurPx=round((2.3 if soft else .4) + seed[9] / 160, 2),
+                  flashIntensity=round((.12 if soft else .55) + seed[10] / 600, 2),
+                  accentCount=7 if item["num"] == 742 else count, drawsBehind=behind,
+                  primaryColorHex=primary, secondaryColorHex=secondary, accentColorHex=highlight, seedOffset=item["num"])
+    return result
+
+
+def handoffs(items):
+    rows = sorted((i for i in items if i["slot"] == "H"), key=lambda i: i["num"])
+    if [(i["num"], i["code"]) for i in rows] != [(n, f"H{n}") for n in range(23, 1391) if n != 1374]:
+        raise ValueError("Missing, duplicated or unexpected handoff codes")
+    specs = [handoff(row) for row in rows]
+    if {s["archetype"] for s in specs} != HANDOFFS.keys() or {s["accent"] for s in specs} != HANDOFF_ACCENTS.keys():
+        raise ValueError("Incomplete handoff coverage")
+    # Use the same policy as the app tests, including punctuation-sensitive phrases.
+    source = (ROOT / "Tests/MultiLockOnSystemKitTests/KaraokeBouncingGuideTests.swift").read_text(encoding="utf-8")
+    owned = re.findall(r'"([^"]+)"', source.split("enum OwnedWords {")[1].split("]")[0])
+    if not owned:
+        raise ValueError("Missing OwnedWords policy")
+    for spec in specs:
+        for field in [spec["title"], spec["help"], spec["groupTitle"], *spec["keywords"]]:
+            exact = field.lower()
+            tokens = (" " + re.sub(r"[\W_]", " ", exact) + " ").replace(" please stand by ", " ")
+            if any(f" {term} " in tokens or (not term.isalpha() and term in exact) for term in owned):
+                raise ValueError(f"Private reference in {spec['id']}: {field}")
+    return ("mls.bundled.handoff-mega-pack", "Two-Line Handoff Mega-Pack",
+            "1,367 two-line handoffs with original CC0 vector accents. Choose one for both lines on the same row.", specs)
+
+
+COMPILERS = {"movement": movements, "trail": trails, "guide": guides, "handoff": handoffs}
 
 
 def compile_pack(slot, items):
     pack_id, name, notes, items = COMPILERS[slot](items)
     counts = dict(movement=0, trail=0, recipe=0)
     counts[slot] = len(items)
-    manifest = dict(id=pack_id, name=name, version="1.0", author="Multi Lock-on System",
+    manifest = dict(id=pack_id, name=name, version="1.0.0" if slot == "handoff" else "1.0", author="Multi Lock-on System",
                     notes=notes, slotCounts=counts)
     pack = dict(format="mls-pack", schemaVersion=1, manifest=manifest, movements=[], recipes=[], trails=[])
     pack[slot + "s"] = items

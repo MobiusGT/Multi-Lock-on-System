@@ -25,7 +25,7 @@ extension KaraokeLineAnimator {
         func stage(isArrival: Bool) -> Stage? {
             if choreography.handsOver, let handoff = isArrival ? place.handoffBefore : place.handoffAfter {
                 var spec = LineTransitionSpec(.fade, durationMs: isArrival ? handoff.lengthMs : handoff.lengthMs - handoff.contactMs, easing: .linear, staggerMs: 0)
-                if let own = handoff.config.handoffMode.ownUnit { spec.unit = own }
+                if let own = handoff.config.handoffUnit { spec.unit = own }
                 return Stage(kind: .handoff(handoff), isArrival: isArrival, spec: spec)
             }
             guard let transition = choreography.transition, let kind = isArrival ? transition.entryTransition : transition.exitTransition else { return nil }
@@ -258,11 +258,16 @@ extension KaraokeLineAnimator {
                 ))
                 motion.cuts.append(window.lowerBound)
             }
-        case .handoff(let handoff) where handoff.config.handoffMode.isExtended:
-            addExtendedHandoff(handoff, stage, passage, place, at: time, isClear: isClear, to: &motion, center: center)
-        case .handoff(let handoff): knock(handoff, isArrival: isArrival, window, go: go, turn: { motion.add(\.angle, track($0)) }, show: show) { point in
-            motion.pivots.append(Pivot(window: window, point: point))
-        }
+        case .handoff(let handoff):
+            if let pack = handoff.config.packHandoff {
+                addPackHandoff(pack, stage, passage, place, at: time, isClear: isClear, to: &motion)
+            } else if handoff.config.handoffMode.isExtended {
+                addExtendedHandoff(handoff, stage, passage, place, at: time, isClear: isClear, to: &motion, center: center)
+            } else {
+                knock(handoff, isArrival: isArrival, window, go: go, turn: { motion.add(\.angle, track($0)) }, show: show) { point in
+                    motion.pivots.append(Pivot(window: window, point: point))
+                }
+            }
         }
     }
 
@@ -394,7 +399,7 @@ extension KaraokeLineAnimator {
                     if let light = shape(blade, "\\pos(\(point(middle)))", "\\1c\(alpha == "00" ? "&HFFFFFF&" : colors.flashOutline)\\1a&H\(alpha)&\(Self.blurTag(blur * px))\(isFlipped ? "\\fry180" : "")\\frz\(isFlipped ? -angle : angle)\\fscx0\\fscy\(Self.pixels(100 * wide * px))\\t(0,\(cut),0.6,\\fscx\(Self.pixels(long)))\\t(\(cut),\(blade.count),\\1a&HFF&\\fscy0)",
                                          draw?.drawing ?? "m 0 3 l 100 0 l 200 3 l 100 6", layer: top) { above.append(light) }
                 }
-            case .handoff(let handoff) where handoff.config.handoffMode.isExtended:
+            case .handoff(let handoff) where handoff.config.handoffMode.isExtended || handoff.config.packHandoff != nil:
                 let room = min(limit, particleLimit) / max(1, passages.count)
                 guard room > 0 else { continue }
                 for event in handoffShapes(handoff, passage: passage, isArrival: isArrival, window: window, frame: frame, layout: layout, look: look, limit: room) {

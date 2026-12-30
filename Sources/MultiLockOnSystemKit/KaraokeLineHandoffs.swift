@@ -141,9 +141,13 @@ enum KaraokeSharedLettersMatcher {
 // MARK: - Motion choreography for H1–H22
 
 extension KaraokeLineAnimator {
-    /// True when the line participates in one of the 22 extended handoffs (`H1`–`H22`).
+    /// Overlapping text needs an explicit position on either side of a built-in or pack handoff.
     var isExtendedHandoff: Bool {
-        animation.choreography?.transition?.handoffMode.isExtended == true && (place.handoffBefore != nil || place.handoffAfter != nil)
+        func needsPosition(_ handoff: KaraokeLineHandoff?) -> Bool {
+            guard let handoff else { return false }
+            return handoff.config.handoffMode.isExtended || handoff.config.packHandoff != nil
+        }
+        return needsPosition(place.handoffBefore) || needsPosition(place.handoffAfter)
     }
 
     /// Adds the motion, clip, rotation, tint and opacity tracks of `H1`–`H22` in orientation-agnostic `(along, across)` coordinates.

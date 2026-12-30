@@ -81,6 +81,7 @@ private extension KaraokePackSlot {
         case .trail: "Trails"
         case .recipe: "Recipes"
         case .guide: "Guides"
+        case .handoff: "Handoffs"
         }
     }
 }
@@ -98,7 +99,7 @@ private struct KaraokePackDetails: View {
             Text(["Version " + pack.version, pack.author].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
             WrappingRow(spacing: Space.xs) {
-                ForEach(KaraokePackSlot.allCases, id: \.self) { slot in
+                ForEach(KaraokePackSlot.allCases.filter { pack.slotCounts[$0, default: 0] > 0 }, id: \.self) { slot in
                     Text("\(slot.summaryTitle) \(pack.slotCounts[slot, default: 0])")
                         .font(.caption).monospacedDigit().fixedSize()
                         .padding(.horizontal, Space.sm).padding(.vertical, Space.xs)
@@ -177,6 +178,7 @@ struct KaraokePackButton: View {
         case .trail: "Pack Trails…"
         case .recipe: "Add from Pack…"
         case .guide: "Pack Guides…"
+        case .handoff: "Pack Handoffs…"
         }
         Button(title) { showing = true }
             .controlSize(.small)
@@ -195,8 +197,9 @@ struct KaraokePackBrowserPopover: View {
     let slot: KaraokePackSlot
     let choose: (KaraokePackSearchItem) -> Void
     @State private var query = ""
-    @State private var theme: KaraokeSearchTheme?
-    @State private var groups: [KaraokeSearchTheme: [KaraokePackSearchItem]]?
+    @State private var theme: String?
+    @State private var groups: [String: [KaraokePackSearchItem]]?
+    @State private var genres: [String] = []
     private struct Request: Equatable {
         let query: String
         let revision: Int
@@ -205,20 +208,20 @@ struct KaraokePackBrowserPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             KaraokeSearchBar(title: "Search Packs", text: $query, count: nil)
-            Picker("Theme", selection: $theme) {
-                Text("All Themes").tag(nil as KaraokeSearchTheme?)
-                ForEach(KaraokeSearchTheme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Picker(slot == .handoff ? "Genre" : "Theme", selection: $theme) {
+                Text(slot == .handoff ? "All Genres" : "All Themes").tag(nil as String?)
+                ForEach(filters, id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.menu).help("Show effects from one theme")
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.sm) {
                     if let groups {
-                        let themes = KaraokeSearchTheme.allCases.filter { (theme == nil || theme == $0) && groups[$0] != nil }
+                        let themes = filters.filter { (theme == nil || theme == $0) && groups[$0] != nil }
                         if themes.isEmpty {
                             KaraokeSlotNote("No matches. Check your filters or enable packs in Presets → Manage Packs.")
                         }
                         ForEach(themes, id: \.self) { bucket in
-                            Text(bucket.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(bucket).font(.headline).accessibilityAddTraits(.isHeader)
                             ForEach(groups[bucket] ?? []) { item in
                                 Button { choose(item) } label: {
                                     HStack(spacing: Space.sm) {
@@ -229,6 +232,12 @@ struct KaraokePackBrowserPopover: View {
                                             VStack(alignment: .leading, spacing: 0) {
                                                 Text(item.title).lineLimit(1)
                                                 Text(item.groupTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                            Spacer(minLength: 0)
+                                        } else if case .handoff(let pack) = item.value {
+                                            VStack(alignment: .leading, spacing: Space.xs) {
+                                                Text(item.title).lineLimit(1)
+                                                Text(pack.help).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             Spacer(minLength: 0)
                                         } else {
@@ -254,13 +263,24 @@ struct KaraokePackBrowserPopover: View {
         .task(id: Request(query: query, revision: shelf.revision)) {
             groups = nil
             let hits = await shelf.search(query, in: slot)
-            let found = await Self.group(hits)
-            if !Task.isCancelled { groups = found }
+            let found = await Self.group(hits, slot: slot)
+            guard !Task.isCancelled else { return }
+            if slot == .handoff, query.isEmpty {
+                genres = found.keys.sorted()
+                if let theme, found[theme] == nil { self.theme = nil }
+            }
+            groups = found
         }
     }
 
-    @concurrent nonisolated private static func group(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>]) async
-        -> [KaraokeSearchTheme: [KaraokePackSearchItem]] {
-        Dictionary(grouping: hits.map(\.item), by: \.themeBucket)
+    private var filters: [String] {
+        slot == .handoff ? (genres.isEmpty ? groups?.keys.sorted() ?? [] : genres) : KaraokeSearchTheme.allCases.map(\.rawValue)
+    }
+
+    @concurrent nonisolated private static func group(_ hits: [KaraokeSearchResult<KaraokePackSearchItem>], slot: KaraokePackSlot) async
+        -> [String: [KaraokePackSearchItem]] {
+        Dictionary(grouping: hits.map(\.item)) { item in
+            slot == .handoff && !item.groupTitle.isEmpty ? item.groupTitle : item.themeBucket.rawValue
+        }
     }
 }

@@ -534,8 +534,8 @@ public enum KaraokeEngine: Sendable {
                 KaraokeLinePlace.Span(startMs: centiseconds(line.startMs) * 10, endMs: centiseconds(eventEnd(line)) * 10, hasLanes: hasLanes || rows[number] > 0, length: length(number), text: text(number), choreography: choreography)
             })
         }
-        let touches = choreography?.transition.map { $0.handoffMode != .none } == true
-        let sharesLetters = choreography?.transition?.handoffMode == .sharedLetters
+        let touches = choreography?.transition?.hasHandoff == true
+        let sharesLetters = choreography?.transition?.sharesLetters == true
         let romajiPlaces = places({ touches && config.showRomaji ? min(available, advance(romajiBlocks(document.lines[$0], durations: prepared[$0].durations)) * Double(m.romajiSize) * m.latinRatio) : 0 }, text: { sharesLetters ? document.lines[$0].romaji : "" })
         let japanesePlaces = places({ !touches ? 0 : min(frame == nil ? Double(m.width - 2 * m.marginX) : m.columnLength, advance(prepared[$0].blocks) * m.unit(m.japaneseSize)) }, text: { sharesLetters ? document.lines[$0].japanese : "" })
 

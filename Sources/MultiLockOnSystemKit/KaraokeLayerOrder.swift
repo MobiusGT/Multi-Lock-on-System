@@ -74,13 +74,13 @@ extension KaraokeSungFXKind {
 
 extension KaraokeLineChoreography {
     /// The same when nobody knows the lines beside it.
-    var canDrawParticles: Bool { drawsParticles(at: .alone) || transition?.handoffMode.drawsParticles == true }
+    var canDrawParticles: Bool { drawsParticles(at: .alone) || transition?.handoffMode.drawsParticles == true || transition?.packHandoff?.drawsParticles == true }
 
     /// A line that hands over to another one has no transition of its own on that side.
     func drawsParticles(at place: KaraokeLinePlace) -> Bool {
         guard let transition else { return false }
         return [(place.handoffBefore, transition.entryTransition, true), (place.handoffAfter, transition.exitTransition, false)].contains { handoff, own, isArrival in
-            if handsOver, let handoff { return handoff.config.handoffMode.drawsParticles }
+            if handsOver, let handoff { return handoff.config.handoffMode.drawsParticles || handoff.config.packHandoff?.drawsParticles == true }
             return own.map { transition.drawsParticles($0, isArrival: isArrival) } == true
         }
     }

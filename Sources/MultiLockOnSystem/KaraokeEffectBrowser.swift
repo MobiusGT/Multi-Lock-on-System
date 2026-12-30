@@ -70,6 +70,7 @@ extension KaraokeAnimationEffects {
                 animation.lineTransition.map { transition in
                     let ways = [transition.entryTransition, transition.exitTransition].map { $0?.title ?? "None" }
                     return (ways == ["None", "None"] ? [] : [ways[0] == ways[1] ? ways[0] : ways.joined(separator: " → ")])
+                        + (transition.packHandoff.map { [$0.title] } ?? [])
                         + (transition.handoffMode == .none ? [] : [transition.handoffMode == .knockOff ? "\(transition.handoffMode.title) \(transition.knockOffDirection.title)" : transition.handoffMode.title])
                 } ?? []
             case .paired:
@@ -239,7 +240,7 @@ final class KaraokeEffectBrowser {
         case .entranceAndExit:
             return !a.entrances.isEmpty || !a.exits.isEmpty || !KaraokeAnimationEffects.Slot.choreography.used(in: a).isEmpty
         case .transitions: return a.lineTransition?.entryTransition != nil || a.lineTransition?.exitTransition != nil
-        case .handoffs: return (a.lineTransition?.handoffMode ?? .none) != .none || a.pairedTrackFX != nil
+        case .handoffs: return a.lineTransition?.hasHandoff == true || a.pairedTrackFX != nil
         case .particles: return a.particles != nil
         case .backdrop: return a.backdrop != nil
         case .lineScene: return a.scene != nil
@@ -251,6 +252,7 @@ final class KaraokeEffectBrowser {
     /// Maps a search entry's destination to its matching horizontal tab.
     static func tab(for entry: Entry) -> Tab {
         let id = entry.id
+        if id.hasPrefix("pack."), entry.value.row == .part(.transition) { return .handoffs }
         if id.hasPrefix("pack.") { return entry.value.addsRecipe ? .customStudio : .currentSettings }
         if id.hasPrefix("icon.") || id == "guide.classicBall" { return .guideIcon }
         if id.hasPrefix("movement.") { return .guideMovement }

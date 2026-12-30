@@ -81,6 +81,9 @@ extension KaraokeLineAnimator {
         _ handoff: KaraokeLineHandoff, passage: Passage, isArrival: Bool, window: Range<Int>, frame: CGRect, layout: KaraokeLineLayout, look: Look, limit: Int
     ) -> [KaraokeAnimatedEvent] {
         guard limit > 0, window.count >= 60 else { return [] }
+        if let pack = handoff.config.packHandoff {
+            return packHandoffShapes(pack, arrival: isArrival, window: window, frame: frame, look: look, limit: limit)
+        }
         let mode = handoff.config.handoffMode
         guard mode.isExtended else { return [] }
         let turn = columnTurn

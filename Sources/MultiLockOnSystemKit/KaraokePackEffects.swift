@@ -1,11 +1,11 @@
 import CoreGraphics
 import Foundation
 
-private func bound(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double = 0) -> Double {
+func packBound(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double = 0) -> Double {
     value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
 }
 
-private func hex(_ value: String?) -> String? {
+func packHex(_ value: String?) -> String? {
     guard let value, value.utf8.count == 7, value.first == "#",
           value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
     return value.uppercased()
@@ -62,20 +62,20 @@ public struct KaraokePackMovement: Identifiable, PackItem {
     public func clamped() -> Self {
         var copy = cleanedMetadata()
         copy.help = KaraokePackCodec.clean(help, 320)
-        copy.peakLift = bound(peakLift, 0...64)
-        copy.lateralDrift = bound(lateralDrift, -28...28)
-        copy.oscillations = bound(oscillations, 0...6)
-        copy.tiltPeakDeg = bound(tiltPeakDeg, -720...720)
-        copy.yawTurns = bound(yawTurns, 0...4)
-        copy.squashX = bound(squashX, 0.55...1.65, 1)
-        copy.squashY = bound(squashY, 0.55...1.65, 1)
-        copy.hangBias = bound(hangBias, -0.35...0.35)
+        copy.peakLift = packBound(peakLift, 0...64)
+        copy.lateralDrift = packBound(lateralDrift, -28...28)
+        copy.oscillations = packBound(oscillations, 0...6)
+        copy.tiltPeakDeg = packBound(tiltPeakDeg, -720...720)
+        copy.yawTurns = packBound(yawTurns, 0...4)
+        copy.squashX = packBound(squashX, 0.55...1.65, 1)
+        copy.squashY = packBound(squashY, 0.55...1.65, 1)
+        copy.hangBias = packBound(hangBias, -0.35...0.35)
         copy.midAlpha = min(255, max(0, midAlpha))
         copy.segments = min(14, max(2, segments))
-        copy.accentColorHex = hex(accentColorHex)
+        copy.accentColorHex = packHex(accentColorHex)
         copy.keyframes = keyframes?.prefix(16).map {
-            Keyframe(time: bound($0.time, 0...1), progress: bound($0.progress, -0.5...1.5),
-                     lift: bound($0.lift, -64...64), tiltDeg: bound($0.tiltDeg, -720...720))
+            Keyframe(time: packBound($0.time, 0...1), progress: packBound($0.progress, -0.5...1.5),
+                     lift: packBound($0.lift, -64...64), tiltDeg: packBound($0.tiltDeg, -720...720))
         }.sorted { $0.time < $1.time }
         return copy
     }
@@ -126,19 +126,19 @@ public struct KaraokePackTrail: Identifiable, PackItem {
     public func clamped() -> Self {
         var copy = cleanedMetadata()
         copy.help = KaraokePackCodec.clean(help, 320)
-        copy.primaryColorHex = hex(primaryColorHex) ?? "#FFFFFF"
-        copy.secondaryColorHex = hex(secondaryColorHex)
-        copy.accentColorHex = hex(accentColorHex)
-        copy.widthPx = bound(widthPx, 1...10, 3)
-        copy.blur = bound(blur, 0...10)
-        copy.opacity = bound(opacity, 0.15...1, 0.85)
+        copy.primaryColorHex = packHex(primaryColorHex) ?? "#FFFFFF"
+        copy.secondaryColorHex = packHex(secondaryColorHex)
+        copy.accentColorHex = packHex(accentColorHex)
+        copy.widthPx = packBound(widthPx, 1...10, 3)
+        copy.blur = packBound(blur, 0...10)
+        copy.opacity = packBound(opacity, 0.15...1, 0.85)
         copy.density = min(10, max(2, density))
-        copy.tailScale = bound(tailScale, 0.4...1.5, 1)
-        copy.driftSpeedPx = bound(driftSpeedPx, 0...36)
-        copy.driftVerticalPx = bound(driftVerticalPx, -28...28)
-        copy.waveAmplitudePx = bound(waveAmplitudePx, 0...14)
-        copy.waveCycles = bound(waveCycles, 0...6)
-        copy.spinDeg = bound(spinDeg, -360...360)
+        copy.tailScale = packBound(tailScale, 0.4...1.5, 1)
+        copy.driftSpeedPx = packBound(driftSpeedPx, 0...36)
+        copy.driftVerticalPx = packBound(driftVerticalPx, -28...28)
+        copy.waveAmplitudePx = packBound(waveAmplitudePx, 0...14)
+        copy.waveCycles = packBound(waveCycles, 0...6)
+        copy.spinDeg = packBound(spinDeg, -360...360)
         return copy
     }
 

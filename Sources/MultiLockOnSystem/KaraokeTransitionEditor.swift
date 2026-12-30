@@ -74,6 +74,7 @@ struct KaraokeTransitionEditor: View {
                 selection: steps.binding({ ($0.animation.lineTransition ?? .init()).handoffMode }, { choice, mode in Self.change(&choice, isInSong) { $0.handoffMode = mode } }),
                 example: .batonPass, name: \.title, help: \.help
             ) { mode in steps.look(mode.title, .handoff) { $0.animation.lineTransition = KaraokeLineTransitionConfig(handoff: mode) } }
+            KaraokePackButton(slot: .handoff, steps: steps)
             switch shown.handoffMode {
             case .knockOff:
                 picker("Knocked", KaraokeKnockOffDirection.allCases, \.knockOffDirection, help: "Where this line goes. The next one comes from the other side") { $0.title }
@@ -87,8 +88,26 @@ struct KaraokeTransitionEditor: View {
             default: EmptyView()
             }
         }
-        if shown.handoffMode != .none {
+        if let pack = shown.packHandoff {
+            HStack(spacing: Space.sm) {
+                KaraokeOptionPicture(look: steps.look(pack.title, .handoff) {
+                    $0.animation.lineTransition = .init(packHandoff: pack)
+                })
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(pack.title).font(.headline)
+                    KaraokeSlotNote(pack.help)
+                }
+                Spacer(minLength: 0)
+                Button("Clear") {
+                    steps.change { choice in Self.change(&choice, isInSong) { $0.packHandoff = nil } }
+                }
+                .controlSize(.small)
+                .help("Clear the pack handoff")
+            }
+        } else if shown.handoffMode != .none {
             KaraokeSlotNote((shown.handoffMode == .knockOff ? shown.knockOffPhysics.help : shown.handoffMode.help) + ".")
+        }
+        if shown.hasHandoff {
             sliders { slider("Longest Gap", shown.handoffWindowMs, KaraokeLineTransitionConfig.windowRange, help: "Lines that are further apart come and go on their own", \.handoffWindowMs) }
             KaraokeSlotNote("Two lines hand over when both have a handoff and share one row. With Two Rows each line keeps its own way.")
         }
@@ -101,6 +120,7 @@ struct KaraokeTransitionEditor: View {
             KaraokeOptionPicture(look: steps.look(text, moment) {
                 var one = shown
                 one.handoffMode = .none
+                one.packHandoff = nil
                 make(&one)
                 $0.animation.lineTransition = one
             })
