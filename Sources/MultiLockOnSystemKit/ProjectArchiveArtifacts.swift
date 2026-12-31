@@ -52,6 +52,25 @@ extension ProjectArchiveEngine {
         return paths.compactMap { $0.flatMap(SourceIdentity.init) }
     }
 
+    /// The current Show Preset as a project file would hold it, so local paths and images that never leave this Mac make no difference.
+    static func isCurrent(_ archived: ArchivedShowPreset, signatures: [AcousticThemeSignature], files: [SafeZipEntry],
+                          current: CurrentShowPreset, assets: URL) throws -> Bool {
+        let source = ProjectArchiveStateSnapshot(showPreset: current.preset, themeSignatures: current.themeSignatures)
+        let portable = try JSONDecoder().decode(ProjectArchiveStateSnapshot.self,
+                                                from: portableJSON(encodeJSON(portableSnapshot(source))))
+        guard var preset = portable.showPreset else { return false }
+        preset.createdAtMs = archived.createdAtMs
+        if archived.cleanCopy == nil { preset.cleanCopy = nil } // An older file knows nothing about it.
+        func sorted(_ values: [AcousticThemeSignature]) -> [AcousticThemeSignature] { values.sorted { $0.label < $1.label } }
+        guard preset == archived, sorted(portable.themeSignatures) == sorted(signatures) else { return false }
+        let images = Dictionary(files.map { ($0.path, $0.data) }, uniquingKeysWith: { first, _ in first })
+        let directory = StyleSampleStorage.presetDirectory(rootDirectory: assets, presetUID: archived.uid)
+        return try presetPaths(archived).allSatisfy { path in
+            let file = directory.appending(path: String(path.dropFirst("preset_assets/".count)))
+            return (try? SafeFiles.read(file, limit: maxPresetAssetBytes)) == images[path]
+        }
+    }
+
     static func requireUnique(_ ids: [UUID]) throws {
         guard Set(ids).count == ids.count else { throw ProjectArchiveError.corruptSnapshot("Duplicate cue or record ID.") }
     }

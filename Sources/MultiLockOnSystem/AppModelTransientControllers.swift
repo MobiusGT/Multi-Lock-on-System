@@ -33,6 +33,7 @@ final class WorkspacePresentationController {
     var activeProjectFileURL: URL?
     var projectEdited = false
     var projectTransition: WorkspaceProjectTransitionAlert?
+    var projectPresetConflict: ProjectPresetConflict?
     var projectError: String?
     var projectBusy = false
     @ObservationIgnored var projectRevision: UInt64 = 0

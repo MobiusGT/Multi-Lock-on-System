@@ -101,6 +101,34 @@ extension AppModel {
         cancelRelayTranslation()
     }
 
+    /// Drafts belong to the episodes of one project. The chosen languages, models and options stay.
+    func resetAIDraftsSession() {
+        cancelAIDraftsBackgroundWork()
+        aiDraftsProcessBox = WorkerProcessBox() // A canceled draft that ends later finds another box and writes nothing.
+        aiDraftsUndoEpoch &+= 1
+        aiDraftsSourceKind = .activeJobSTT
+        aiDraftsImportedCues = []
+        aiDraftsImportedSourceURL = nil
+        aiDraftsImportedSourceLabel = ""
+        aiDraftsRows = []
+        aiDraftsSelectedRowID = nil
+        aiDraftsErrorMessage = nil
+        aiDraftsStatusMessage = nil
+        aiDraftsWarningDismissed = false
+        aiDraftsVideoURL = nil
+        aiDraftsLastModelLabel = ""
+        let player = aiDraftsPlayer
+        Task { await player.teardown() }
+        relayPrimaryCues = []
+        relayPrimarySourceLabel = ""
+        relayTranscriptCues = []
+        relayTranscriptSourceLabel = ""
+        relayTargetApplyScope = nil
+        invalidateRelaySource()
+        relayLastProviderLabel = ""
+        relayStatusMessage = nil
+    }
+
     func activeAIDraftsPreset() -> ShowPreset? {
         if let job = activeExportJob(), let preset = resolvedPreset(for: job) {
             return preset

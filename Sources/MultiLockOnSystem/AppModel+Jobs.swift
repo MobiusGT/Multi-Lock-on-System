@@ -148,6 +148,18 @@ extension AppModel {
         }
         nativeBitmapProbeByJobUID[uid] = nil
         honorificsSourceMatches[uid] = nil
+        removeProjectFiles(of: uid, holding: lock)
+        removeSpotlightIndex(for: uid)
+        if selectedJobUID == uid {
+            selectedJobUID = firstJob()?.uid
+        }
+        cacheRevision &+= 1
+        syncMenuState()
+        return true
+    }
+
+    private func removeProjectFiles(of uid: UUID, holding lock: ProjectLockGuard) {
+        let layout = projectStorage
         enqueueCacheWrite { [weak self] _ in
             defer { lock.release() }
             do {
@@ -157,13 +169,20 @@ extension AppModel {
                 Task { @MainActor in self?.extractionErrorMessage = message }
             }
         }
-        removeSpotlightIndex(for: uid)
-        if selectedJobUID == uid {
-            selectedJobUID = firstJob()?.uid
+    }
+
+    /// The files and Spotlight entries of episodes that New Project or Open Project already took out of the store.
+    /// Waits for the locks to be free again, because the next project can have the same episodes.
+    func removeReplacedEpisodes(_ uids: Set<UUID>) async {
+        for uid in uids {
+            removeSpotlightIndex(for: uid)
+            do {
+                removeProjectFiles(of: uid, holding: try projectStorage.project(uid).acquireLock())
+            } catch {
+                extractionErrorMessage = "Could not remove job files. \(error.localizedDescription)"
+            }
         }
-        cacheRevision &+= 1
-        syncMenuState()
-        return true
+        await waitForCacheWrites()
     }
 
     // MARK: - 12-16b CoreSpotlight Per-Project Opt-In & Deep-Link Activation

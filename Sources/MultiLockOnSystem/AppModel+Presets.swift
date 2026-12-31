@@ -111,6 +111,13 @@ extension AppModel {
         let endingTemplateASSPath = preset.endingTemplateASSPath
         let songTemplateASSPathsJSON = preset.songTemplateASSPathsJSON
 
+        // A link to a missing Show Preset would never go away on its own.
+        let linkedJobs = fetchJobs().filter { $0.presetUID == uid }
+        let linkedJobUIDs = Set(linkedJobs.map(\.uid))
+        for job in linkedJobs {
+            job.presetUID = nil
+            job.presetName = "Default"
+        }
         container.mainContext.delete(preset)
         try? container.mainContext.save()
         if selectedPresetUID == uid { selectedPresetUID = nil }
@@ -149,6 +156,10 @@ extension AppModel {
             restored.endingTemplateASSPath = endingTemplateASSPath
             restored.songTemplateASSPathsJSON = songTemplateASSPathsJSON
             model.container.mainContext.insert(restored)
+            for job in model.fetchJobs() where job.presetUID == nil && linkedJobUIDs.contains(job.uid) {
+                job.presetUID = uid
+                job.presetName = snapshotName
+            }
             try? model.container.mainContext.save()
             model.selectedPresetUID = uid
             undoManager?.registerUndo(withTarget: model) { [weak model, weak undoManager] _ in

@@ -150,7 +150,7 @@ struct Milestone22uKitTests {
             #expect(detect([1_000 + ms])?.badgeTitle == "Start +\(count)f")
             #expect(detect([3_000 - ms])?.badgeTitle == "End +\(count)f")
         }
-        #expect(detect([1_001])?.start?.frames == 1)
+        #expect(detect([1_001]) == nil)
         let six = timeline.startMs(ofFrame: 6)
         #expect(detect([999, 1_000, 1_000 + six, 3_000 - six, 3_000, 3_001]) == nil)
         let cuts = SceneCutSnapper.majorCuts([.init(timestampMs: 1_010, visualChangeScore: 0.299),

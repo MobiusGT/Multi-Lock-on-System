@@ -102,7 +102,24 @@ struct WorkspaceProjectAlerts: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { _ in
-                Text("Continuing replaces all episodes and the current Sub Compare session. Unsaved changes will be lost.")
+                Text(model.hasProjectFile
+                    ? "Changes since the last save will be lost. Continuing also clears AI Drafts and Timing Fixer."
+                    : "These episodes aren’t in a project file. Continuing removes them with their notes and checkpoints, and clears Sub Compare, AI Drafts and Timing Fixer.")
+            }
+            .alert("Keep your current Show Presets?", isPresented: Binding(
+                get: { state.projectPresetConflict != nil },
+                set: { if !$0 { state.projectPresetConflict = nil } }
+            ), presenting: state.projectPresetConflict) { request in
+                Button("Keep Current Show Presets") {
+                    model.resolveProjectPresetConflict(request, presets: .keepCurrent, undoManager: undoManager)
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Replace With Project’s Show Presets", role: .destructive) {
+                    model.resolveProjectPresetConflict(request, presets: .useProject, undoManager: undoManager)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text("\(request.conflict.localizedDescription) Replacing also replaces their glossary, Translation Memory, Character Sheet and images, and can’t be undone.")
             }
             .alert("Project File", isPresented: Binding(
                 get: { state.projectError != nil },

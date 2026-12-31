@@ -12,12 +12,42 @@ public struct ArchivedWorkspaceEpisode: Codable, Equatable, Sendable {
     }
 }
 
+/// A Show Preset as it is on this Mac now, to compare with the one in a project file.
+public struct CurrentShowPreset: Equatable, Sendable {
+    public var preset: ArchivedShowPreset
+    public var themeSignatures: [AcousticThemeSignature]
+
+    public init(preset: ArchivedShowPreset, themeSignatures: [AcousticThemeSignature] = []) {
+        self.preset = preset
+        self.themeSignatures = themeSignatures
+    }
+}
+
+/// What Open Project does with a Show Preset that differs from the current one with the same ID.
+public enum WorkspacePresetPolicy: Sendable {
+    /// Stops with `WorkspacePresetConflict` before anything changes.
+    case ask
+    case keepCurrent, useProject
+}
+
+/// The project has other versions of these current Show Presets. Nothing was changed.
+public struct WorkspacePresetConflict: LocalizedError, Equatable, Sendable {
+    public let names: [String]
+
+    public var errorDescription: String? {
+        "The project has a different version of \(names.map { "“\($0)”" }.formatted(.list(type: .and))). Choose which Show Presets to keep."
+    }
+}
+
 public struct ArchivedWorkspaceSnapshot: Codable, Equatable, Sendable {
     public var episodes: [ArchivedWorkspaceEpisode]
     public var showPresets: [ArchivedShowPreset]
     public var themeSignaturesByPreset: [UUID: [AcousticThemeSignature]]
     public var selectedJobUID: UUID?
     public var subCompareSession: SubCompareSession?
+    /// 22v: the order of the episodes in `project_state.json`, where each one is a file of its own.
+    /// Nil once they are loaded, and in archives that still have them inline.
+    var episodeIDs: [UUID]?
 
     public init(episodes: [ArchivedWorkspaceEpisode], showPresets: [ArchivedShowPreset] = [],
                 themeSignaturesByPreset: [UUID: [AcousticThemeSignature]] = [:],
@@ -34,6 +64,17 @@ public struct ArchivedWorkspaceSnapshot: Codable, Equatable, Sendable {
     }
 
     var cueCount: Int { episodes.reduce(0) { $0 + $1.cues.count } }
+
+    /// Only the Show Presets that episodes use. An episode whose Show Preset is gone loses the link, never the project.
+    public func keepingLinkedPresets() -> Self {
+        var copy = self
+        let known = Set(showPresets.map(\.uid))
+        for i in copy.episodes.indices { copy.episodes[i].job.unlinkPreset(unlessIn: known) }
+        let linked = Set(copy.episodes.compactMap(\.job.presetUID))
+        copy.showPresets.removeAll { !linked.contains($0.uid) }
+        copy.themeSignaturesByPreset = themeSignaturesByPreset.filter { linked.contains($0.key) }
+        return copy
+    }
 
     func validate() throws {
         try ProjectArchiveEngine.requireUnique(projectIDs)
@@ -55,6 +96,14 @@ public struct ArchivedWorkspaceSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+extension ArchivedExtractionJob {
+    mutating func unlinkPreset(unlessIn known: Set<UUID>) {
+        guard let uid = presetUID, !known.contains(uid) else { return }
+        presetUID = nil
+        presetName = "Default"
+    }
+}
+
 extension ProjectArchiveStateSnapshot {
     public var normalizedWorkspace: ArchivedWorkspaceSnapshot {
         workspace ?? .init(
@@ -69,6 +118,38 @@ extension ProjectArchiveStateSnapshot {
 extension ProjectArchiveEngine {
     static let workspaceProjects = "workspace/projects/"
     static let workspacePresets = "workspace/presets/"
+    static let workspaceEpisodes = "workspace/episodes/"
+
+    private static func episodePath(_ id: UUID) -> String { workspaceEpisodes + id.uuidString + ".json" }
+
+    private static func compactJSON<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try portableJSON(encoder.encode(value))
+    }
+
+    /// Puts the episode files back into the workspace. Older v2 archives have all episodes inline and no such files.
+    static func joinEpisodes(_ snapshot: inout ProjectArchiveStateSnapshot, files: [String: Data]) throws {
+        let found = Set(files.keys.filter { $0.hasPrefix(workspaceEpisodes) })
+        guard var workspace = snapshot.workspace, let ids = workspace.episodeIDs else {
+            if let path = found.first { throw ProjectArchiveError.unsafeArchivePath(path) }
+            return
+        }
+        try requireUnique(ids)
+        guard workspace.episodes.isEmpty, found == Set(ids.map(episodePath)) else {
+            throw ProjectArchiveError.corruptSnapshot("Episode files do not match the workspace.")
+        }
+        let decoder = JSONDecoder()
+        workspace.episodes = try ids.map { id in
+            try Task.checkCancellation()
+            let path = episodePath(id)
+            guard let data = files[path], let episode = try? decoder.decode(ArchivedWorkspaceEpisode.self, from: data),
+                  episode.job.uid == id else { throw ProjectArchiveError.corruptSnapshot(path) }
+            return episode
+        }
+        workspace.episodeIDs = nil
+        snapshot.workspace = workspace
+    }
 
     @discardableResult
     public static func createWorkspaceArchive(
@@ -76,6 +157,7 @@ extension ProjectArchiveEngine {
         storageLayout: ProjectStorageLayout, presetAssetsRoot: URL? = nil,
         to destinationURL: URL, limits: SafeZipLimits = .default
     ) throws -> ProjectArchiveManifest {
+        let workspace = workspace.keepingLinkedPresets()
         try workspace.validate()
         var portable = workspace
         let session = ProjectArchiveStateSnapshot(subCompareSession: workspace.subCompareSession)
@@ -93,11 +175,25 @@ extension ProjectArchiveEngine {
         }
         guard destinationURL.isFileURL, destinationURL.pathExtension.lowercased() == pathExtension,
               !sources.contains(where: { $0.matches(destinationURL) }) else { throw ProjectArchiveError.invalidDestination }
-        let data = try portableJSON(encodeJSON(ProjectArchiveStateSnapshot(workspace: portable)))
-        try JSONDecoder().decode(ProjectArchiveStateSnapshot.self, from: data).normalizedWorkspace.validate()
+        // One file for each episode, so the size limit of a file never adds up over a season.
+        var files: [String: Data] = [:]
+        for episode in portable.episodes {
+            try Task.checkCancellation()
+            files[episodePath(episode.job.uid)] = try compactJSON(episode)
+        }
+        portable.episodeIDs = portable.episodes.map(\.job.uid)
+        portable.episodes = []
+        let index = try compactJSON(ProjectArchiveStateSnapshot(workspace: portable))
+        var written = try JSONDecoder().decode(ProjectArchiveStateSnapshot.self, from: index)
+        try joinEpisodes(&written, files: files)
+        try written.normalizedWorkspace.validate()
+        files[stateSnapshotPath] = index
         var budget = ArchiveBudget(limits: limits)
-        try budget.reserve(stateSnapshotPath, bytes: data.count)
-        var entries = [SafeZipEntry(path: stateSnapshotPath, data: data, compressionMethod: .deflated)]
+        var entries: [SafeZipEntry] = []
+        for (path, data) in files.sorted(by: { $0.key < $1.key }) {
+            try budget.reserve(path, bytes: data.count)
+            entries.append(SafeZipEntry(path: path, data: data, compressionMethod: .deflated))
+        }
         let selected = workspace.selectedJobUID ?? workspace.episodes.first?.job.uid
         var manifest = ProjectArchiveManifest(
             schemaVersion: ProjectArchiveManifest.currentWorkspaceSchemaVersion, appVersion: appVersion,
@@ -152,7 +248,9 @@ extension ProjectArchiveEngine {
                 for preset in workspace.showPresets { roots[workspacePresets + preset.uid.uuidString] = preset.uid }
             }
             var seen = Set<String>()
-            for var entry in entries where entry.path != manifestPath && entry.path != stateSnapshotPath {
+            // `joinEpisodes` already matched the episode files with the workspace.
+            for var entry in entries where entry.path != manifestPath && entry.path != stateSnapshotPath
+                && !(snapshot.workspace != nil && entry.path.hasPrefix(workspaceEpisodes)) {
                 try Task.checkCancellation()
                 let path = entry.path
                 guard seen.insert(path.lowercased()).inserted else { throw ProjectArchiveError.unsafeArchivePath(path) }

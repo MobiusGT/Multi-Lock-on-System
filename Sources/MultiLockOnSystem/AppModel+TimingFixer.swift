@@ -310,6 +310,21 @@ extension AppModel {
         )
     }
 
+    /// The lines belong to the episodes of one project. The filter, reading speed and waveform settings stay.
+    func resetTimingFixerSession() {
+        timingFixerUndoEpoch &+= 1
+        installTimingFixerQueue(
+            TimingFixerQueue(
+                sourceLabel: "", subtitleURL: nil, jobUID: nil, videoURL: nil, cues: [], selection: nil,
+                offsetMs: 0, fpsPreset: .none, fpsScale: nil
+            ),
+            undoManager: nil
+        )
+        timingFixerVFRRescaleAcknowledged = false
+        timingFixerLastDetailWindow = nil
+        refreshTimingFixerWordTimings()
+    }
+
     private func installTimingFixerQueue(_ queue: TimingFixerQueue, undoManager: UndoManager?) {
         let previous = TimingFixerQueue(
             sourceLabel: timingFixerSourceLabel, subtitleURL: timingFixerSubtitleURL, jobUID: timingFixerSourceJobUID,

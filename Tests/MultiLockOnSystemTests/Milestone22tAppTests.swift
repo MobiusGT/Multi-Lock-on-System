@@ -48,9 +48,7 @@ struct Milestone22tAppTests {
         model.updateCueText(uid: edited, newText: "Last edit")
         try await model.saveActiveProject(to: archive)
         #expect(model.windowProjectSubtitle == "projectA.stts")
-        model.requestNewProject(undoManager: nil)
-        #expect(model.presentation.projectTransition == .newProject)
-        model.presentation.projectTransition = nil
+        #expect(try !model.needsSaveBeforeTransition())
         try await model.newProject()
         #expect(model.fetchJobs().isEmpty && model.fetchCues().isEmpty && model.subCompareTracks.isEmpty)
         #expect(model.activeProjectFileURL == nil && model.windowProjectSubtitle == "Untitled Project")

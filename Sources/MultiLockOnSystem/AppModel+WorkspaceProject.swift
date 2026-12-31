@@ -13,6 +13,12 @@ enum WorkspaceProjectTransitionAlert {
     var discardTitle: String { self == .newProject ? "Discard & Start New" : "Discard & Open" }
 }
 
+/// A project that waits for a choice, because its Show Presets differ from the current ones.
+struct ProjectPresetConflict {
+    let url: URL
+    let conflict: WorkspacePresetConflict
+}
+
 extension AppModel {
     var activeProjectFileURL: URL? {
         get { presentation.activeProjectFileURL }
@@ -83,15 +89,24 @@ extension AppModel {
     private func requestTransition(_ action: WorkspaceProjectTransitionAlert, undoManager: UndoManager?) {
         do {
             try checkProjectTransition()
-            let context = container.mainContext
-            if try hasUnsavedProjectChanges || !activeArchiveSessions.isEmpty
-                || context.fetchCount(FetchDescriptor<ExtractionJob>()) > 0
-                || context.fetchCount(FetchDescriptor<SubtitleCue>()) > 0 {
+            if try needsSaveBeforeTransition() {
                 presentation.projectTransition = action
             } else {
                 continueProjectTransition(action, save: false, undoManager: undoManager)
             }
         } catch { presentation.projectError = error.localizedDescription }
+    }
+
+    /// Whether the workspace is in a project file on this Mac. One that was moved or deleted can't bring the episodes back.
+    var hasProjectFile: Bool { activeProjectFileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+
+    /// A saved project without changes can go without a question.
+    func needsSaveBeforeTransition() throws -> Bool {
+        if hasUnsavedProjectChanges { return true }
+        if hasProjectFile { return false }
+        let context = container.mainContext
+        return try !activeArchiveSessions.isEmpty || context.fetchCount(FetchDescriptor<ExtractionJob>()) > 0
+            || context.fetchCount(FetchDescriptor<SubtitleCue>()) > 0
     }
 
     func continueProjectTransition(_ action: WorkspaceProjectTransitionAlert, save: Bool, undoManager: UndoManager?) {
@@ -113,8 +128,23 @@ extension AppModel {
                 panel.title = "Open Project"
                 panel.allowedContentTypes = [.stts]
                 guard panel.runModal() == .OK, let url = panel.url else { return }
-                try await openProject(from: url, undoManager: undoManager)
+                try await openProjectOrAsk(from: url, undoManager: undoManager)
             }
+        }
+    }
+
+    /// Opens the project, or leaves everything as it is and asks which Show Presets to keep.
+    func openProjectOrAsk(from url: URL, undoManager: UndoManager?) async throws {
+        do { try await openProject(from: url, undoManager: undoManager) }
+        catch let conflict as WorkspacePresetConflict {
+            presentation.projectPresetConflict = .init(url: url, conflict: conflict)
+        }
+    }
+
+    func resolveProjectPresetConflict(_ request: ProjectPresetConflict, presets: WorkspacePresetPolicy, undoManager: UndoManager?) {
+        presentation.projectPresetConflict = nil
+        performProjectAction { [self] in
+            try await openProject(from: request.url, presets: presets, undoManager: undoManager)
         }
     }
 
@@ -129,17 +159,24 @@ extension AppModel {
         let jobs = try context.fetch(FetchDescriptor<ExtractionJob>(sortBy: [SortDescriptor(\.queueOrder), SortDescriptor(\.createdAt)]))
         let cues = try context.fetch(FetchDescriptor<SubtitleCue>(sortBy: [SortDescriptor(\.index)]))
         let byJob = Dictionary(grouping: cues, by: \.jobUID)
-        let presets = try context.fetch(FetchDescriptor<ShowPreset>())
+        let allPresets = try context.fetch(FetchDescriptor<ShowPreset>())
         let owners = Set(jobs.map(\.uid))
-        let linkedPresets = Set(jobs.compactMap(\.presetUID))
+        // Old episodes know their Show Preset only by name.
+        func presetUID(of job: ExtractionJob) -> UUID? {
+            job.presetUID ?? (job.presetName == "Default" ? nil : allPresets.first { $0.name == job.presetName }?.uid)
+        }
+        let linkedPresets = Set(jobs.compactMap(presetUID(of:)))
+        let presets = allPresets.filter { linkedPresets.contains($0.uid) }
         guard Set(byJob.keys).isSubset(of: owners) else {
             throw ProjectArchiveError.ioFailed("Some lines have no episode. Restore their episode before saving.")
         }
-        for preset in presets where linkedPresets.contains(preset.uid) { refreshSeasonThemes(of: preset) }
+        for preset in presets { refreshSeasonThemes(of: preset) }
         if context.hasChanges { try context.save() }
         let episodes = jobs.map { job in
-            ArchivedWorkspaceEpisode(job: .init(record: job), cues: (byJob[job.uid] ?? []).map(ArchivedSubtitleCue.init(record:)),
-                                     karaokeState: karaokeJobUID == job.uid ? currentKaraokeState() : nil)
+            var archived = ArchivedExtractionJob(record: job)
+            archived.presetUID = presetUID(of: job)
+            return ArchivedWorkspaceEpisode(job: archived, cues: (byJob[job.uid] ?? []).map(ArchivedSubtitleCue.init(record:)),
+                                            karaokeState: karaokeJobUID == job.uid ? currentKaraokeState() : nil)
         }
         let snapshot = ArchivedWorkspaceSnapshot(
             episodes: episodes, showPresets: presets.map(ArchivedShowPreset.init(record:)),
@@ -161,14 +198,7 @@ extension AppModel {
                 }
                 workspace.episodes[i].karaokeState = state
             }
-            for preset in workspace.showPresets {
-                var signatures = store.loadSignatures(presetUID: preset.uid)
-                for entry in preset.series?.audioSignatures ?? [] {
-                    signatures.removeAll { $0.label.caseInsensitiveCompare(entry.signature.label) == .orderedSame }
-                    signatures.append(entry.signature)
-                }
-                workspace.themeSignaturesByPreset[preset.uid] = signatures
-            }
+            for preset in workspace.showPresets { workspace.themeSignaturesByPreset[preset.uid] = store.signatures(of: preset) }
             try ProjectArchiveEngine.createWorkspaceArchive(
                 projectTitle: url.deletingPathExtension().lastPathComponent, appVersion: version, workspace: workspace,
                 storageLayout: layout, presetAssetsRoot: store.rootDirectory, to: url
@@ -187,30 +217,41 @@ extension AppModel {
         defer { presentation.projectBusy = false }
         try await prepareWorkspaceReplacement()
         let empty = ArchivedWorkspaceSnapshot(episodes: [])
+        let outgoing = Set(fetchJobs().map(\.uid))
         try commitWorkspace(empty, replacing: true)
         finishWorkspaceReplacement(empty, url: nil, undoManager: undoManager)
+        await removeReplacedEpisodes(outgoing)
     }
 
-    func openProject(from url: URL, undoManager: UndoManager? = nil) async throws {
-        try await restoreWorkspace(from: url, replacing: true, undoManager: undoManager)
+    /// Throws `WorkspacePresetConflict` before any change when a Show Preset differs and `presets` doesn't say what to do.
+    func openProject(from url: URL, presets: WorkspacePresetPolicy = .ask, undoManager: UndoManager? = nil) async throws {
+        try await restoreWorkspace(from: url, replacing: true, presetPolicy: presets, undoManager: undoManager)
     }
 
     func importProject(from url: URL, undoManager: UndoManager? = nil) async throws {
         try await restoreWorkspace(from: url, replacing: false, undoManager: undoManager)
     }
 
-    private func restoreWorkspace(from url: URL, replacing: Bool, undoManager: UndoManager?) async throws {
+    private func restoreWorkspace(from url: URL, replacing: Bool, presetPolicy: WorkspacePresetPolicy = .ask,
+                                  undoManager: UndoManager?) async throws {
         guard !presentation.projectBusy else { throw CancellationError() }
         presentation.projectBusy = true
         defer { presentation.projectBusy = false }
         if replacing { try checkProjectTransition() }
         let context = container.mainContext
-        let jobs = try context.fetch(FetchDescriptor<ExtractionJob>())
-        let presets = try context.fetch(FetchDescriptor<ShowPreset>())
+        guard savePresetDrafts() else {
+            throw ProjectArchiveError.ioFailed(presetDrafts.saveError ?? "Could not save pending Show Preset edits.")
+        }
+        let jobIDs = Set(try context.fetch(FetchDescriptor<ExtractionJob>()).map(\.uid))
+        let presets = try context.fetch(FetchDescriptor<ShowPreset>()).map(ArchivedShowPreset.init(record:))
+        let signatures = zgmfxStore
+        let current = await BackgroundIO.run {
+            presets.map { CurrentShowPreset(preset: $0, themeSignatures: signatures.signatures(of: $0)) }
+        }
         let workspace = try await ProjectArchiveEngine.restoreWorkspaceAndCommit(
             from: url, to: projectStorage, policy: replacing ? .replaceExisting : .createAsNewCopy,
-            existingProjectIDs: Set(jobs.map(\.uid)), existingPresetIDs: Set(presets.map(\.uid)),
-            existingSessionIDs: activeArchiveSessions,
+            existingProjectIDs: jobIDs, existingPresetIDs: Set(presets.map(\.uid)),
+            existingSessionIDs: activeArchiveSessions, currentPresets: current, presetPolicy: presetPolicy,
             prepare: { [self] in
                 if replacing { try await prepareWorkspaceReplacement() }
                 else { try await flushPendingSavesBeforeArchive() }
@@ -222,10 +263,15 @@ extension AppModel {
         )
         if replacing {
             finishWorkspaceReplacement(workspace, url: url, undoManager: undoManager)
+            let opened = workspace.episodes.map(\.job.uid) + (workspace.subCompareSession.map { [$0.id] } ?? [])
+            await removeReplacedEpisodes(jobIDs.subtracting(opened))
         } else {
             if let session = workspace.subCompareSession, activeArchiveSessions.isEmpty { applySubCompareSession(session) }
             if let first = workspace.episodes.first { selectEpisode(uid: first.job.uid) }
             markProjectEdited()
+        }
+        for episode in workspace.episodes where episode.job.isSpotlightIndexingEnabled == true || jobIDs.contains(episode.job.uid) {
+            syncSpotlightIndex(for: episode.job.uid)
         }
         let store = subCompareSessionStore
         subCompareSavedSessions = await BackgroundIO.run { store.listSummaries() }
@@ -279,6 +325,8 @@ extension AppModel {
             guard !jobs.contains(where: { jobIDs.contains($0.uid) }), !cues.contains(where: { cueIDs.contains($0.uid) }),
                   (jobs.map(\.queueOrder).max() ?? 0) <= Int.max - workspace.episodes.count else { throw conflict }
         }
+        let known = Set(presets.map(\.uid) + workspace.showPresets.map(\.uid))
+        guard workspace.episodes.allSatisfy({ $0.job.presetUID.map(known.contains) ?? true }) else { throw conflict }
         if context.hasChanges { try context.save() }
         do {
             if replacing {
@@ -352,6 +400,8 @@ extension AppModel {
         interruptedBatchJobUIDs = []
         interruptedBatchBannerMessage = nil
         persistBatchQueueState(wasRunningOrPaused: false)
+        resetAIDraftsSession()
+        resetTimingFixerSession()
         resetSubCompareSession()
         if let session = workspace.subCompareSession { applySubCompareSession(session) }
         if let uid = workspace.selectedJobUID ?? workspace.episodes.first?.job.uid { selectEpisode(uid: uid) }

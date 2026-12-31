@@ -2606,7 +2606,7 @@ Status: done
 I can save every episode together, open a different project safely, or bring in more episodes while I work on subtitles.
 
 - New Project and Open Project… wait for extraction and Sub Review work to stop. I can save, discard or cancel before replacing the workspace.
-- Save Project and Save Project As… write a SHA-256 verified `.stts` with all episodes, Show Presets, songs, notes, checkpoints, export history, the selected episode and the active comparison. Media, credentials, caches and models stay out.
+- Save Project and Save Project As… write a SHA-256 verified `.stts` with all episodes, the Show Presets they use, songs, notes, checkpoints, export history, the selected episode and the active comparison. Media, credentials, caches and models stay out.
 - Open Project… verifies and stages the entire file before replacement. Import Project… adds independent copies and keeps existing episodes. Both accept single-episode v1 and workspace v2 files.
 - The toolbar shows the current episode on every tab. I can switch in queue order, add video or a folder, or import subtitles as a new episode. The window subtitle shows the project filename and **Edited** when changes need saving.
 
@@ -2619,6 +2619,19 @@ I can preview and export an expanding karaoke line without a momentary extra row
 - In a `WrapStyle: 0` script, animated text uses `\q2` when it fits at rest. Explicit line breaks stay in place. Static lines, lines that need soft wrapping and all 619 preset previews retain their previous output.
 - Sub Review marks dialogue that starts one to five frames before a major cut or ends one to five frames after it. The badge shows both edges when appropriate. Signs, typesetting and noise are excluded.
 - Detailed, Classic, Compact, Gallery and Frame & Subtitle show the frame and millisecond differences. **Snap to Cut** trims the line in one `⌘Z` step, respects timing locks and leaves at least 100 ms.
+
+Status: done
+
+### S-214 Project files that never lose work (`22v`)
+
+I can save, open and import projects of any season without a deleted Show Preset, a newer glossary or an old draft getting in the way.
+
+- Deleting a Show Preset, also with **Clear Custom Entries**, unlinks its episodes, and undo links them again. A link to a missing Show Preset never blocks Save, New or Open.
+- Each episode is a file of its own in a `.stts` file, so a long season stays under the size limit of a single file. Older v1 and v2 files still open.
+- A project has only the Show Presets that its episodes use. Open Project adds missing ones, reuses identical ones and asks when a current one differs: **Keep Current Show Presets**, **Replace With Project’s Show Presets** or **Cancel**. Import Project copies only different ones.
+- New Project and Open Project clear AI Drafts and Timing Fixer, and remove the files and Spotlight entries of the episodes they replace. A saved project without changes needs no question.
+- Vocal Isolation and Spotlight of an episode and Clean Copy of a Show Preset come back with the project.
+- Rounding of less than half a frame is no scene-cut crossing. A wrapped karaoke line that ends with a line break still wraps.
 
 Status: done
 

@@ -158,6 +158,10 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
     public var selectedSubtitleLanguage: String?
     /// 21s (S-183): optional foreign reference guide configuration (nil for older archives).
     public var foreignReferenceConfig: ForeignReferenceConfig?
+    /// 22v (S-214): the Vocal Isolation of this episode. Nil follows the setting of the app.
+    public var vocalIsolationModeRaw: String?
+    /// 22v (S-214): whether Spotlight may find this episode. Nil in archives from before.
+    public var isSpotlightIndexingEnabled: Bool?
     public var createdAtMs: Int64
 
     public init(
@@ -214,6 +218,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         importedSubtitleDocument: ImportedSubtitleDocument? = nil,
         selectedSubtitleLanguage: String? = nil,
         foreignReferenceConfig: ForeignReferenceConfig? = nil,
+        vocalIsolationModeRaw: String? = nil,
+        isSpotlightIndexingEnabled: Bool? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -269,6 +275,8 @@ public struct ArchivedExtractionJob: Codable, Equatable, Sendable {
         self.importedSubtitleDocument = importedSubtitleDocument
         self.selectedSubtitleLanguage = selectedSubtitleLanguage
         self.foreignReferenceConfig = foreignReferenceConfig
+        self.vocalIsolationModeRaw = vocalIsolationModeRaw
+        self.isSpotlightIndexingEnabled = isSpotlightIndexingEnabled
         self.createdAtMs = createdAtMs
     }
 }
@@ -513,6 +521,8 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
     public var series: ShowSeries?
     /// 21r (S-182): optional explicit Stage 1 Subtitle OCR Language (nil for older archives / Auto).
     public var subtitleOCRLanguage: SubtitleOCRLanguage?
+    /// 22v (S-214): the Clean Copy choice. Nil in archives from before.
+    public var cleanCopy: Bool?
     public var createdAtMs: Int64
 
     public init(
@@ -540,6 +550,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         showNoise: ShowNoiseRules? = nil,
         series: ShowSeries? = nil,
         subtitleOCRLanguage: SubtitleOCRLanguage? = nil,
+        cleanCopy: Bool? = nil,
         createdAtMs: Int64 = EpisodeCheckpoint.milliseconds(since1970: .now)
     ) {
         self.uid = uid
@@ -566,6 +577,7 @@ public struct ArchivedShowPreset: Codable, Equatable, Sendable {
         self.showNoise = showNoise
         self.series = series
         self.subtitleOCRLanguage = (subtitleOCRLanguage == .auto) ? nil : subtitleOCRLanguage
+        self.cleanCopy = cleanCopy
         self.createdAtMs = createdAtMs
     }
 }
@@ -760,6 +772,8 @@ public enum ProjectArchiveEngine: Sendable {
         }
 
         guard stateSnapshot.workspace == nil else { throw ProjectArchiveError.invalidDestination }
+        var stateSnapshot = stateSnapshot
+        if stateSnapshot.showPreset == nil { stateSnapshot.job?.unlinkPreset(unlessIn: []) }
         try validateOwnership(stateSnapshot, projectID: projectID)
         var budget = ArchiveBudget(limits: limits)
         let sources = sourceIdentities(stateSnapshot)
@@ -1013,7 +1027,7 @@ public enum ProjectArchiveEngine: Sendable {
         guard let snapshotData = map[Self.stateSnapshotPath] else {
             throw ProjectArchiveError.missingStateSnapshot
         }
-        let snapshot: ProjectArchiveStateSnapshot
+        var snapshot: ProjectArchiveStateSnapshot
         do {
             snapshot = try JSONDecoder().decode(ProjectArchiveStateSnapshot.self, from: snapshotData)
         } catch {
@@ -1021,6 +1035,7 @@ public enum ProjectArchiveEngine: Sendable {
         }
 
         if manifest.schemaVersion == ProjectArchiveManifest.currentWorkspaceSchemaVersion {
+            try joinEpisodes(&snapshot, files: map)
             try verifyWorkspace(snapshot, manifest: manifest, entries: entries)
             return VerifiedArchivePayload(manifest: manifest, snapshot: snapshot, entries: entries,
                 integrityStatus: failures.isEmpty ? .verified(fileCount: manifest.files.count) : .failed(reasons: failures))

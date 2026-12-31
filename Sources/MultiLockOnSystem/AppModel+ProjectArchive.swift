@@ -118,13 +118,7 @@ extension AppModel {
             }
             return loaded
         }()
-        var signatures = preset.map { zgmfxStore.loadSignatures(presetUID: $0.uid) } ?? []
-        if let preset {
-            for entry in preset.series.audioSignatures {
-                signatures.removeAll { $0.label.caseInsensitiveCompare(entry.signature.label) == .orderedSame }
-                signatures.append(entry.signature)
-            }
-        }
+        let signatures = archivedPreset.map(zgmfxStore.signatures(of:)) ?? []
         let subCompare: SubCompareSession? = (includeActiveSubCompare && !subCompareRows.isEmpty)
             ? makeCurrentSubCompareSessionSnapshot()
             : nil
@@ -271,6 +265,7 @@ extension AppModel {
             translatorNotesByProject[restoredJob.uid] = nil
             ensureTranslatorNotesLoaded(for: restoredJob.uid)
             refreshMediaStatus(for: restoredJob.uid)
+            if policy == .replaceExisting || restoredJob.isSpotlightIndexingEnabled { syncSpotlightIndex(for: restoredJob.uid) }
         }
         markProjectEdited()
         invalidateExportContext()
@@ -465,6 +460,8 @@ extension ArchivedExtractionJob {
             importedSubtitleDocument: job.importedSubtitleDocument,
             selectedSubtitleLanguage: job.selectedSubtitleLanguage,
             foreignReferenceConfig: job.foreignReferenceConfig,
+            vocalIsolationModeRaw: job.vocalIsolationModeRawValue,
+            isSpotlightIndexingEnabled: job.isSpotlightIndexingEnabled,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: job.createdAt)
         )
     }
@@ -524,6 +521,11 @@ extension ArchivedExtractionJob {
         job.importedSubtitleDocument = importedSubtitleDocument
         job.selectedSubtitleLanguage = selectedSubtitleLanguage
         job.foreignReferenceConfig = foreignReferenceConfig
+        // Both came with 22v. An older archive has neither and leaves an existing episode as it is.
+        if let isSpotlightIndexingEnabled {
+            job.isSpotlightIndexingEnabled = isSpotlightIndexingEnabled
+            job.vocalIsolationModeRawValue = vocalIsolationModeRaw
+        }
         job.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }
@@ -712,6 +714,7 @@ extension ArchivedShowPreset {
             showNoise: noise.isEmpty ? nil : noise,
             series: series.isEmpty ? nil : series,
             subtitleOCRLanguage: preset.subtitleOCRLanguage,
+            cleanCopy: preset.cleanCopy,
             createdAtMs: EpisodeCheckpoint.milliseconds(since1970: preset.createdAt)
         )
     }
@@ -741,6 +744,7 @@ extension ArchivedShowPreset {
         preset.showNoise = showNoise ?? .empty
         preset.series = series ?? .empty
         preset.subtitleOCRLanguage = subtitleOCRLanguage
+        if let cleanCopy { preset.cleanCopy = cleanCopy }
         preset.createdAt = Date(timeIntervalSince1970: Double(createdAtMs) / 1_000)
     }
 }

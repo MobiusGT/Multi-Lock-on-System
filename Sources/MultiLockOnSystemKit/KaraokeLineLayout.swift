@@ -196,7 +196,8 @@ struct KaraokeLineLayout: Equatable {
         let heights = rows.map { row in (ascent: sizes[row].map(\.ascent).max() ?? 0, descent: sizes[row].map(\.descent).max() ?? 0) }
         let height = heights.reduce(0) { $0 + $1.ascent + $1.descent }
         var layout = Self(), top = alignment > 6 ? y : alignment > 3 ? y - height / 2 : y - height
-        layout.hasSoftWrap = rows.count > hardBreaks.count + 1
+        // A break at the end of the line has no row after it.
+        layout.hasSoftWrap = rows.count > hardBreaks.count { $0 < parts.count } + 1
         for (row, extent) in zip(rows, heights) {
             // The spaces at both ends of a row take no room.
             let width = width(of: row, sizes)

@@ -46,7 +46,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Mastering Fingerprint | The SHA-256 digest of every input that affects a master (`MasteringFingerprint` in code). A change marks the existing master `Outdated` and never invalidates a Stage Cache | export hash, checksum |
 | Cue Lock | A per-cue lock on text, start or end (`CueLockFlags` in code) that batch edits, cleanup and re-runs must respect | freeze, pin, protect flag |
 | Translator Note | A note attached to a cue. It exports as a top-aligned `TLNote` style line in `.ass`, goes to Release Notes, or stays internal | TL comment, annotation |
-| Project File | A `.stts` file for all episodes in the workspace, their Show Presets and the active Sub Compare session. **Untitled Project** means no file has been chosen. **Edited** means changes need saving | database, session folder |
+| Project File | A `.stts` file for all episodes in the workspace, the Show Presets they use and the active Sub Compare session. **Untitled Project** means no file has been chosen. **Edited** means changes need saving | database, session folder |
 | Project Episodes | The toolbar menu for switching episodes in queue order and adding videos, folders, subtitles or another project | job picker |
 | Project Archive | A portable single-episode `.stts` backup with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
 | PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
@@ -171,6 +171,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | --- | --- | --- |
 | New Project / Open Project… | Start fresh (`⌘N`) or replace the workspace from a verified `.stts` file (`⌥⌘O`) | Clear Queue, Add Video |
 | Save Project / Save Project As… | Save the whole workspace (`⌘S`) or choose another project file (`⇧⌘S`) | Export, Save Preset |
+| Keep Current Show Presets / Replace With Project’s Show Presets | The choice of Open Project when a Show Preset on this Mac differs from the one in the file. Nothing changes before it | Merge, Overwrite, Sync |
 | Import Project… | Add independent copies of all episodes in a `.stts` file (`⇧⌘I`) | Open Project, Replace |
 | Previous Episode / Next Episode | Switch episodes on the current tab (`⌃⌘[` / `⌃⌘]`) | Previous Cue, Next Cue |
 | Import Subtitles as Episode… | Add a subtitle file as a new episode without replacing any lines | Replace Lines |

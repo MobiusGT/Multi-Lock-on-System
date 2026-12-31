@@ -276,12 +276,28 @@ extension ProjectArchiveEngine {
 extension ProjectArchiveEngine {
     /// One set of locks and one reverse-order undo list for the entire workspace.
     static func stageWorkspace(_ url: URL, layout: ProjectStorageLayout, occupied: Occupancy,
-                               policy: RestoreConflictPolicy, limits: SafeZipLimits) throws -> Installation {
+                               policy: RestoreConflictPolicy, current: [CurrentShowPreset] = [],
+                               presetPolicy: WorkspacePresetPolicy = .ask, limits: SafeZipLimits) throws -> Installation {
         let verified = try readAndVerifyArchive(at: url, limits: limits, throwOnIntegrityFailure: true)
-        let original = verified.snapshot.normalizedWorkspace
-        try original.validate()
+        try verified.snapshot.normalizedWorkspace.validate()
+        let original = verified.snapshot.normalizedWorkspace.keepingLinkedPresets()
         let files = try WorkspaceFiles(verified.snapshot, entries: verified.entries, projectID: verified.manifest.projectID)
         let copy = policy == .createAsNewCopy
+        let assets = occupied.assetsRoot ?? layout.baseURL
+        // Current Show Presets that stay as they are, with their names.
+        let currentPresets = Dictionary(current.map { ($0.preset.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        var kept: [UUID: String] = [:]
+        var conflicts: [String] = []
+        for preset in original.showPresets {
+            try Task.checkCancellation()
+            guard let live = currentPresets[preset.uid] else { continue }
+            let isSame = (try? isCurrent(preset, signatures: original.themeSignaturesByPreset[preset.uid] ?? [],
+                                         files: files.presets[preset.uid] ?? [], current: live, assets: assets)) ?? false
+            if isSame || (!copy && presetPolicy == .keepCurrent) { kept[preset.uid] = live.preset.name }
+            else if !copy && presetPolicy == .ask { conflicts.append(live.preset.name) }
+        }
+        guard conflicts.isEmpty else { throw WorkspacePresetConflict(names: conflicts) }
+        let written = original.showPresets.filter { kept[$0.uid] == nil }
         var workspace = original
         var projects: [UUID: UUID] = [:]
         var presets: [UUID: UUID] = [:]
@@ -296,8 +312,8 @@ extension ProjectArchiveEngine {
             projects[id] = target
             locks.append(try layout.project(target).acquireLock())
         }
-        let assets = occupied.assetsRoot ?? layout.baseURL
-        for preset in original.showPresets {
+        for uid in kept.keys { presets[uid] = uid }
+        for preset in written {
             var target = preset.uid
             if copy {
                 while try occupied.preset(target) || presets.values.contains(target) { target = UUID() }
@@ -306,10 +322,10 @@ extension ProjectArchiveEngine {
             let directory = StyleSampleStorage.presetDirectory(rootDirectory: assets, presetUID: target)
             locks.append(try ProjectLockGuard.acquire(projectDirectory: directory))
         }
-        let assetCount = files.presets.values.reduce(0) { $0 + $1.count }
+        let assetCount = written.reduce(0) { $0 + (files.presets[$1.uid]?.count ?? 0) }
         let result = ProjectArchiveExtractedResult(
             targetProjectID: projects[verified.manifest.projectID] ?? verified.manifest.projectID, targetPresetID: nil,
-            remappedSnapshot: .init(), restoredProjectFileCount: verified.entries.count - 2 - assetCount,
+            remappedSnapshot: .init(), restoredProjectFileCount: files.projects.values.reduce(0) { $0 + $1.count },
             restoredPresetAssetCount: assetCount
         )
         var install = Installation(result: result, occupied: occupied, policy: policy, locks: locks)
@@ -329,6 +345,7 @@ extension ProjectArchiveEngine {
                 }
                 guard var job = value.job else { throw ProjectArchiveError.missingStateSnapshot }
                 job.title = episode.job.title
+                if let name = episode.job.presetUID.flatMap({ kept[$0] }) { job.presetName = name }
                 for (before, after) in zip(episode.cues, value.cues) { sharedIDs.bind(before.uid, to: after.uid) }
                 workspace.episodes[i] = .init(job: job, cues: value.cues, karaokeState: value.karaokeState)
                 try stageProject(uid, files: files.projects[old] ?? [], ids: &ids, staged: staged, layout: layout, install: &install)
@@ -338,12 +355,13 @@ extension ProjectArchiveEngine {
             }
             workspace.selectedJobUID = original.selectedJobUID.flatMap { projects[$0] }
             workspace.themeSignaturesByPreset = [:]
-            for (i, preset) in original.showPresets.enumerated() {
+            workspace.showPresets = []
+            for preset in written {
                 guard let uid = presets[preset.uid] else { throw ProjectArchiveError.missingStateSnapshot }
                 var value = preset
                 value.uid = uid
                 if copy { sharedIDs.updatePreset(&value, projects: projects) }
-                workspace.showPresets[i] = value
+                workspace.showPresets.append(value)
                 let signatures = original.themeSignaturesByPreset[preset.uid]
                 workspace.themeSignaturesByPreset[uid] = signatures
                 try stagePreset(uid, files: files.presets[preset.uid] ?? [], signatures: signatures ?? [],
@@ -381,18 +399,21 @@ extension ProjectArchiveEngine {
         }
     }
 
+    /// The workspace for `commit` has only the Show Presets to add or replace. Episodes can also link to `currentPresets` that stay.
     @concurrent
     @discardableResult
     public static func restoreWorkspaceAndCommit(
         from url: URL, to layout: ProjectStorageLayout, policy: RestoreConflictPolicy,
         existingProjectIDs: Set<UUID> = [], existingPresetIDs: Set<UUID> = [], existingSessionIDs: Set<UUID> = [],
-        existingCueIDs: Set<UUID> = [], limits: SafeZipLimits = .default,
+        existingCueIDs: Set<UUID> = [], currentPresets: [CurrentShowPreset] = [], presetPolicy: WorkspacePresetPolicy = .ask,
+        limits: SafeZipLimits = .default,
         prepare: @MainActor @Sendable () async throws -> Void = {},
         commit: @MainActor @Sendable (ArchivedWorkspaceSnapshot) throws -> Void
     ) async throws -> ArchivedWorkspaceSnapshot {
         let occupied = Occupancy(layout: layout, assetsRoot: layout.baseURL, jobs: existingProjectIDs,
                                  presets: existingPresetIDs, sessions: existingSessionIDs, cues: existingCueIDs)
-        var install = try stageWorkspace(url, layout: layout, occupied: occupied, policy: policy, limits: limits)
+        var install = try stageWorkspace(url, layout: layout, occupied: occupied, policy: policy, current: currentPresets,
+                                         presetPolicy: presetPolicy, limits: limits)
         do {
             try Task.checkCancellation()
             try await prepare()

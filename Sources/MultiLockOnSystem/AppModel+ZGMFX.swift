@@ -84,6 +84,16 @@ nonisolated struct ZGMFXLocalStore: Sendable {
         read([AcousticThemeSignature].self, from: signaturesURL(presetUID: presetUID)) ?? []
     }
 
+    /// All signatures of a Show Preset, with the ones its series has in place of older ones with the same label.
+    func signatures(of preset: ArchivedShowPreset) -> [AcousticThemeSignature] {
+        var signatures = loadSignatures(presetUID: preset.uid)
+        for entry in preset.series?.audioSignatures ?? [] {
+            signatures.removeAll { $0.label.caseInsensitiveCompare(entry.signature.label) == .orderedSame }
+            signatures.append(entry.signature)
+        }
+        return signatures
+    }
+
     /// Replaces signatures with the same label (case-insensitive) and appends the rest.
     @discardableResult
     func mergeSignatures(_ incoming: [AcousticThemeSignature], presetUID: UUID) throws -> [AcousticThemeSignature] {

@@ -253,7 +253,7 @@ struct ProjectArchiveRestoreSheetView: View {
                         previewSummaryCard(preview)
 
                         if session.importsWorkspace {
-                            Text("Import as new copies. Your current episodes and comparison stay in place.")
+                            Text("Import episodes as new copies. Your current episodes, comparison and Show Presets stay in place. A Show Preset is added only when yours is missing or different.")
                         } else if preview.matchingProjectExists || preview.matchingPresetExists || preview.matchingSessionExists {
                             conflictPolicyCard(preview)
                         }

@@ -84,7 +84,7 @@ public enum SceneCutCrossingEngine {
                 let frameMs = 1_000 / timeline.rate.fps
                 let count = (Double(delta) / frameMs).rounded()
                 guard count <= Double(maxFrames) else { return nil }
-                frames = max(1, Int(count))
+                frames = Int(count) // Less than half a frame is rounding of the times, not a crossing.
             }
             guard (1...maxFrames).contains(frames) else { return nil }
             return .init(cutMs: cut, frames: frames, overshootMs: delta)
