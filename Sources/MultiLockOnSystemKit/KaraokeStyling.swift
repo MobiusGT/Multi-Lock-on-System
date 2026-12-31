@@ -374,6 +374,7 @@ struct CueKaraokeStyles {
             tags: isItalic ? ["\\i1"] : [], alignment: isCentered ? "\\an5" : isTop ? "\\an8" : "", seed: KaraokeDice.seed(karaoke.text), splits: splits,
             place: place
         )
+        animator.preventsAutoWrap = !isCentered && !layout.hasSoftWrap // The centered preset sample already uses WrapStyle 2.
         animator.sound = karaoke.sound?.from(-leads.inMs)
         animator.isOverParticles = isOverParticles
         let events = animator.events(

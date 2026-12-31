@@ -447,6 +447,7 @@ struct KaraokeSungLine {
                 alignment: isWhole ? (part.alignment == look.alignment ? "" : "\\an\(look.alignment)") : "\\an5", seed: KaraokeDice.seed(texts.map(\.text).joined()), particleLimit: limits.shapes,
                 eventLimit: limits.all, splits: isWhole ? KaraokeLineAnimator.splits(animation, own) : true, place: place
             )
+            animator.preventsAutoWrap = !animation.isEmpty && !layout.letters.hasSoftWrap
             (animator.fontScale, animator.fontSpacing) = (CGSize(width: part.font.scaleX / 100, height: part.font.scaleY / 100), part.font.spacing)
             animator.sound = sound
             // 19n: all parts of a line go around its middle, and one of them has its frame.

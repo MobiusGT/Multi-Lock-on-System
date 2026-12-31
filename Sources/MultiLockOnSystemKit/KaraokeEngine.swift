@@ -1400,6 +1400,7 @@ extension KaraokeEngine {
             tags: [part.tags].filter { !$0.isEmpty }, alignment: laid.alignment, seed: KaraokeDice.seed(part.blocks.map(\.display).joined()),
             particleLimit: particleLimit, eventLimit: eventLimit, splits: splits, place: part.linePlace
         )
+        animator.preventsAutoWrap = !animation.isEmpty && !layout.hasSoftWrap
         if part.companion != nil { (animator.isSung, animator.plainText) = (false, text) }
         // 19n: ruby goes around the middle of its letters.
         animator.wholeBox = part.curtain?.offsetBy(dx: 0, dy: -lane)

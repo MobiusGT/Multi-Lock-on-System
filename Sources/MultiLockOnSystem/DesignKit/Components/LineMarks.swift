@@ -125,3 +125,107 @@ struct LineMarkToggle: View {
             .overlay(Capsule().strokeBorder(isOn ? mark.tone.foreground : Surface.hairline, lineWidth: 1))
     }
 }
+
+extension CompareLine {
+    var cutBadge: SceneCutCrossingBadge.Value? {
+        cutCrossing.map { .init(uid: uid, crossing: $0, start: startMs, end: endMs, locked: locks.isTimingLocked) }
+    }
+}
+
+/// Keep the badge like the other marks. An open popover must never follow a reused row.
+struct CutCrossingPart: View {
+    let line: CompareLine
+    let actions: LineActions
+
+    var body: some View {
+        KeptPart(line.cutBadge, actions) { value, actions in
+            SceneCutCrossingBadge(value: value, iconOnly: false) {
+                actions.snapToSceneCutCrossing(for: value.uid)
+            }
+            .id(value.uid)
+        }
+    }
+}
+
+/// The timing controls of the selected line share the list's results, including in the sheet's own undo history.
+struct CueCutCrossingBadge: View {
+    @Environment(SceneCutCrossingIndex.self) private var index: SceneCutCrossingIndex?
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    let cue: SubtitleCue
+    var iconOnly = false
+
+    var body: some View {
+        if let crossing = index?.crossing(for: cue) {
+            let value = SceneCutCrossingBadge.Value(
+                uid: cue.uid, crossing: crossing, start: cue.startMs, end: cue.endMs, locked: cue.cueLocks.isTimingLocked
+            )
+            SceneCutCrossingBadge(value: value, iconOnly: iconOnly) {
+                model.snapCueToSceneCutCrossing(uid: value.uid, undoManager: undoManager)
+            }
+            .id(value.uid)
+        }
+    }
+}
+
+struct SceneCutCrossingBadge: View {
+    struct Value: Equatable {
+        let uid: UUID
+        let crossing: SceneCutCrossing
+        let start, end: Int
+        let locked: Bool
+
+        var reason: String? {
+            if locked { return "Unlock timing to snap this line." }
+            if crossing.snappedTimes(startMs: start, endMs: end, minStartMs: start, maxEndMs: end) == nil {
+                return "Snapping would leave less than 100 ms."
+            }
+            return nil
+        }
+    }
+
+    let value: Value
+    let iconOnly: Bool
+    let snap: @MainActor () -> Void
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented.toggle() } label: {
+            ViewThatFits(in: .horizontal) {
+                if !iconOnly {
+                    HStack(spacing: Space.xs) {
+                        Image(systemName: "scissors")
+                        Text(verbatim: value.crossing.badgeTitle)
+                    }
+                    .padding(.horizontal, Space.sm)
+                    .fixedSize()
+                }
+                Image(systemName: "scissors")
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Surface.warning)
+            .frame(minWidth: LayoutMetric.markWidth, minHeight: LayoutMetric.markHeight)
+            .background(StatusTone.warning.fill, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: value.crossing.helpText))
+        .help(Text(verbatim: value.crossing.helpText))
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text("Scene Cut").font(.headline)
+                Text(verbatim: value.crossing.helpText)
+                if let reason = value.reason {
+                    Text(reason).foregroundStyle(.secondary)
+                }
+                Button("Snap to Cut") {
+                    presented = false
+                    snap()
+                }
+                .disabled(value.reason != nil)
+            }
+            .font(.callout)
+            .fixedSize()
+            .padding(Space.lg)
+        }
+    }
+}

@@ -39,6 +39,7 @@ struct CompareLine: Equatable {
     var isDrawing = false
     var width: RenderedCueWidthReport? = nil
     var warning: CueHygieneIndex.Warning? = nil
+    var cutCrossing: SceneCutCrossing? = nil
     var review: KitCueReviewControls.Values? = nil
     var hasTwoLines = false
     /// 21s (S-183): optional matched foreign reference dialogue line shown subtly when selected or flagged.
@@ -115,7 +116,12 @@ struct STTCompareCard: View {
                 RowPart(step: 5) { Editor(line: line, text: $text, actions: actions, source: source) }
                 RowPart(step: 6) { HygieneRow(line: line, actions: actions) }
                 RowPart(step: 6) { ForeignRefRow(line: line, actions: actions) }
-                RowPart(step: 6) { KeptPart(line.review, actions) { review, actions in KitCueReviewControls(review, actions) } }
+                RowPart(step: 6) {
+                    WrappingRow(spacing: Space.sm) {
+                        KeptPart(line.review, actions) { review, actions in KitCueReviewControls(review, actions) }
+                        CutCrossingPart(line: line, actions: actions)
+                    }
+                }
                 RowPart(step: 7) { Tags(line: line, actions: actions, isSample: source == nil) }
                 RowPart(step: 7) {
                     KeptPart(line.isSign && source != nil ? SignNote(line) : nil, actions) { note, actions in

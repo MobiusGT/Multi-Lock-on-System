@@ -66,7 +66,7 @@ struct KaraokeAnimationTests {
     func fastPath(_ effect: KaraokeLineEffect, _ tags: String) {
         for tag in KaraokeTagStyle.allCases {
             let events = Self.events(Self.karaoke(Self.line(effect), tag))
-            #expect(events.map(\.text) == ["{\(tags)}{\(tag.tag)20}ki{\(tag.tag)30}mi {\(tag.tag)50}no"])
+            #expect(events.map(\.text) == ["{\\q2\(tags)}{\(tag.tag)20}ki{\(tag.tag)30}mi {\(tag.tag)50}no"])
             #expect(events.map(\.layer) == [0] && events[0].start == 100 && events[0].end == 200)
         }
     }
@@ -89,10 +89,10 @@ struct KaraokeAnimationTests {
     @Test("A line that slides in and out moves once per event, and is cut between two syllables")
     func slide() {
         let oneWay = Self.events(Self.karaoke(KaraokeAnimation(entrances: [.slide: Self.usual])))
-        #expect(oneWay.map(\.text) == [#"{\move(806.4,1044,960,1044,0,400)}{\kf20}ki{\kf30}mi {\kf50}no"#])
+        #expect(oneWay.map(\.text) == [#"{\q2\move(806.4,1044,960,1044,0,400)}{\kf20}ki{\kf30}mi {\kf50}no"#])
         let events = Self.events(Self.karaoke(Self.line(.slide)))
         #expect(events.map(\.text) == [
-            #"{\move(806.4,1044,960,1044,0,400)}{\kf20}ki{\kf30}mi {\kf50}no"#, #"{\move(960,1044,1113.6,1044,100,500)}{\k0}ki{\k0}mi {\kf50}no"#,
+            #"{\q2\move(806.4,1044,960,1044,0,400)}{\kf20}ki{\kf30}mi {\kf50}no"#, #"{\q2\move(960,1044,1113.6,1044,100,500)}{\k0}ki{\k0}mi {\kf50}no"#,
         ])
         #expect(events.map(\.start) == [100, 150] && events.map(\.end) == [150, 200])
     }
@@ -124,7 +124,7 @@ struct KaraokeAnimationTests {
         #expect(events.map(\.start) == [100, 120, 100, 120, 150, 100, 150])
         #expect(events.map(\.end) == [120, 200, 120, 150, 200, 150, 200])
         #expect(events.map(\.layer) == [1, 0, 0, 1, 0, 0, 1])
-        #expect(events.allSatisfy { $0.text.hasPrefix(#"{\an5\pos("#) })
+        #expect(events.allSatisfy { $0.text.hasPrefix(#"{\q2\an5\pos("#) })
         #expect(events[1].text.hasSuffix(")}ki") && events[2].text.contains(#"\1c&HFFFFFF&"#))
         #expect(events[3].text.contains(#"\t(0,150,\fscx122\fscy122)\t(150,300,\fscx100\fscy100)"#) && events[3].text.contains("\(tag.tag)30}mi"))
     }
@@ -254,9 +254,9 @@ struct KaraokeAnimationTests {
     @Test("At the top and in italics, a line goes down from the margin")
     func top() throws {
         let events = Self.events(Self.karaoke(Self.line(.fade)), zone: .top, isItalic: true)
-        #expect(events[0].text.hasPrefix(#"{\an8\i1\fad(250,250)}"#))
+        #expect(events[0].text.hasPrefix(#"{\q2\an8\i1\fad(250,250)}"#))
         let split = Self.events(Self.karaoke(Self.beat(.pop)), zone: .top, isItalic: true)
-        #expect(split.allSatisfy { $0.text.hasPrefix(#"{\an5\pos("#) && $0.text.contains(#"\i1"#) && ($0.numbers("pos")?[1] ?? 999) < 100 })
+        #expect(split.allSatisfy { $0.text.hasPrefix(#"{\q2\an5\pos("#) && $0.text.contains(#"\i1"#) && ($0.numbers("pos")?[1] ?? 999) < 100 })
         #expect(Self.events(Self.karaoke(Self.line(.slide)), zone: .top)[0].text.contains("\\move(806.4,36,960,36,"))
     }
 
@@ -371,7 +371,11 @@ struct KaraokeAnimationTests {
         #expect(faded.events.count == still.events.count && faded.styleLines == still.styleLines)
         #expect(faded.events.allSatisfy { $0.rawText.contains(#"\fad(250,250)"#) })
         func tags(_ event: ASSNonDialogueEvent) -> [String] { event.rawText.replacing(#"\fad(250,250)"#, with: "").replacing("{}", with: "").split(separator: /[{}]|(?=\\)/).map(String.init).sorted() }
-        #expect(faded.events.map(tags) == still.events.map(tags))
+        let expected = still.events.map { event in
+            let original = tags(event)
+            return original.contains("\\q2") ? original : (original + ["\\q2"]).sorted()
+        }
+        #expect(faded.events.map(tags) == expected)
         config.animation = KaraokeAnimation(entrances: [.fade: Self.usual], beats: [.pop: Self.usual, .hop: Self.usual, .tilt: Self.usual])
         let split = KaraokeEngine.render(Self.document, config: config)
         #expect(split.events.count > still.events.count && split.events.filter { $0.style == "Karaoke-Translation" }.count == 1)

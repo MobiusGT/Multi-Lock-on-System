@@ -72,6 +72,11 @@ struct KaraokeLineAnimator {
     var tags: [String] = []
     /// 19h: `\an8` or nothing, for an event with the whole line. Syllables have `\an5`.
     var alignment = ""
+    /// Let an expanding line run past the frame without changing rows during the transition.
+    var preventsAutoWrap = false
+    private var wrapTags: [String] {
+        preventsAutoWrap && !tags.contains(where: { $0.contains("\\q2") }) ? ["\\q2"] : []
+    }
     /// 19g: for the shapes, so each line has its own and always the same ones.
     var seed: UInt64 = 0
     /// How many shapes the line may have. Zero for a text without any, such as ruby. 20b: otherwise it is `eventLimit`.
@@ -496,7 +501,7 @@ struct KaraokeLineAnimator {
                     // Without a place of their own, several texts of the same time push each other away in libass, and the bands of a gradient would come apart.
                     let isMoving = anchor.isFixed || !moves.isEmpty || motion.veils.contains(where: \.movesText) || motion.pan.points.count > 1 || !motion.pivots.isEmpty || bands.count > 1 || isExtendedHandoff
                     let place = self.place(anchor.point, motion, in: window, isMoving: isMoving, shift: shot.shift)
-                    let head = [alignment].filter { !$0.isEmpty } + tags + look.tags + place + overrides(motion, look, shot) + [stroke.tags].filter { !$0.isEmpty }
+                    let head = wrapTags + [alignment].filter { !$0.isEmpty } + tags + look.tags + place + overrides(motion, look, shot) + [stroke.tags].filter { !$0.isEmpty }
                     return KaraokeAnimatedEvent(
                         startCs: window.lowerBound / 10, endCs: window.upperBound / 10, layer: look.layer, text: (head.isEmpty ? "" : "{\(head.joined())}") + text
                     )
@@ -625,7 +630,7 @@ struct KaraokeLineAnimator {
             if let slide = stroke.slide { shift.slide = shift.slide?.merged(with: slide, +) ?? slide }
             if !isSung { (shift.slide, shift.hop) = (self.shift(shot, adding: shift.slide), lift(shot, adding: shift.hop)) }
             shot.shift = shift
-            var head = ["\\an5"] + place(cell.center, cell.motion, in: window, isMoving: true, shift: shift) + tags + look.tags
+            var head = wrapTags + ["\\an5"] + place(cell.center, cell.motion, in: window, isMoving: true, shift: shift) + tags + look.tags
             if isNext, let next = look.colors?.next { head.append("\\1c\(next)") }
             head += overrides(cell.motion, look, shot) + [stroke.tags].filter { !$0.isEmpty }
             if isTimed, sweep == nil, inks == nil { head.append("\(name)\(time)") }

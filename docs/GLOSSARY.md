@@ -227,6 +227,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Set Start / Set End | Start the line at the frame that the video shows, or end it with that frame. `[` and `]` | Mark In, Mark Out |
 | Timing Tools | The menu with the tools below, beside the editor of Sub Review, above a selection and in the Cue menu | Utilities, Actions |
 | Find Scene Cuts | Read the video once with FFmpeg and keep its scene cuts | Detect Keyframes |
+| Snap to Cut | Trim one line to the scene cuts shown by its amber scissors badge. **Start +2f** means the line starts two frames before a cut. **End +3f** means it runs three frames past a cut. The badge shows crossings of one to five frames. | Snap to Scene Cuts (batch action), Fix Keyframe |
 | Snap to Scene Cuts | Move the start and end of the lines to a scene cut close by, in one `⌘Z` step. Lines with locked timing stay and are counted | Magnet, Align to Keyframes |
 | Split Cue at Playhead | Start a new cue at the frame that the video shows | Cut Here |
 | Shift Times… | Move the selected lines by milliseconds or by frames of the video | Offset, Nudge All |

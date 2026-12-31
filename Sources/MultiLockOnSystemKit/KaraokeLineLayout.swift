@@ -149,6 +149,8 @@ struct KaraokeLineLayout: Equatable {
     var box: CGRect = .null
     /// 19g: around each row of it, from the top.
     var rows: [CGRect] = []
+    /// Only a break added to fit the resting width needs the player's automatic wrapping.
+    var hasSoftWrap = false
 
     private static func letters(of text: String, length: Double, config: RenderedWidthMeasureConfig) -> [Double] {
         var end = 0.0
@@ -194,6 +196,7 @@ struct KaraokeLineLayout: Equatable {
         let heights = rows.map { row in (ascent: sizes[row].map(\.ascent).max() ?? 0, descent: sizes[row].map(\.descent).max() ?? 0) }
         let height = heights.reduce(0) { $0 + $1.ascent + $1.descent }
         var layout = Self(), top = alignment > 6 ? y : alignment > 3 ? y - height / 2 : y - height
+        layout.hasSoftWrap = rows.count > hardBreaks.count + 1
         for (row, extent) in zip(rows, heights) {
             // The spaces at both ends of a row take no room.
             let width = width(of: row, sizes)

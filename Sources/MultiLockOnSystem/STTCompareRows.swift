@@ -11,6 +11,7 @@ final class STTCompareList {
     let index = CueReviewIndex(followsListOrder: true)
     let hygiene = CueHygieneIndex()
     let widths = RenderedWidthIndex()
+    let cutCrossings = SceneCutCrossingIndex()
     let reorder = RowReorder()
     let spelling: SpellcheckIndex
     /// 19c: the text box in a row of **Classic**.
@@ -104,6 +105,52 @@ private final class LineValues {
         }
         self.line = line
         return line
+    }
+}
+
+/// Observe only timing, dialogue eligibility and the video data. A keystroke or a scroll has no work here.
+@Observable
+final class SceneCutCrossingIndex {
+    private var crossings: [UUID: SceneCutCrossing] = [:]
+
+    func crossing(for cue: SubtitleCue) -> SceneCutCrossing? { crossings[cue.uid] }
+
+    private nonisolated struct Episode: Sendable {
+        let cuts: [Int]
+        let timeline: VideoFrameTimeline
+        let lines: [(uid: UUID, times: Range<Int>)]
+    }
+
+    func follow(_ cues: [SubtitleCue], model: AppModel) async {
+        let groups = Dictionary(grouping: cues, by: \.jobUID)
+        let inputs = Observations {
+            groups.compactMap { job, cues -> Episode? in
+                let cuts = model.sceneCuts(of: job)
+                guard !cuts.isEmpty else { return nil }
+                return Episode(cuts: cuts, timeline: model.episodeFrames(of: job).timeline, lines: cues.compactMap { cue in
+                    cue.cutReviewRange.map { (cue.uid, $0) }
+                })
+            }
+        }
+        for await episodes in inputs {
+            let next = await Self.detect(episodes)
+            guard !Task.isCancelled else { return }
+            if next != crossings { crossings = next }
+        }
+    }
+
+    @concurrent
+    private nonisolated static func detect(_ episodes: [Episode]) async -> [UUID: SceneCutCrossing] {
+        var results: [UUID: SceneCutCrossing] = [:]
+        for episode in episodes {
+            for line in episode.lines {
+                guard !Task.isCancelled else { return [:] }
+                results[line.uid] = SceneCutCrossingEngine.crossing(
+                    startMs: line.times.lowerBound, endMs: line.times.upperBound, majorCutsMs: episode.cuts, timeline: episode.timeline
+                )
+            }
+        }
+        return results
     }
 }
 
@@ -321,6 +368,10 @@ final class LineActions {
     func toggleTextLock() { perform { $2.toggleCueTextLock(uid: $0.uid, undoManager: undoManager) } }
     func toggleTimingLock() { perform { $2.toggleCueTimingLock(uid: $0.uid, undoManager: undoManager) } }
     func toggleTextApproval() { perform { $2.toggleCueTextApproval(uid: $0.uid, undoManager: undoManager) } }
+    func snapToSceneCutCrossing(for line: UUID? = nil) {
+        if let line, uid != line { return }
+        model?.snapCueToSceneCutCrossing(uid: uid, undoManager: undoManager)
+    }
     func toggleTimingApproval() { perform { $2.toggleCueTimingApproval(uid: $0.uid, undoManager: undoManager) } }
     func toggleItalic() { performSelected { $1.toggleSelectedCueItalic(undoManager: undoManager) } }
     func toggleTop() { performSelected { $1.toggleSelectedCueTopZone(undoManager: undoManager) } }
@@ -411,7 +462,7 @@ extension CompareLine {
             speakerHelp: cue.sttReconciliationTooltip, isNearDuplicate: list.index.nearDuplicateIDs.contains(cue.uid),
             isSign: cue.isTaggedSign, signComment: cue.signComment, song: cue.song, locks: cue.cueLocks,
             isDrawing: model.isCueVectorDrawing(cue), width: list.widths.report(for: cue), warning: list.hygiene.warning(for: cue),
-            review: KitCueReviewControls.Values(reviewing: cue), hasTwoLines: cue.editedText.contains("\n"),
+            cutCrossing: list.cutCrossings.crossing(for: cue), review: KitCueReviewControls.Values(reviewing: cue), hasTwoLines: cue.editedText.contains("\n"),
             foreignReferenceText: cue.foreignReferenceText,
             labels: model.sttCompareTimingDisplay == .frames ? Times(model.frameRange(of: cue)) : Times(startMs: cue.startMs, endMs: cue.endMs)
         )
@@ -658,6 +709,7 @@ private struct TableRow: View {
                     .labelStyle(.iconOnly)
                 KeptPart(line.review?.timingWarning, actions) { warning, _ in KitLowTimingBadge(warning: warning) }
                     .labelStyle(.iconOnly)
+                CutCrossingPart(line: line, actions: actions)
                 KeptPart(line.review?.textApproved, actions) { isApproved, actions in
                     KitApprovalButton(subject: .text, isApproved: isApproved) { actions.toggleTextApproval() }
                 }

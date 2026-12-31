@@ -322,6 +322,29 @@ extension AppModel {
         }
     }
 
+    /// Recheck the current line and video on click. A popover may predate a timing edit or an exact frame table.
+    @discardableResult
+    func snapCueToSceneCutCrossing(uid: UUID, undoManager: UndoManager?) -> Bool {
+        guard flushPendingCueEdits(), let cue = fetchCue(uid: uid), !cue.cueLocks.isTimingLocked,
+              let range = cue.cutReviewRange else { return false }
+        let timeline = episodeFrames(of: cue.jobUID).timeline
+        guard let crossing = SceneCutCrossingEngine.crossing(
+            startMs: range.lowerBound, endMs: range.upperBound, majorCutsMs: sceneCuts(of: cue.jobUID), timeline: timeline
+        ) else { return false }
+
+        // Display order can be manual. Use the closest non-overlapping dialogue on each side in time.
+        var floor = 0, ceiling = Int.max
+        for other in fetchCues(for: cue.jobUID) where !other.isSign && !other.isNoise {
+            if other.endMs <= cue.startMs { floor = max(floor, other.endMs) }
+            if other.startMs >= cue.endMs { ceiling = min(ceiling, other.startMs) }
+        }
+        guard let times = crossing.snappedTimes(
+            startMs: cue.startMs, endMs: cue.endMs, minStartMs: floor, maxEndMs: ceiling
+        ) else { return false }
+        let plan = CueTimingPlan(changes: [uid: times.startMs...times.endMs])
+        return install(plan, name: "Snap to Cut", in: timeline, movesSyllables: false, undoManager: undoManager).changed == 1
+    }
+
     /// Moves the starts and ends of lines to the cuts next to them, by the lead-in and lead-out of the Timing Post-Processor.
     @discardableResult
     func snapToSceneCuts(_ lines: Set<UUID>, undoManager: UndoManager? = nil) -> CueToolResult {
@@ -396,6 +419,12 @@ extension AppModel {
 }
 
 extension SubtitleCue {
+    var cutReviewRange: Range<Int>? {
+        SceneCutCrossingEngine.dialogueRange(
+            startMs: startMs, endMs: endMs, isTaggedSign: isTaggedSign, isTypeset: isTypeset, isNoise: isNoise
+        )
+    }
+
     /// New times from a timing tool. A time that is the edge of a frame keeps it in `.ass` too.
     /// - Parameter movesSyllables: Whether the karaoke moves with the line. Otherwise it stays with the sound.
     func setTimes(_ times: ClosedRange<Int>, in timeline: VideoFrameTimeline, movesSyllables: Bool) {

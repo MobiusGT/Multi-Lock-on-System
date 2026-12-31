@@ -132,6 +132,7 @@ private struct LineChangeFollower: View {
                 }
                 refresh()
             }
+            .task(id: cues) { await list.cutCrossings.follow(cues, model: model) }
             .task(id: HygieneKey(cues: cues, revision: revision)) {
                 // While someone types, a new warning waits for a pause. Anything else shows at once.
                 if list.focusedCueUID != nil || list.inline.cueUID != nil {
@@ -604,6 +605,7 @@ private struct STTCompareWorkspace: View {
             )
             .sheetCanvas()
         }
+        .environment(list.cutCrossings)
     }
 
     /// What the frames of the episode are read from. When a missing video is back, they are read again. Another view of the same

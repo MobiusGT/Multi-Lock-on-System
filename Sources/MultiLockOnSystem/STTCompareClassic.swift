@@ -240,6 +240,7 @@ private struct ClassicTimingBar: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: Space.sm) {
+                CueCutCrossingBadge(cue: cue)
                 // Frames have their count beside them.
                 if !showsFrames {
                     Text(verbatim: String(format: "%.2f s", Double(length) / 1_000))
@@ -252,7 +253,6 @@ private struct ClassicTimingBar: View {
             }
             .font(.caption)
             .monospacedDigit()
-            .fixedSize()
         }
         .controlSize(.small)
         .modifier(FrameTimingNoteOverlay(cueUID: cue.uid))
@@ -429,7 +429,7 @@ struct ClassicRow: View {
             step: handle.step
         )
         .overlay(alignment: .leading) {
-            ClassicTags(line: line, handle: handle) { [actions] in actions.editInRow() }
+            ClassicTags(line: line, handle: handle, actions: actions) { [actions] in actions.editInRow() }
                 .padding(.leading, LayoutMetric.classicTagsInset)
         }
         .overlay {
@@ -440,7 +440,7 @@ struct ClassicRow: View {
             }
         }
         .frame(height: LayoutMetric.classicRowHeight)
-        // Nothing in the row can be clicked by itself, so all of it selects the line, drags it and opens its text box: with a
+        // Outside the cut badge the row selects the line, drags it and opens its text box with a
         // click on the text, and with a double-click elsewhere. 18p: the grip is behind the tags, because no help shows through it.
         .background {
             RowGrip(
@@ -482,12 +482,19 @@ struct ClassicRow: View {
 private struct ClassicTags: View {
     let line: CompareLine
     let handle: RowHandle
+    let actions: LineActions
     let open: @MainActor () -> Void
 
     var body: some View {
         HStack(spacing: 2) {
             // By their places: a row that goes on to another line keeps the views and changes only the symbols.
             let marks = line.marks
+            if let value = line.cutBadge {
+                SceneCutCrossingBadge(value: value, iconOnly: true) {
+                    actions.snapToSceneCutCrossing(for: value.uid)
+                }
+                .id(value.uid)
+            }
             ForEach(marks.indices, id: \.self) { place in
                 LineMarkPill(mark: marks[place]).overlay { grip(marks[place].help) }
             }

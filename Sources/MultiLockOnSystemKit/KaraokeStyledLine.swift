@@ -100,6 +100,7 @@ struct KaraokeStyledLine {
             animation: animation, fill: fill, durationCs: durationCs, box: layout.box, canvas: canvas, fontSize: look.fontSize, tags: tags, alignment: alignment == style.alignment ? "" : "\\an\(alignment)",
             seed: KaraokeDice.seed(syllables.map(\.text).joined()), splits: KaraokeLineAnimator.splits(animation, layout), place: place
         )
+        animator.preventsAutoWrap = !animation.isEmpty && !layout.hasSoftWrap
         (animator.fontScale, animator.fontSpacing) = (CGSize(width: look.scaleX / 100, height: look.scaleY / 100), look.spacing)
         (animator.isSung, animator.plainText) = (plainText == nil, plainText)
         animator.isOverParticles = isOverParticles

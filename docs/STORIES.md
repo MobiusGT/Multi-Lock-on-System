@@ -2612,6 +2612,16 @@ I can save every episode together, open a different project safely, or bring in 
 
 Status: done
 
+### S-213 Stable karaoke rows and scene-cut warnings (`22u`)
+
+I can preview and export an expanding karaoke line without a momentary extra row, and trim dialogue that briefly crosses a scene cut.
+
+- In a `WrapStyle: 0` script, animated text uses `\q2` when it fits at rest. Explicit line breaks stay in place. Static lines, lines that need soft wrapping and all 619 preset previews retain their previous output.
+- Sub Review marks dialogue that starts one to five frames before a major cut or ends one to five frames after it. The badge shows both edges when appropriate. Signs, typesetting and noise are excluded.
+- Detailed, Classic, Compact, Gallery and Frame & Subtitle show the frame and millisecond differences. **Snap to Cut** trims the line in one `⌘Z` step, respects timing locks and leaves at least 100 ms.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

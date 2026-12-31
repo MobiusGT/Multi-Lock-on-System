@@ -89,7 +89,10 @@ struct CueFrameSheet: View {
             Text("Frame & Subtitle")
                 .font(.headline)
                 .fixedSize()
-            if let cue { CueLineTimes(cue: cue) }
+            if let cue {
+                CueLineTimes(cue: cue)
+                CueCutCrossingBadge(cue: cue)
+            }
             Spacer(minLength: 0)
             if cue != nil { layoutPicker }
             if let cue { CueLineSteps(cue: cue, rows: index.visible, step: step) }

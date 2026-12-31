@@ -233,6 +233,7 @@ private struct CueLineHeading: View {
     private func row(_ size: FrameRangeEditor.Size) -> some View {
         HStack(spacing: size == .tight ? Space.xs : Space.sm) {
             CueLineTimes(cue: cue, size: size)
+            CueCutCrossingBadge(cue: cue, iconOnly: size != .regular)
             Spacer(minLength: 0)
             CueLineSteps(cue: cue, rows: rows, isCompact: size != .regular, step: step)
         }
