@@ -1494,6 +1494,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 final class MenuState: ObservableObject {
     static let shared = MenuState()
 
+    @Published private(set) var episodeCount = 0
+    func updateEpisodeCount(_ count: Int) {
+        if episodeCount != count { episodeCount = count }
+    }
+
     @Published private(set) var hasSelectedJob: Bool = false
     @Published private(set) var hasSelectedCue: Bool = false
     @Published private(set) var hasAnyCues: Bool = false

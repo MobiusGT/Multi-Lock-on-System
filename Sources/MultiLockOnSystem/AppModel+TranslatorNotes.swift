@@ -92,6 +92,7 @@ extension AppModel {
         }
         if changed {
             translatorNotesLoadTasks.removeValue(forKey: projectID)?.cancel()
+            markProjectEdited()
             translatorNotesByProject[projectID] = notes
             translatorNotesRevision &+= 1
             invalidateExportContext()

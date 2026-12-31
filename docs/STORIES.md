@@ -2601,6 +2601,17 @@ I can use all seven karaoke packs together offline and share the result as a pre
 
 Status: done
 
+### S-212 Project files and episode switching (`22t`)
+
+I can save every episode together, open a different project safely, or bring in more episodes while I work on subtitles.
+
+- New Project and Open Project… wait for extraction and Sub Review work to stop. I can save, discard or cancel before replacing the workspace.
+- Save Project and Save Project As… write a SHA-256 verified `.stts` with all episodes, Show Presets, songs, notes, checkpoints, export history, the selected episode and the active comparison. Media, credentials, caches and models stay out.
+- Open Project… verifies and stages the entire file before replacement. Import Project… adds independent copies and keeps existing episodes. Both accept single-episode v1 and workspace v2 files.
+- The toolbar shows the current episode on every tab. I can switch in queue order, add video or a folder, or import subtitles as a new episode. The window subtitle shows the project filename and **Edited** when changes need saving.
+
+Status: done
+
 ## Dropped
 
 - User accounts, login flows, analytics telemetry, and cloud subscription sync — single-user local Mac app.

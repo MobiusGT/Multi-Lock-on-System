@@ -639,6 +639,7 @@ extension AppModel {
             rebuildTheaterQCPlaylist(for: session)
         }
         let saved = note
+        markProjectEdited()
         enqueueTheaterQCStoreWork(store) { try $0.append(saved) }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.removeTheaterQCNote(saved, scope: scope, store: store, undoManager: undoManager)
@@ -656,6 +657,7 @@ extension AppModel {
             rebuildTheaterQCPlaylist(for: session)
         }
         let id = note.id
+        markProjectEdited()
         enqueueTheaterQCStoreWork(store) { try $0.delete(id: id) }
         let restored = current
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
@@ -672,6 +674,7 @@ extension AppModel {
             session.notes[index].isResolved = resolved
             rebuildTheaterQCPlaylist(for: session)
         }
+        markProjectEdited()
         enqueueTheaterQCStoreWork(store) { try $0.setResolved(resolved, id: noteID) }
         undoManager?.registerUndo(withTarget: self) { [weak undoManager] model in
             model.applyTheaterQCResolved(!resolved, noteID: noteID, scope: scope, store: store, undoManager: undoManager)

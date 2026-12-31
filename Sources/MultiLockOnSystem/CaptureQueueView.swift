@@ -182,19 +182,6 @@ struct CaptureQueuePage: View {
             }
             .gridProbe("zgmfx-banner", area: "page")
         }
-        if let archiveNotice = model.projectArchiveNotice {
-            InlineBanner(
-                symbol: archiveNotice.isError ? "exclamationmark.triangle.fill" : "archivebox.fill",
-                title: archiveNotice.title,
-                detail: archiveNotice.message,
-                tone: archiveNotice.isError ? .error : .ready,
-                actionTitle: "Dismiss",
-                actionHelp: "Dismiss project archive status message"
-            ) {
-                model.projectArchiveNotice = nil
-            }
-            .gridProbe("project-archive-banner", area: "page")
-        }
     }
 
     @ViewBuilder
@@ -538,26 +525,6 @@ struct CaptureQueuePage: View {
         }
         .onChange(of: model.openBDMVTriggerCount) { _, _ in
             presentOpenBDMVPanel()
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { model.pendingFolderImportURL != nil },
-                set: { shown in
-                    if !shown {
-                        model.pendingFolderImportURL = nil
-                        model.pendingFolderInitialScan = nil
-                    }
-                }
-            )
-        ) {
-            if let folderURL = model.pendingFolderImportURL {
-                BatchFolderImportSheet(
-                    folderURL: folderURL,
-                    initialScan: model.pendingFolderInitialScan
-                )
-                .environment(model)
-                .sheetCanvas()
-            }
         }
         .sheet(
             isPresented: Binding(

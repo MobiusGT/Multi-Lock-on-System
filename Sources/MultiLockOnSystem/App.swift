@@ -120,6 +120,20 @@ struct AppCommandSet: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
+            Group {
+                Button("New Project") { model.requestNewProject(undoManager: model.mainUndoManager) }
+                    .keyboardShortcut("n", modifiers: [.command])
+                Button("Open Project…") { model.requestOpenProject(undoManager: model.mainUndoManager) }
+                    .keyboardShortcut("o", modifiers: [.option, .command])
+                Button("Save Project") { model.saveActiveProject() }
+                    .keyboardShortcut("s", modifiers: [.command])
+                Button("Save Project As…") { model.saveActiveProjectAs() }
+                    .keyboardShortcut("s", modifiers: [.shift, .command])
+                Button("Import Project…") { model.requestImportProject(undoManager: model.mainUndoManager) }
+                    .keyboardShortcut("i", modifiers: [.shift, .command])
+            }
+            .disabled(model.presentation.projectBusy || model.isCommandPalettePresented || model.hasPresentedCommandSheet)
+            Divider()
             Button("Add Video…") {
                 model.requestAddVideoPanel()
             }
@@ -151,7 +165,7 @@ struct AppCommandSet: Commands {
             Button("Save Show Preset") {
                 model.saveShowPreset()
             }
-            .keyboardShortcut("s", modifiers: [.command])
+            .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(model.isCommandPalettePresented || !menuState.isPresetsActive)
 
             Button("Export…") {
@@ -253,7 +267,7 @@ struct AppCommandSet: Commands {
                     model.splitCue(uid: uid, undoManager: NSApp.keyWindow?.undoManager)
                 }
             }
-            .keyboardShortcut("s", modifiers: [.command, .option])
+            .keyboardShortcut("s", modifiers: [.command, .option, .shift])
             .disabled(!menuState.hasSelectedCue)
 
             let hasLines = menuState.isSubCompareActive ? menuState.hasSubCompareRows : menuState.hasSelectedCue
@@ -431,6 +445,13 @@ struct AppViewHelpCommandSet: Commands {
         InspectorCommands()
 
         CommandGroup(after: .sidebar) {
+            Divider()
+            Button("Previous Episode") { model.switchToPreviousEpisode() }
+                .keyboardShortcut("[", modifiers: [.control, .command])
+                .disabled(menuState.episodeCount < 2 || model.presentation.projectBusy)
+            Button("Next Episode") { model.switchToNextEpisode() }
+                .keyboardShortcut("]", modifiers: [.control, .command])
+                .disabled(menuState.episodeCount < 2 || model.presentation.projectBusy)
             Divider()
             Button("Capture & Queue") {
                 model.sidebar = .captureQueue

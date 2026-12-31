@@ -124,6 +124,34 @@ extension ProjectArchiveEngine {
             return fresh
         }
 
+        mutating func bind(_ old: UUID, to new: UUID) { mapped[old] = new }
+
+        mutating func updatePreset(_ preset: inout ArchivedShowPreset, projects: [UUID: UUID]) {
+            if var series = preset.series {
+                for i in series.karaokeBundles.indices {
+                    if let old = series.karaokeBundles[i].sourceEpisodeID, let target = projects[old] {
+                        series.karaokeBundles[i].sourceEpisodeID = target
+                    }
+                    if var block = series.karaokeBundles[i].songBlock {
+                        updateBlock(&block)
+                        series.karaokeBundles[i].songBlock = block
+                    }
+                }
+                for i in series.templates.indices {
+                    let old = series.templates[i].episodeID
+                    series.templates[i].episodeID = projects[old] ?? old
+                }
+                preset.series = series
+            }
+            if let marks = preset.seasonSongMarks {
+                preset.seasonSongMarks = SeasonSongMarks(marks.marks.map { mark in
+                    var result = mark
+                    result.episodeID = projects[mark.episodeID] ?? mark.episodeID
+                    return result
+                })
+            }
+        }
+
         mutating func updateBlock(_ block: inout ImportedKaraokeBlock) {
             guard remapping else { return }
             let pending = block.needsReapply
@@ -154,27 +182,9 @@ extension ProjectArchiveEngine {
                 }
                 snapshot.karaokeState = state
             }
-            if var series = snapshot.showPreset?.series {
-                for i in series.karaokeBundles.indices {
-                    if let original, series.karaokeBundles[i].sourceEpisodeID == original {
-                        series.karaokeBundles[i].sourceEpisodeID = project
-                    }
-                    if var block = series.karaokeBundles[i].songBlock {
-                        updateBlock(&block)
-                        series.karaokeBundles[i].songBlock = block
-                    }
-                }
-                for i in series.templates.indices where series.templates[i].episodeID == original {
-                    series.templates[i].episodeID = project
-                }
-                snapshot.showPreset?.series = series
-            }
-            if let marks = snapshot.showPreset?.seasonSongMarks {
-                snapshot.showPreset?.seasonSongMarks = SeasonSongMarks(marks.marks.map { mark in
-                    var result = mark
-                    if mark.episodeID == original { result.episodeID = project }
-                    return result
-                })
+            if var value = snapshot.showPreset, let original {
+                updatePreset(&value, projects: [original: project])
+                snapshot.showPreset = value
             }
             if var job = snapshot.job {
                 if job.uid != project && !job.title.hasSuffix(" (Restored)") { job.title += " (Restored)" }
@@ -192,7 +202,7 @@ extension ProjectArchiveEngine {
                 snapshot.cues[i].jobUID = project
                 snapshot.cues[i].uid = id(snapshot.cues[i].uid)
             }
-            if let preset, snapshot.showPreset?.uid != preset {
+            if let preset, let originalPreset = snapshot.showPreset, originalPreset.uid != preset {
                 snapshot.showPreset?.uid = preset
                 snapshot.showPreset?.name += " (Restored)"
                 snapshot.job?.presetName = snapshot.showPreset?.name ?? ""
@@ -337,8 +347,34 @@ extension ProjectArchiveEngine {
         }
     }
 
+    static func collectPresetFiles(
+        _ preset: ArchivedShowPreset, assetsRoot: URL, sources: [SourceIdentity], prefix: String = "preset_assets/",
+        budget: inout ArchiveBudget, entries: inout [SafeZipEntry]
+    ) throws {
+        let directory = StyleSampleStorage.presetDirectory(rootDirectory: assetsRoot, presetUID: preset.uid)
+        for path in try presetPaths(preset).sorted() {
+            let relative = String(path.dropFirst("preset_assets/".count))
+            let file = directory.appending(path: relative)
+            try ProjectStorageLayout.checkDirectory(file.deletingLastPathComponent())
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else {
+                if errno == ENOENT { continue }
+                throw CocoaError(.fileReadNoPermission)
+            }
+            if sources.contains(where: { $0.matches(file) }) { continue }
+            guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+                throw ProjectArchiveError.unsafeArchivePath(path)
+            }
+            try budget.reserve(prefix + relative, bytes: Int(info.st_size), fileLimit: maxPresetAssetBytes)
+            let data = try SafeFiles.read(file, limit: Int(info.st_size))
+            try validateAsset(path, data: data)
+            entries.append(SafeZipEntry(path: prefix + relative, data: data, compressionMethod: .stored))
+        }
+    }
+
     static func collectProjectFiles(
-        _ directory: URL, sources: [SourceIdentity], budget: inout ArchiveBudget, entries: inout [SafeZipEntry]
+        _ directory: URL, sources: [SourceIdentity], prefix: String = projectsDirPrefix,
+        budget: inout ArchiveBudget, entries: inout [SafeZipEntry]
     ) throws {
         guard try ProjectStorageLayout.checkDirectory(directory) else { return }
         var ids = CueMap(remapping: false)
@@ -363,7 +399,7 @@ extension ProjectArchiveEngine {
                 guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
                     throw ProjectArchiveError.unsafeArchivePath(relative)
                 }
-                let path = projectsDirPrefix + relative
+                let path = prefix + relative
                 var preflight = budget
                 try preflight.reserve(path, bytes: Int(info.st_size), fileLimit: artifact.limit)
                 let raw = try SafeFiles.read(file, limit: Int(info.st_size))

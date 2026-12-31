@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 18g: text typed on Presets & Glossary that is not stored yet. A field stores it on Return, when it loses
-/// focus and when it goes away. Save Preset, ⌘S, another preset and closing the window store all of it.
+/// focus and when it goes away. Save Preset, ⌥⌘S, another preset and closing the window store all of it.
 @Observable
 final class PresetDrafts {
     struct Key: Hashable {
@@ -80,7 +80,7 @@ extension AppModel {
         return storePresets()
     }
 
-    /// Save Preset and ⌘S. Answers also when there was nothing left to store.
+    /// Save Preset and ⌥⌘S. Answers also when there was nothing left to store.
     func saveShowPreset() {
         presetDrafts.commitAll()
         guard storePresets() else { return }
@@ -169,7 +169,7 @@ struct PresetSaveStatusBadge: View {
                 .help("Everything in this Show Preset is stored on this Mac")
         case .unsaved:
             StatusBadge(title: "Unsaved changes", symbol: "pencil.circle.fill", tone: .warning)
-                .help("Choose Save Preset or press ⌘S. Edits are also saved when you leave a field, choose another preset or close the window.")
+                .help("Choose Save Preset or press ⌥⌘S. Edits are also saved when you leave a field, choose another preset or close the window.")
         case let .failed(message):
             StatusBadge(title: "Not saved", symbol: "exclamationmark.triangle.fill", tone: .error)
                 .help(message)
@@ -256,7 +256,7 @@ struct PresetHeaderCard: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .accessibilityLabel(showsSaved ? "Saved" : "Save Preset")
-            .help("Save the name, the Show Glossary and every other edit of this Show Preset (⌘S)")
+            .help("Save the name, the Show Glossary and every other edit of this Show Preset (⌥⌘S)")
 
             Button("Duplicate", systemImage: "plus.square.on.square", action: onDuplicate)
                 .buttonStyle(.bordered)

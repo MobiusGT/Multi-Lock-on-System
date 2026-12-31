@@ -70,6 +70,7 @@ extension AppModel {
             canUndo: undoManager?.canUndo == true, canRedo: undoManager?.canRedo == true,
             isBusyExporting: workspaceSheet?.id == .export || isExportingZGMFX || seasonAutoMasterSession?.isRunning == true
         )
+        context.episodeCount = fetchJobs().count
         context.hasTimingFixerCues = !timingFixerCues.isEmpty
         context.hasInlinePlayer = hasInlinePlayer
         context.hasSignSource = compare ? subCompareTracks.contains { $0.sourceJobUID != nil } : context.hasCues
@@ -178,6 +179,13 @@ extension AppModel {
         case .exportCSV, .exportXLSX:
             presentExportSpreadsheetPanel(scope: target.scope, format: id == .exportCSV ? .csv : .xlsx)
         case .importSpreadsheet: presentImportSpreadsheetPanel(scope: target.scope)
+        case .newProject: requestNewProject(undoManager: undoManager)
+        case .openProject: requestOpenProject(undoManager: undoManager)
+        case .saveProject: saveActiveProject()
+        case .saveProjectAs: saveActiveProjectAs()
+        case .importProject: requestImportProject(undoManager: undoManager)
+        case .previousEpisode: switchToPreviousEpisode()
+        case .nextEpisode: switchToNextEpisode()
         case .exportArchive:
             sidebar = .captureQueue
             openProjectArchiveExportSheet(for: target.job)

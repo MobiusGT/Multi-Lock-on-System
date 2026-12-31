@@ -374,12 +374,13 @@ struct BatchFolderImportSheet: View {
         isEnqueuing = true
         Task {
             if !standardItems.isEmpty {
-                _ = await model.enqueueBatchItems(
+                let added = await model.enqueueBatchItems(
                     standardItems,
                     preset: resolvedPreset,
                     autoExport: autoExportOnCompletion,
                     undoManager: undoManager
                 )
+                if let uid = added.first { model.selectEpisode(uid: uid) }
             }
             isEnqueuing = false
             dismiss()

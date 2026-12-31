@@ -100,6 +100,7 @@ extension AppModel {
             guard flushPendingCueEdits() else { return }
             let edit = PendingCueEdit(uid: cue.uid, jobUID: cue.jobUID, secondary: secondary,
                                       rationale: rationale, managerID: managerID, revisionID: job == nil ? nil : UUID(), isOneStep: isOneStep)
+            markProjectEdited()
             pendingCueEdit = edit
             registerCueEditUndo(edit, snapshot: CueEditSnapshot(cue, edit: edit, job: job), undoManager: undoManager)
         }

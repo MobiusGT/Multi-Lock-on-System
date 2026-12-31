@@ -464,7 +464,7 @@ struct STTCompareCard: View {
                                 .font(.caption)
                         }
                         .buttonStyle(.borderless)
-                        .help("Split cue cleanly at its midpoint (⌥⌘S)")
+                        .help("Split cue cleanly at its midpoint (⌥⇧⌘S)")
                     }
 
                     SteadyPart(line.uid, actions) { _, actions in actions.combineButton }

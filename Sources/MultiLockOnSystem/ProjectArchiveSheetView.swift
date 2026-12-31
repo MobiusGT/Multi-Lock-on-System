@@ -206,7 +206,7 @@ struct ProjectArchiveRestoreSheetView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: Space.md) {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Restore Project Archive")
+                    Text(session.importsWorkspace ? "Import Project" : "Restore Project Archive")
                         .font(.title3.weight(.semibold))
                     Text(session.archiveURL.lastPathComponent)
                         .font(.callout)
@@ -252,7 +252,9 @@ struct ProjectArchiveRestoreSheetView: View {
                     } else if let preview = session.preview {
                         previewSummaryCard(preview)
 
-                        if preview.matchingProjectExists || preview.matchingPresetExists || preview.matchingSessionExists {
+                        if session.importsWorkspace {
+                            Text("Import as new copies. Your current episodes and comparison stay in place.")
+                        } else if preview.matchingProjectExists || preview.matchingPresetExists || preview.matchingSessionExists {
                             conflictPolicyCard(preview)
                         }
 
@@ -304,13 +306,13 @@ struct ProjectArchiveRestoreSheetView: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .help("Cancel archive restore")
 
-                Button("Restore Project") {
+                Button(session.importsWorkspace ? "Import Project" : "Restore Project") {
                     runRestore()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(session.isInspecting || session.isRestoring || session.preview == nil || session.preview?.integrityStatus.isVerified == false)
                 .help("Restore all verified cues, Show Preset, checkpoints, QC notes, export history, and translator notes")
-                .accessibilityLabel("Restore project archive")
+                .accessibilityLabel(session.importsWorkspace ? "Import project" : "Restore project archive")
             }
             .padding(.horizontal, Space.xl)
             .padding(.vertical, Space.md)
@@ -335,8 +337,14 @@ struct ProjectArchiveRestoreSheetView: View {
                     StatusBadge(title: "Includes Unsnapshotted Edits", symbol: "pencil.circle.fill", tone: .info)
                 }
             }
+            row("Episodes", "\(m.resolvedEpisodeCount)")
             row("Cues", "\(m.cueCount)")
-            row("Show Preset", m.showPresetName ?? "None")
+            if let workspace = preview.stateSnapshot.workspace {
+                row("Show Presets", "\(workspace.showPresets.count)")
+                ForEach(workspace.episodes.prefix(5), id: \.job.uid) { episode in
+                    row(episode.job.title, "\(episode.cues.count) cues")
+                }
+            } else { row("Show Preset", m.showPresetName ?? "None") }
             row("Checkpoints", "\(m.checkpointCount)")
             row("Theater QC Notes", "\(m.theaterQCNoteCount)")
             row("Export History", "\(m.exportRecordCount)")
@@ -402,6 +410,12 @@ struct ProjectArchiveRestoreSheetView: View {
         let run = model.activity("Restore Project Archive", page: .captureQueue)
         session.task = run.task {
             do {
+                if session.importsWorkspace {
+                    try await model.importProject(from: url, undoManager: undoManager)
+                    model.projectArchiveNotice = .init(title: "Project Imported", message: url.lastPathComponent, isError: false)
+                    dismiss()
+                    return
+                }
                 let job = try await model.restoreProjectArchive(from: url, policy: policy, undoManager: undoManager)
                 model.projectArchiveNotice = ProjectArchiveNotice(
                     title: "Project Archive Restored",

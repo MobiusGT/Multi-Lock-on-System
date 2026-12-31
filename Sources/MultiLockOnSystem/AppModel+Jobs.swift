@@ -556,9 +556,11 @@ extension AppModel {
     /// Order pending checkpoint and frame writes with QC notes and explicit project deletion.
     func writeProjectFile<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
+        let result: Value = try await withCheckedThrowingContinuation { continuation in
             cacheFiles.async { continuation.resume(with: Result { try work() }) }
         }
+        markProjectEdited()
+        return result
     }
 
     func waitForCacheWrites() async {

@@ -436,6 +436,7 @@ final class AppModel {
     var subCompareTrackRevision: UInt64 = 0
     var subCompareTracks: [SubCompareTrack] = [] {
         didSet {
+            markProjectEdited()
             subCompareTrackRevision &+= 1
             if subCompareTracks.compactMap(\.sourceJobUID) != oldValue.compactMap(\.sourceJobUID) {
                 refreshSubCompareAudioCache()
@@ -450,6 +451,7 @@ final class AppModel {
     var subCompareFilter: SubCompareFilterMode = .all
     var subCompareRows: [SubCompareRow] = [] {
         didSet {
+            markProjectEdited()
             exportRevision &+= 1
             syncMenuState()
         }
@@ -823,7 +825,7 @@ final class AppModel {
     /// 20n-QA7: the names that Flagged Review suggests.
     @ObservationIgnored var nameSuggesterCache: NameSuggesterCache?
     /// 12-15b-1 bumped whenever an `EpisodeExportRecord` is saved so `SeasonProgressMatrixView` refreshes.
-    var exportHistoryRevision: UInt64 = 0
+    var exportHistoryRevision: UInt64 = 0 { didSet { markProjectEdited() } }
     @ObservationIgnored private var exportTarget: (job: ExtractionJob?, hasCues: Bool)?
 
     /// Invalidate after changing job membership, cue content or export metadata.
@@ -1224,7 +1226,13 @@ final class AppModel {
             guard let self else { return }
             self.engines.syncLocalOfflineDefaultForBudget(self.modelCache.effectiveBudgetGB)
         }
+        observers.append(NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave, object: container.mainContext, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.markProjectEdited() }
+        })
         self.subCompareOnSessionMutated = { [weak self] in
+            self?.markProjectEdited()
             self?.persistCurrentSubCompareSession()
             self?.refreshTheaterQCSlots()
         }

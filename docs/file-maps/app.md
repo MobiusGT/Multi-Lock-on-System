@@ -33,7 +33,7 @@
 | Speakers and sound | `EpisodeSpeakerAssignmentSheet`, `MOSSSpeakerMappingSection`, `AppModel+MOSSSpeakerMapping`, `AppModel+CharacterVoiceBank`, `AudioClipPlayerService`, `SoundAnalysisSDHService` |
 | Export | `ExportSheetView` ⚠ (layout, and what is unfolded), `ExportSession` ⚠ (22h, choices, checks, chapters, results and tasks of one opening of the sheet, `cancelAllTasks`, `startExport`), `PreExportQCGateView` (`PreExportQCGate`: when Export may run, `PreExportQCRunner`, `PreExportQCGateCard`), `ExportMasteringSections` ⚠, `AppModel+Export` ⚠, `RenderedSubtitleQCSheetView` ⚠, `QCFixItSheetView` |
 | Text tools | `FindReplaceSheetView`, `SmartRewrapSheetView`, `SpreadsheetRoundTripSheetView`, `AppModel+SpreadsheetRoundTrip` |
-| Projects | `ProjectArchiveSheetView`, `AppModel+ProjectArchive` (`.stts`), `ZGMFXSyncSheetView`, `AppModel+ZGMFX`, `EpisodeCheckpointsSheetView`, `AppModel+Checkpoints` (cues, ASS typography, Song Blocks) |
+| Projects | `AppModel+WorkspaceProject` (22t, Save, New, Open, Import, replacement guards and selection), `EpisodeSwitcherToolbarMenu` (toolbar, quick add and project alerts), `ProjectArchiveSheetView`, `AppModel+ProjectArchive` (`.stts`), `ZGMFXSyncSheetView`, `AppModel+ZGMFX`, `EpisodeCheckpointsSheetView`, `AppModel+Checkpoints` (cues, ASS typography, Song Blocks) |
 | Engines and worker | `EngineManager`, `DependencyManager`, `ModelCacheManager`, `WorkerSyncService`, `EngineShootoutSheetView` (3-state verdict), `VocalShootoutController`, `VocalSeparationShootoutSheetView` (30s benchmark + A/B audition), `Benchmark` |
 | Settings | `SettingsView`; `UI/`: `EnginesSettings` ⚠, `DependenciesSettings` ⚠, `AppearanceSettings`, `RemoteServersSettingsSection`, `WiredLimitSettings`, `KaraokePipelineCard` (**Refine Timing with Kugiri (Stage B)**) |
 | Checks in the app | `SelfTest` ⚠, `SeedData`, `Snapshot` ⚠; `Snapshot+` `ModelsAndPresets`, `Series`, `STTClassic`, `STTEditing`, `STTFrames`, `STTScroll` (Sub Review, Karaoke and all nine workspaces with Activity Bar updates), `STTStage` |
@@ -50,6 +50,8 @@
 | Audio and pictures | `AudioWaveformStripView` ⚠ (`CueWaveformPanel`), `CueSpectrogramPanel` (`SpectrogramPicture`, `SceneCutTicks`), `SyllableDividers` (`SyllableOverlay`, `SyllableDrag`, `setSyllables`), `AudioWaveformDetailViews`, `MagneticTimelineView`, `CachedCropImage` |
 
 ## Tests: `Tests/MultiLockOnSystemTests/`
+
+`Milestone22tAppTests` checks project transitions, copy import, worker guards, keyboard navigation and compact episode switching.
 
 `Milestone22iAppTests` checks Kugiri endings, the Settings switch, its help, undo and Qwen3 availability.
 

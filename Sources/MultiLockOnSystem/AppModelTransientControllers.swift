@@ -30,6 +30,13 @@ final class WorkspacePresentationController {
     var projectArchiveExportSession: ProjectArchiveExportSession?
     var projectArchiveRestoreSession: ProjectArchiveRestoreSession?
     var projectArchiveNotice: ProjectArchiveNotice?
+    var activeProjectFileURL: URL?
+    var projectEdited = false
+    var projectTransition: WorkspaceProjectTransitionAlert?
+    var projectError: String?
+    var projectBusy = false
+    @ObservationIgnored var projectRevision: UInt64 = 0
+    @ObservationIgnored var episodeRefreshTask: Task<Void, Never>?
     /// 12-15b-2 Season Auto-Master Queue (`AppModel+AutoMaster.swift`, `SeasonAutoMasterSheetView.swift`).
     var seasonAutoMasterSession: SeasonAutoMasterSession?
 
@@ -55,6 +62,7 @@ final class WorkspacePresentationController {
 
     /// For the end of the app model. The teardown of the pop-out player always runs to its end.
     func cancelTasks() {
+        episodeRefreshTask?.cancel()
         spreadsheetImportSession?.task?.cancel()
         projectArchiveRestoreSession?.task?.cancel()
     }

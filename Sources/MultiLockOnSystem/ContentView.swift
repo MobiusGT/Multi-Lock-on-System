@@ -72,6 +72,19 @@ struct ContentView: View {
                             .padding(.horizontal, Space.lg)
                             .padding(.top, Space.sm)
                         }
+                        if let archiveNotice = model.projectArchiveNotice {
+                            InlineBanner(
+                                symbol: archiveNotice.isError ? "exclamationmark.triangle.fill" : "archivebox.fill",
+                                title: archiveNotice.title,
+                                detail: archiveNotice.message,
+                                tone: archiveNotice.isError ? .error : .ready,
+                                actionTitle: "Dismiss",
+                                actionHelp: "Dismiss project archive status message"
+                            ) {
+                                model.projectArchiveNotice = nil
+                            }
+                            .gridProbe("project-archive-banner", area: "page")
+                        }
                         detailWorkspace
                     }
                     .workspaceCanvas()
@@ -91,29 +104,30 @@ struct ContentView: View {
                             ideal: LayoutMetric.inspectorIdeal,
                             max: LayoutMetric.inspectorMax
                         )
-                        .toolbar {
-                            ToolbarSpacer(.flexible)
-                            ToolbarItemGroup {
-                                TheaterQCToolbarButton()
+                }
+                .toolbar {
+                    ToolbarSpacer(.flexible)
+                    ToolbarItem { EpisodeSwitcherToolbarMenu() }
+                    ToolbarItemGroup {
+                        TheaterQCToolbarButton()
 
-                                Button {
-                                    openSettings()
-                                } label: {
-                                    Label("Settings", systemImage: "gearshape")
-                                }
-                                .help("Open Settings (⌘,)")
-
-                                Button {
-                                    model.showInspector.toggle()
-                                } label: {
-                                    Label(
-                                        model.showInspector ? "Hide Inspector" : "Show Inspector",
-                                        systemImage: "sidebar.trailing"
-                                    )
-                                }
-                                .help("Show or hide the inspector (Control-Command-I)")
-                            }
+                        Button {
+                            openSettings()
+                        } label: {
+                            Label("Settings", systemImage: "gearshape")
                         }
+                        .help("Open Settings (⌘,)")
+
+                        Button {
+                            model.showInspector.toggle()
+                        } label: {
+                            Label(
+                                model.showInspector ? "Hide Inspector" : "Show Inspector",
+                                systemImage: "sidebar.trailing"
+                            )
+                        }
+                        .help("Show or hide the inspector (Control-Command-I)")
+                    }
                 }
                 .kitMotion(.smooth, value: model.showInspector)
                 .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search OCR and STT tracks")
@@ -228,6 +242,29 @@ struct ContentView: View {
             // The Activity Bar has a fixed height. A changing percentage or ETA
             // must not make the workspace negotiate its size again.
             Color.clear.frame(height: LayoutMetric.activityBarHeight).overlay { ActivityBar() }
+        }
+        .navigationSubtitle(model.windowProjectSubtitle)
+        .disabled(model.presentation.projectBusy)
+        .modifier(WorkspaceProjectAlerts())
+        .sheet(
+            isPresented: Binding(
+                get: { model.pendingFolderImportURL != nil },
+                set: { shown in
+                    if !shown {
+                        model.pendingFolderImportURL = nil
+                        model.pendingFolderInitialScan = nil
+                    }
+                }
+            )
+        ) {
+            if let folderURL = model.pendingFolderImportURL {
+                BatchFolderImportSheet(
+                    folderURL: folderURL,
+                    initialScan: model.pendingFolderInitialScan
+                )
+                .environment(model)
+                .sheetCanvas()
+            }
         }
         .gridArea("window", inset: 0)
         .background { ShortcutSheetKeyMonitor() }

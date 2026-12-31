@@ -46,7 +46,9 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Mastering Fingerprint | The SHA-256 digest of every input that affects a master (`MasteringFingerprint` in code). A change marks the existing master `Outdated` and never invalidates a Stage Cache | export hash, checksum |
 | Cue Lock | A per-cue lock on text, start or end (`CueLockFlags` in code) that batch edits, cleanup and re-runs must respect | freeze, pin, protect flag |
 | Translator Note | A note attached to a cue. It exports as a top-aligned `TLNote` style line in `.ass`, goes to Release Notes, or stays internal | TL comment, annotation |
-| Project Archive | A portable `.stts` backup of one project with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
+| Project File | A `.stts` file for all episodes in the workspace, their Show Presets and the active Sub Compare session. **Untitled Project** means no file has been chosen. **Edited** means changes need saving | database, session folder |
+| Project Episodes | The toolbar menu for switching episodes in queue order and adding videos, folders, subtitles or another project | job picker |
+| Project Archive | A portable single-episode `.stts` backup with a SHA-256 manifest. It leaves out source media, caches, models and credentials | backup zip, export bundle |
 | PGS (`.sup`) | The Blu-ray bitmap subtitle format, read as a source and written from styled `.ass` on export | image subs, SUP rip |
 | Spectral Vocal Focus | Built-in local vocal isolation that lowers background music before Stage 1.5, with no model download | denoise, vocal remover |
 | Onion-Skin Verify | A translucent overlay of a reference frame or subtitle band on the video player for checking placement | ghost, overlay compare |
@@ -167,6 +169,11 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 
 | Term | Means | Not |
 | --- | --- | --- |
+| New Project / Open Project… | Start fresh (`⌘N`) or replace the workspace from a verified `.stts` file (`⌥⌘O`) | Clear Queue, Add Video |
+| Save Project / Save Project As… | Save the whole workspace (`⌘S`) or choose another project file (`⇧⌘S`) | Export, Save Preset |
+| Import Project… | Add independent copies of all episodes in a `.stts` file (`⇧⌘I`) | Open Project, Replace |
+| Previous Episode / Next Episode | Switch episodes on the current tab (`⌃⌘[` / `⌃⌘]`) | Previous Cue, Next Cue |
+| Import Subtitles as Episode… | Add a subtitle file as a new episode without replacing any lines | Replace Lines |
 | Add Video… | Choose one or more video files to add to the Queue | Import, Load, Open Video |
 | Extract | Run the extraction pipeline for the selected job (reusing valid cached stages) | Run, Start, Process, OCR |
 | Re-run from Stage… | Invalidate one stage and downstream caches, then re-run from that stage | Retry Stage, Rebuild Cache |
@@ -180,7 +187,7 @@ Every term shown on screen in **Multi Lock-on System** has one canonical name. U
 | Pre-Export & Karaoke QC Gate | Unified export check for Karaoke events per line (a warning above 1,500, an error above 5,000), `\blur <= 10`, zero animated vector `\clip(m …)` in `\t(…)`, strict font attachments (`allowSystemFontFallback: false`), single-row overlaps, empty/zero-duration cues, unresolved `[Sxx]` tags, and out-of-order timestamps | Export Linter, Sanity Check |
 | Vocal Separation Shootout… | Benchmark selected vocal separation models (including native Core ML **SubRoformer** and MLX RoFormer models) on a 30-second clip with instant A/B audition | Stem Benchmark, Vocal Compare |
 | New Preset… / Rename… | Name a new Show Preset, or give one a new name. The name field above the editor renames it too. One that is still called **New Show Preset** takes the title of its anime with the first import | Add Profile, Edit Title |
-| Save Preset | Store every open edit of the Show Preset at once (`⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
+| Save Preset | Store every open edit of the Show Preset at once (`⌥⌘S`). The button reads **Saved** when nothing is open | Apply, Commit |
 | Install Models… / Open Dependencies… | Go to Settings > Dependencies, to the models for this role | Get Models, Download |
 | Copy Details / Open Log | On an error banner: copy the error with its stage, model and last log lines, or open its log | Report Bug, Debug Info |
 | Open Logs Folder / Copy Diagnostic Report | In Help and Settings: show `app.log` and `worker.log`, or copy the app version, chosen engines and the end of both logs, without API keys | Export Logs, Support Bundle |

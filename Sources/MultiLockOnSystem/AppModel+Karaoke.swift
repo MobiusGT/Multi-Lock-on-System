@@ -223,12 +223,7 @@ extension AppModel {
             isKaraokePersistenceSuspended = false
             return
         }
-        let hasOfflineSongs = !karaokeSongs(of: uid).isEmpty || job.videoCodec == "offline"
-        guard job.hasAudioMedia || hasOfflineSongs else {
-            configureKaraokeMedia(url: nil, title: "", width: 1920, height: 1080, chapters: [])
-            isKaraokePersistenceSuspended = false
-            return
-        }
+        // A subtitle-only episode can own saved lyrics or Song Blocks before it ever has media.
         configureKaraokeMedia(
             url: job.hasAudioMedia ? URL(fileURLWithPath: job.effectiveMediaPath) : nil,
             title: job.title,
@@ -238,8 +233,12 @@ extension AppModel {
         )
         let store = zgmfxStore
         let title = job.title
+        let queue = sessionFiles
         karaokeStateRestoreTask = Task { [weak self] in
-            let state = await BackgroundIO.run { store.loadKaraokeState(jobUID: uid) }
+            // A fast switch back must read after the previous episode's queued write.
+            let state = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: store.loadKaraokeState(jobUID: uid)) }
+            }
             guard let self, !Task.isCancelled, self.karaokeJobUID == uid else { return }
             self.karaokeStateRestoreTask = nil
             self.isKaraokePersistenceSuspended = false
@@ -314,8 +313,9 @@ extension AppModel {
 
     /// Saves the active job's karaoke state on `sessionFiles`. `APP_STORE` runs write synchronously into
     /// their `/tmp`-isolated asset root, mirroring Sub Compare session saves.
-    func persistKaraokeState() {
+    func persistKaraokeState(markEdited: Bool = true) {
         guard !isKaraokePersistenceSuspended, let jobUID = karaokeJobUID else { return }
+        if markEdited { markProjectEdited() }
         let state = currentKaraokeState()
         let store = zgmfxStore
         if Store.isOverridden {

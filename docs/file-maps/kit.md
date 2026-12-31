@@ -38,12 +38,14 @@
 | Lua for templates | `KaraokeLuaRuntime` (`KaraokeLuaLimits`, `KaraokeLuaError`, `KaraokeVideoShape`), `KaraokeLuaScripts` ⚠ (`karaskel`, the templater and helpers, in Lua). The C target `Sources/CLua51/`: `include/CLua51.h` (`clua51_run`), `clua51_sandbox.c` (all limits), `lua/` (Lua 5.1.5, changes marked `MLS`), `README.md` (what is left out and changed) |
 | Engines and models | `EngineRegistry`, `EngineDisplayName` (compact label and raw identifier), `EngineReadiness`, `EngineShootoutEngine`, `GeminiModelCatalog`, `LocalLLMSupport`, `LocalModelChoices`, `LocalModelGate`, `LocalModelSections` (`KaraokeModelStep.timingRefinement`), `ModelCacheScanner` ⚠ (revision and SHA-256 checks), `ModelDownloadProgress`, `RemoteServerProfile`, `MemoryBudgetPolicy`, `MetalWiredLimitPlanner`, `MetalWiredLimitLeaseManager` |
 | Worker and processes | `WorkerProtocol` ⚠ (commands, credential bindings, `CueCompletion`), `WorkerProtocol+V130` (`align_karaoke_syllables`, `KaraokeAlignmentQualityPolicy`, `vocal_isolation_shootout`, `MOSSSpeakerTagFormatter`), `WorkerProcessClient` ⚠, `WorkerSyncPlan`, `LocalProcessBox`, `DependencyResolver`, `DependencyCommandBuilder`, `BoundedHTTP`, `SecretStore` |
-| Projects and files | `ProjectArchiveEngine` ⚠ (`.stts`, `ArchivedSubtitleCue`), `ProjectArchiveArtifacts`, `ProjectArchivePrivacy` (export-only portable metadata and detached relink descriptors), `ProjectArchiveRestore`, `ProjectStorageLayout`, `SwiftDataBackupManager` (rotating pre-open SQLite backups, quarantine recovery & its `RecoveryMarker`), `ZGMFXBundle`, `SafeZipArchive`, `SafeFiles`, `StageCacheManager` ⚠, `EpisodeCheckpointEngine` ⚠ |
+| Projects and files | `WorkspaceArchive` (22t, v2 workspace snapshots, v1 normalization, file ownership and SHA-256 verification), `ProjectArchiveEngine` ⚠ (`.stts`, `ArchivedSubtitleCue`), `ProjectArchiveArtifacts`, `ProjectArchivePrivacy` (export-only portable metadata and detached relink descriptors), `ProjectArchiveRestore`, `ProjectStorageLayout`, `SwiftDataBackupManager` (rotating pre-open SQLite backups, quarantine recovery & its `RecoveryMarker`), `ZGMFXBundle`, `SafeZipArchive`, `SafeFiles`, `StageCacheManager` ⚠, `EpisodeCheckpointEngine` ⚠ |
 | Theater QC | `TheaterQCEngine` ⚠ |
 | App logic without UI | `AppConstants`, `CommandPaletteEngine`, `KeyboardShortcutsCatalog`, `OnboardingFieldGuideCatalog` (6-chapter searchable guide + live shortcuts sync), `DiagnosticLogger` (rotating `app.log`, redaction), `DiagnosticReport`, `DockIconPolicy`, `SingleInstancePolicy`, `SpotlightIndexEngine` |
 | CLI | `MLSCLICommandEngine` (`versionString`). Its entry point is `Sources/MLSCLI/MLSCLIMain.swift` |
 
 ## Tests: `Tests/MultiLockOnSystemKitTests/`
+
+`Milestone22tKitTests` checks v1 and v2 archives, privacy, staging, rollback and independent imported cue links.
 
 `Milestone22sKitTests` checks all seven bundled packs together, global item IDs and public wording, 18 distinct pairs, 619 preset fingerprints and simultaneous effects in rows and columns with private-font libass.
 

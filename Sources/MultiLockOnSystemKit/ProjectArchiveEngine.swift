@@ -20,6 +20,9 @@ public struct ArchiveFileDigest: Codable, Equatable, Hashable, Sendable {
 /// Versioned integrity manifest written at the root (`manifest.json`) of every `.stts` bundle.
 public struct ProjectArchiveManifest: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
+    public static let currentWorkspaceSchemaVersion = 2
+    public var episodeCount: Int?
+    public var resolvedEpisodeCount: Int { episodeCount ?? (cueCount > 0 || !episodeTitle.isEmpty ? 1 : 0) }
     public static let defaultExcludedCategories: [String] = [
         "credentials",
         "cache",
@@ -58,6 +61,7 @@ public struct ProjectArchiveManifest: Codable, Equatable, Sendable {
         showPresetName: String? = nil,
         showPresetID: UUID? = nil,
         cueCount: Int,
+        episodeCount: Int? = nil,
         hasUnsnapshottedEdits: Bool = false,
         checkpointCount: Int = 0,
         theaterQCNoteCount: Int = 0,
@@ -77,6 +81,7 @@ public struct ProjectArchiveManifest: Codable, Equatable, Sendable {
         self.showPresetName = showPresetName
         self.showPresetID = showPresetID
         self.cueCount = cueCount
+        self.episodeCount = episodeCount
         self.hasUnsnapshottedEdits = hasUnsnapshottedEdits
         self.checkpointCount = checkpointCount
         self.theaterQCNoteCount = theaterQCNoteCount
@@ -572,6 +577,7 @@ public struct ProjectArchiveStateSnapshot: Codable, Equatable, Sendable {
     public var showPreset: ArchivedShowPreset?
     public var karaokeState: ZGMFXKaraokeState?
     public var themeSignatures: [AcousticThemeSignature]
+    public var workspace: ArchivedWorkspaceSnapshot?
     public var subCompareSession: SubCompareSession?
 
     public init(
@@ -580,13 +586,15 @@ public struct ProjectArchiveStateSnapshot: Codable, Equatable, Sendable {
         showPreset: ArchivedShowPreset? = nil,
         karaokeState: ZGMFXKaraokeState? = nil,
         themeSignatures: [AcousticThemeSignature] = [],
-        subCompareSession: SubCompareSession? = nil
+        subCompareSession: SubCompareSession? = nil,
+        workspace: ArchivedWorkspaceSnapshot? = nil
     ) {
         self.job = job
         self.cues = cues
         self.showPreset = showPreset
         self.karaokeState = karaokeState
         self.themeSignatures = themeSignatures
+        self.workspace = workspace
         self.subCompareSession = subCompareSession
     }
 }
@@ -685,6 +693,7 @@ public enum ProjectArchiveError: Error, Equatable, LocalizedError, Sendable {
     case notAnArchiveFile(String)
     case missingManifest
     case unsupportedSchema(Int)
+    case unsupportedVersion(Int)
     case missingStateSnapshot
     case integrityVerificationFailed([String])
     case unsafeArchivePath(String)
@@ -699,7 +708,7 @@ public enum ProjectArchiveError: Error, Equatable, LocalizedError, Sendable {
             "“\(name)” isn’t a project archive. Choose a .stts file."
         case .missingManifest:
             "This archive is missing manifest.json."
-        case .unsupportedSchema(let version):
+        case .unsupportedSchema(let version), .unsupportedVersion(let version):
             "Archive schema version \(version) is newer than this version of Multi Lock-on System supports."
         case .missingStateSnapshot:
             "This archive is missing snapshot/project_state.json."
@@ -750,6 +759,7 @@ public enum ProjectArchiveEngine: Sendable {
             throw ProjectArchiveError.invalidDestination
         }
 
+        guard stateSnapshot.workspace == nil else { throw ProjectArchiveError.invalidDestination }
         try validateOwnership(stateSnapshot, projectID: projectID)
         var budget = ArchiveBudget(limits: limits)
         let sources = sourceIdentities(stateSnapshot)
@@ -765,25 +775,7 @@ public enum ProjectArchiveEngine: Sendable {
         try collectProjectFiles(project.directory, sources: sources, budget: &budget, entries: &payloadEntries)
 
         if let preset = stateSnapshot.showPreset, let assetsRoot = presetAssetsRoot {
-            let directory = StyleSampleStorage.presetDirectory(rootDirectory: assetsRoot, presetUID: preset.uid)
-            for path in try presetPaths(preset).sorted() {
-                let relative = String(path.dropFirst("preset_assets/".count))
-                let file = directory.appending(path: relative)
-                try ProjectStorageLayout.checkDirectory(file.deletingLastPathComponent())
-                var info = stat()
-                guard lstat(file.path, &info) == 0 else {
-                    if errno == ENOENT { continue }
-                    throw CocoaError(.fileReadNoPermission)
-                }
-                if sources.contains(where: { $0.matches(file) }) { continue }
-                guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
-                    throw ProjectArchiveError.unsafeArchivePath(path)
-                }
-                try budget.reserve(path, bytes: Int(info.st_size), fileLimit: maxPresetAssetBytes)
-                let data = try SafeFiles.read(file, limit: Int(info.st_size))
-                try validateAsset(path, data: data)
-                payloadEntries.append(SafeZipEntry(path: path, data: data, compressionMethod: .stored))
-            }
+            try collectPresetFiles(preset, assetsRoot: assetsRoot, sources: sources, budget: &budget, entries: &payloadEntries)
         }
 
         // Sort deterministically before hashing manifest digests.
@@ -823,6 +815,12 @@ public enum ProjectArchiveEngine: Sendable {
         )
 
         manifest.subCompareSessionID = stateSnapshot.subCompareSession?.id
+        return try writeArchive(manifest, payloadEntries, to: destinationURL, limits: limits)
+    }
+
+    static func writeArchive(_ value: ProjectArchiveManifest, _ payloadEntries: [SafeZipEntry],
+                             to destinationURL: URL, limits: SafeZipLimits) throws -> ProjectArchiveManifest {
+        var manifest = value
         let manifestData = try portableJSON(encodeJSON(manifest))
         manifest = try JSONDecoder().decode(ProjectArchiveManifest.self, from: manifestData)
         var allEntries = payloadEntries
@@ -847,16 +845,18 @@ public enum ProjectArchiveEngine: Sendable {
         limits: SafeZipLimits = .default
     ) throws -> ProjectArchivePreview {
         let verified = try readAndVerifyArchive(at: archiveURL, limits: limits, throwOnIntegrityFailure: true)
-        let projectFilesCount = verified.entries.count { $0.path.hasPrefix(Self.projectsDirPrefix) }
+        let projectFilesCount = verified.entries.count { $0.path.hasPrefix(Self.projectsDirPrefix) || $0.path.hasPrefix(workspaceProjects) }
         let presetAssetFilesCount = verified.entries.count {
-            $0.path.hasPrefix(Self.presetCharactersPrefix) || $0.path.hasPrefix(Self.presetSamplesPrefix)
+            $0.path.hasPrefix(workspacePresets) || $0.path.hasPrefix(Self.presetCharactersPrefix) || $0.path.hasPrefix(Self.presetSamplesPrefix)
         }
         let totalPayloadBytes = verified.entries.reduce(0) { $0 + $1.data.count }
 
         let occupied = Occupancy(layout: storageLayout, assetsRoot: presetAssetsRoot ?? storageLayout?.baseURL,
                                  jobs: existingProjectIDs, presets: existingPresetIDs, sessions: existingSessionIDs)
-        let matchingProject = try occupied.project(verified.manifest.projectID)
-        let matchingPreset = try verified.manifest.showPresetID.map(occupied.preset) ?? false
+        let workspace = verified.snapshot.normalizedWorkspace
+        let matchingProject = try (verified.snapshot.workspace?.episodes.map { $0.job.uid } ?? [verified.manifest.projectID])
+            .contains(where: occupied.project)
+        let matchingPreset = try workspace.showPresets.contains { try occupied.preset($0.uid) }
         var preview = ProjectArchivePreview(
             archiveURL: archiveURL,
             manifest: verified.manifest,
@@ -868,7 +868,7 @@ public enum ProjectArchiveEngine: Sendable {
             presetAssetFilesCount: presetAssetFilesCount,
             totalPayloadBytes: totalPayloadBytes
         )
-        preview.matchingSessionExists = try verified.snapshot.subCompareSession.map { try occupied.project($0.id) } ?? false
+        preview.matchingSessionExists = try workspace.subCompareSession.map { try occupied.project($0.id) } ?? false
         return preview
     }
 
@@ -969,8 +969,8 @@ public enum ProjectArchiveEngine: Sendable {
         } catch {
             throw ProjectArchiveError.corruptSnapshot("manifest.json: \(error.localizedDescription)")
         }
-        guard (1...ProjectArchiveManifest.currentSchemaVersion).contains(manifest.schemaVersion) else {
-            throw ProjectArchiveError.unsupportedSchema(manifest.schemaVersion)
+        guard (1...ProjectArchiveManifest.currentWorkspaceSchemaVersion).contains(manifest.schemaVersion) else {
+            throw ProjectArchiveError.unsupportedVersion(manifest.schemaVersion)
         }
 
         var failures: [String] = []
@@ -1020,6 +1020,12 @@ public enum ProjectArchiveEngine: Sendable {
             throw ProjectArchiveError.corruptSnapshot(error.localizedDescription)
         }
 
+        if manifest.schemaVersion == ProjectArchiveManifest.currentWorkspaceSchemaVersion {
+            try verifyWorkspace(snapshot, manifest: manifest, entries: entries)
+            return VerifiedArchivePayload(manifest: manifest, snapshot: snapshot, entries: entries,
+                integrityStatus: failures.isEmpty ? .verified(fileCount: manifest.files.count) : .failed(reasons: failures))
+        }
+        guard snapshot.workspace == nil else { throw ProjectArchiveError.corruptSnapshot("Unexpected workspace.") }
         try validateOwnership(snapshot, projectID: manifest.projectID)
         guard manifest.showPresetID == snapshot.showPreset?.uid,
               manifest.cueCount == snapshot.cues.count,
@@ -1056,7 +1062,7 @@ public enum ProjectArchiveEngine: Sendable {
         )
     }
 
-    private static func detectUnsnapshottedEdits(
+    static func detectUnsnapshottedEdits(
         stateSnapshot: ProjectArchiveStateSnapshot,
         project: ProjectStorageLayout.Project
     ) -> Bool {

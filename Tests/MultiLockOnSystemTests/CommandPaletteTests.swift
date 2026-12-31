@@ -99,6 +99,7 @@ struct CommandPaletteTests {
         #expect(KeyboardShortcutsCatalog.duplicateGlobalShortcuts().isEmpty)
         #expect(globals.filter { $0.keyComboText == "⌘K" }.map(\.title) == ["Open Command Palette"])
         let combos = (1...9).map { "⌘\($0)" } + ["⌘K", "⌘E", "⌥⌘F", "⌥⌘K", "⌃⌘T", "⌘/", "⌘Z", "⇧⌘Z"]
+            + ["⌘N", "⌥⌘O", "⌘S", "⇧⌘S", "⇧⌘I", "⌃⌘[", "⌃⌘]"]
         for combo in combos { #expect(globals.count { $0.keyComboText == combo } == 1) }
         let items = CommandPaletteEngine.items(context: .init())
         #expect(items.map(\.id) == ID.allCases)

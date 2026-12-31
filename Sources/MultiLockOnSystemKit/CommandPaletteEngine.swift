@@ -22,6 +22,13 @@ public enum CommandPaletteCommandID: String, CaseIterable, Sendable, Hashable, I
     case sourcePreFlight, coverage, renderedQC, reextractSelection, engineShootout, vocalShootout
     case rawSigns, translateCC, translateForeignSubs, translateUsingTranscript
     case export = "file.export", seasonAutoMaster, exportCSV, exportXLSX, importSpreadsheet
+    case newProject = "file.new-project"
+    case openProject = "file.open-project"
+    case saveProject = "file.save-project"
+    case saveProjectAs = "file.save-project-as"
+    case importProject = "file.import-project"
+    case previousEpisode = "view.previous-episode"
+    case nextEpisode = "view.next-episode"
     case exportArchive, restoreArchive, sampleProject, relinkMedia
     case onboardingWelcome, mlsFieldGuide, resetOnboardingTips
 
@@ -43,6 +50,7 @@ public struct CommandPaletteContext: Sendable, Hashable {
     public var hasActiveJob, hasVideoSource, hasCues, hasSelectedCue, hasActiveSubCompare: Bool
     public var hasSeasonJobs, hasMissingMedia, isTheaterQCActive, isPopOutMonitorOpen: Bool
     public var canUndo, canRedo, isBusyExporting: Bool
+    public var episodeCount = 0
     public var hasInlinePlayer = false
     public var hasTimingFixerCues = false
     public var hasSignSource = false
@@ -146,6 +154,10 @@ public enum CommandPaletteEngine {
         case .seasonAutoMaster:
             if c.isBusyExporting { return busy }
             return c.hasSeasonJobs ? .available : .unavailable(reason: "Add episodes to the queue first")
+        case .newProject, .openProject, .saveProject, .saveProjectAs, .importProject:
+            return c.isBusyExporting ? busy : .available
+        case .previousEpisode, .nextEpisode:
+            return c.episodeCount > 1 ? .available : .unavailable(reason: "Add another episode first")
         case .exportArchive: return c.isBusyExporting ? busy : job
         case .restoreArchive: return c.isBusyExporting ? busy : .available
         case .relinkMedia: return c.hasMissingMedia ? .available : .unavailable(reason: "No missing media")
@@ -196,6 +208,9 @@ public enum CommandPaletteEngine {
             case .exportCSV: return item(.masteringAndExport, "Export Spreadsheet (.csv)…", "Save comma-separated cues")
             case .exportXLSX: return item(.masteringAndExport, "Export Spreadsheet (.xlsx)…", "Save an Excel workbook")
             case .importSpreadsheet: return item(.masteringAndExport, "Import Spreadsheet (.csv / .xlsx)…", "Preview changes and conflicts", ["excel"])
+            case .newProject, .openProject, .saveProject, .saveProjectAs, .importProject, .previousEpisode, .nextEpisode:
+                guard let entry = id.shortcut else { return nil }
+                return item(entry.category == .navigation ? .navigation : .projectAndUtilities, entry.title, entry.detail)
             case .exportArchive: return item(.projectAndUtilities, "Export Project Archive (.stts)…", "Back up the selected episode", ["backup"])
             case .restoreArchive: return item(.projectAndUtilities, "Restore Project Archive…", "Verify a .stts before restoring", ["backup"])
             case .sampleProject: return item(.projectAndUtilities, "Open CC0 Sample Project", "Explore a bundled offline episode", ["demo"])

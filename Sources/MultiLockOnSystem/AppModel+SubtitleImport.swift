@@ -63,17 +63,17 @@ final class SubReviewSubtitleImportState {
 
 extension AppModel {
     /// Opens an `NSOpenPanel` from **File ▸ Import Subtitles…** (or Sub Review empty state).
-    func requestImportSubtitlesPanel(undoManager: UndoManager? = nil) {
+    func requestImportSubtitlesPanel(undoManager: UndoManager? = nil, asEpisode: Bool = false) {
         let panel = NSOpenPanel()
         panel.title = "Import Subtitles"
-        panel.message = "Choose an .ass, .ssa, .srt, or .vtt file to open or replace lines in Sub Review."
+        panel.message = asEpisode ? "Choose a subtitle file to add as a new episode." : "Choose an .ass, .ssa, .srt, or .vtt file to open or replace lines in Sub Review."
         panel.prompt = "Import"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = SubtitleImportFormat.allCases.compactMap { UTType(filenameExtension: $0.rawValue) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        _ = beginSubtitleImport(subtitleURL: url, companionVideoURL: nil, undoManager: undoManager)
+        _ = beginSubtitleImport(subtitleURL: url, companionVideoURL: nil, undoManager: undoManager, asEpisode: asEpisode)
     }
 
     /// Opens an `NSOpenPanel` to bind a video file later to a video-optional imported episode.
@@ -131,7 +131,8 @@ extension AppModel {
         subtitleURL: URL,
         companionVideoURL: URL? = nil,
         limits: SubtitleImportLimits = .default,
-        undoManager: UndoManager? = nil
+        undoManager: UndoManager? = nil,
+        asEpisode: Bool = false
     ) -> Task<Void, Never> {
         let importState = subReviewTools.subtitleImport
         importState.activeTask?.cancel()
@@ -157,7 +158,7 @@ extension AppModel {
                 guard !Task.isCancelled else { return }
                 run.report("Preparing \(parsed.cues.count) lines…", fraction: 0.85)
 
-                if let openJob = self.openSubReviewEpisode() {
+                if !asEpisode, let openJob = self.openSubReviewEpisode() {
                     let warning = self.subtitleImportReplaceWarning(for: openJob.uid)
                     self.sidebar = .sttCompare
                     importState.pendingPrompt = PendingSubtitleImportPrompt(
@@ -172,7 +173,7 @@ extension AppModel {
                     _ = await self.importSubtitlesAsNewEpisode(
                         parsed: parsed,
                         companionVideoURL: stdVideoURL,
-                        undoManager: undoManager
+                        undoManager: undoManager, keepTab: asEpisode
                     )
                 }
             } catch {
@@ -190,7 +191,8 @@ extension AppModel {
     func importSubtitlesAsNewEpisode(
         parsed: SubtitleImportResult,
         companionVideoURL: URL? = nil,
-        undoManager: UndoManager? = nil
+        undoManager: UndoManager? = nil,
+        keepTab: Bool = false
     ) async -> ExtractionJob? {
         guard flushPendingCueEdits() else { return nil }
         let presets = fetchPresets()
@@ -246,7 +248,7 @@ extension AppModel {
         selectedCueUID = inserted.first?.uid
         lineSelection = LineSelection()
         cueToReveal = nil
-        sidebar = .sttCompare
+        if keepTab { selectEpisode(uid: job.uid) } else { sidebar = .sttCompare }
         sttCompareSession &+= 1
         invalidateExportContext()
         cacheRevision &+= 1

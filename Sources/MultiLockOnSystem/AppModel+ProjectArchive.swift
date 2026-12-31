@@ -65,13 +65,17 @@ final class ProjectArchiveRestoreSession: Identifiable {
 
     @ObservationIgnored var task: Task<Void, Never>?
 
-    init(archiveURL: URL) {
+    let importing: Bool
+    var importsWorkspace: Bool { importing || preview?.stateSnapshot.workspace != nil }
+
+    init(archiveURL: URL, importing: Bool = false) {
+        self.importing = importing
         self.archiveURL = archiveURL
     }
 }
 
 extension AppModel {
-    private var archiveAppVersion: String {
+    var archiveAppVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0"
     }
 
@@ -151,17 +155,19 @@ extension AppModel {
                 throw ProjectArchiveError.ioFailed(error.localizedDescription)
             }
         }
+        await karaokeStateRestoreTask?.value
         if let activeKaraokeJob = karaokeJobUID, jobUID == nil || activeKaraokeJob == jobUID {
-            persistKaraokeState()
+            persistKaraokeState(markEdited: false)
         }
         try await subReviewTools.animations.flushPendingSaves()
+        await subReviewTools.songs.finish()
 
         let sessions = sessionFiles
         await withCheckedContinuation { continuation in
             sessions.async { continuation.resume() }
         }
         await waitForCacheWrites()
-        await subReviewTools.songs.finish()
+        try Task.checkCancellation()
     }
 
     /// Exports a complete SHA-256 verified `.stts` off `@MainActor`.
@@ -201,7 +207,7 @@ extension AppModel {
         }
     }
 
-    private var activeArchiveSessions: Set<UUID> {
+    var activeArchiveSessions: Set<UUID> {
         subCompareRows.isEmpty && subCompareTracks.isEmpty ? [] : [subCompareSessionID]
     }
 
@@ -266,6 +272,7 @@ extension AppModel {
             ensureTranslatorNotesLoaded(for: restoredJob.uid)
             refreshMediaStatus(for: restoredJob.uid)
         }
+        markProjectEdited()
         invalidateExportContext()
         syncMenuState()
         return restoredJob
@@ -291,14 +298,7 @@ extension AppModel {
                 }
             }
             if var job = snapshot.job {
-                // Keep the filename in the descriptor for Relink. A relative name must
-                // never open a similarly named file in the app's working directory.
-                let hint = job.companionVideoPath.isEmpty ? job.sourcePath : job.companionVideoPath
-                if job.mediaSourceDescriptor == nil, !hint.isEmpty { job.mediaSourceDescriptor = .file(path: hint) }
-                job.sourcePath = ""
-                job.companionVideoPath = ""
-                job.companionIFOPath = ""
-                job.companionSubPath = ""
+                job.detachArchiveMedia()
                 let uid = job.uid
                 let descriptor = FetchDescriptor<ExtractionJob>(predicate: #Predicate { $0.uid == uid })
                 let matches = try context.fetch(descriptor)
@@ -361,10 +361,10 @@ extension AppModel {
         )
     }
 
-    func presentRestoreProjectArchivePanel() {
+    func presentRestoreProjectArchivePanel(importing: Bool = false) {
         guard projectArchiveRestoreSession == nil else { return }
         let panel = NSOpenPanel()
-        panel.title = "Restore Project Archive (.stts)"
+        panel.title = importing ? "Import Project" : "Restore Project Archive (.stts)"
         panel.message = "Choose a .stts file to verify its SHA-256 integrity manifest and preview its contents before restoring."
         panel.prompt = "Inspect"
         panel.canChooseFiles = true
@@ -375,7 +375,7 @@ extension AppModel {
         ]
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        let session = ProjectArchiveRestoreSession(archiveURL: url)
+        let session = ProjectArchiveRestoreSession(archiveURL: url, importing: importing)
         projectArchiveRestoreSession = session
         let run = activity("Inspect Project Archive", page: .captureQueue) { [weak session] in session?.isInspecting = false }
         session.task = run.task { [weak self, weak session] in
@@ -399,6 +399,17 @@ extension AppModel {
 // MARK: - SwiftData Model Conversions
 
 extension ArchivedExtractionJob {
+    mutating func detachArchiveMedia() {
+        // Keep the filename in the descriptor for Relink. A relative name must
+        // never open a similarly named file in the app's working directory.
+        let hint = self.companionVideoPath.isEmpty ? self.sourcePath : self.companionVideoPath
+        if self.mediaSourceDescriptor == nil, !hint.isEmpty { self.mediaSourceDescriptor = .file(path: hint) }
+        self.sourcePath = ""
+        self.companionVideoPath = ""
+        self.companionIFOPath = ""
+        self.companionSubPath = ""
+    }
+
     init(record job: ExtractionJob) {
         self.init(
             uid: job.uid,

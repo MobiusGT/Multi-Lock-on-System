@@ -3111,7 +3111,7 @@ extension AppModel {
         resetSubCompareSession()
     }
 
-    private func resetSubCompareSession() {
+    func resetSubCompareSession() {
         sessionLoadTask?.cancel()
         sessionLoadTask = nil
         cancelSubCompareImports()

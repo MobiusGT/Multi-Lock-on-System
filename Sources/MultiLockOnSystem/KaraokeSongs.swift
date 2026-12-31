@@ -207,6 +207,7 @@ extension AppModel {
 
     private func persistKaraokeSongs(of episode: UUID) {
         guard episode != KaraokeSongShelf.looseEpisode else { return }
+        markProjectEdited()
         if episode == karaokeJobUID, !isKaraokePersistenceSuspended { return persistKaraokeState() }
         let store = zgmfxStore, songs = karaokeSongs(of: episode)
         let save: @Sendable () throws -> Void = {

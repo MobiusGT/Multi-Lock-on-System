@@ -51,7 +51,7 @@ extension ProjectArchiveEngine {
             let remove: Bool
         }
 
-        let result: ProjectArchiveExtractedResult
+        var result: ProjectArchiveExtractedResult
         let occupied: Occupancy
         let policy: RestoreConflictPolicy
         let locks: [ProjectLockGuard]
@@ -74,7 +74,12 @@ extension ProjectArchiveEngine {
         mutating func publish() throws {
             try Task.checkCancellation()
             let snapshot = result.remappedSnapshot
-            if policy == .createAsNewCopy {
+            if policy == .createAsNewCopy, let workspace = snapshot.workspace {
+                guard try !workspace.projectIDs.contains(where: occupied.project),
+                      try !workspace.showPresets.contains(where: { try occupied.preset($0.uid) }) else {
+                    throw ProjectArchiveError.ioFailed("A restore destination became occupied.")
+                }
+            } else if policy == .createAsNewCopy {
                 guard try !occupied.project(result.targetProjectID),
                       try result.targetPresetID.map(occupied.preset) != true,
                       try snapshot.subCompareSession.map({ try occupied.project($0.id) }) != true else {
@@ -138,6 +143,9 @@ extension ProjectArchiveEngine {
         policy: RestoreConflictPolicy, limits: SafeZipLimits
     ) throws -> Installation {
         let verified = try readAndVerifyArchive(at: archiveURL, limits: limits, throwOnIntegrityFailure: true)
+        guard verified.snapshot.workspace == nil else {
+            throw ProjectArchiveError.ioFailed("Open or import this workspace with the project commands.")
+        }
         let original = verified.manifest.projectID
         var snapshot = verified.snapshot
         let newCopy = policy == .createAsNewCopy
@@ -187,46 +195,10 @@ extension ProjectArchiveEngine {
             let root = try install.temporaryRoot(under: layout.baseURL)
             let assetRoot = assets == layout.baseURL ? root : try install.temporaryRoot(under: assets)
             let staged = ProjectStorageLayout(baseURL: root)
-            let directory = staged.project(project).directory
-            // Even snapshot-only replacements must displace obsolete checkpoints and notes.
-            try ProjectStorageLayout.checkDirectory(directory, create: true)
-            for entry in projectFiles {
-                try Task.checkCancellation()
-                let relative = String(entry.path.dropFirst(projectsDirPrefix.count))
-                guard let kind = Artifact(relative) else { throw ProjectArchiveError.unsafeArchivePath(relative) }
-                let data = try kind.process(entry.data, ids: &ids)
-                try stageData(data, at: directory.appending(path: relative))
-            }
-            install.add(directory, layout.project(project).directory, directory: true)
-            if !newCopy {
-                for old in try layout.legacyProjectArtifacts(for: project) {
-                    let isDirectory = try old.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-                    install.add(root.appending(component: UUID().uuidString), old, directory: isDirectory, remove: true)
-                }
-            }
+            try stageProject(project, files: projectFiles, ids: &ids, staged: staged, layout: layout, install: &install)
             if let preset {
-                let stagedPreset = StyleSampleStorage.presetDirectory(rootDirectory: assetRoot, presetUID: preset)
-                try ProjectStorageLayout.checkDirectory(stagedPreset, create: true)
-                for entry in assetFiles {
-                    try Task.checkCancellation()
-                    if entry.path.hasPrefix(presetCharactersPrefix) {
-                        _ = try CharacterThumbnailStorage.writePNGData(
-                            entry.data, filename: String(entry.path.dropFirst(presetCharactersPrefix.count)),
-                            rootDirectory: assetRoot, presetUID: preset
-                        )
-                    } else {
-                        _ = try StyleSampleStorage.writePNGData(
-                            entry.data, filename: String(entry.path.dropFirst(presetSamplesPrefix.count)),
-                            rootDirectory: assetRoot, presetUID: preset
-                        )
-                    }
-                }
-                let target = StyleSampleStorage.presetDirectory(rootDirectory: assets, presetUID: preset)
-                install.add(stagedPreset, target, directory: true)
-                let signatures = ProjectStorageLayout(baseURL: assetRoot).signaturesURL(preset)
-                if !snapshot.themeSignatures.isEmpty { try stageData(encodeJSON(snapshot.themeSignatures), at: signatures) }
-                install.add(signatures, ProjectStorageLayout(baseURL: assets).signaturesURL(preset),
-                            remove: snapshot.themeSignatures.isEmpty)
+                try stagePreset(preset, files: assetFiles, signatures: snapshot.themeSignatures, assetRoot: assetRoot,
+                                assets: assets, install: &install)
             }
             if snapshot.job != nil {
                 let state = staged.karaokeStateURL(project)
@@ -246,9 +218,193 @@ extension ProjectArchiveEngine {
         }
     }
 
+    private static func stageProject(_ project: UUID, files projectFiles: [SafeZipEntry], ids: inout CueMap,
+                                     staged: ProjectStorageLayout, layout: ProjectStorageLayout,
+                                     install: inout Installation) throws {
+        let directory = staged.project(project).directory
+        // Even snapshot-only replacements must displace obsolete checkpoints and notes.
+        try ProjectStorageLayout.checkDirectory(directory, create: true)
+        for entry in projectFiles {
+            try Task.checkCancellation()
+            let relative = String(entry.path.dropFirst(projectsDirPrefix.count))
+            guard let kind = Artifact(relative) else { throw ProjectArchiveError.unsafeArchivePath(relative) }
+            let data = try kind.process(entry.data, ids: &ids)
+            try stageData(data, at: directory.appending(path: relative))
+        }
+        install.add(directory, layout.project(project).directory, directory: true)
+        if install.policy == .replaceExisting {
+            for old in try layout.legacyProjectArtifacts(for: project) {
+                let isDirectory = try old.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                install.add(staged.baseURL.appending(component: UUID().uuidString), old, directory: isDirectory, remove: true)
+            }
+        }
+    }
+
+    private static func stagePreset(_ preset: UUID, files assetFiles: [SafeZipEntry], signatures values: [AcousticThemeSignature],
+                                    assetRoot: URL, assets: URL, install: inout Installation) throws {
+        let stagedPreset = StyleSampleStorage.presetDirectory(rootDirectory: assetRoot, presetUID: preset)
+        try ProjectStorageLayout.checkDirectory(stagedPreset, create: true)
+        for entry in assetFiles {
+            try Task.checkCancellation()
+            if entry.path.hasPrefix(presetCharactersPrefix) {
+                _ = try CharacterThumbnailStorage.writePNGData(
+                    entry.data, filename: String(entry.path.dropFirst(presetCharactersPrefix.count)),
+                    rootDirectory: assetRoot, presetUID: preset
+                )
+            } else {
+                _ = try StyleSampleStorage.writePNGData(
+                    entry.data, filename: String(entry.path.dropFirst(presetSamplesPrefix.count)),
+                    rootDirectory: assetRoot, presetUID: preset
+                )
+            }
+        }
+        let target = StyleSampleStorage.presetDirectory(rootDirectory: assets, presetUID: preset)
+        install.add(stagedPreset, target, directory: true)
+        let signatures = ProjectStorageLayout(baseURL: assetRoot).signaturesURL(preset)
+        if !values.isEmpty { try stageData(encodeJSON(values), at: signatures) }
+        install.add(signatures, ProjectStorageLayout(baseURL: assets).signaturesURL(preset),
+                    remove: values.isEmpty)
+    }
+
     private static func stageData(_ data: Data, at url: URL) throws {
         try ProjectStorageLayout.checkDirectory(url.deletingLastPathComponent(), create: true)
         try data.write(to: url, options: .withoutOverwriting)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+extension ProjectArchiveEngine {
+    /// One set of locks and one reverse-order undo list for the entire workspace.
+    static func stageWorkspace(_ url: URL, layout: ProjectStorageLayout, occupied: Occupancy,
+                               policy: RestoreConflictPolicy, limits: SafeZipLimits) throws -> Installation {
+        let verified = try readAndVerifyArchive(at: url, limits: limits, throwOnIntegrityFailure: true)
+        let original = verified.snapshot.normalizedWorkspace
+        try original.validate()
+        let files = try WorkspaceFiles(verified.snapshot, entries: verified.entries, projectID: verified.manifest.projectID)
+        let copy = policy == .createAsNewCopy
+        var workspace = original
+        var projects: [UUID: UUID] = [:]
+        var presets: [UUID: UUID] = [:]
+        var locks: [ProjectLockGuard] = []
+        for id in original.projectIDs {
+            var target = id
+            if copy {
+                repeat { target = UUID() } while try occupied.project(target) || projects.values.contains(target)
+            } else if id == original.subCompareSession?.id ? occupied.jobs.contains(id) : try occupied.session(id) {
+                throw ProjectArchiveError.ioFailed("An episode and a comparison share a storage folder.")
+            }
+            projects[id] = target
+            locks.append(try layout.project(target).acquireLock())
+        }
+        let assets = occupied.assetsRoot ?? layout.baseURL
+        for preset in original.showPresets {
+            var target = preset.uid
+            if copy {
+                while try occupied.preset(target) || presets.values.contains(target) { target = UUID() }
+            }
+            presets[preset.uid] = target
+            let directory = StyleSampleStorage.presetDirectory(rootDirectory: assets, presetUID: target)
+            locks.append(try ProjectLockGuard.acquire(projectDirectory: directory))
+        }
+        let assetCount = files.presets.values.reduce(0) { $0 + $1.count }
+        let result = ProjectArchiveExtractedResult(
+            targetProjectID: projects[verified.manifest.projectID] ?? verified.manifest.projectID, targetPresetID: nil,
+            remappedSnapshot: .init(), restoredProjectFileCount: verified.entries.count - 2 - assetCount,
+            restoredPresetAssetCount: assetCount
+        )
+        var install = Installation(result: result, occupied: occupied, policy: policy, locks: locks)
+        do {
+            let root = try install.temporaryRoot(under: layout.baseURL)
+            let assetRoot = assets == layout.baseURL ? root : try install.temporaryRoot(under: assets)
+            let staged = ProjectStorageLayout(baseURL: root)
+            var sharedIDs = CueMap(remapping: copy)
+            for (i, episode) in original.episodes.enumerated() {
+                let old = episode.job.uid
+                guard let uid = projects[old] else { throw ProjectArchiveError.missingStateSnapshot }
+                // An orphaned song link can never bind to a live cue of another episode.
+                var ids = CueMap(remapping: copy)
+                var value = ProjectArchiveStateSnapshot(job: episode.job, cues: episode.cues, karaokeState: episode.karaokeState)
+                if copy {
+                    ids.update(&value, project: uid, preset: episode.job.presetUID.flatMap { presets[$0] }, session: nil)
+                }
+                guard var job = value.job else { throw ProjectArchiveError.missingStateSnapshot }
+                job.title = episode.job.title
+                for (before, after) in zip(episode.cues, value.cues) { sharedIDs.bind(before.uid, to: after.uid) }
+                workspace.episodes[i] = .init(job: job, cues: value.cues, karaokeState: value.karaokeState)
+                try stageProject(uid, files: files.projects[old] ?? [], ids: &ids, staged: staged, layout: layout, install: &install)
+                let state = staged.karaokeStateURL(uid)
+                if let karaoke = value.karaokeState { try stageData(encodeJSON(karaoke), at: state) }
+                install.add(state, layout.karaokeStateURL(uid), remove: value.karaokeState == nil)
+            }
+            workspace.selectedJobUID = original.selectedJobUID.flatMap { projects[$0] }
+            workspace.themeSignaturesByPreset = [:]
+            for (i, preset) in original.showPresets.enumerated() {
+                guard let uid = presets[preset.uid] else { throw ProjectArchiveError.missingStateSnapshot }
+                var value = preset
+                value.uid = uid
+                if copy { sharedIDs.updatePreset(&value, projects: projects) }
+                workspace.showPresets[i] = value
+                let signatures = original.themeSignaturesByPreset[preset.uid]
+                workspace.themeSignaturesByPreset[uid] = signatures
+                try stagePreset(uid, files: files.presets[preset.uid] ?? [], signatures: signatures ?? [],
+                                assetRoot: assetRoot, assets: assets, install: &install)
+            }
+            if var session = original.subCompareSession, let uid = projects[session.id] {
+                let old = session.id
+                session.id = uid
+                if copy {
+                    for i in session.tracks.indices {
+                        session.tracks[i].sourceJobUID = session.tracks[i].sourceJobUID.flatMap { projects[$0] }
+                    }
+                    sharedIDs.updateSession(&session, originalJob: nil, project: uid)
+                }
+                workspace.subCompareSession = session
+                if verified.snapshot.workspace != nil || verified.snapshot.job == nil {
+                    try stageProject(uid, files: files.projects[old] ?? [], ids: &sharedIDs,
+                                     staged: staged, layout: layout, install: &install)
+                }
+                let store = SubCompareSessionStore(rootDirectory: assetRoot)
+                try store.save(session, markAsLastActive: false)
+                install.add(store.sessionURL(for: uid), SubCompareSessionStore(rootDirectory: assets).sessionURL(for: uid))
+            }
+            if copy {
+                let cueIDs = workspace.episodes.flatMap { $0.cues.map(\.uid) }
+                guard occupied.cues.isDisjoint(with: cueIDs) else {
+                    throw ProjectArchiveError.ioFailed("A cue destination became occupied.")
+                }
+            }
+            install.result.remappedSnapshot.workspace = workspace
+            return install
+        } catch {
+            install.finish()
+            throw error
+        }
+    }
+
+    @concurrent
+    @discardableResult
+    public static func restoreWorkspaceAndCommit(
+        from url: URL, to layout: ProjectStorageLayout, policy: RestoreConflictPolicy,
+        existingProjectIDs: Set<UUID> = [], existingPresetIDs: Set<UUID> = [], existingSessionIDs: Set<UUID> = [],
+        existingCueIDs: Set<UUID> = [], limits: SafeZipLimits = .default,
+        prepare: @MainActor @Sendable () async throws -> Void = {},
+        commit: @MainActor @Sendable (ArchivedWorkspaceSnapshot) throws -> Void
+    ) async throws -> ArchivedWorkspaceSnapshot {
+        let occupied = Occupancy(layout: layout, assetsRoot: layout.baseURL, jobs: existingProjectIDs,
+                                 presets: existingPresetIDs, sessions: existingSessionIDs, cues: existingCueIDs)
+        var install = try stageWorkspace(url, layout: layout, occupied: occupied, policy: policy, limits: limits)
+        do {
+            try Task.checkCancellation()
+            try await prepare()
+            try install.publish()
+            try Task.checkCancellation()
+            let workspace = install.result.remappedSnapshot.normalizedWorkspace
+            try await commit(workspace)
+            install.finish()
+            return workspace
+        } catch {
+            try install.rollback()
+            throw error
+        }
     }
 }

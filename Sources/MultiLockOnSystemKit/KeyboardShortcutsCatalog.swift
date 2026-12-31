@@ -243,6 +243,34 @@ public enum KeyboardShortcutsCatalog {
 
     private static let pipelineAndFiles: [ShortcutEntry] = [
         ShortcutEntry(
+            id: "file.new-project", title: "New Project", detail: "Start with an empty workspace.",
+            keyCaps: ["⌘", "N"], category: .pipelineAndFiles
+        ),
+        ShortcutEntry(
+            id: "file.open-project", title: "Open Project…", detail: "Verify and open a .stts file.",
+            keyCaps: ["⌥", "⌘", "O"], category: .pipelineAndFiles
+        ),
+        ShortcutEntry(
+            id: "file.save-project", title: "Save Project", detail: "Save every episode in the current project.",
+            keyCaps: ["⌘", "S"], category: .pipelineAndFiles
+        ),
+        ShortcutEntry(
+            id: "file.save-project-as", title: "Save Project As…", detail: "Save the workspace to another .stts file.",
+            keyCaps: ["⇧", "⌘", "S"], category: .pipelineAndFiles
+        ),
+        ShortcutEntry(
+            id: "file.import-project", title: "Import Project…", detail: "Add episodes from a .stts file as new copies.",
+            keyCaps: ["⇧", "⌘", "I"], category: .pipelineAndFiles
+        ),
+        ShortcutEntry(
+            id: "view.previous-episode", title: "Previous Episode", detail: "Switch to the preceding episode in queue order.",
+            keyCaps: ["⌃", "⌘", "["], category: .navigation
+        ),
+        ShortcutEntry(
+            id: "view.next-episode", title: "Next Episode", detail: "Switch to the following episode in queue order.",
+            keyCaps: ["⌃", "⌘", "]"], category: .navigation
+        ),
+        ShortcutEntry(
             id: "file.add-video", title: "Add Video…", detail: "Choose video or subtitle files to add to the Queue.",
             keyCaps: ["⌘", "O"], category: .pipelineAndFiles
         ),
@@ -257,7 +285,7 @@ public enum KeyboardShortcutsCatalog {
         ShortcutEntry(
             id: "file.save-preset", title: "Save Show Preset",
             detail: "Save the name, the Show Glossary and every other edit of the Show Preset.",
-            keyCaps: ["⌘", "S"], category: .pipelineAndFiles, scopes: [.presetsGlossary]
+            keyCaps: ["⌥", "⌘", "S"], category: .pipelineAndFiles, scopes: [.presetsGlossary]
         ),
         ShortcutEntry(
             id: "file.checkpoints", title: "Checkpoints & Diff…",
@@ -652,7 +680,7 @@ public enum KeyboardShortcutsCatalog {
         ),
         ShortcutEntry(
             id: "cue.split", title: "Split Cue", detail: "Divide the selected cue into two cues at its midpoint.",
-            keyCaps: ["⌥", "⌘", "S"], category: .editingAndTools, scopes: cueTabs
+            keyCaps: ["⌥", "⇧", "⌘", "S"], category: .editingAndTools, scopes: cueTabs
         ),
         ShortcutEntry(
             id: "cue.combine", title: "Combine with Next",
